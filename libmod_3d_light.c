@@ -13,12 +13,19 @@ static G3DLight g_lights[32];
 static int g_light_count = 0;
 
 int g3d_light_impl_create(int type, float r, float g, float b) {
-    if (g_light_count >= 32) {
-        fprintf(stderr, "G3D: Max lights reached\n");
-        return -1;
+    /* Reutiliza el hueco de una luz destruida (la de una escena que ya no existe): sin esto las luces solo
+       aumentaban y a las 32 creadas en toda la partida (sol + faros de cada carrera y cada vuelta al mapa) no
+       se podian crear mas: los faros de los karts dejaban de alumbrar. */
+    int light_id = -1;
+    for (int i = 0; i < g_light_count; i++)
+        if (!g_lights[i].active) { light_id = i; break; }
+    if (light_id < 0) {
+        if (g_light_count >= 32) {
+            fprintf(stderr, "G3D: Max lights reached\n");
+            return -1;
+        }
+        light_id = g_light_count++;
     }
-
-    int light_id = g_light_count++;
     G3DLight *light = &g_lights[light_id];
 
     memset(light, 0, sizeof(G3DLight));

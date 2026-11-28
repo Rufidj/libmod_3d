@@ -4,6 +4,7 @@
 
 #include "libmod_3d_scene.h"
 #include "libmod_3d_entity.h"
+#include "libmod_3d_light.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,13 @@ int g3d_scene_impl_destroy(int scene_id) {
     /* Las entidades de la escena se van con ella: si no, se quedan activas (y, p. ej., ocluyen lo de la escena siguiente) */
     g3d_entity_impl_destroy_all_in_scene(scene_id);
 
+    /* Las luces de la escena se van con ella (si no, se quedan ocupando un hueco de luz para siempre) */
+    while (scene->light_ids && scene->light_count > 0) {
+        int lid = scene->light_ids[scene->light_count - 1];
+        if (!g3d_light_impl_destroy(lid)) {                     /* ya estaba apagada: se quita de la lista a mano */
+            scene->light_ids[scene->light_count - 1] = -1; scene->light_count--;
+        }
+    }
     free(scene->entity_ids);  scene->entity_ids = NULL;
     if (scene->light_ids) { free(scene->light_ids); scene->light_ids = NULL; }
     scene->entity_count = 0;
