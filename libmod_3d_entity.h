@@ -42,6 +42,7 @@ typedef struct {
     /* Cached matrix */
     Mat4 world_matrix;
     int world_matrix_dirty;
+    unsigned int world_stamp;      /* PS Vita: fotograma en el que se calculo world_matrix */
 
     /* Collision: 1 = solid box collider (uses the mesh world AABB) */
     int collider;
@@ -169,6 +170,10 @@ void g3d_entity_impl_shutdown(void);
 
 #ifdef __cplusplus
 }
+#endif
+
+#ifdef __vita__
+extern unsigned int g3d_entity_world_stamp;
 #endif
 
 #endif /* __LIBMOD_3D_ENTITY_H */

@@ -305,8 +305,21 @@ int g3d_road_nearest_near(int r, float x, float z, float dist_prev, float y) {
     int nseg = R->closed ? R->ns : R->ns - 1;
     int bi = -1; float bt = 0.0f, bd2 = 1e30f, md2 = 1e30f; int mi = -1; float mt = 0.0f;
     int use_d = dist_prev >= 0.0f, use_y = y > -1e8f;
+    /* primera vuelta: solo los tramos que pueden caer en la ventana de distancia (descartarlos cuesta dos restas);
+       segunda: todos, solo si ninguno encajo y hace falta el mas cercano a secas */
+    for (int vuelta = use_d ? 0 : 1; vuelta < 2; vuelta++) {
+    if (vuelta == 1 && bi >= 0) break;
     for (int i = 0; i < nseg; i++) {
         const Sample *a = &R->s[i], *b = &R->s[(i + 1) % R->ns];
+        if (vuelta == 0) {
+            float da = a->dist, db = (i + 1 < R->ns) ? R->s[i + 1].dist : R->length;
+            float u = fabsf(da - dist_prev), w = fabsf(db - dist_prev);
+            if (R->closed && R->length > 0.0f) {
+                if (u > R->length * 0.5f) u = R->length - u;
+                if (w > R->length * 0.5f) w = R->length - w;
+            }
+            if (u > NEAR_VENTANA + (db - da) && w > NEAR_VENTANA + (db - da)) continue;
+        }
         float ex = b->c[0] - a->c[0], ez = b->c[2] - a->c[2], l2 = ex*ex + ez*ez;
         float t = l2 > 1e-9f ? ((x - a->c[0]) * ex + (z - a->c[2]) * ez) / l2 : 0.0f;
         if (t < 0) t = 0; if (t > 1) t = 1;
@@ -321,6 +334,7 @@ int g3d_road_nearest_near(int r, float x, float z, float dist_prev, float y) {
         }
         if (use_y && fabsf(a->c[1] + (b->c[1] - a->c[1]) * t - y) > NEAR_ALTURA) continue;
         bd2 = d2; bi = i; bt = t;
+    }
     }
     if (bi < 0) { bi = mi; bt = mt; }
     if (bi < 0) { g_near.road = -1; return -1; }

@@ -75,6 +75,7 @@ static int g3d_dev_cfg(const char *key, int def);
 static G3DRenderer g_renderer = {0};
 #ifdef __vita__
 static G3DShaderProgram *g_vita_recorte = NULL;   /* texturas con huecos, ver libmod_3d_shader.c */
+static unsigned int g_vita_gen = 1;   /* fotograma, para la ruta corta de dibujo */
 #endif
 
 /* ============================================================================
@@ -640,7 +641,7 @@ void g3d_renderer_begin_frame(void) {
    Cada cascada centra su ventana en un multiplo del texel (sin parpadeo al mover la camara). La lejana se redibuja cada
    2 fotogramas (casi no cambia). */
 #ifdef __vita__
-#define SHADOW_NEAR_EXTENT 35.0f                             /* una sola cascada: 70 m en 1024 = 7 cm por texel */
+#define SHADOW_NEAR_EXTENT 24.0f                             /* una sola cascada: 48 m en 1024 = 5 cm por texel */
 #else
 #define SHADOW_NEAR_EXTENT 60.0f
 #endif
@@ -658,6 +659,7 @@ static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) 
     Vec3 k = mat4_transform_point(world, hi);
     Vec3 d = vec3_sub(k, c);
     float r = sqrtf(vec3_dot(d, d)) / extent;
+    if (r * extent > 25.0f) return 0;      /* trozos enormes (suelo, pista, montes): reciben sombra pero no la proyectan */
     Vec3 p = mat4_transform_point(lsm, c);
     return fabsf(p.x) <= 1.0f + r && fabsf(p.y) <= 1.0f + r;
 }
@@ -710,6 +712,9 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
+#ifdef __vita__
+        if (e->opacity < 0.5f) continue;
+#endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
 #ifdef __vita__
@@ -1662,7 +1667,14 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 float dx = p.x < wmin.x ? wmin.x - p.x : (p.x > wmax.x ? p.x - wmax.x : 0.0f);
                 float dy = p.y < wmin.y ? wmin.y - p.y : (p.y > wmax.y ? p.y - wmax.y : 0.0f);
                 float dz = p.z < wmin.z ? wmin.z - p.z : (p.z > wmax.z ? p.z - wmax.z : 0.0f);
-                if (dx*dx + dy*dy + dz*dz > g_renderer.fog_end * g_renderer.fog_end) {
+                /* y los objetos pequenos desaparecen antes (se nota algo de "popping", a cambio de muchos menos dibujos):
+                   hasta 1,5 m de radio a 45 m, hasta 4 m a 80 m, hasta 9 m a 130 m; lo grande, hasta el final de la niebla */
+                float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
+                float r2 = 0.25f * (ex*ex + ey*ey + ez*ez), tope = g_renderer.fog_end;
+                if (r2 < 1.5f * 1.5f)      { if (tope > 45.0f)  tope = 45.0f; }
+                else if (r2 < 4.0f * 4.0f) { if (tope > 80.0f)  tope = 80.0f; }
+                else if (r2 < 9.0f * 9.0f) { if (tope > 130.0f) tope = 130.0f; }
+                if (dx*dx + dy*dy + dz*dz > tope * tope) {
                     g_renderer.entities_culled++;
                     continue;
                 }
@@ -1933,6 +1945,8 @@ void g3d_renderer_render(void) {
        SSAO, SMAA, IBL ni consultas de oclusion. Se fuerza en cada fotograma porque el juego puede volver a encenderlos. */
     g_renderer.hdr_active = 0; g_renderer.bloom_enabled = 0; g_renderer.ssao_enabled = 0;
     g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
+    g_vita_gen++;
+    g3d_entity_world_stamp = g_vita_gen;      /* mientras se dibuja nadie mueve nada: cada matriz de mundo se calcula una vez */
 #endif
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
@@ -2052,6 +2066,9 @@ void g3d_renderer_render(void) {
     g3d_renderer_resolve_hdr();       /* HDR + bloom -> host FBO (no-op if HDR off) */
     G3D_STG("resolve_hdr");
     g3d_renderer_end_frame();
+#ifdef __vita__
+    g3d_entity_world_stamp = 0;
+#endif
     G3D_STG("r_end_frame");
     g_stg_frame++;
 #ifndef G3D_STAGE_TRACE
@@ -2063,6 +2080,97 @@ void g3d_renderer_render(void) {
    MESH RENDERING
    ============================================================================
  */
+
+#ifdef __vita__
+/* PS Vita: los shaders propios (vita/gl_vita.c) usan una veintena de uniforms; la ruta general prepara mas de cien por dibujo
+   (ocho luces con snprintf, nubes, IBL, mojado...) y con ~350 dibujos por fotograma se iba ahi buena parte de la CPU. Aqui
+   lo comun del fotograma (camara, sol, niebla, sombra) se pone una vez por programa y por dibujo solo lo propio. */
+typedef struct {
+    G3DShaderProgram *p; unsigned int gen;
+    int model, view, proj, normal, lsm, albedo, tinte, amb, ambi, ldir, lcol, lint, fog, fogc, fog0, fog1, cam, screen, expo,
+        tex, sombra, cast, opac;
+} VitaProg;
+static VitaProg g_vita_prog[2];
+
+
+static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
+    if (v->p != s) {
+        v->p = s; v->gen = 0;
+#define U(c, n) v->c = g3d_shader_get_uniform(s, n)
+        U(model, "uModel"); U(view, "uView"); U(proj, "uProjection"); U(normal, "uNormalMatrix"); U(lsm, "uLightSpaceMatrix");
+        U(albedo, "uAlbedoColor"); U(tinte, "uEntityColor"); U(amb, "uAmbientLight"); U(ambi, "uAmbientIntensity");
+        U(ldir, "uLightDirection"); U(lcol, "uLightColor"); U(lint, "uLightIntensity"); U(fog, "uFogEnabled");
+        U(fogc, "uFogColor"); U(fog0, "uFogStart"); U(fog1, "uFogEnd"); U(cam, "uCameraPosition"); U(screen, "uScreen");
+        U(expo, "uExposure"); U(tex, "uAlbedoTexture"); U(sombra, "uShadowMap"); U(cast, "uCastShadow"); U(opac, "uOpacity");
+#undef U
+    }
+    if (v->gen == g_vita_gen) return;
+    v->gen = g_vita_gen;
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5]; proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13]; }
+    glUniformMatrix4fv(v->view, 1, GL_FALSE, view.m);
+    glUniformMatrix4fv(v->proj, 1, GL_FALSE, proj.m);
+    glUniformMatrix4fv(v->lsm, 1, GL_FALSE, g_renderer.light_space_matrix.m);
+    glUniform3f(v->amb, g_renderer.ambient_color[0], g_renderer.ambient_color[1], g_renderer.ambient_color[2]);
+    glUniform1f(v->ambi, g_renderer.ambient_intensity);
+    glUniform3f(v->ldir, 0.0f, -1.0f, 0.0f); glUniform3f(v->lcol, 1.0f, 1.0f, 1.0f); glUniform1f(v->lint, 0.0f);
+    int n = 0; int *ids = g3d_scene_impl_get_lights(&n);
+    for (int i = 0; i < n; i++) {
+        G3DLight *l = g3d_light_impl_get(ids[i]);
+        if (!l || l->type != G3D_LIGHT_TYPE_DIRECTIONAL) continue;
+        glUniform3f(v->ldir, l->direction.x, l->direction.y, l->direction.z);
+        glUniform3f(v->lcol, l->color[0], l->color[1], l->color[2]);
+        glUniform1f(v->lint, l->intensity);
+        break;
+    }
+    glUniform1i(v->fog, g_renderer.fog_enabled);
+    glUniform3f(v->fogc, g_renderer.fog_color[0], g_renderer.fog_color[1], g_renderer.fog_color[2]);
+    glUniform1f(v->fog0, g_renderer.fog_start); glUniform1f(v->fog1, g_renderer.fog_end);
+    Vec3 c = g_renderer.active_camera->position;
+    glUniform3f(v->cam, c.x, c.y, c.z);
+    glUniform1f(v->expo, g_renderer.exposure);
+    glUniform1i(v->tex, 0); glUniform1i(v->sombra, 1);
+    glUniform1i(v->cast, g_renderer.shadow_enabled ? 1 : 0);
+    if (g_renderer.shadow_enabled) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture); glActiveTexture(GL_TEXTURE0); }
+}
+
+static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat, const Mat4 *model) {
+    VitaProg *v = &g_vita_prog[s == g_vita_recorte];
+    g3d_shader_use(s);
+    vita_prog_frame(v, s);
+    const float *a = model->m;
+    glUniformMatrix4fv(v->model, 1, GL_FALSE, a);
+    /* matriz de normales: con escala igual en los tres ejes vale la propia (el shader normaliza) */
+    float sx = a[0]*a[0] + a[1]*a[1] + a[2]*a[2], sy = a[4]*a[4] + a[5]*a[5] + a[6]*a[6], sz = a[8]*a[8] + a[9]*a[9] + a[10]*a[10];
+    if (fabsf(sx - sy) < 0.02f * sx && fabsf(sx - sz) < 0.02f * sx) {
+        float n3[9] = { a[0], a[1], a[2], a[4], a[5], a[6], a[8], a[9], a[10] };
+        glUniformMatrix3fv(v->normal, 1, GL_FALSE, n3);
+    } else {
+        g3d_shader_set_mat3(s, "uNormalMatrix", mat4_inverse(mat4_transpose(*model)));
+    }
+    uint32_t tex = g_renderer.default_white_tex;
+    if (mat) {
+        glUniform3f(v->albedo, mat->color[0], mat->color[1], mat->color[2]);
+        G3DTexture *t = (G3DTexture *)mat->albedo_texture;
+        if (t && t->gl_handle) tex = t->gl_handle;
+    } else {
+        glUniform3f(v->albedo, 1.0f, 1.0f, 1.0f);
+    }
+    glUniform1i(v->screen, mat ? mat->screen : 0);
+    glUniform3f(v->tinte, g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]);
+    glUniform1f(v->opac, g_draw_opacity);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    int outline = mat && mat->outline, screen = mat && mat->screen;
+    if (outline) { glEnable(GL_CULL_FACE); glCullFace(GL_FRONT); }
+    glBindVertexArray(m->vao);
+    if (screen) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -8.0f); }
+    glDrawElements(GL_TRIANGLES, m->index_count, GL_UNSIGNED_INT, 0);
+    if (screen) { glPolygonOffset(0.0f, 0.0f); glDisable(GL_POLYGON_OFFSET_FILL); }
+    glBindVertexArray(0);
+    if (outline) { glCullFace(GL_BACK); if (g_backface_cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); }
+}
+#endif
 
 void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
                               Mat4 normal_matrix) {
@@ -2082,6 +2190,13 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     if (!shader)
         return;
+
+#ifdef __vita__
+    vita_dibuja_malla(shader, g3d_mesh, g3d_material, &model_matrix);
+    g_renderer.draw_calls++;
+    g_renderer.triangles_rendered += g3d_mesh->index_count / 3;
+    return;
+#endif
 
 #ifndef VITA
     /* Bind shader program */

@@ -317,6 +317,9 @@ int g3d_entity_impl_set_blend_custom(int entity_id, int src_rgb, int dst_rgb,
     return 1;
 }
 
+#ifdef __vita__
+unsigned int g3d_entity_world_stamp = 0;   /* != 0 mientras se dibuja el fotograma */
+#endif
 Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
     static Mat4 identity;
     G3DEntity *entity = g3d_entity_impl_get(entity_id);
@@ -327,6 +330,10 @@ Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
        its children dirty, so the cache is only safe for root (unparented) nodes. */
     if (!entity->world_matrix_dirty && entity->parent_id < 0)
         return entity->world_matrix;
+#ifdef __vita__
+    if (g3d_entity_world_stamp && entity->world_stamp == g3d_entity_world_stamp) return entity->world_matrix;
+    entity->world_stamp = g3d_entity_world_stamp;
+#endif
 
     /* Build TRS matrix */
     Mat4 world = mat4_trs(entity->position, entity->rotation, entity->scale);
