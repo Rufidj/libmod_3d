@@ -305,13 +305,30 @@ int g3d_road_nearest_near(int r, float x, float z, float dist_prev, float y) {
     int nseg = R->closed ? R->ns : R->ns - 1;
     int bi = -1; float bt = 0.0f, bd2 = 1e30f, md2 = 1e30f; int mi = -1; float mt = 0.0f;
     int use_d = dist_prev >= 0.0f, use_y = y > -1e8f;
+    if (use_d && R->closed && R->length > 0.0f) dist_prev = fmodf(dist_prev, R->length);
     /* primera vuelta: solo los tramos que pueden caer en la ventana de distancia (descartarlos cuesta dos restas);
        segunda: todos, solo si ninguno encajo y hace falta el mas cercano a secas */
     for (int vuelta = use_d ? 0 : 1; vuelta < 2; vuelta++) {
     if (vuelta == 1 && bi >= 0) break;
-    for (int i = 0; i < nseg; i++) {
+    /* en la primera vuelta no se recorre la pista entera: las distancias van en orden, asi que se busca por biseccion
+       el primer tramo de la ventana y se para al pasarla (en PS Vita recorrerlos todos costaba 0,6 ms por kart) */
+    int i0 = 0; float ini = 0.0f;
+    if (vuelta == 0) {
+        ini = dist_prev - NEAR_VENTANA;
+        if (R->closed && R->length > 0.0f) { ini = fmodf(ini, R->length); if (ini < 0.0f) ini += R->length; }
+        int lo = 0, hi = R->ns - 1;
+        while (lo < hi) { int mid = (lo + hi + 1) / 2; if (R->s[mid].dist <= ini) lo = mid; else hi = mid - 1; }
+        i0 = lo > 0 ? lo - 1 : (R->closed ? nseg - 1 : 0);          /* un tramo antes, por si 'ini' cae justo en la muestra */
+    }
+    for (int k = 0; k < nseg; k++) {
+        int i = i0 + k; if (i >= nseg) { if (!R->closed) break; i -= nseg; }
         const Sample *a = &R->s[i], *b = &R->s[(i + 1) % R->ns];
         if (vuelta == 0) {
+            if (k > 2) {                                            /* ya pasada la ventana: no queda nada que mirar */
+                float avance = a->dist - ini;
+                if (R->closed && avance < 0.0f) avance += R->length;
+                if (avance > 2.0f * NEAR_VENTANA) break;
+            }
             float da = a->dist, db = (i + 1 < R->ns) ? R->s[i + 1].dist : R->length;
             float u = fabsf(da - dist_prev), w = fabsf(db - dist_prev);
             if (R->closed && R->length > 0.0f) {

@@ -402,6 +402,13 @@ int64_t g3d_entity_set_parent_bgd(INSTANCE *my, int64_t *params) {
     return g3d_entity_impl_set_parent(entity_id, parent_id);
 }
 
+int64_t g3d_entity_set_shadow_bgd(INSTANCE *my, int64_t *params) {
+    G3DEntity *e = g3d_entity_impl_get((int)params[0]);
+    if (!e) return 0;
+    e->sombra_marcada = params[1] != 0;
+    return 1;
+}
+
 /* Camera wrappers - backed by a small camera pool */
 #define G3D_MAX_BGD_CAMERAS 16
 static G3DCamera *g_bgd_cameras[G3D_MAX_BGD_CAMERAS] = {0};

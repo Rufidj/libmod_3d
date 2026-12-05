@@ -749,11 +749,22 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
 
     int entity_count = 0;
     int *entities = g3d_scene_impl_get_entities(&entity_count);
+#ifdef __vita__
+    int solo_marcadas = 0;                         /* con alguna entidad marcada (los karts), solo ellas dan sombra */
+    for (int i = 0; i < entity_count && !solo_marcadas; i++) {
+        G3DEntity *e = g3d_entity_impl_get(entities[i]);
+        if (e && e->active && e->sombra_marcada) solo_marcadas = 1;
+    }
+#endif
     for (int i = 0; i < entity_count; i++) {
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
 #ifdef __vita__
+        if (solo_marcadas && !e->sombra_marcada) {
+            G3DEntity *padre = e->parent_id >= 0 ? g3d_entity_impl_get(e->parent_id) : NULL;
+            if (!padre || !padre->sombra_marcada) continue;
+        }
         if (e->opacity < 0.8f) continue;           /* lo translucido (marcas de neumatico, humo) no hace sombra */
         if (((G3DMesh *)e->mesh)->sector && !((G3DMesh *)e->mesh)->gpu_uploaded) continue;
 #endif

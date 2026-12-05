@@ -87,6 +87,10 @@ typedef struct {
     int xray;
     float xray_fade;
     float xray_base;
+
+    /* Marcada para proyectar sombra (en la raiz de un g3d_model_spawn vale para todo el modelo). En PS Vita, si en la
+       escena hay alguna marcada, SOLO las marcadas proyectan sombra del sol. */
+    int sombra_marcada;
 } G3DEntity;
 
 /* Blend modes - values MATCH BennuGD's g_blit.h so the process `blendmode` local
