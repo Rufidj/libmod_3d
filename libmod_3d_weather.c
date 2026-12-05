@@ -7,6 +7,7 @@
 #include "libmod_3d_math.h"
 #include <SDL.h>
 #include <math.h>
+#include <stdlib.h>
 
 #ifndef VITA
 #define GL_GLEXT_PROTOTYPES
@@ -148,6 +149,16 @@ static float roof_cubre(float techo, float y) { return w_step(ROOF_DESDE, ROOF_H
 
 /* Pone al dia el mapa alrededor de la camara (g3d_weather_frame, al empezar cada render). */
 static void roof_update(Vec3 cam) {
+#if defined(__vita__) && defined(USE_JOLT)
+    /* PS Vita: sin mapa de techos (cientos de rayos por fotograma): un rayo cada pocos fotogramas dice si la camara esta
+       a cubierto, y entonces deja de llover */
+    {   static unsigned n = 0; static float quiere = 0.0f;
+        if (!roof_activo() || g3d_jolt_mesh_count() <= 0) { g_roof_shelter = 0.0f; quiere = 0.0f; return; }
+        if ((n++ % 8) == 0) { float y = g3d_jolt_ground_below(cam.x, cam.z, cam.y + 200.0f, cam.y - 5.0f); quiere = (y > cam.y + 1.5f) ? 1.0f : 0.0f; }
+        g_roof_shelter += (quiere - g_roof_shelter) * 0.2f;
+        return;
+    }
+#endif
 #ifdef USE_JOLT
     int meshes = g3d_jolt_mesh_count();
     if (meshes <= 0 || !roof_activo()) { g_roof_on = 0; g_roof_shelter = 0.0f; return; }
@@ -235,7 +246,102 @@ static void ensure_w_gl(void) {
 }
 #endif
 
+#ifdef __vita__
+/* PS Vita: sin gl_VertexID ni texturas en el vertex shader. Las gotas van en un buffer fijo (tres numeros al azar y la
+   esquina de cada una) y el vertex shader las mueve: la CPU no hace nada por gota. Menos que en PC: el relleno cuesta. */
+#define WV_NIEVE 1100
+#define WV_LLUVIA 700
+static const char *wv_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    "layout(location = 1) in vec3 normal;\n"           /* x: azar de la velocidad */
+    "layout(location = 2) in vec2 texcoord;\n"         /* esquina: -0.5..0.5 */
+    "uniform mat4 uVP; uniform vec3 uCam; uniform vec3 uRight; uniform float uTime;\n"
+    "uniform vec3 uWind; uniform float uSnow; uniform float uSize; uniform float uSpeed; uniform vec3 uBox;\n"
+    "out vec2 vUV; out float vA;\n"
+    "void main(){\n"
+    "  float fall = mix(16.0 + 7.0*normal.x, 0.9 + 1.3*normal.x, uSnow);\n"
+    "  vec3 vel = vec3(uWind.x * mix(0.35, 1.0, uSnow), -fall*uSpeed, uWind.z * mix(0.35, 1.0, uSnow));\n"
+    "  vec3 p = position*uBox + vel*uTime;\n"
+    "  p.x += uSnow * sin(uTime*(0.5+position.x*0.8) + normal.x*40.0)*0.7;\n"
+    "  vec3 rel = (fract((p - uCam)/uBox + vec3(0.5)) - vec3(0.5))*uBox;\n"
+    "  vec2 tam = mix(vec2(0.045, 0.85), vec2(0.07 + 0.09*normal.x), uSnow) * uSize;\n"
+    "  vec3 pos = uCam + rel + uRight*(texcoord.x*tam.x) + vec3(0.0, texcoord.y*tam.y, 0.0);\n"
+    "  gl_Position = uVP * vec4(pos, 1.0);\n"
+    "  vUV = texcoord*2.0;\n"
+    "  vA = clamp((length(rel) - 0.7)*0.4, 0.0, 1.0) * clamp((uBox.x*0.5 - length(rel.xz))*(7.0/uBox.x), 0.0, 1.0);\n"
+    "}\n";
+static const char *wv_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; in float vA; uniform vec3 uColor; uniform float uSnow; out vec4 F;\n"
+    "void main(){\n"
+    "  float nieve = clamp(1.0 - dot(vUV, vUV), 0.0, 1.0) * 0.95;\n"
+    "  float lluvia = (1.0 - abs(vUV.x)) * (1.0 - vUV.y*vUV.y) * 0.75;\n"
+    "  F = vec4(uColor, mix(lluvia, nieve, uSnow) * vA);\n"
+    "}\n";
+static G3DShaderProgram *g_wv_shader = NULL;
+static GLuint g_wv_vao = 0, g_wv_vbo = 0;
+
+static void ensure_wv_gl(void) {
+    if (g_wv_shader) return;
+    static const float esq[6][2] = { {-0.5f,-0.5f}, {0.5f,-0.5f}, {0.5f,0.5f}, {-0.5f,-0.5f}, {0.5f,0.5f}, {-0.5f,0.5f} };
+    float *b = (float *)malloc(WV_NIEVE * 6 * 8 * sizeof(float)), *o = b;
+    if (!b) return;
+    uint32_t s = 12345u;
+#define AZAR() ((s = s * 1664525u + 1013904223u), (float)(s >> 8) / 16777216.0f)
+    for (int i = 0; i < WV_NIEVE; i++) {
+        float x = AZAR(), y = AZAR(), z = AZAR(), v = AZAR();
+        for (int c = 0; c < 6; c++, o += 8) { o[0] = x; o[1] = y; o[2] = z; o[3] = v; o[4] = 0; o[5] = 0; o[6] = esq[c][0]; o[7] = esq[c][1]; }
+    }
+#undef AZAR
+    g_wv_shader = g3d_shader_create(wv_vert, wv_frag);
+    glGenVertexArrays(1, &g_wv_vao); glBindVertexArray(g_wv_vao);
+    glGenBuffers(1, &g_wv_vbo); glBindBuffer(GL_ARRAY_BUFFER, g_wv_vbo);
+    glBufferData(GL_ARRAY_BUFFER, WV_NIEVE * 6 * 8 * sizeof(float), b, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(3 * sizeof(float)));
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(6 * sizeof(float)));
+    glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+    free(b);
+}
+
+static void vita_weather_render(G3DCamera *camera, int flip_y) {
+    float fuerza = g_w_int * (1.0f - g_roof_shelter);
+    if (!camera || g_w_type == 0 || fuerza <= 0.02f) return;
+    ensure_wv_gl();
+    if (!g_wv_shader) return;
+    Mat4 view = g3d_camera_get_view(camera);
+    Mat4 proj = g3d_camera_get_projection(camera);
+    if (flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    int nieve = g_w_type == 1;
+    float area = (g_w_area < 34.0f ? g_w_area : 34.0f);             /* caja mas pequena que en PC: la misma densidad con menos gotas */
+    float color[3] = { g_w_col[0], g_w_col[1], g_w_col[2] };
+    if (!g_w_style_set && !nieve) { color[0] = 0.75f; color[1] = 0.82f; color[2] = 0.95f; }
+    g3d_shader_use(g_wv_shader);
+    g3d_shader_set_mat4(g_wv_shader, "uVP", mat4_multiply(proj, view));
+    g3d_shader_set_vec3(g_wv_shader, "uCam", camera->position);
+    g3d_shader_set_vec3(g_wv_shader, "uRight", g3d_camera_get_right(camera));
+    g3d_shader_set_float(g_wv_shader, "uTime", (float)(SDL_GetTicks() % 600000u) * 0.001f);
+    g3d_shader_set_vec3(g_wv_shader, "uWind", vec3_make(g_w_wind[0], 0.0f, g_w_wind[1]));
+    g3d_shader_set_float(g_wv_shader, "uSnow", nieve ? 1.0f : 0.0f);
+    g3d_shader_set_float(g_wv_shader, "uSize", g_w_size);
+    g3d_shader_set_float(g_wv_shader, "uSpeed", g_w_speed);
+    g3d_shader_set_vec3(g_wv_shader, "uBox", vec3_make(area, area * 0.6f, area));
+    g3d_shader_set_vec3(g_wv_shader, "uColor", vec3_make(color[0], color[1], color[2]));
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
+    glBindVertexArray(g_wv_vao);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)((int)((nieve ? WV_NIEVE : WV_LLUVIA) * fuerza) * 6));
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+}
+#endif
+
 void g3d_weather_render(G3DCamera *camera, int flip_y) {
+#ifdef __vita__
+    vita_weather_render(camera, flip_y);
+    return;
+#endif
 #ifndef VITA
     if (!camera || g_w_type == 0 || g_w_int <= 0.001f) return;
     ensure_w_gl();

@@ -745,6 +745,13 @@ int64_t g3d_model_load_gltf_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(intptr_t)model;
 }
 
+/* G3D_MODEL_UNLOAD(model): libera el modelo, sus mallas y sus texturas. Antes: destruir la escena y las colisiones que lo usan. */
+int64_t g3d_model_unload_bgd(INSTANCE *my, int64_t *params) {
+    if (params[0] == 0 || params[0] == -1) return 0;
+    g3d_gltf_unload((G3DModel *)(intptr_t)params[0]);
+    return 1;
+}
+
 int64_t g3d_gltf_set_recenter_bgd(INSTANCE *my, int64_t *params) {
     g3d_gltf_set_recenter((int)params[0]);
     return 1;
@@ -2926,7 +2933,7 @@ static void g3d_object_draw(void *what, REGION *clip) {
 
         /* Reset SDL_gpu state so 2D sprites can draw correctly on top */
         GPU_ResetRendererState();
-#ifdef __PROSPERO__
+#if defined(__PROSPERO__) || defined(__vita__)
         gr_defer_clear = 1;   /* next frame: the 3D resolve clears the screen late (see g_frame.c) */
 #endif
     }

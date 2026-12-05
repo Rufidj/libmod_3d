@@ -112,6 +112,41 @@ static double g3d_mesh_prof_now(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
+#ifdef __vita__
+/* ---- SECTORES: la geometria de un mapa grande (miles de trozos de 128 m) entera no cabe en la memoria grafica. Se queda en
+   la del programa (la colision la usa) y cada trozo se sube cuando la camara se acerca y se suelta cuando lleva un rato
+   lejos. Como mucho PRESUPUESTO bytes nuevos por fotograma (lo de al lado entra siempre): lo lejano puede aparecer tarde. */
+#define VITA_RESIDENTES  4096
+#define PRESUPUESTO      (384 * 1024)
+static G3DMesh *g_res[VITA_RESIDENTES];
+static int g_nres = 0, g_presupuesto = 0;
+static unsigned int g_fotograma = 0;
+
+static void sector_soltar(int i) {
+    G3DMesh *m = g_res[i];
+    glDeleteVertexArrays(1, &m->vao); glDeleteBuffers(1, &m->vbo); glDeleteBuffers(1, &m->ebo);
+    m->vao = m->vbo = m->ebo = 0; m->gpu_uploaded = 0;
+    g_res[i] = g_res[--g_nres];
+}
+
+void g3d_vita_sectores_fotograma(unsigned int fotograma) {
+    g_fotograma = fotograma; g_presupuesto = PRESUPUESTO;
+    if (fotograma % 20 == 0)
+        for (int i = g_nres - 1; i >= 0; i--) if (fotograma - g_res[i]->ultimo_uso > 60) sector_soltar(i);
+    if (fotograma % 300 == 0 && g_nres) printf("G3D: sectores en la memoria grafica: %d\n", g_nres);
+}
+
+int g3d_vita_sector_pedir(G3DMesh *m, int al_lado) {
+    m->ultimo_uso = g_fotograma;
+    if (m->gpu_uploaded) return 1;
+    if ((!al_lado && g_presupuesto <= 0) || g_nres >= VITA_RESIDENTES) return 0;
+    g_presupuesto -= (int)(m->vertex_count * sizeof(G3DVertex) + m->index_count * sizeof(uint32_t));
+    g3d_mesh_upload_gpu(m);
+    g_res[g_nres++] = m;
+    return 1;
+}
+#endif
+
 int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     if (!mesh || mesh->gpu_uploaded)
         return 1;  /* Already uploaded */
@@ -162,6 +197,7 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     { static int n = 0; if (n++ < 12) printf("G3D: PROF upload#%d v=%u i=%u: vao=%.1f genbuf=%.1f vbo=%.1f attribs=%.1f ebo=%.1f unbind=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2], T[4]-T[3], T[5]-T[4], T[6]-T[5]); }
 
     mesh->gpu_uploaded = 1;
+    if (mesh->sector) return 1;             /* se suben cientos mientras se conduce: sin registro */
 
     printf("G3D: TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
            (unsigned)(mesh->vertex_count * sizeof(G3DVertex) + mesh->index_count * sizeof(uint32_t)),
@@ -335,6 +371,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
         return;
 #ifdef __vita__
     {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+    for (int i = g_nres - 1; i >= 0; i--) if (g_res[i] == mesh) sector_soltar(i);
 #endif
 
 #ifndef VITA
@@ -358,6 +395,20 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh->phys_pos);
 
     free(mesh);
+}
+
+/* Como g3d_mesh_free para una malla que vive DENTRO de un array (las de un modelo): suelta lo suyo, no la estructura. */
+void g3d_mesh_release(G3DMesh *mesh) {
+    if (!mesh) return;
+    G3DMesh *copia = (G3DMesh *)malloc(sizeof(G3DMesh));
+    if (!copia) return;
+    if (mesh->lod) { g3d_mesh_free((G3DMesh *)mesh->lod); mesh->lod = NULL; }
+#ifdef __vita__
+    for (int i = 0; i < g_nres; i++) if (g_res[i] == mesh) { sector_soltar(i); break; }
+#endif
+    *copia = *mesh;
+    memset(mesh, 0, sizeof(*mesh));
+    g3d_mesh_free(copia);
 }
 
 /* ============================================================================

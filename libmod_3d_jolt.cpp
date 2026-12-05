@@ -8,6 +8,7 @@
  * Backed by Jolt Physics (github.com/jrouwe/JoltPhysics, MIT). The scene terrain
  * heightmap is fed to Jolt as a HeightFieldShape so bodies collide with it.
  */
+#include <cstdio>
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -278,6 +279,17 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     if (nsub <= 0) return -1;
     if (scale <= 0.0f) scale = 1.0f;
 
+    Ref<Shape> forma;
+#ifdef __vita__
+    /* la malla del mapa del modo historia (cientos de miles de triangulos) se construye una vez y se guarda: rehacerla al
+       volver de una carrera pide decenas de MB de golpe y la consola se quedaba sin memoria. Los modelos asi no se liberan. */
+    static void *g_mapa_modelo = nullptr; static float g_mapa_escala = 0.0f; static Ref<Shape> g_mapa_forma;
+    if (model == g_mapa_modelo && scale == g_mapa_escala) {
+        forma = g_mapa_forma;
+        printf("G3D: colision del mapa reutilizada\n");
+    }
+#endif
+    if (forma == nullptr) {
     VertexList verts;
     IndexedTriangleList tris;
     for (int sm = 0; sm < nsub; sm++) {
@@ -300,8 +312,16 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     MeshShapeSettings ms(verts, tris);
     ShapeSettings::ShapeResult r = ms.Create();
     if (r.HasError()) return -1;
+    forma = r.Get();
+#ifdef __vita__
+    /* solo el mapa pasa de aqui (371.780 triangulos): el circuito mas grande tiene 202.596. Con un umbral mas bajo un
+       circuito desalojaba al mapa y la consola se caia al reconstruirlo; ademas los circuitos se liberan y su puntero
+       puede reutilizarse. */
+    if (tris.size() > 250000) { g_mapa_modelo = model; g_mapa_escala = scale; g_mapa_forma = forma; }
+#endif
+    }
 
-    BodyCreationSettings bcs(r.Get(), RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw_deg * 0.017453292f),
+    BodyCreationSettings bcs(forma, RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw_deg * 0.017453292f),
                              EMotionType::Static, Layers::NON_MOVING);
     bcs.mFriction = 0.6f;
     BodyInterface &bi = g_ps->GetBodyInterface();

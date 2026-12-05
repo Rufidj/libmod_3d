@@ -75,6 +75,9 @@ static int g3d_dev_cfg(const char *key, int def);
 static G3DRenderer g_renderer = {0};
 #ifdef __vita__
 static G3DShaderProgram *g_vita_recorte = NULL;   /* texturas con huecos, ver libmod_3d_shader.c */
+static G3DShaderProgram *g_vita_faro[2];           /* con faros: [0] normal, [1] con huecos */
+/* las luces del fotograma que usa la Vita: el foco mas fuerte (los faros del kart propio) y el resplandor que lo acompana */
+static struct { unsigned int gen; int faro, sin_sombra; float pos[3], dir[3], col[3], halo[4], halocol[3]; } g_vita_luz;
 static unsigned int g_vita_gen = 1;   /* fotograma, para la ruta corta de dibujo */
 #endif
 
@@ -113,8 +116,9 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
     g_renderer.shadow_shader =
         (void *)g3d_shader_load_builtin(G3D_SHADER_SHADOW);
 #ifdef __vita__
-    {   extern G3DShaderProgram *g3d_shader_vita_recorte(void);
-        g_vita_recorte = g3d_shader_vita_recorte(); }
+    {   extern G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro);
+        g_vita_recorte = g3d_shader_vita_variante(1, 0);
+        g_vita_faro[0] = g3d_shader_vita_variante(0, 1); g_vita_faro[1] = g3d_shader_vita_variante(1, 1); }
 #endif
 
     if (!g_renderer.phong_shader || !g_renderer.shadow_shader) {
@@ -648,6 +652,43 @@ void g3d_renderer_begin_frame(void) {
 #define SHADOW_FAR_EXTENT  300.0f
 #define SHADOW_DIST        120.0f
 
+#ifdef __vita__
+static void vita_luces(void) {
+    if (g_vita_luz.gen == g_vita_gen) return;
+    memset(&g_vita_luz, 0, sizeof g_vita_luz);
+    g_vita_luz.gen = g_vita_gen;
+    int n = 0; int *ids = g3d_scene_impl_get_lights(&n);
+    G3DLight *foco = NULL; float sol = -1.0f;
+    for (int i = 0; i < n; i++) {
+        G3DLight *l = g3d_light_impl_get(ids[i]);
+        if (!l || !l->active) continue;
+        if (l->type == G3D_LIGHT_TYPE_SPOT && l->intensity > 0.3f && (!foco || l->intensity > foco->intensity)) foco = l;
+        if (l->type == G3D_LIGHT_TYPE_DIRECTIONAL && sol < 0.0f) sol = l->intensity * (0.3f * l->color[0] + 0.6f * l->color[1] + 0.1f * l->color[2]);
+    }
+    g_vita_luz.sin_sombra = sol >= 0.0f && sol < 0.32f;
+    if (!foco || !g_vita_faro[0] || !g_vita_faro[1]) return;
+    g_vita_luz.faro = 1;
+    Vec3 d = vec3_normalize(foco->direction);
+    float k = foco->intensity * 0.19f; if (k > 0.9f) k = 0.9f;
+    g_vita_luz.pos[0] = foco->position.x; g_vita_luz.pos[1] = foco->position.y; g_vita_luz.pos[2] = foco->position.z;
+    g_vita_luz.dir[0] = d.x; g_vita_luz.dir[1] = d.y; g_vita_luz.dir[2] = d.z;
+    for (int c = 0; c < 3; c++) g_vita_luz.col[c] = foco->color[c] * k;
+    /* el resplandor: la luz puntual encendida mas cercana al foco */
+    float mejor = 15.0f * 15.0f; G3DLight *halo = NULL;
+    for (int i = 0; i < n; i++) {
+        G3DLight *l = g3d_light_impl_get(ids[i]);
+        if (!l || !l->active || l->type != G3D_LIGHT_TYPE_POINT || l->intensity <= 0.05f) continue;
+        Vec3 q = vec3_sub(l->position, foco->position); float d2 = vec3_dot(q, q);
+        if (d2 < mejor) { mejor = d2; halo = l; }
+    }
+    if (halo) {
+        float r = halo->range > 1.0f ? halo->range : 20.0f, hk = halo->intensity * 0.07f; if (hk > 0.14f) hk = 0.14f;
+        g_vita_luz.halo[0] = halo->position.x; g_vita_luz.halo[1] = halo->position.y; g_vita_luz.halo[2] = halo->position.z; g_vita_luz.halo[3] = 1.0f / (r * r);
+        for (int c = 0; c < 3; c++) g_vita_luz.halocol[c] = halo->color[c] * hk;
+    }
+}
+#endif
+
 uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_width + g_renderer.shadow_map_width / 2; }
 
 #ifndef VITA
@@ -713,7 +754,8 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
         if (!e || !e->active || !e->mesh)
             continue;
 #ifdef __vita__
-        if (e->opacity < 0.5f) continue;
+        if (e->opacity < 0.8f) continue;           /* lo translucido (marcas de neumatico, humo) no hace sombra */
+        if (((G3DMesh *)e->mesh)->sector && !((G3DMesh *)e->mesh)->gpu_uploaded) continue;
 #endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
@@ -750,6 +792,10 @@ void g3d_renderer_shadow_pass(void) {
     }
     if (!g_renderer.initialized || !g_renderer.shadow_enabled)
         return;
+#ifdef __vita__
+    vita_luces();
+    if (g_vita_luz.sin_sombra) return;          /* de noche o con tormenta la sombra casi no se ve: nos ahorramos la pasada */
+#endif
 
 #ifndef VITA
     /* Find the main directional light to cast from */
@@ -1636,13 +1682,39 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 continue;
         }
 
+#ifdef __vita__
+        if (((G3DMesh *)entity->mesh)->sector) {       /* trozo del mapa (sin giro): primero la distancia, que ademas decide si se carga */
+            G3DMesh *sm = (G3DMesh *)entity->mesh;
+            const float *w = world_matrix.m;
+            float c[3] = { camera->position.x - w[12], camera->position.y - w[13], camera->position.z - w[14] }, d2 = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                float f = c[k] < sm->aabb_min[k] ? sm->aabb_min[k] - c[k] : (c[k] > sm->aabb_max[k] ? c[k] - sm->aabb_max[k] : 0.0f);
+                d2 += f * f;
+            }
+            float lejos = (g_renderer.fog_enabled ? g_renderer.fog_end : 300.0f) + 30.0f;
+            if (d2 > lejos * lejos) continue;
+            extern int g3d_vita_sector_pedir(G3DMesh *m, int al_lado);
+            if (!g3d_vita_sector_pedir(sm, d2 < 60.0f * 60.0f)) continue;
+        }
+#endif
+
         /* Frustum culling: transform the mesh AABB's 8 corners to world space,
            build a world AABB and test it against the camera frustum. */
         if (g_renderer.frustum_culling_enabled) {
             G3DMesh *cm = (G3DMesh *)entity->mesh;
             Vec3 wmin, wmax;
-            int first = 1;
-            for (int c = 0; c < 8; c++) {
+            int first = 1, esquinas = 8;
+#ifdef __vita__
+            {   /* sin giro ni escala (las baldosas del mapa: miles) la caja es la de la malla desplazada */
+                const float *w = world_matrix.m;
+                if (w[0] == 1.0f && w[5] == 1.0f && w[10] == 1.0f && w[1] == 0.0f && w[2] == 0.0f && w[4] == 0.0f && w[6] == 0.0f && w[8] == 0.0f && w[9] == 0.0f) {
+                    wmin = vec3_make(cm->aabb_min[0] + w[12], cm->aabb_min[1] + w[13], cm->aabb_min[2] + w[14]);
+                    wmax = vec3_make(cm->aabb_max[0] + w[12], cm->aabb_max[1] + w[13], cm->aabb_max[2] + w[14]);
+                    esquinas = 0;
+                }
+            }
+#endif
+            for (int c = 0; c < esquinas; c++) {
                 Vec3 corner = vec3_make(
                     (c & 1) ? cm->aabb_max[0] : cm->aabb_min[0],
                     (c & 2) ? cm->aabb_max[1] : cm->aabb_min[1],
@@ -1741,7 +1813,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             float dist = sqrtf(ex*ex + ey*ey + ez*ez) - rad;
             /* Las mallas GRANDES (un trozo de circuito o de mapa) no se simplifican nunca: la version de baja poligonizacion
                (rejilla de 12 celdas) las deja hechas cascos de triangulos enormes y, para lo que mide, el ahorro es poco. */
-            if (dist > lodd && rad <= lodd * 0.25f)
+            if (dist > lodd && rad <= lodd * 0.25f && !em->sector)
                 drawmesh = g3d_mesh_lod((G3DMesh *)entity->mesh);
         }
 
@@ -1946,17 +2018,27 @@ void g3d_renderer_render(void) {
     g_renderer.hdr_active = 0; g_renderer.bloom_enabled = 0; g_renderer.ssao_enabled = 0;
     g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
     g_vita_gen++;
+    {   extern void g3d_vita_sectores_fotograma(unsigned int f); g3d_vita_sectores_fotograma(g_vita_gen); }
     g3d_entity_world_stamp = g_vita_gen;      /* mientras se dibuja nadie mueve nada: cada matriz de mundo se calcula una vez */
 #endif
-    g3d_renderer_begin_frame();
-    G3D_STG("r_begin_frame");
 #ifdef __vita__
+    /* PS Vita: la sombra ANTES de tocar la pantalla. Si la pantalla se borra, se salta al mapa de sombras y se vuelve, son
+       dos escenas sobre la pantalla en un fotograma y el procesador se queda ~20 ms esperando a la grafica (medido en
+       consola en sceGxmEndScene). Asi la pantalla se abre una sola vez y procesador y grafica trabajan a la vez. */
     {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }   /* los personajes que mueven los otros nucleos */
     G3D_STG("esperar_piel");
-#endif
+    g3d_weather_frame(g_renderer.active_camera);
+    g3d_renderer_shadow_pass();
+    G3D_STG("r_shadow_pass");
+    g3d_renderer_begin_frame();
+    G3D_STG("r_begin_frame");
+#else
+    g3d_renderer_begin_frame();
+    G3D_STG("r_begin_frame");
     g3d_weather_frame(g_renderer.active_camera);   /* mapa de techos para la lluvia y el suelo mojado */
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
+#endif
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
     if (g3d_water_reflection_enabled()) {
@@ -2004,9 +2086,15 @@ void g3d_renderer_render(void) {
     /* Transparent water + flows after the opaque pass (same Y-flip for GRAPH).
        Grab the opaque scene first so the water can refract it. */
     g3d_water_tick();   /* re-emit ripples at registered sources (river mouths) */
+#ifndef __vita__
     g3d_water_update_underwater(g_renderer.active_camera); /* camera-submerged? */
+#endif
     int field_in_view = g3d_watersim_active() ? g3d_waterfield_in_view(g_renderer.active_camera) : 0;
+#ifdef __vita__
+    if (0) {                    /* PS Vita: sin copiar la escena ni su profundidad (el agua ligera no refracta) */
+#else
     if (!g3d_dev_cfg("nocapture", 0) && (g3d_water_is_enabled() || g3d_fluid_count() > 0 || (g3d_watersim_active() && field_in_view) || g3d_voxwater_active())) {
+#endif
         g3d_renderer_capture_scene();
         G3D_STG("capture_scene");
         {   /* the depth copy is a CPU-side blit on the PS5 (~2.3 ms): refresh it every 2nd frame, the water only
@@ -2088,9 +2176,9 @@ void g3d_renderer_render(void) {
 typedef struct {
     G3DShaderProgram *p; unsigned int gen;
     int model, view, proj, normal, lsm, albedo, tinte, amb, ambi, ldir, lcol, lint, fog, fogc, fog0, fog1, cam, screen, expo,
-        tex, sombra, cast, opac;
+        tex, sombra, cast, opac, mojado, fpos, fdir, fcol, halo, halocol;
 } VitaProg;
-static VitaProg g_vita_prog[2];
+static VitaProg g_vita_prog[4];
 
 
 static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
@@ -2102,6 +2190,7 @@ static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
         U(ldir, "uLightDirection"); U(lcol, "uLightColor"); U(lint, "uLightIntensity"); U(fog, "uFogEnabled");
         U(fogc, "uFogColor"); U(fog0, "uFogStart"); U(fog1, "uFogEnd"); U(cam, "uCameraPosition"); U(screen, "uScreen");
         U(expo, "uExposure"); U(tex, "uAlbedoTexture"); U(sombra, "uShadowMap"); U(cast, "uCastShadow"); U(opac, "uOpacity");
+        U(mojado, "uMojado"); U(fpos, "uFaroPos"); U(fdir, "uFaroDir"); U(fcol, "uFaroCol"); U(halo, "uHalo"); U(halocol, "uHaloCol");
 #undef U
     }
     if (v->gen == g_vita_gen) return;
@@ -2113,7 +2202,11 @@ static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
     glUniformMatrix4fv(v->proj, 1, GL_FALSE, proj.m);
     glUniformMatrix4fv(v->lsm, 1, GL_FALSE, g_renderer.light_space_matrix.m);
     glUniform3f(v->amb, g_renderer.ambient_color[0], g_renderer.ambient_color[1], g_renderer.ambient_color[2]);
-    glUniform1f(v->ambi, g_renderer.ambient_intensity);
+    vita_luces();
+    {   /* de noche el juego sube mucho el ambiente (en PC lo compensa la luz lineal): aqui se queda en menos, o no es de noche */
+        float ai = g_renderer.ambient_intensity;
+        if (g_vita_luz.sin_sombra && ai > 0.22f) ai = 0.22f + (ai - 0.22f) * 0.35f;
+        glUniform1f(v->ambi, ai); }
     glUniform3f(v->ldir, 0.0f, -1.0f, 0.0f); glUniform3f(v->lcol, 1.0f, 1.0f, 1.0f); glUniform1f(v->lint, 0.0f);
     int n = 0; int *ids = g3d_scene_impl_get_lights(&n);
     for (int i = 0; i < n; i++) {
@@ -2131,12 +2224,22 @@ static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
     glUniform3f(v->cam, c.x, c.y, c.z);
     glUniform1f(v->expo, g_renderer.exposure);
     glUniform1i(v->tex, 0); glUniform1i(v->sombra, 1);
-    glUniform1i(v->cast, g_renderer.shadow_enabled ? 1 : 0);
-    if (g_renderer.shadow_enabled) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture); glActiveTexture(GL_TEXTURE0); }
+    vita_luces();
+    {   float w[4]; g3d_weather_get_wetness(w); glUniform1f(v->mojado, w[0] * (1.0f - g3d_weather_shelter())); }
+    if (g_vita_luz.faro) {
+        glUniform3fv(v->fpos, 1, g_vita_luz.pos); glUniform3fv(v->fdir, 1, g_vita_luz.dir); glUniform3fv(v->fcol, 1, g_vita_luz.col);
+        glUniform4fv(v->halo, 1, g_vita_luz.halo); glUniform3fv(v->halocol, 1, g_vita_luz.halocol);
+    }
+    int con_sombra = g_renderer.shadow_enabled && !g_vita_luz.sin_sombra;
+    glUniform1i(v->cast, con_sombra);
+    if (con_sombra) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture); glActiveTexture(GL_TEXTURE0); }
 }
 
 static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat, const Mat4 *model) {
-    VitaProg *v = &g_vita_prog[s == g_vita_recorte];
+    int hueco = s == g_vita_recorte;
+    vita_luces();
+    if (g_vita_luz.faro) s = g_vita_faro[hueco];
+    VitaProg *v = &g_vita_prog[hueco + 2 * g_vita_luz.faro];
     g3d_shader_use(s);
     vita_prog_frame(v, s);
     const float *a = model->m;

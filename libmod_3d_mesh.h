@@ -107,6 +107,9 @@ typedef struct {
     float *phys_pos;
 
     void *lod;                  /* auto-generated low-poly copy (lazy); for entity LOD */
+    /* PS Vita: trozo de un mapa grande que solo esta en la memoria grafica mientras la camara anda cerca (sectores) */
+    unsigned char sector;
+    unsigned int ultimo_uso;    /* ultimo fotograma en el que estuvo a tiro */
 } G3DMesh;
 
 typedef struct {
@@ -197,6 +200,7 @@ G3DMesh *g3d_mesh_lod(G3DMesh *mesh);
 
 /* Free mesh (GPU and CPU memory) */
 void g3d_mesh_free(G3DMesh *mesh);
+void g3d_mesh_release(G3DMesh *mesh);
 
 /* Render a mesh */
 void g3d_mesh_render(G3DMesh *mesh);

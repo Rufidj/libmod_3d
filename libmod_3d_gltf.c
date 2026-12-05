@@ -818,6 +818,12 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
         double q1 = g3d_prof_now();
         g3d_mesh_calculate_bounds(m);
         double q2 = g3d_prof_now();
+#ifdef __vita__
+        /* mapa de kilometros: sus trozos se suben por sectores, al acercarse (libmod_3d_mesh.c) */
+        if (!m->gpu_uploaded && !m->skinned && (mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[2] - mn[2]) * (mx[2] - mn[2]) > 1000.0f * 1000.0f) {
+            m->sector = 1;
+        } else
+#endif
         if (m->gpu_uploaded)
             g3d_mesh_update_gpu(m);   /* orient(): re-upload edited vertices */
         else
@@ -1171,6 +1177,10 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
                medieval_house) were chunked into 6x6 pieces and each piece was
                uploaded separately, which dominated load time on PS5. */
             cell = (diag > 150.0f) ? (diag / 6.0f) : 0.0f;
+#ifdef __vita__
+            /* un mapa de kilometros (el del modo historia): trozos de 128 m, para que la niebla y la camara descarten */
+            if (diag > 1000.0f) cell = (diag / 32.0f > 128.0f) ? diag / 32.0f : 128.0f;
+#endif
         }
         if (cell > 0.0f) {
             chunk_model(&meshes, &textures, &sub, cell, &outline);
@@ -1363,6 +1373,33 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
 
 
 G3DModel *g3d_gltf_load_shared(const char *filepath) { return g3d_gltf_load(filepath); }
+
+/* Libera un modelo ENTERO (mallas y texturas), para las consolas donde los circuitos no caben todos a la vez. Antes hay que
+   haber destruido la escena que lo usa y su colision, y no puede haber otra copia cargada del mismo fichero (comparten
+   texturas). */
+void g3d_gltf_unload(G3DModel *model) {
+    if (!model) return;
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+#endif
+    /* fuera de la cache de modelos compartidos: si no, la siguiente carga devolveria este puntero ya liberado */
+    for (int i = g_gltf_shared_count - 1; i >= 0; i--)
+        if (g_gltf_shared[i].model == model) g_gltf_shared[i] = g_gltf_shared[--g_gltf_shared_count];
+    for (uint32_t i = 0; i < model->mesh_count; i++) g3d_mesh_release(&model->meshes[i]);
+    free(model->meshes); model->meshes = NULL; model->mesh_count = 0;
+    char marca[300];
+    snprintf(marca, sizeof(marca), "|%s|", model->filepath);
+    int n = 0;
+    for (int i = 0; i < g_gltf_tex_cache_count; i++) {
+        if (model->filepath[0] && strstr(g_gltf_tex_cache[i].key, marca)) g3d_texture_free(g_gltf_tex_cache[i].tex);
+        else { if (n != i) g_gltf_tex_cache[n] = g_gltf_tex_cache[i]; n++; }
+    }
+    printf("G3D: modelo liberado: %s (%d texturas)\n", model->filepath, g_gltf_tex_cache_count - n);
+    g_gltf_tex_cache_count = n;
+    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal);
+    free(model->mesh_metallic); free(model->mesh_roughness); free(model->submesh_water);
+    g3d_gltf_free(model);
+}
 
 void g3d_gltf_free(G3DModel *model) {
     if (!model)

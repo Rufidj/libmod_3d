@@ -27,6 +27,7 @@
 
 /* ---- shaders ----------------------------------------------------------- */
 
+#ifndef __vita__
 static const char *water_vert =
     "#version 330 core\n"
     "layout(location = 0) in vec3 position;\n"
@@ -393,6 +394,67 @@ static const char *water_frag =
     "}\n";
 
 /* ---- tessellation stages (GL4): give the ocean real geometric wave VOLUME ---- */
+#else
+/* PS Vita: el shader de agua de PC (olas de Gerstner, reflejos, refraccion, burbujas) no se puede compilar aqui: vitaGL se
+   cae al intentarlo (crash al montar la lava del circuito 5). Version ligera con los mismos uniforms: dos ondas por vertice
+   y, en el pixel, solo la mezcla de los dos colores con un dibujo de senos; la lava brilla sola y el agua sigue a la luz. */
+static const char *water_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    "layout(location = 2) in vec2 texcoord;\n"
+    "uniform mat4 uModel;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform float uTime;\n"
+    "uniform float uWaveAmp;\n"
+    "uniform float uWaveLen;\n"
+    "uniform float uWaveSpeed;\n"
+    "uniform float uLava;\n"
+    "uniform vec3 uCameraPos;\n"
+    "uniform int uFogEnabled;\n"
+    "uniform float uFogStart;\n"
+    "uniform float uFogEnd;\n"
+    "uniform vec3 uLightColor;\n"
+    "out vec2 vP;\n"
+    "out float vOla;\n"
+    "out float vNiebla;\n"
+    "out vec3 vLuz;\n"
+    "void main() {\n"
+    "    vec4 w = uModel * vec4(position, 1.0);\n"
+    "    float k = 6.2831853 / uWaveLen;\n"
+    "    float a = sin((w.x + w.z * 0.35) * k + uTime * uWaveSpeed);\n"
+    "    float b = sin((w.z - w.x * 0.45) * k * 1.6 + uTime * uWaveSpeed * 1.3);\n"
+    "    w.y += (a + b * 0.55) * uWaveAmp + uLava * a * b * 0.25;\n"
+    "    gl_Position = uProjection * (uView * w);\n"
+    "    vP = w.xz * (0.09 + 0.05 * uLava);\n"
+    "    vOla = (a + b) * 0.25 + 0.5;\n"
+    "    vNiebla = 0.0;\n"
+    "    if (uFogEnabled == 1) vNiebla = clamp((distance(w.xyz, uCameraPos) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "    vLuz = mix(clamp(uLightColor * 0.7 + vec3(0.25), 0.0, 1.0), vec3(1.0), uLava);\n"
+    "}\n";
+static const char *water_frag =
+    "#version 330 core\n"
+    "in vec2 vP;\n"
+    "in float vOla;\n"
+    "in float vNiebla;\n"
+    "in vec3 vLuz;\n"
+    "uniform float uTime;\n"
+    "uniform float uLava;\n"
+    "uniform float uOpacity;\n"
+    "uniform vec3 uWaterDeep;\n"
+    "uniform vec3 uWaterShallow;\n"
+    "uniform vec3 uFogColor;\n"
+    "out vec4 F;\n"
+    "void main() {\n"
+    "    float t = uTime * 0.35;\n"
+    "    float m = sin(vP.x * 6.0 + sin(vP.y * 4.0 + t) * 2.0) * sin(vP.y * 5.0 + sin(vP.x * 3.0 - t) * 2.0);\n"
+    "    float lava = clamp(1.0 - abs(m) * 2.2, 0.0, 1.0);\n"                       /* grietas encendidas entre costras */
+    "    float agua = clamp(vOla * 0.8 + m * 0.25, 0.0, 1.0);\n"
+    "    vec3 c = mix(uWaterDeep, uWaterShallow, mix(agua, lava * lava + vOla * 0.15, uLava)) * vLuz;\n"
+    "    F = vec4(mix(c, uFogColor, vNiebla * (1.0 - 0.5 * uLava)), mix(uOpacity, 1.0, uLava));\n"
+    "}\n";
+#endif
+
 static const char *water_tvert =
     "#version 400 core\n"
     "layout(location=0) in vec3 position;\n"
@@ -1055,7 +1117,11 @@ int g3d_fluid_add(float cx, float cz, float size_x, float size_z,
     if (size_z < 0.1f) size_z = 0.1f;
     if (!g_fluid.unit_mesh) {
         /* unit grid spanning [-0.5,0.5] on XZ, flat (waves come from the shader) */
+        #ifdef __vita__
+        g_fluid.unit_mesh = g3d_primitive_create_terrain(24, 1.0f, 0.0f, 1.0f, 0);   /* 100 serian 20.000 triangulos por pozo */
+#else
         g_fluid.unit_mesh = g3d_primitive_create_terrain(100, 1.0f, 0.0f, 1.0f, 0);
+#endif
         if (g_fluid.unit_mesh) g3d_mesh_upload_gpu(g_fluid.unit_mesh);
     }
     if (!g_water.shader) {

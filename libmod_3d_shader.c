@@ -1149,19 +1149,25 @@ void main() {
 )glsl";
 
 #ifdef __vita__
-/* Variante del PBR con recorte de alfa. En la GPU de la Vita un fragment shader con discard impide descartar lo tapado,
-   asi que solo se usa en las texturas que de verdad tienen huecos (vita/gl_vita.c la reconoce por la marca). */
+/* Variantes del PBR para la Vita (vita/gl_vita.c las reconoce por las marcas): con recorte de alfa (en la GPU de la Vita
+   un fragment shader con discard impide descartar lo tapado, asi que solo se usa en las texturas que de verdad tienen
+   huecos) y con faros (solo cuando hay un foco encendido: de dia no cuesta nada). */
+static char *vita_marcar(const char *src, const char *a, const char *b) {
+    size_t n = strlen(src);
+    char *f = (char *)malloc(n + 64);
+    if (!f) return NULL;
+    memcpy(f, src, n);
+    snprintf(f + n, 64, "\n%s%s", a, b);
+    return f;
+}
 #ifdef __cplusplus
 extern "C"
 #endif
-G3DShaderProgram *g3d_shader_vita_recorte(void) {
-    size_t n = strlen(g3d_shader_phong_frag_gl33);
-    char *f = (char *)malloc(n + 32);
-    if (!f) return NULL;
-    memcpy(f, g3d_shader_phong_frag_gl33, n);
-    strcpy(f + n, "\n// VITA_RECORTE\n");
-    G3DShaderProgram *p = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
-    free(f);
+G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro) {
+    char *v = vita_marcar(g3d_shader_phong_vert_gl33, faro ? "// VITA_FARO\n" : "", "");
+    char *f = vita_marcar(g3d_shader_phong_frag_gl33, faro ? "// VITA_FARO\n" : "", recorte ? "// VITA_RECORTE\n" : "");
+    G3DShaderProgram *p = (v && f) ? g3d_shader_create(v, f) : NULL;
+    free(v); free(f);
     return p;
 }
 #endif
