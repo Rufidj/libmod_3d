@@ -8,9 +8,10 @@
 #ifndef __LIBMOD_3D_SHADER_H
 /* How many torch/spot lights can cast a dynamic shadow at once. Each one costs a
    fragment-shader sampler in the main lit shader, and PS5's GL only allows 16
-   samplers per fragment shader (the shader needs 14 + this). */
+   samplers per fragment shader (the shader needs 14 + this). WebGL2 in many
+   browsers also caps MAX_TEXTURE_IMAGE_UNITS at 16. */
 #ifndef G3D_MAX_SC
-#  ifdef __PROSPERO__
+#  if defined(__PROSPERO__) || defined(__EMSCRIPTEN__)
 #    define G3D_MAX_SC 2
 #  else
 #    define G3D_MAX_SC 4

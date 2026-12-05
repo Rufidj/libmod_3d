@@ -4,8 +4,12 @@
  * Core rendering: frustum culling, shadow pass, forward rendering
  */
 
+#ifdef __vita__
+#define VITA_SHADOW_SIZE 1024
+#endif
 /* PS5: refresh shadow maps every 2nd frame by default (same look at 50+ fps, ~3 fps cheaper); desktop: every frame. */
-#ifdef __PROSPERO__
+/* PS Vita: cada fotograma. A 20-30 fps, saltarse uno deja la sombra de un kart mas de un metro atras: parpadea. */
+#if defined(__PROSPERO__)
 #define G3D_SHADOW_EVERY_DEFAULT 2
 #else
 #define G3D_SHADOW_EVERY_DEFAULT 1
@@ -69,6 +73,9 @@ static int g3d_dev_cfg(const char *key, int def);
  */
 
 static G3DRenderer g_renderer = {0};
+#ifdef __vita__
+static G3DShaderProgram *g_vita_recorte = NULL;   /* texturas con huecos, ver libmod_3d_shader.c */
+#endif
 
 /* ============================================================================
    INITIALIZATION
@@ -104,6 +111,10 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         (void *)g3d_shader_load_builtin(G3D_SHADER_PHONG);
     g_renderer.shadow_shader =
         (void *)g3d_shader_load_builtin(G3D_SHADER_SHADOW);
+#ifdef __vita__
+    {   extern G3DShaderProgram *g3d_shader_vita_recorte(void);
+        g_vita_recorte = g3d_shader_vita_recorte(); }
+#endif
 
     if (!g_renderer.phong_shader || !g_renderer.shadow_shader) {
         fprintf(stderr, "G3D: Failed to load shaders\n");
@@ -120,6 +131,28 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
     glGenFramebuffers(1, &g_renderer.shadow_framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, g_renderer.shadow_framebuffer);
 
+#ifdef __vita__
+    /* PS Vita (vitaGL): sin texturas de profundidad. Una sola cascada de 1024: la profundidad va empaquetada en una textura
+       RGBA8 (la escribe el shader de sombras de vita/gl_vita.c) y la prueba de profundidad usa un renderbuffer. */
+    glGenTextures(1, &g_renderer.shadow_texture);
+    glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VITA_SHADOW_SIZE, VITA_SHADOW_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_renderer.shadow_texture, 0);
+    {
+        GLuint rb = 0;
+        glGenRenderbuffers(1, &rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, rb);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, VITA_SHADOW_SIZE, VITA_SHADOW_SIZE);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
+        GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        fprintf(stderr, "G3D: Vita shadow framebuffer %s (0x%x)\n", st == GL_FRAMEBUFFER_COMPLETE ? "ok" : "INCOMPLETO", st);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+#else
     /* Create shadow depth texture */
     glGenTextures(1, &g_renderer.shadow_texture);
     glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture);
@@ -146,9 +179,14 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#endif /* __vita__ */
 
     /* Dynamic shadow maps (up to 4 torches/spotlights), same size as the directional one */
+#ifdef __vita__
+    for (int sc = 4; sc < 4; sc++) {                         /* sin sombras de focos en Vita: ni se crean */
+#else
     for (int sc = 0; sc < 4; sc++) {
+#endif
         glGenFramebuffers(1, &g_renderer.spot_shadow_framebuffer[sc]);
         glBindFramebuffer(GL_FRAMEBUFFER, g_renderer.spot_shadow_framebuffer[sc]);
         glGenTextures(1, &g_renderer.spot_shadow_texture[sc]);
@@ -392,6 +430,9 @@ int g3d_dev_cfg_pub(const char *key, int def) { return g3d_dev_cfg(key, def); }
 void g3d_renderer_enable_shadows(int enabled, uint32_t resolution) {
     if (g3d_dev_cfg("noshadow", 0)) enabled = 0;
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
+#ifdef __vita__
+    resolution = VITA_SHADOW_SIZE;
+#endif
     g_renderer.shadow_enabled = enabled;
     g_renderer.shadow_map_width = resolution;
     g_renderer.shadow_map_height = resolution;
@@ -411,6 +452,9 @@ void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
     if (resolution < 512) resolution = 512;
     if (resolution > 8192) resolution = 8192;
+#ifdef __vita__
+    resolution = VITA_SHADOW_SIZE;                           /* tamano fijo */
+#endif
     if (resolution == g_renderer.shadow_map_width) return;
     g_renderer.shadow_map_width = resolution;
     g_renderer.shadow_map_height = resolution;
@@ -595,13 +639,30 @@ void g3d_renderer_begin_frame(void) {
    Los shaders eligen cascada por la distancia a la camara, las mezclan en el borde y desvanecen la lejana en su limite.
    Cada cascada centra su ventana en un multiplo del texel (sin parpadeo al mover la camara). La lejana se redibuja cada
    2 fotogramas (casi no cambia). */
+#ifdef __vita__
+#define SHADOW_NEAR_EXTENT 35.0f                             /* una sola cascada: 70 m en 1024 = 7 cm por texel */
+#else
 #define SHADOW_NEAR_EXTENT 60.0f
+#endif
 #define SHADOW_FAR_EXTENT  300.0f
 #define SHADOW_DIST        120.0f
 
 uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_width + g_renderer.shadow_map_width / 2; }
 
 #ifndef VITA
+#ifdef __vita__
+/* El volumen de la malla (esfera que envuelve su caja) toca la ventana de la cascada? lsm es ortografica. */
+static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) {
+    Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
+    Vec3 c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
+    Vec3 k = mat4_transform_point(world, hi);
+    Vec3 d = vec3_sub(k, c);
+    float r = sqrtf(vec3_dot(d, d)) / extent;
+    Vec3 p = mat4_transform_point(lsm, c);
+    return fabsf(p.x) <= 1.0f + r && fabsf(p.y) <= 1.0f + r;
+}
+#endif
+
 /* Dibuja la profundidad de la escena desde el sol en el rectangulo (vx, vy, vw, vh) del atlas, con una ventana de lado 2*extent. */
 static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, int vy, int vw, int vh) {
     Vec3 up = (fabsf(dir.y) > 0.99f) ? vec3_make(0, 0, 1) : vec3_make(0, 1, 0);
@@ -618,6 +679,17 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
     Mat4 lsm = mat4_multiply(light_proj, light_view);
 
     glViewport(vx, vy, vw, vh);
+#ifdef __vita__
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);                /* blanco = profundidad 1: nada tapa */
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearColor(g_renderer.clear_color[0], g_renderer.clear_color[1], g_renderer.clear_color[2], g_renderer.clear_color[3]);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+#else
     glEnable(GL_SCISSOR_TEST); glScissor(vx, vy, vw, vh);
     glClear(GL_DEPTH_BUFFER_BIT);                        /* solo la zona de esta cascada */
     glDisable(GL_SCISSOR_TEST);
@@ -626,6 +698,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(2.0f, 4.0f);
+#endif
 
     G3DShaderProgram *sh = (G3DShaderProgram *)g_renderer.shadow_shader;
     g3d_shader_use(sh);
@@ -639,11 +712,17 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
+#ifdef __vita__
+        if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* fuera de la ventana de sombra: ni se manda */
+#endif
         g3d_shader_set_mat4(sh, "uModel", world);
         glBindVertexArray(m->vao);
         glDrawElements(GL_TRIANGLES, m->index_count, GL_UNSIGNED_INT, 0);
     }
     glBindVertexArray(0);
+#ifdef __vita__
+    return lsm;                                          /* instancias y sprites no escriben la profundidad empaquetada */
+#else
 
     /* Instanced vegetation/props also cast shadows */
     g3d_instances_render_depth(lsm);
@@ -654,6 +733,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
     glDisable(GL_POLYGON_OFFSET_FILL);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     return lsm;
+#endif
 }
 #endif
 
@@ -693,6 +773,10 @@ void g3d_renderer_shadow_pass(void) {
     glBindFramebuffer(GL_FRAMEBUFFER, g_renderer.shadow_framebuffer);
     int W = (int)g_renderer.shadow_map_width, H = (int)g_renderer.shadow_map_height;
     g_renderer.light_space_matrix = shadow_render_cascade(dir, center, SHADOW_NEAR_EXTENT, 0, 0, W, H);
+#ifdef __vita__
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return;                                           /* una sola cascada */
+#endif
     static unsigned int far_n = 0;
     if ((far_n++ & 1) == 0 || far_n < 4)              /* la lejana, cada 2 fotogramas (y las primeras veces, para que exista) */
         g_renderer.light_space_matrix2 = shadow_render_cascade(dir, center, SHADOW_FAR_EXTENT, W, 0, W / 2, H / 2);
@@ -702,6 +786,10 @@ void g3d_renderer_shadow_pass(void) {
 /* Render scene depth from the first spot light's point of view, so its lit cone
    can be tested for occlusion (moving shadows that follow the flashlight). */
 void g3d_renderer_spot_shadow_pass(void) {
+#ifdef __vita__
+    g_renderer.num_shadow_casters = 0;                       /* sin sombras de focos en Vita */
+    return;
+#endif
     {   /* same for the torch/spot shadow maps (the caster list is kept between refreshes) */
         static unsigned int n_ = 0;
         int ev_ = g3d_dev_cfg("spotshadow_every", G3D_SHADOW_EVERY_DEFAULT);
@@ -1566,10 +1654,26 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 g_renderer.entities_culled++;
                 continue;
             }
+#ifdef __vita__
+            /* Distancia de dibujado: si el punto mas cercano de la caja ya esta detras del final de la niebla, la malla
+               saldria entera del color de la niebla: no se manda. Quien quiera ver menos lejos acerca la niebla. */
+            if (g_renderer.fog_enabled) {
+                Vec3 p = camera->position;
+                float dx = p.x < wmin.x ? wmin.x - p.x : (p.x > wmax.x ? p.x - wmax.x : 0.0f);
+                float dy = p.y < wmin.y ? wmin.y - p.y : (p.y > wmax.y ? p.y - wmax.y : 0.0f);
+                float dz = p.z < wmin.z ? wmin.z - p.z : (p.z > wmax.z ? p.z - wmax.z : 0.0f);
+                if (dx*dx + dy*dy + dz*dz > g_renderer.fog_end * g_renderer.fog_end) {
+                    g_renderer.entities_culled++;
+                    continue;
+                }
+            }
+#endif
         }
 
-        /* Hidden behind other geometry last frame (see libmod_3d_occlusion.c). */
-        if (!g3d_occlusion_visible(entity)) {
+        /* Hidden behind other geometry last frame (see libmod_3d_occlusion.c). Not for screens: they sit just in front of
+           the model's own panel, which would show through for the frames the answer lags behind. */
+        G3DMaterial *occ_m = entity->material_id >= 0 ? g3d_material_impl_get(entity->material_id) : NULL;
+        if (!(occ_m && occ_m->screen) && !g3d_occlusion_visible(entity)) {
             g_renderer.entities_culled++;
             continue;
         }
@@ -1824,8 +1928,19 @@ void g3d_renderer_render(void) {
     if (g_stg_frame == 0) { g_stg_t0 = g_stg_now(); g_stg_last = g_stg_t0; }
     G3D_STG("OUTSIDE_3d(script+2d+present)");   /* time since the previous frame's render ended */
 #endif
+#ifdef __vita__
+    /* PS Vita (vitaGL): la pasada de sombra del sol y la principal, con shaders propios (vita/gl_vita.c). Sin HDR ni bloom,
+       SSAO, SMAA, IBL ni consultas de oclusion. Se fuerza en cada fotograma porque el juego puede volver a encenderlos. */
+    g_renderer.hdr_active = 0; g_renderer.bloom_enabled = 0; g_renderer.ssao_enabled = 0;
+    g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
+#endif
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }   /* los personajes que mueven los otros nucleos */
+    G3D_STG("esperar_piel");
+#endif
+    g3d_weather_frame(g_renderer.active_camera);   /* mapa de techos para la lluvia y el suelo mojado */
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
     g3d_renderer_spot_shadow_pass();
@@ -1957,6 +2072,13 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     G3DMesh *g3d_mesh = (G3DMesh *)mesh;
     G3DMaterial *g3d_material = (G3DMaterial *)material;
     G3DShaderProgram *shader = (G3DShaderProgram *)g_renderer.phong_shader;
+#ifdef __vita__
+    if (g_vita_recorte && g3d_material) {
+        extern int g3d_vita_textura_con_huecos(unsigned int handle);
+        G3DTexture *t = (G3DTexture *)g3d_material->albedo_texture;
+        if (t && t->gl_handle && g3d_vita_textura_con_huecos(t->gl_handle)) shader = g_vita_recorte;
+    }
+#endif
 
     if (!shader)
         return;
@@ -2003,6 +2125,11 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         if (albedo_tex && albedo_tex->gl_handle)
             albedo_gl = albedo_tex->gl_handle;
         g3d_shader_set_int(shader, "uTriplanar", g3d_material->triplanar);
+        g3d_shader_set_int(shader, "uScreen", g3d_material->screen);
+        if (g3d_material->screen) {
+            g3d_shader_set_float(shader, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
+            g3d_shader_set_int(shader, "uScreenAces", g_renderer.tonemap_mode == 1);
+        }
         g3d_shader_set_int(shader, "uBiome", g3d_material->biome);
         g3d_shader_set_float(shader, "uBiomeAmp", g3d_material->biome_amp);
         g3d_shader_set_float(shader, "uBiomeSea", g3d_material->biome_sea);
@@ -2056,6 +2183,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uMetallic", 0.0f);
         g3d_shader_set_float(shader, "uRoughness", 0.5f);
         g3d_shader_set_int(shader, "uTriplanar", 0);
+        g3d_shader_set_int(shader, "uScreen", 0);
         g3d_shader_set_int(shader, "uBiome", 0);
         g3d_shader_set_int(shader, "uHasBiomeTex", 0);
         g3d_shader_set_int(shader, "uHasWallTex", 0);
@@ -2098,6 +2226,20 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
        gl_FrontFacing two-sided normal flip stays correct. */
     g3d_shader_set_int(shader, "uFlipWinding", g_renderer.flip_y);
     g3d_shader_set_float(shader, "uOpacity", g_draw_opacity);
+    {   /* mojado y charcos (clima): los charcos solo salen en mallas grandes (suelo, pista), no en karts ni objetos */
+        float wet[4];
+        int ground = 0;
+        g3d_weather_get_wetness(wet);
+        if (wet[1] > 0.001f) {
+            float ex = g3d_mesh->aabb_max[0] - g3d_mesh->aabb_min[0], ez = g3d_mesh->aabb_max[2] - g3d_mesh->aabb_min[2];
+            float sx = sqrtf(model_matrix.m[0] * model_matrix.m[0] + model_matrix.m[1] * model_matrix.m[1] + model_matrix.m[2] * model_matrix.m[2]);
+            float sz = sqrtf(model_matrix.m[8] * model_matrix.m[8] + model_matrix.m[9] * model_matrix.m[9] + model_matrix.m[10] * model_matrix.m[10]);
+            ground = (ex * sx > 5.0f && ez * sz > 5.0f);
+        }
+        g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
+        g3d_shader_set_int(shader, "uWetGround", ground);
+        if (wet[0] > 0.001f || wet[1] > 0.001f) g3d_weather_roof_bind(shader, 18);   /* bajo techo, seco */
+    }
     g3d_shader_set_vec3(shader, "uEntityColor",
                         vec3_make(g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]));
 
@@ -2183,6 +2325,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     }
 
     /* Shadow mapping: bind the depth map (unit 1) and the light-space matrix */
+#ifdef __vita__
+    g3d_shader_set_sampler2d(shader, "uShadowMap", 1);       /* siempre: el sampler no puede quedarse en la unidad del color */
+    g3d_shader_set_float(shader, "uExposure", g_renderer.exposure);
+#endif
     if (g_renderer.shadow_enabled) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture);
@@ -2253,7 +2399,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     /* Bind and render mesh */
     glBindVertexArray(g3d_mesh->vao);
+    int screen = g3d_material && g3d_material->screen;
+    if (screen) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -8.0f); }   /* wins over the panel behind at any distance */
     glDrawElements(GL_TRIANGLES, g3d_mesh->index_count, GL_UNSIGNED_INT, 0);
+    if (screen) { glPolygonOffset(0.0f, 0.0f); glDisable(GL_POLYGON_OFFSET_FILL); }
     glBindVertexArray(0);
 
     if (outline_cull) {                 /* restaurar el estado de culling */

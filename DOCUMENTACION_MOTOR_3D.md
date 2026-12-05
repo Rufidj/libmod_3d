@@ -402,6 +402,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WEATHER_SET` | `IF`→I | **Clima**: `(tipo, intensidad)`. tipo 0 = nada, 1 = nieve, 2 = lluvia; intensidad 0..1 (cuántas partículas se ven: sube y baja poco a poco para entrar y salir de una zona). Las partículas las calcula la GPU alrededor de la cámara (no hay que emitirlas) y las paredes las tapan. |
 | `G3D_WEATHER_WIND` | `FF`→I | Viento horizontal `(x, z)` en m/s: los copos derivan; la lluvia, un poco. |
 | `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(tamaño, velocidad_caída, r, g, b, lado_caja)`: multiplicadores (1 = normal), color y lado en m de la caja que sigue a la cámara (50 por defecto). Sin llamarla: nieve blanca y lluvia azulada. |
+| `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, cuánto está a cubierto ese punto (túnel, techo, puente, cueva). Bajo techo el motor ya no dibuja gotas ni moja el suelo; sirve para que el juego tampoco salpique allí. Solo se sabe cerca de la cámara (unos 90 m) y mientras llueve, nieva o el suelo está mojado (si no, 0). Necesita el nivel en Jolt. |
+| `G3D_WEATHER_SHELTER` | `""`→F | 0..1: cuánto está a cubierto la cámara (media de unos 6 m alrededor, cambia poco a poco al entrar en un túnel): para bajar el sonido de la lluvia. |
 | `G3D_SET_WIREFRAME_MODE` | `I`→I | Modo alambre on/off. |
 | `G3D_SET_SHADOWS` | `I`→I | Sombras globales on/off. |
 | `G3D_SET_HDR` | `I`→I | Render HDR on/off. |

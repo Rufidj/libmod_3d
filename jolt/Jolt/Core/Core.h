@@ -81,7 +81,7 @@
 	#define JPH_PLATFORM_WINDOWS
 #elif defined(__ANDROID__) // Android is linux too, so that's why we check it first
 	#define JPH_PLATFORM_ANDROID
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__vita__) // PS Vita (VitaSDK, newlib + pthreads): como Linux
 	#define JPH_PLATFORM_LINUX
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
 	#define JPH_PLATFORM_BSD

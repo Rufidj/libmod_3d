@@ -12,6 +12,7 @@
 #ifndef __LIBMOD_3D_WEATHER_H
 #define __LIBMOD_3D_WEATHER_H
 #include "libmod_3d_camera.h"
+#include "libmod_3d_shader.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,7 +20,16 @@ void g3d_weather_set(int type, float intensity);                 /* type: 0 nada
 void g3d_weather_set_wind(float wx, float wz);                   /* viento horizontal en m/s */
 /* size_mul: tamano de cada particula (1 = normal); speed_mul: velocidad de caida (1 = normal); color; area: lado de la caja en m (50 por defecto) */
 void g3d_weather_set_style(float size_mul, float speed_mul, float r, float g, float b, float area);
+/* superficies mojadas: wet 0..1 (todo mas oscuro y brillante), puddles 0..1 (charcos en el suelo), rain 0..1 (ondas de las gotas) */
+void g3d_weather_set_wetness(float wet, float puddles, float rain);
+void g3d_weather_get_wetness(float out[4]);                      /* wet, puddles, rain, tiempo en segundos */
+float g3d_weather_puddle_at(float x, float z);                   /* 0..1: charco en ese punto (suelo llano) */
 void g3d_weather_render(G3DCamera *camera, int flip_y);
+/* Mapa de techos (lo que hay encima de cada punto, alrededor de la camara): bajo techo no caen gotas ni se moja el suelo. */
+void g3d_weather_frame(G3DCamera *camera);                       /* al empezar cada render: lanza los rayos que tocan */
+void g3d_weather_roof_bind(G3DShaderProgram *sh, int unit);    /* uRoof... al shader, textura en la unidad unit */
+float g3d_weather_cover(float x, float y, float z);              /* 0..1: cuanto esta a cubierto ese punto */
+float g3d_weather_shelter(void);                                 /* 0..1: cuanto esta a cubierto la camara (para el sonido) */
 #ifdef __cplusplus
 }
 #endif

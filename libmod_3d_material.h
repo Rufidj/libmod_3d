@@ -48,7 +48,9 @@ typedef struct {
     void *biome_tex[4];    /* optional textures: [0]sand [1]grass [2]rock [3]snow (G3DTexture*) */
     float biome_tex_scale; /* world-space UV tiling for the biome textures */
 
+    int screen;     /* 1 = pantalla (G3D_SCREEN_GRAPH): muestra su textura tal cual, sin luces ni sombras */
     int active;
+    int from_spawn; /* 1 = creado por g3d_model_spawn: se libera al destruir la escena de sus entidades */
 } G3DMaterial;
 
 /* Material lifecycle */

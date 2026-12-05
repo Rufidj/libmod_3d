@@ -91,6 +91,9 @@ static void jolt_init() {
     RegisterTypes();
     g_temp = new TempAllocatorImpl(24 * 1024 * 1024);
     int nthreads = (int)std::thread::hardware_concurrency() - 1; if (nthreads < 1) nthreads = 1;
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+    nthreads = 0;   // web sin pthreads / Vita (sus hilos abortan al arrancar): los trabajos se ejecutan en el hilo que espera la barrera
+#endif
     g_job = new JobSystemThreadPool(cMaxPhysicsJobs, cMaxPhysicsBarriers, nthreads);
     g_ps  = new PhysicsSystem();
     g_ps->Init(8192, 0, 16384, 8192, g_bp, g_ovb, g_olp);
@@ -278,6 +281,10 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     VertexList verts;
     IndexedTriangleList tris;
     for (int sm = 0; sm < nsub; sm++) {
+        /* las piezas animadas no entran en la malla estatica del nivel: su choque no podria seguir a la animacion
+           (una roca que se rompe o una puerta que se abre taparian el paso para siempre). El juego cierra esos pasos
+           con cajas (g3d_collider_add_box) mientras estan cerrados. */
+        if (g3d_physics_submesh_animated(model, sm)) continue;
         const float *pos = nullptr; const unsigned int *idx = nullptr;
         int stride = 0, icount = 0;
         int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, &idx, &icount);

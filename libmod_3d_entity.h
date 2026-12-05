@@ -21,6 +21,8 @@ typedef struct {
     int model_id;
     int material_id;
     int parent_id;
+    unsigned char has_child; /* alguna vez tuvo hijos: si no, ni se buscan */
+    unsigned char tree_ok;   /* bits 1=alpha 2=color 4=mezcla: los hijos ya tienen mi valor (ver tree_*) */
     int active;
 
     /* Direct mesh pointer (set via g3d_entity_set_mesh) - avoids storing a

@@ -1096,6 +1096,13 @@ int g3d_physics_submesh_count(void *mp) {
     return m ? (int)m->mesh_count : 0;
 }
 
+/* 1 si la submalla es una pieza animada (puerta, roca que se rompe, mazo...). */
+int g3d_physics_submesh_animated(void *mp, int i) {
+    G3DModel *m = (G3DModel *)mp;
+    if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
+    return m->meshes[i].anim_node >= 0;
+}
+
 int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_floats,
                              const unsigned int **indices, int *icount) {
     G3DModel *m = (G3DModel *)mp;
@@ -1228,6 +1235,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
             mat = g3d_material_impl_create();
             G3DMaterial *m = g3d_material_impl_get(mat);
             if (m) {
+                m->from_spawn = 1;
                 m->albedo_texture = alb;
                 m->albedo_texture_id = alb ? 0 : -1;
                 /* Static map/prop geometry is matte: a glossy default (0.5) puts a
@@ -1268,7 +1276,12 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
 
     /* Far-LOD: one merged, decimated mesh drawn (with the model albedo) instead
        of all the submesh children when the model is beyond g3d_set_lod distance. */
-    G3DMesh *mlod = build_model_merged_lod(model, s);
+    G3DMesh *mlod = (model->spawn_lod && model->spawn_lod_s == s) ? model->spawn_lod : NULL;
+    int lod_nuevo = 0;
+    if (!mlod) {
+        mlod = build_model_merged_lod(model, s);
+        lod_nuevo = 1;
+    }
     if (mlod) {
         G3DEntity *re = g3d_entity_impl_get(root);
         if (re) {
@@ -1276,13 +1289,15 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
             int lmat = g3d_material_impl_create();
             G3DMaterial *lm = g3d_material_impl_get(lmat);
             if (lm) {
+                lm->from_spawn = 1;
                 /* The merged mesh mixes many UV spaces, so a single texture can't
                    map right -> flat-shade it with the AVERAGE colour of the model's
                    main texture (clean coloured low-poly instead of white). */
                 lm->albedo_texture = NULL;
                 lm->albedo_texture_id = -1;
                 unsigned long long r = 0, g = 0, b = 0, n = 0;
-                if (model->mesh_textures) {
+                if (!lod_nuevo) { lm->color[0] = model->spawn_lod_rgb[0]; lm->color[1] = model->spawn_lod_rgb[1]; lm->color[2] = model->spawn_lod_rgb[2]; lm->color[3] = 1.0f; }
+                else if (model->mesh_textures) {
                     for (uint32_t i = 0; i < model->mesh_count; i++) {
                         G3DTexture *t = (G3DTexture *)model->mesh_textures[i];
                         if (!t || !t->data || t->data_size < 4) continue;
@@ -1292,11 +1307,67 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                     }
                 }
                 if (n) { lm->color[0] = (float)r/n/255.0f; lm->color[1] = (float)g/n/255.0f; lm->color[2] = (float)b/n/255.0f; lm->color[3] = 1.0f; }
+                if (lod_nuevo && !model->spawn_lod) {   /* se guarda para las siguientes copias */
+                    model->spawn_lod = mlod; model->spawn_lod_s = s;
+                    model->spawn_lod_rgb[0] = lm->color[0]; model->spawn_lod_rgb[1] = lm->color[1]; model->spawn_lod_rgb[2] = lm->color[2];
+                }
             }
             re->lod_material = lmat;
         }
     }
     return root;
+}
+
+/* G3D_SCREEN_CREATE(scene, x, y, z, rx, rz, hh, file, graph): a flat screen showing a BennuGD2 graph (e.g. VIDEO_GRAPH), unlit.
+   Centre (x,y,z); (rx,rz) = half-width vector pointing to the right of the picture as seen by the viewer; hh = half height.
+   The graph's own GL texture is used, so the picture keeps updating by itself. Returns the entity, or -1. */
+int64_t g3d_screen_create_bgd(INSTANCE *my, int64_t *params) {
+#ifdef USE_SDL2_GPU
+    enum { MAX_SCREENS = 64 };
+    static G3DTexture screen_tex[G3D_MAX_MATERIALS];
+    static struct { float rx, rz, hh; G3DMesh *mesh; } shape[MAX_SCREENS];   /* meshes are kept and reused: scenes are rebuilt */
+    static int shapes = 0;
+    int scene_id = (int)params[0];
+    float x = *(float *)&params[1], y = *(float *)&params[2], z = *(float *)&params[3];
+    float rx = *(float *)&params[4], rz = *(float *)&params[5], hh = *(float *)&params[6];
+    GRAPH *gr = bitmap_get(params[7], params[8]);
+    float len = sqrtf(rx * rx + rz * rz);
+    if (!gr || !gr->tex || len <= 0.0f || hh <= 0.0f) return -1;
+    G3DMesh *mesh = NULL;
+    for (int i = 0; i < shapes; i++)
+        if (shape[i].rx == rx && shape[i].rz == rz && shape[i].hh == hh) { mesh = shape[i].mesh; break; }
+    if (!mesh) {
+        if (shapes >= MAX_SCREENS) return -1;
+        float nx = -rz / len, nz = rx / len;                     /* right x up */
+        G3DVertex v[4] = {
+            { { -rx,  hh, -rz }, { nx, 0.0f, nz }, { 0.0f, 0.0f } },
+            { { -rx, -hh, -rz }, { nx, 0.0f, nz }, { 0.0f, 1.0f } },
+            { {  rx, -hh,  rz }, { nx, 0.0f, nz }, { 1.0f, 1.0f } },
+            { {  rx,  hh,  rz }, { nx, 0.0f, nz }, { 1.0f, 0.0f } } };
+        uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+        mesh = g3d_mesh_create("screen", v, 4, idx, 6);
+        if (!mesh) return -1;
+        g3d_mesh_upload_gpu(mesh);
+        shape[shapes].rx = rx; shape[shapes].rz = rz; shape[shapes].hh = hh; shape[shapes].mesh = mesh; shapes++;
+    }
+    int mat = g3d_material_impl_create();
+    G3DMaterial *m = g3d_material_impl_get(mat);
+    if (!m) return -1;
+    int ent = g3d_entity_impl_spawn(scene_id, 0, x, y, z);
+    G3DEntity *e = g3d_entity_impl_get(ent);
+    if (!e) { g3d_material_impl_destroy(mat); return -1; }
+    G3DTexture *t = &screen_tex[m->id];
+    t->gl_handle = (uint32_t)GPU_GetTextureHandle(gr->tex);
+    t->width = (uint32_t)gr->width; t->height = (uint32_t)gr->height; t->channels = 4; t->gpu_uploaded = 1;
+    m->from_spawn = 1; m->screen = 1; m->roughness = 1.0f;
+    m->albedo_texture = t; m->albedo_texture_id = 0;
+    e->mesh = mesh;
+    g3d_entity_impl_set_material(ent, mat);
+    return ent;
+#else
+    (void)my; (void)params;
+    return -1;
+#endif
 }
 
 int64_t g3d_model_spawn_bgd(INSTANCE *my, int64_t *params) {
@@ -1662,6 +1733,11 @@ int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params) { g3d_fx_clear(); return 1; }
 
 /* Clima: nieve y lluvia (ver libmod_3d_weather.h). */
+int64_t g3d_weather_puddle_bgd(INSTANCE *my, int64_t *params) { float v = g3d_weather_puddle_at(*(float *)&params[0], *(float *)&params[1]); return (int64_t) * (int32_t *)&v; }
+int64_t g3d_weather_wetness_bgd(INSTANCE *my, int64_t *params) { g3d_weather_set_wetness(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); return 1; }
+/* 0..1: cuanto esta a cubierto (techo, tunel, puente) el punto (x, y, z) / la camara. Solo se sabe mientras llueve, nieva o esta mojado. */
+int64_t g3d_weather_cover_bgd(INSTANCE *my, int64_t *params) { float v = g3d_weather_cover(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); return (int64_t) * (int32_t *)&v; }
+int64_t g3d_weather_shelter_bgd(INSTANCE *my, int64_t *params) { float v = g3d_weather_shelter(); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params) { g3d_weather_set((int)params[0], *(float *)&params[1]); return 1; }
 int64_t g3d_weather_wind_bgd(INSTANCE *my, int64_t *params) { g3d_weather_set_wind(*(float *)&params[0], *(float *)&params[1]); return 1; }
 int64_t g3d_weather_style_bgd(INSTANCE *my, int64_t *params) {

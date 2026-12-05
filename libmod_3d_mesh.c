@@ -199,9 +199,14 @@ void g3d_mesh_update_gpu(G3DMesh *mesh) {
         return;
 #ifndef VITA
     glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
+#ifdef __vita__
+    /* se cambia entero: pedir uno nuevo. En vitaGL, SubData de un buffer en uso copia antes todo el contenido viejo. */
+    glBufferData(GL_ARRAY_BUFFER, (long)(mesh->vertex_count * sizeof(G3DVertex)), mesh->vertices, GL_DYNAMIC_DRAW);
+#else
     glBufferSubData(GL_ARRAY_BUFFER, 0,
                     (long)(mesh->vertex_count * sizeof(G3DVertex)),
                     mesh->vertices);
+#endif
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 #endif
 }
@@ -328,6 +333,9 @@ G3DMesh *g3d_mesh_lod(G3DMesh *mesh) {
 void g3d_mesh_free(G3DMesh *mesh) {
     if (!mesh)
         return;
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+#endif
 
 #ifndef VITA
     if (mesh->vao)
@@ -347,6 +355,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh->vjoints);
     free(mesh->vweights);
     free(mesh->terrain_holes);
+    free(mesh->phys_pos);
 
     free(mesh);
 }
@@ -428,6 +437,7 @@ void g3d_model_free(G3DModel *model) {
 
     if (model->meshes)
         free(model->meshes);
+    if (model->spawn_lod) { g3d_mesh_free(model->spawn_lod); model->spawn_lod = NULL; }
 
     free(model);
 }

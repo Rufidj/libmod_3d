@@ -155,6 +155,33 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
                (size_t)rgba->w * 4);
     }
     SDL_FreeSurface(rgba);
+#ifdef __vita__
+    /* PS Vita: poca memoria y GPU modesta -> las texturas se reducen a la mitad (filtro de caja) hasta no pasar de
+       VITA_TEX_MAX pixeles de lado (512 por defecto) */
+    {
+        static int lim = 0, total_kb = 0;
+        if (!lim) { const char *e = getenv("VITA_TEX_MAX"); lim = (e && atoi(e) >= 16) ? atoi(e) : 512; }
+        uint32_t w0 = tex->width, h0 = tex->height;
+        while (tex->width > (uint32_t)lim || tex->height > (uint32_t)lim) {
+            uint32_t w = tex->width, h = tex->height, nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+            uint8_t *dst = (uint8_t *)malloc((size_t)nw * nh * 4);
+            if (!dst) break;
+            for (uint32_t y = 0; y < nh; y++) {
+                uint32_t y0 = y * 2, y1 = y0 + 1 < h ? y0 + 1 : h - 1;
+                for (uint32_t x = 0; x < nw; x++) {
+                    uint32_t x0 = x * 2, x1 = x0 + 1 < w ? x0 + 1 : w - 1;
+                    const uint8_t *a = tex->data + ((size_t)y0 * w + x0) * 4, *b = tex->data + ((size_t)y0 * w + x1) * 4;
+                    const uint8_t *c = tex->data + ((size_t)y1 * w + x0) * 4, *d = tex->data + ((size_t)y1 * w + x1) * 4;
+                    uint8_t *o = dst + ((size_t)y * nw + x) * 4;
+                    for (int k = 0; k < 4; k++) o[k] = (uint8_t)((a[k] + b[k] + c[k] + d[k] + 2) / 4);
+                }
+            }
+            free(tex->data); tex->data = dst; tex->width = nw; tex->height = nh; tex->data_size = (size_t)nw * nh * 4;
+        }
+        total_kb += (int)(tex->data_size / 1024);
+        printf("VITA: textura %ux%u -> %ux%u (total %d MB)\n", w0, h0, tex->width, tex->height, total_kb / 1024);
+    }
+#endif
     if (!gltf_tint_is_white(g_gltf_tint)) {
         /* tabla: color sRGB de 8 bits -> sRGB tras multiplicar en lineal por el factor del canal */
         uint8_t lut[3][256];
@@ -230,7 +257,8 @@ static G3DTexture *load_image_texture(cgltf_image *img, const char *gltf_path) {
     char key[1024];
     if (img->buffer_view) {
         cgltf_buffer_view *bv = img->buffer_view;
-        snprintf(key, sizeof(key), "E|%s|%zu|%zu|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", (size_t)bv->offset, (size_t)bv->size,
+        /* sin %zu: el printf de PS Vita no lo entiende (escribia "zu") y todas las imagenes de un .glb daban la misma clave */
+        snprintf(key, sizeof(key), "E|%s|%lu|%lu|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", (unsigned long)bv->offset, (unsigned long)bv->size,
                  g_gltf_tint[0], g_gltf_tint[1], g_gltf_tint[2], g_gltf_tint[3]);
     } else if (img->uri && strncmp(img->uri, "data:", 5) != 0) {
         snprintf(key, sizeof(key), "F|%s|%s|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", img->uri,
@@ -1191,6 +1219,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         float M[16];
         cgltf_node_transform_world(node, M);   /* rest world transform */
         float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+        float *pp = (float *)malloc((size_t)sm->vertex_count * 3 * sizeof(float));   /* pose de reposo para la colision */
         for (uint32_t v = 0; v < sm->vertex_count; v++) {
             float *p = sm->vertices[v].position;
             float w[3] = {
@@ -1198,12 +1227,14 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
                 M[1]*p[0] + M[5]*p[1] + M[9]*p[2]  + M[13] + off[1],
                 M[2]*p[0] + M[6]*p[1] + M[10]*p[2] + M[14] + off[2],
             };
+            if (pp) { pp[v*3+0] = w[0]; pp[v*3+1] = w[1]; pp[v*3+2] = w[2]; }
             for (int k = 0; k < 3; k++) {
                 if (w[k] < mn[k]) mn[k] = w[k];
                 if (w[k] > mx[k]) mx[k] = w[k];
             }
         }
         for (int k = 0; k < 3; k++) { sm->aabb_min[k] = mn[k]; sm->aabb_max[k] = mx[k]; }
+        sm->phys_pos = pp;
         g3d_mesh_upload_gpu(sm);
         meshes[sub] = *sm;
         free(sm);
@@ -1336,6 +1367,10 @@ G3DModel *g3d_gltf_load_shared(const char *filepath) { return g3d_gltf_load(file
 void g3d_gltf_free(G3DModel *model) {
     if (!model)
         return;
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+#endif
+    if (model->spawn_lod) { g3d_mesh_free(model->spawn_lod); model->spawn_lod = NULL; }
     /* Animation channels */
     for (int a = 0; a < model->animation_count; a++) {
         G3DAnimation *A = &model->animations[a];

@@ -19,6 +19,18 @@ static int g_entity_count = 0;
 /* Todo lo que se cree mientras hay un 'padre de creacion' cuelga de el: asi un mapa 2.5D se construye con SUS coordenadas y se coloca
    en el mundo moviendo una entidad raiz (los sprites, que no son entidades, reciben su posicion como origen). -1 = nada. */
 static int g_spawn_parent = -1;
+/* set_alpha/color/blend copian el valor a todo el arbol buscando hijos entre TODAS las entidades, y la sincronizacion de
+   los procesos C_3D llama a las tres cada fotograma por proceso (con un circuito cargado eran miles de entidades por
+   llamada: ms enteros por fotograma). tree_ok recuerda que el arbol ya esta al dia: solo se recorre si cambia el valor,
+   si llega un hijo nuevo o si alguien cambia un hijo por su cuenta. */
+#define TREE_ALPHA 1
+#define TREE_COLOR 2
+#define TREE_BLEND 4
+static int g_tree_walk = 0;   /* >0: estamos copiando desde un padre */
+static void tree_dirty(int id, unsigned char bits) {   /* a id y sus antepasados les toca volver a copiar */
+    for (int n = 0; id >= 0 && id < g_entity_count && n < 16; n++) { g_entities[id].tree_ok &= (unsigned char)~bits; id = g_entities[id].parent_id; }
+}
+
 int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z) {
     /* Reuse a freed slot first (long-running games spawn/despawn constantly:
        projectiles, fracture chunks, particles). */
@@ -41,6 +53,8 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
     entity->model_id = model_id;
     entity->material_id = -1;
     entity->parent_id = (g_spawn_parent >= 0 && g_spawn_parent != entity_id) ? g_spawn_parent : -1;
+    tree_dirty(entity->parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
+    if (entity->parent_id >= 0) g_entities[entity->parent_id].has_child = 1;
     entity->active = 1;
     entity->world_matrix_dirty = 1;
     entity->occ_visible = 1;  /* drawn until a query proves it's hidden */
@@ -86,8 +100,14 @@ int g3d_entity_impl_destroy(int entity_id) {
    padre) y el resto se quedaba vivo, con el indice de una escena que ya no existe. */
 void g3d_entity_impl_destroy_all_in_scene(int scene_id) {
     for (int i = 0; i < g_entity_count; i++)
-        if (g_entities[i].active && g_entities[i].scene_id == scene_id)
+        if (g_entities[i].active && g_entities[i].scene_id == scene_id) {
+            /* Los materiales que creo g3d_model_spawn son privados de ese modelo: si no se devuelven aqui, la reserva
+               se agota tras unos cuantos cambios de escena y los modelos nuevos salen sin textura. */
+            G3DMaterial *m = g3d_material_impl_get(g_entities[i].material_id);
+            if (m && m->from_spawn)
+                g3d_material_impl_destroy(g_entities[i].material_id);
             g_entities[i].active = 0;
+        }
 }
 
 /* Floating origin: shift every root entity (children move with their parent) by
@@ -213,6 +233,8 @@ int g3d_entity_impl_set_parent(int entity_id, int parent_id) {
         return 0;
 
     entity->parent_id = parent_id;
+    tree_dirty(parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
+    if (parent_id >= 0 && parent_id < g_entity_count) g_entities[parent_id].has_child = 1;
     entity->world_matrix_dirty = 1;
     return 1;
 }
@@ -231,12 +253,17 @@ int g3d_entity_impl_set_alpha(int entity_id, float opacity) {
     if (!entity)
         return 0;
     if (opacity < 0.0f) opacity = 0.0f; else if (opacity > 1.0f) opacity = 1.0f;
+    if ((entity->tree_ok & TREE_ALPHA) && entity->opacity == opacity) return 1;
     entity->opacity = opacity;
+    if (!g_tree_walk) tree_dirty(entity->parent_id, TREE_ALPHA);
     /* Apply to the whole tree so it works on a g3d_model_spawn root (empty root
        + submesh children). Parenting here is shallow (root -> children). */
-    for (int i = 0; i < g_entity_count; i++)
+    g_tree_walk++;
+    for (int i = 0; entity->has_child && i < g_entity_count; i++)
         if (g_entities[i].active && g_entities[i].parent_id == entity_id)
             g3d_entity_impl_set_alpha(i, opacity);
+    g_tree_walk--;
+    entity->tree_ok |= TREE_ALPHA;
     return 1;
 }
 
@@ -247,10 +274,15 @@ int g3d_entity_impl_set_color(int entity_id, float r, float g, float b) {
     if (r < 0.0f) r = 0.0f; else if (r > 1.0f) r = 1.0f;
     if (g < 0.0f) g = 0.0f; else if (g > 1.0f) g = 1.0f;
     if (b < 0.0f) b = 0.0f; else if (b > 1.0f) b = 1.0f;
+    if ((entity->tree_ok & TREE_COLOR) && entity->tint[0] == r && entity->tint[1] == g && entity->tint[2] == b) return 1;
     entity->tint[0] = r; entity->tint[1] = g; entity->tint[2] = b;
-    for (int i = 0; i < g_entity_count; i++)
+    if (!g_tree_walk) tree_dirty(entity->parent_id, TREE_COLOR);
+    g_tree_walk++;
+    for (int i = 0; entity->has_child && i < g_entity_count; i++)
         if (g_entities[i].active && g_entities[i].parent_id == entity_id)
             g3d_entity_impl_set_color(i, r, g, b);
+    g_tree_walk--;
+    entity->tree_ok |= TREE_COLOR;
     return 1;
 }
 
@@ -258,10 +290,15 @@ int g3d_entity_impl_set_blend(int entity_id, int mode) {
     G3DEntity *entity = g3d_entity_impl_get(entity_id);
     if (!entity)
         return 0;
+    if ((entity->tree_ok & TREE_BLEND) && entity->blend_mode == mode) return 1;
     entity->blend_mode = mode;
-    for (int i = 0; i < g_entity_count; i++)
+    if (!g_tree_walk) tree_dirty(entity->parent_id, TREE_BLEND);
+    g_tree_walk++;
+    for (int i = 0; entity->has_child && i < g_entity_count; i++)
         if (g_entities[i].active && g_entities[i].parent_id == entity_id)
             g3d_entity_impl_set_blend(i, mode);
+    g_tree_walk--;
+    entity->tree_ok |= TREE_BLEND;
     return 1;
 }
 

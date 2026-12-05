@@ -235,6 +235,19 @@ inline uint32 GetNextPowerOf2(uint32 inValue)
 }
 
 /// Simple implementation of C++20 std::bit_cast
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 11
+// GCC 10 (VitaSDK) has no __builtin_bit_cast: not constexpr there
+#define JPH_BITCAST_NOT_CONSTEXPR
+template <class To, class From>
+JPH_INLINE To BitCast(const From &inValue)
+{
+	static_assert(std::is_trivially_constructible_v<To>);
+	static_assert(sizeof(From) == sizeof(To));
+	To out;
+	memcpy(&out, &inValue, sizeof(To));
+	return out;
+}
+#else
 template <class To, class From>
 JPH_INLINE constexpr To BitCast(const From &inValue)
 {
@@ -242,5 +255,6 @@ JPH_INLINE constexpr To BitCast(const From &inValue)
 	static_assert(sizeof(From) == sizeof(To));
 	return __builtin_bit_cast(To, inValue);
 }
+#endif
 
 JPH_NAMESPACE_END

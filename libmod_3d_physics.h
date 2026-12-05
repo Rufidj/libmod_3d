@@ -141,6 +141,7 @@ int  g3d_rigidbody_create_convex_model(float x, float y, float z,
 
 /* Read a submesh's CPU geometry (implemented in libmod_3d.c). */
 int  g3d_physics_submesh_count(void *model);
+int  g3d_physics_submesh_animated(void *model, int submesh);
 int  g3d_physics_submesh_geom(void *model, int submesh, const float **pos,
                               int *stride_floats, const unsigned int **indices, int *icount);
 void g3d_rigidbody_destroy(int id);

@@ -1,6 +1,7 @@
 /*
  * libmod_3d_weather.c - nieve y lluvia (ver libmod_3d_weather.h).
  */
+#include <stdint.h>
 #include "libmod_3d_weather.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
@@ -31,6 +32,32 @@ void g3d_weather_set_style(float size_mul, float speed_mul, float r, float g, fl
     g_w_col[0] = r; g_w_col[1] = g; g_w_col[2] = b; g_w_area = area > 10.0f ? area : 10.0f; g_w_style_set = 1;
 }
 
+static float g_wet = 0.0f, g_puddle = 0.0f, g_wet_rain = 0.0f;
+static float w_sat(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+void g3d_weather_set_wetness(float wet, float puddles, float rain) { g_wet = w_sat(wet); g_puddle = w_sat(puddles); g_wet_rain = w_sat(rain); }
+/* el mismo ruido que el shader (wetCell / wetNoise), para saber desde el juego donde hay un charco */
+static float w_cell(float x, float y) {
+    uint32_t h = (uint32_t)(int32_t)x * 374761393u + (uint32_t)(int32_t)y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (float)((h ^ (h >> 16)) >> 8) / 16777216.0f;
+}
+static float w_noise(float x, float y) {
+    float ix = floorf(x), iy = floorf(y), fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3.0f - 2.0f * fx); fy = fy * fy * (3.0f - 2.0f * fy);
+    float a = w_cell(ix, iy) + (w_cell(ix + 1, iy) - w_cell(ix, iy)) * fx;
+    float b = w_cell(ix, iy + 1) + (w_cell(ix + 1, iy + 1) - w_cell(ix, iy + 1)) * fx;
+    return a + (b - a) * fy;
+}
+static float w_step(float a, float b, float v) { float t = w_sat((v - a) / (b - a)); return t * t * (3.0f - 2.0f * t); }
+float g3d_weather_puddle_at(float x, float z) {
+    if (g_puddle <= 0.001f) return 0.0f;
+    float n = w_noise(x * 0.13f, z * 0.13f) * 0.62f + w_noise(x * 0.37f + 17.0f, z * 0.37f + 17.0f) * 0.28f
+            + w_noise(x * 1.1f + 5.0f, z * 1.1f + 5.0f) * 0.10f;
+    float edge = 0.97f - g_puddle * 0.47f;
+    return w_step(edge - 0.035f, edge + 0.035f, n) * w_step(0.0f, 0.10f, g_puddle);
+}
+void g3d_weather_get_wetness(float out[4]) { out[0] = g_wet; out[1] = g_puddle; out[2] = g_wet_rain; out[3] = (float)(SDL_GetTicks() % 1000000u) * 0.001f; }
+
 #ifndef VITA
 static G3DShaderProgram *g_w_shader = NULL;
 static GLuint g_w_vao = 0;
@@ -39,6 +66,7 @@ static const char *w_vert =
     "#version 330 core\n"
     "uniform mat4 uVP; uniform vec3 uCam; uniform vec3 uRight; uniform float uTime; uniform float uCount;\n"
     "uniform vec3 uWind; uniform float uType; uniform float uSize; uniform float uSpeed; uniform vec3 uBox;\n"
+    "uniform sampler2D uRoof; uniform float uRoofOn; uniform float uRoofCs; uniform float uRoofN; uniform vec2 uRoofCtr; uniform float uRoofHalf;\n"   /* mapa de techos */
     "out vec2 vUV; out float vA;\n"
     "float h1(float n){ return fract(sin(n*12.9898)*43758.5453); }\n"
     "void main(){\n"
@@ -52,6 +80,8 @@ static const char *w_vert =
     "  if (snow) { p.x += sin(uTime*(0.5+r.x*0.8)+fid)*0.7; p.z += cos(uTime*(0.4+r.z*0.8)+fid*1.7)*0.7; }\n"
     "  vec3 rel = mod(p - uCam + uBox*0.5, uBox) - uBox*0.5;\n"
     "  vec3 w = uCam + rel;\n"
+    /* bajo techo (tunel, cueva, puente) no cae: la gota solo se ve por encima de lo primero que hay en su vertical */
+    "  if (uRoofOn > 0.5 && max(abs(w.x-uRoofCtr.x), abs(w.z-uRoofCtr.y)) < uRoofHalf && w.y < texelFetch(uRoof, ivec2(mod(floor(w.xz / uRoofCs), uRoofN)), 0).r) { gl_Position = vec4(2.0,2.0,2.0,1.0); vUV = vec2(0.0); vA = 0.0; return; }\n"
     "  vec2 q = (c==0)?vec2(-0.5,-0.5):(c==1)?vec2(0.5,-0.5):(c==2)?vec2(0.5,0.5):(c==3)?vec2(-0.5,-0.5):(c==4)?vec2(0.5,0.5):vec2(-0.5,0.5);\n"
     "  vec3 pos;\n"
     "  if (snow) { float s = (0.055 + 0.085*h1(fid+9.0)) * uSize; pos = w + (uRight*q.x + vec3(0.0,1.0,0.0)*q.y) * s; }\n"
@@ -71,6 +101,132 @@ static const char *w_frag =
     "  else { a = smoothstep(1.0, 0.0, abs(p.x)) * smoothstep(1.0, 0.55, abs(p.y)) * 0.5; }\n"
     "  F = vec4(uColor, a * vA);\n"
     "}\n";
+
+/* ---- mapa de techos ----
+   Rejilla de ROOF_N x ROOF_N celdas de ROOF_CS metros alrededor de la camara (anclada al mundo: cada celda del mundo cae
+   siempre en la misma casilla de la textura, asi que no hay que desplazarla). Cada casilla guarda la altura de lo PRIMERO que
+   encuentra un rayo vertical lanzado desde muy arriba: el suelo al aire libre, y el techo, el monte o el puente cuando hay algo
+   encima. Un punto esta a cubierto si lo que hay encima queda bastante mas alto que el. Lo usan las gotas (no se dibujan bajo
+   techo), el suelo mojado y los charcos (bajo techo esta seco: ver g3d_weather_roof_bind) y el juego (g3d_weather_cover y
+   g3d_weather_shelter: el sonido de la lluvia, las salpicaduras). Los rayos se reparten entre fotogramas (las celdas cercanas
+   primero) y solo se lanzan mientras llueve, nieva o el suelo esta mojado. */
+#define ROOF_N      128
+#define ROOF_CS     1.5f                               /* lado de la celda en metros: 192 m de lado en total */
+#define ROOF_RAYS   384                                /* rayos por fotograma como mucho */
+#define ROOF_NADA   (-1.0e9f)                          /* sin dato o sin nada debajo: al aire libre */
+#define ROOF_DESDE  0.8f                               /* metros de techo por encima a partir de los que empieza a cubrir */
+#define ROOF_HASTA  2.0f                               /* ... y del todo */
+#ifndef GL_R32F
+#define GL_R32F 0x822E
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
+#ifdef USE_JOLT
+extern float g3d_jolt_ground_below(float x, float z, float y_top, float y_min);
+extern int g3d_jolt_mesh_count(void);
+#endif
+static float  g_roof[ROOF_N * ROOF_N];
+static int    g_roof_cx[ROOF_N * ROOF_N], g_roof_cz[ROOF_N * ROOF_N];
+static unsigned char g_roof_ok[ROOF_N * ROOF_N];
+static int    g_roof_meshes = -1, g_roof_rr = 0, g_roof_on = 0, g_roof_dirty = 0;
+static int    g_roof_ccx = 0, g_roof_ccz = 0;          /* celda de la camara en la ultima puesta al dia */
+static float  g_roof_shelter = 0.0f;
+static GLuint g_roof_tex = 0;
+
+static int roof_mod(int a) { a %= ROOF_N; return a < 0 ? a + ROOF_N : a; }
+static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f; }
+
+/* altura de lo que hay encima de la celda del mundo (X, Z); ROOF_NADA si no se sabe */
+static float roof_celda(int X, int Z) {
+    if (!g_roof_on) return ROOF_NADA;
+    int t = roof_mod(Z) * ROOF_N + roof_mod(X);
+    if (g_roof_cx[t] != X || g_roof_cz[t] != Z || !g_roof_ok[t]) return ROOF_NADA;
+    return g_roof[t];
+}
+static float roof_cubre(float techo, float y) { return w_step(ROOF_DESDE, ROOF_HASTA, techo - y); }
+
+/* Pone al dia el mapa alrededor de la camara (g3d_weather_frame, al empezar cada render). */
+static void roof_update(Vec3 cam) {
+#ifdef USE_JOLT
+    int meshes = g3d_jolt_mesh_count();
+    if (meshes <= 0 || !roof_activo()) { g_roof_on = 0; g_roof_shelter = 0.0f; return; }
+    if (meshes != g_roof_meshes) {                     /* otro nivel: todo de nuevo */
+        g_roof_meshes = meshes;
+        for (int t = 0; t < ROOF_N * ROOF_N; t++) { g_roof_ok[t] = 0; g_roof[t] = ROOF_NADA; g_roof_cx[t] = 0x7fffffff; }
+    }
+    int ccx = (int)floorf(cam.x / ROOF_CS), ccz = (int)floorf(cam.z / ROOF_CS), x0 = ccx - ROOF_N / 2, z0 = ccz - ROOF_N / 2;
+    float ytop = cam.y + 400.0f, ymin = cam.y - 300.0f;
+    int budget = ROOF_RAYS;
+    for (int pass = 0; pass < 3 && budget > 0; pass++) {
+        int rad = pass == 0 ? 12 : (pass == 1 ? 40 : ROOF_N);    /* primero lo de alrededor, luego lo que se ve, luego el resto */
+        int ja = pass == 2 ? 0 : ROOF_N / 2 - rad, jb = pass == 2 ? ROOF_N : ROOF_N / 2 + rad;
+        if (ja < 0) ja = 0; if (jb > ROOF_N) jb = ROOF_N;
+        for (int jj = ja; jj < jb && budget > 0; jj++) {
+            int Z = z0 + jj, j = roof_mod(Z);
+            for (int ii = ja; ii < jb && budget > 0; ii++) {
+                int X = x0 + ii, t = j * ROOF_N + roof_mod(X);
+                if (g_roof_cx[t] != X || g_roof_cz[t] != Z) { g_roof_cx[t] = X; g_roof_cz[t] = Z; g_roof_ok[t] = 0; g_roof[t] = ROOF_NADA; }
+                if (g_roof_ok[t]) continue;
+                float y = g3d_jolt_ground_below(((float)X + 0.5f) * ROOF_CS, ((float)Z + 0.5f) * ROOF_CS, ytop, ymin);
+                g_roof[t] = (y > -1.0e29f) ? y : ROOF_NADA; g_roof_ok[t] = 1; budget--; g_roof_dirty = 1;
+            }
+        }
+    }
+    for (int k = 0; k < 32 && budget > 0; k++, budget--) {        /* repaso lento (algo que se mueve, una puerta que se abre) */
+        g_roof_rr = (g_roof_rr + 1) % (ROOF_N * ROOF_N); g_roof_ok[g_roof_rr] = 0;
+    }
+    g_roof_ccx = ccx; g_roof_ccz = ccz; g_roof_on = 1;
+    /* cuanto esta a cubierto la camara: lo que hay encima en un circulo de unos 6 m (para que el sonido cambie poco a poco
+       al entrar en un tunel); a unos 3 m de la camara cuenta mas */
+    {
+        float sum = 0.0f, wsum = 0.0f;
+        for (int dz = -4; dz <= 4; dz++) for (int dx = -4; dx <= 4; dx++) {
+            int d2 = dx * dx + dz * dz; if (d2 > 17) continue;
+            float w = d2 <= 4 ? 2.0f : 1.0f;
+            sum += w * roof_cubre(roof_celda(ccx + dx, ccz + dz), cam.y); wsum += w;
+        }
+        g_roof_shelter = sum / wsum;
+    }
+    if (!g_roof_tex) {
+        glGenTextures(1, &g_roof_tex); glBindTexture(GL_TEXTURE_2D, g_roof_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, ROOF_N, ROOF_N, 0, GL_RED, GL_FLOAT, g_roof);
+        g_roof_dirty = 0;
+    } else if (g_roof_dirty) {
+        glBindTexture(GL_TEXTURE_2D, g_roof_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ROOF_N, ROOF_N, GL_RED, GL_FLOAT, g_roof);
+        g_roof_dirty = 0;
+    }
+#else
+    (void)cam;
+#endif
+}
+
+/* Enlaza el mapa de techos en la unidad 'unit' y pasa sus datos al shader (uRoof, uRoofOn, uRoofCs, uRoofN, uRoofCtr,
+   uRoofHalf). Deja activa la unidad 0. */
+void g3d_weather_frame(G3DCamera *camera) { if (camera) roof_update(camera->position); }
+void g3d_weather_roof_bind(G3DShaderProgram *sh, int unit) {
+    int on = g_roof_on && g_roof_tex;
+    if (on) { glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(GL_TEXTURE_2D, g_roof_tex); glActiveTexture(GL_TEXTURE0); }
+    g3d_shader_set_sampler2d(sh, "uRoof", unit);
+    g3d_shader_set_float(sh, "uRoofOn", on ? 1.0f : 0.0f);
+    g3d_shader_set_float(sh, "uRoofCs", ROOF_CS);
+    g3d_shader_set_float(sh, "uRoofN", (float)ROOF_N);
+    g3d_shader_set_vec2(sh, "uRoofCtr", ((float)g_roof_ccx + 0.5f) * ROOF_CS, ((float)g_roof_ccz + 0.5f) * ROOF_CS);
+    g3d_shader_set_float(sh, "uRoofHalf", (float)(ROOF_N / 2 - 2) * ROOF_CS);
+}
+
+float g3d_weather_cover(float x, float y, float z) {
+    if (!g_roof_on) return 0.0f;
+    float gx = x / ROOF_CS - 0.5f, gz = z / ROOF_CS - 0.5f, ix = floorf(gx), iz = floorf(gz), fx = gx - ix, fz = gz - iz;
+    int X = (int)ix, Z = (int)iz;
+    float a = roof_cubre(roof_celda(X, Z), y), b = roof_cubre(roof_celda(X + 1, Z), y);
+    float c = roof_cubre(roof_celda(X, Z + 1), y), d = roof_cubre(roof_celda(X + 1, Z + 1), y);
+    return (a + (b - a) * fx) * (1.0f - fz) + (c + (d - c) * fx) * fz;
+}
+float g3d_weather_shelter(void) { return g_roof_on ? g_roof_shelter : 0.0f; }
 
 static void ensure_w_gl(void) {
     if (g_w_shader) return;
@@ -107,6 +263,7 @@ void g3d_weather_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(g_w_shader, "uSpeed", g_w_speed);
     g3d_shader_set_vec3(g_w_shader, "uBox", vec3_make(g_w_area, g_w_area * 0.6f, g_w_area));
     g3d_shader_set_vec3(g_w_shader, "uColor", vec3_make(color[0], color[1], color[2]));
+    g3d_weather_roof_bind(g_w_shader, 0);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
     glBindVertexArray(g_w_vao);

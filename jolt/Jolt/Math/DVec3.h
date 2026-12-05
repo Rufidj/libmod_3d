@@ -274,7 +274,11 @@ public:
 	static JPH_INLINE Type		sFixW(TypeArg inValue);
 
 	/// Representations of true and false for boolean operations
+#ifdef JPH_BITCAST_NOT_CONSTEXPR
+	inline static const double		cTrue = BitCast<double>(~uint64(0));
+#else
 	inline static constexpr double	cTrue = BitCast<double>(~uint64(0));
+#endif
 	inline static constexpr double	cFalse = 0.0;
 
 	union

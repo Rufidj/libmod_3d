@@ -213,6 +213,10 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
    ============================================================================
  */
 
+#ifdef __vita__
+static unsigned char g_vita_huecos[4096];
+int g3d_vita_textura_con_huecos(unsigned int handle) { return g_vita_huecos[handle & 4095]; }
+#endif
 int g3d_texture_upload_gpu(G3DTexture *texture) {
     if (!texture || !texture->data)
         return 0;
@@ -237,6 +241,13 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height,
                  0, GL_RGBA, GL_UNSIGNED_BYTE, texture->data);
     glGenerateMipmap(GL_TEXTURE_2D);
+#ifdef __vita__
+    {   /* se apunta si la textura tiene huecos (alfa < 128) */
+        size_t n = (size_t)texture->width * texture->height, k;
+        for (k = 0; k < n && texture->data[k * 4 + 3] >= 128; k++) ;
+        g_vita_huecos[texture->gl_handle & 4095] = k < n;
+    }
+#endif
 
     texture->gpu_uploaded = 1;
 
@@ -336,6 +347,12 @@ static void upload_prepared(PendingTex *p) {
    CPU data only (gl_handle == 0), so it must not be bound before the flush. */
 void g3d_texture_defer_upload(G3DTexture *tex) {
     if (!tex || !tex->data || tex->gpu_uploaded) return;
+#ifdef __vita__
+    /* vitaGL solo reserva niveles de mipmap hasta que el lado MENOR llega a 1; subir la cadena completa a mano en una
+       textura no cuadrada escribe fuera de la reserva y pisa otras texturas. Aqui los genera vitaGL. */
+    g3d_texture_upload_gpu(tex);
+    return;
+#endif
 #ifndef VITA
     if (g_npending == g_pending_cap) {
         int cap = g_pending_cap ? g_pending_cap * 2 : 256;

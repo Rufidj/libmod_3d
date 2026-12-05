@@ -100,6 +100,11 @@ typedef struct {
        by model->node_global[anim_node] (+ skin_offset) each frame, so the part
        moves with its node's animation (awnings, fans, doors...). -1 = static. */
     int anim_node;
+    /* Solo en las submallas animadas (anim_node >= 0): posiciones de sus vertices en la pose de REPOSO, ya en el
+       espacio del modelo (transform del nodo + el mismo recentrado que la geometria estatica), vertex_count*3.
+       La colision estatica (g3d_physics_submesh_geom) usa esta copia: los vertices de la malla estan en el espacio
+       LOCAL del nodo y, usados tal cual, apilaban la colision de todas las piezas animadas en el origen del modelo. */
+    float *phys_pos;
 
     void *lod;                  /* auto-generated low-poly copy (lazy); for entity LOD */
 } G3DMesh;
@@ -159,6 +164,10 @@ typedef struct {
     /* Bounds */
     float aabb_min[3];          /* Model bounding box min */
     float aabb_max[3];          /* Model bounding box max */
+
+    /* malla unica simplificada para el LOD lejano de G3D_MODEL_SPAWN: se fabrica una vez y la comparten las copias */
+    G3DMesh *spawn_lod;
+    float spawn_lod_s, spawn_lod_rgb[3];
 } G3DModel;
 
 /* ============================================================================

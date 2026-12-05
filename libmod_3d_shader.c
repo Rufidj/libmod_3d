@@ -573,7 +573,6 @@ in VS_OUT {
 } fs_in;
 
 uniform sampler2D uAlbedoTexture;
-uniform sampler2D uNormalTexture;
 uniform sampler2D uNormalMap; uniform int uHasNormalMap;
 uniform sampler2D uMetalMap;  uniform int uHasMetalMap;
 uniform sampler2D uRoughMap;  uniform int uHasRoughMap;
@@ -598,6 +597,47 @@ uniform samplerCube uPrefilter;
 uniform sampler2D uBRDFLUT;
 uniform float uOpacity;     // entity opacity 0..1 (1 = opaque); < 1 -> transparent pass
 uniform vec3  uEntityColor; // per-entity RGB tint (1,1,1 = none), multiplies albedo
+uniform vec4  uWet;         // x: surface wetness, y: puddle level, z: rain falling on them, w: time (all 0 = dry)
+uniform int   uWetGround;   // 1 = this mesh is big enough to be ground (puddles form on it, not on small props)
+uniform sampler2D uRoof;    // mapa de techos (libmod_3d_weather.c): altura de lo primero que hay encima, por celda
+uniform float uRoofOn, uRoofCs, uRoofN, uRoofHalf; uniform vec2 uRoofCtr;
+float roofCell(vec2 c, float y) {
+    return smoothstep(0.8, 2.0, texelFetch(uRoof, ivec2(mod(c, uRoofN)), 0).r - y);
+}
+float roofCover(vec3 p) {   // 0..1: bajo techo (tunel, puente, cueva) no llueve: ni mojado ni charcos
+    if (uRoofOn < 0.5) return 0.0;
+    float d = max(abs(p.x - uRoofCtr.x), abs(p.z - uRoofCtr.y));
+    if (d > uRoofHalf) return 0.0;
+    vec2 g = p.xz / uRoofCs - 0.5, i = floor(g), f = g - i;
+    float c = mix(mix(roofCell(i, p.y), roofCell(i + vec2(1.0, 0.0), p.y), f.x),
+                  mix(roofCell(i + vec2(0.0, 1.0), p.y), roofCell(i + vec2(1.0, 1.0), p.y), f.x), f.y);
+    return c * (1.0 - smoothstep(uRoofHalf * 0.85, uRoofHalf, d));
+}
+float wetHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wetCell(vec2 c) {   // integer hash: g3d_weather_puddle_at() repeats it on the CPU
+    uint h = uint(int(c.x)) * 374761393u + uint(int(c.y)) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+float wetNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(wetCell(i), wetCell(i + vec2(1.0, 0.0)), f.x),
+               mix(wetCell(i + vec2(0.0, 1.0)), wetCell(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// slope of the water surface made by the rings of falling drops (one drop per cell, two layers)
+vec2 wetRipple(vec2 p, float t) {
+    vec2 acc = vec2(0.0);
+    for (int k = 0; k < 2; k++) {
+        vec2 q = p * 1.7 + float(k) * 7.31;
+        vec2 c = floor(q), f = fract(q) - 0.5;
+        float h = wetHash(c + float(k)), ph = fract(t * 1.2 + h);
+        vec2 d = f - (vec2(wetHash(c + 3.1), wetHash(c + 9.7)) * 0.4 - 0.2);
+        float r = length(d), band = r - ph * 0.42;
+        float w = sin(band * 55.0) * smoothstep(0.09, 0.0, abs(band)) * (1.0 - ph);
+        acc += d / max(r, 0.001) * w;
+    }
+    return acc;
+}
 
 // Directional Light
 uniform vec3 uLightDirection;
@@ -648,6 +688,9 @@ uniform int uHasWallTex;
 // Procedural terrain biomes: colour by world height + slope (sand -> grass ->
 // rock -> snow, dark basalt + glowing lava on volcano peaks). No textures, no
 // per-vertex data: the streamed terrain sets uBiome=1 and this paints itself.
+uniform int   uScreen;     // 1 = a video screen: shows its picture as it is (emissive)
+uniform float uScreenGain; // undoes the exposure of the resolve pass
+uniform int   uScreenAces; // the resolve pass tonemaps with ACES: pre-invert it
 uniform int   uBiome;
 uniform float uBiomeAmp;   // world height scale (band thresholds are fractions of it)
 uniform float uBiomeSea;   // sea level (world Y) subtracted from the height
@@ -722,7 +765,7 @@ float calcCasterShadow(sampler2D map, mat4 lsm) {
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float current = proj.z;
     float shadow = 0.0;
-    vec2 texelSize = 1.0 / textureSize(map, 0);
+    vec2 texelSize = 1.0 / vec2(textureSize(map, 0));
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
             float pcf = texture(map, proj.xy + vec2(x, y) * texelSize).r;
@@ -782,7 +825,7 @@ void main() {
     // Alpha cutout (foliage / cards): drop near-transparent texels. Opaque
     // textures (alpha=1, and the 1x1 white default) are unaffected.
     vec4 texel = texture(uAlbedoTexture, fs_in.texcoord);
-    if (texel.a < 0.5) discard;
+    if (texel.a < 0.5 && uScreen == 0) discard;   // a screen is always solid (black until its video gives a picture)
 
     // Albedo = texture * tint color (a white default texture is bound when the
     // material has no albedo map, so this yields the tint color alone)
@@ -881,6 +924,28 @@ void main() {
         normal = normalize(mat3(T * invmax, B * invmax, normal) * nT);
     }
 
+    // ---- wet surfaces and puddles (flat, upward facing; puddles only on ground meshes) ----
+    float puddle = 0.0, wetUp = 0.0;
+    vec4 wetV = uWet;
+    if (wetV.x > 0.001 || wetV.y > 0.001) wetV.xyz *= 1.0 - roofCover(fs_in.position);
+    if (wetV.x > 0.001 || wetV.y > 0.001) {
+        vec3 gN = normalize(fs_in.normal); if (!frontFace) gN = -gN;
+        wetUp = smoothstep(0.55, 0.95, gN.y);
+        albedo *= 1.0 - wetV.x * (0.18 + 0.20 * wetUp);               // wet materials look darker
+        if (wetV.y > 0.001 && uWetGround == 1) {
+            vec2 wp = fs_in.position.xz;
+            float n = wetNoise(wp * 0.13) * 0.62 + wetNoise(wp * 0.37 + 17.0) * 0.28 + wetNoise(wp * 1.1 + 5.0) * 0.10;
+            float edge = 0.97 - wetV.y * 0.47;                         // the more water, the bigger the puddles (at most about half the ground)
+            puddle = smoothstep(edge - 0.035, edge + 0.035, n) * smoothstep(0.965, 0.997, gN.y)
+                   * smoothstep(0.0, 0.10, wetV.y);                              // the first ones fade in
+            if (puddle > 0.0) {
+                vec2 rip = wetV.z > 0.001 ? wetRipple(wp, wetV.w) * wetV.z * 0.35 : vec2(0.0);
+                normal = normalize(mix(normal, vec3(rip.x, 1.0, rip.y), puddle));
+                albedo *= 1.0 - 0.45 * puddle;
+            }
+        }
+    }
+
     // ---- PBR lighting ----
     vec3 N = normal;
     vec3 V = viewDir;
@@ -888,6 +953,8 @@ void main() {
     float metal = clamp(uMetallic, 0.0, 1.0);
     if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, fs_in.texcoord).r, 0.045, 1.0);
     if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, fs_in.texcoord).r, 0.0, 1.0);
+    rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
+    rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
     vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
 
     float shadow = calculateShadow();
@@ -964,8 +1031,26 @@ void main() {
     }
     vec3 result = iblDiff + iblSpec + Lo;
 
+    // a puddle mirrors the sky, more the flatter you look at it
+    if (puddle > 0.0) {
+        vec3 Rw = reflect(-V, N); Rw.y = abs(Rw.y);
+        vec3 sky = (uHasIBL == 1) ? textureLod(uPrefilter, Rw, 0.6).rgb * uIBLIntensity : skyEnv(Rw);
+        float fres = 0.10 + 0.80 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        result = mix(result, sky, puddle * fres);
+    }
+
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
     result += vec3(1.0, 0.32, 0.05) * biomeLava * 2.2;
+
+    if (uScreen == 1) {
+        vec3 y = clamp(texel.rgb * uAlbedoColor, 0.0, 0.93);
+        vec3 x = y;
+        if (uScreenAces == 1) {
+            vec3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y;
+            x = (-b + sqrt(b * b + 4.0 * a * 0.14 * y)) / (2.0 * a);
+        }
+        result = x * uScreenGain;
+    }
 
     // Apply fog
     float fogFactor = calculateFog();
@@ -1063,6 +1148,23 @@ void main() {
 }
 )glsl";
 
+#ifdef __vita__
+/* Variante del PBR con recorte de alfa. En la GPU de la Vita un fragment shader con discard impide descartar lo tapado,
+   asi que solo se usa en las texturas que de verdad tienen huecos (vita/gl_vita.c la reconoce por la marca). */
+#ifdef __cplusplus
+extern "C"
+#endif
+G3DShaderProgram *g3d_shader_vita_recorte(void) {
+    size_t n = strlen(g3d_shader_phong_frag_gl33);
+    char *f = (char *)malloc(n + 32);
+    if (!f) return NULL;
+    memcpy(f, g3d_shader_phong_frag_gl33, n);
+    strcpy(f + n, "\n// VITA_RECORTE\n");
+    G3DShaderProgram *p = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    free(f);
+    return p;
+}
+#endif
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type) {
     switch (type) {
     case G3D_SHADER_PHONG:

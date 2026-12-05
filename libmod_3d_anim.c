@@ -10,6 +10,7 @@
 
 #include "libmod_3d_anim.h"
 #include "libmod_3d_mesh.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -80,7 +81,13 @@ float g3d_model_node_axis(G3DModel *model, int node, int comp) {
 
 /* Combined AABB of all the model's meshes (out_min/out_max are float[3]).
    Returns 1 on success. Lets the editor frame a model in a preview camera. */
+#ifdef __vita__
+void g3d_skin_terminar(void);
+#endif
 int g3d_model_bounds(G3DModel *model, float *out_min, float *out_max) {
+#ifdef __vita__
+    g3d_skin_terminar();
+#endif
     if (!model || model->mesh_count == 0 || !out_min || !out_max) return 0;
     for (int k = 0; k < 3; k++) {
         out_min[k] = model->meshes[0].aabb_min[k];
@@ -150,6 +157,147 @@ static Mat4 node_world(G3DModel *m, int n, char *done) {
     return m->node_global[n];
 }
 
+#ifdef __vita__
+#include <arm_neon.h>
+/* El mismo skinning con NEON: en el Cortex-A9 la coma flotante normal es lenta y esto se llevaba ~10 ms por fotograma
+   en una carrera. La caja de la malla se calcula en la misma pasada. */
+static void skin_tramo(G3DMesh *mesh, const Mat4 *JM, int joint_count,
+                       const float *off, uint32_t desde, uint32_t hasta, float *caja) {
+    float32x4_t mn = vdupq_n_f32(1e30f), mx = vdupq_n_f32(-1e30f);
+    const float o4[4] = { off[0], off[1], off[2], 0.0f };
+    const float32x4_t vo = vld1q_f32(o4);
+    for (uint32_t v = desde; v < hasta; v++) {
+        const uint16_t *jin = &mesh->vjoints[v * 4];
+        const float *w = &mesh->vweights[v * 4];
+        float32x4_t c0, c1, c2, c3;
+        if (w[0] + w[1] + w[2] + w[3] < 1e-6f) {          /* vertice sin pesos: pose de reposo */
+            const float id[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+            c0 = vld1q_f32(id); c1 = vld1q_f32(id + 4); c2 = vld1q_f32(id + 8); c3 = vld1q_f32(id + 12);
+        } else {
+            const float *m = JM[jin[0] < joint_count ? jin[0] : 0].m;
+            c0 = vmulq_n_f32(vld1q_f32(m), w[0]); c1 = vmulq_n_f32(vld1q_f32(m + 4), w[0]);
+            c2 = vmulq_n_f32(vld1q_f32(m + 8), w[0]); c3 = vmulq_n_f32(vld1q_f32(m + 12), w[0]);
+            for (int k = 1; k < 4; k++) {
+                if (w[k] == 0.0f) continue;                  /* lo normal: uno o dos huesos por vertice */
+                m = JM[jin[k] < joint_count ? jin[k] : 0].m;
+                c0 = vmlaq_n_f32(c0, vld1q_f32(m), w[k]); c1 = vmlaq_n_f32(c1, vld1q_f32(m + 4), w[k]);
+                c2 = vmlaq_n_f32(c2, vld1q_f32(m + 8), w[k]); c3 = vmlaq_n_f32(c3, vld1q_f32(m + 12), w[k]);
+            }
+        }
+        const float *bp = &mesh->bind_pos[v * 3];
+        const float *bn = &mesh->bind_nrm[v * 3];
+        float32x4_t p = vaddq_f32(c3, vo);
+        p = vmlaq_n_f32(p, c0, bp[0]); p = vmlaq_n_f32(p, c1, bp[1]); p = vmlaq_n_f32(p, c2, bp[2]);
+        float32x4_t n = vmulq_n_f32(c0, bn[0]);
+        n = vmlaq_n_f32(n, c1, bn[1]); n = vmlaq_n_f32(n, c2, bn[2]);
+        n = vsetq_lane_f32(0.0f, n, 3);
+        float32x4_t q = vmulq_f32(n, n);
+        float32x2_t l = vadd_f32(vget_low_f32(q), vget_high_f32(q));
+        l = vpadd_f32(l, l);
+        l = vmax_f32(l, vdup_n_f32(1e-12f));
+        float32x2_t r = vrsqrte_f32(l);
+        r = vmul_f32(r, vrsqrts_f32(vmul_f32(l, r), r));      /* un paso de Newton */
+        n = vmulq_lane_f32(n, r, 0);
+        float *op = mesh->vertices[v].position, *on = mesh->vertices[v].normal;
+        vst1_f32(op, vget_low_f32(p)); vst1q_lane_f32(op + 2, p, 2);
+        vst1_f32(on, vget_low_f32(n)); vst1q_lane_f32(on + 2, n, 2);
+        mn = vminq_f32(mn, p); mx = vmaxq_f32(mx, p);
+    }
+    float t[4];
+    vst1q_f32(t, mn); caja[0] = t[0]; caja[1] = t[1]; caja[2] = t[2];
+    vst1q_f32(t, mx); caja[3] = t[0]; caja[4] = t[1]; caja[5] = t[2];
+}
+
+/* Reparto entre nucleos. La Vita da tres al programa y el juego solo usaba uno: las mallas se trocean y las mueven dos
+   hilos (nucleos 1 y 2) mientras el principal sigue con el script. g3d_skin_terminar() (antes de dibujar, o antes de
+   tocar o liberar una malla) espera, ayuda con lo que quede y sube los vertices a la GPU, que solo se puede desde aqui. */
+#include <pthread.h>
+#include <psp2/kernel/threadmgr.h>
+#define PIEL_TROZO   1500          /* vertices por trabajo */
+#define PIEL_TRABAJOS 256
+#define PIEL_MALLAS    96
+#define PIEL_HUESOS   128
+typedef struct { G3DMesh *mesh; Mat4 *jm; int huesos; float off[3]; uint32_t desde, hasta; float caja[6]; } PielTrabajo;
+static PielTrabajo piel_t[PIEL_TRABAJOS];
+static struct { G3DMesh *mesh; int primero, n; } piel_m[PIEL_MALLAS];
+static Mat4 piel_jm[PIEL_MALLAS][PIEL_HUESOS];       /* copia de los huesos: el juego puede cambiarlos mientras se calcula */
+static int piel_puestos = 0, piel_cogidos = 0, piel_hechos = 0, piel_mallas = 0, piel_hilos = -1;
+static pthread_mutex_t piel_cerrojo = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t piel_hay = PTHREAD_COND_INITIALIZER, piel_fin = PTHREAD_COND_INITIALIZER;
+
+static void piel_hacer_uno(void) {                  /* entra y sale con el cerrojo cogido */
+    PielTrabajo *w = &piel_t[piel_cogidos++];
+    pthread_mutex_unlock(&piel_cerrojo);
+    skin_tramo(w->mesh, w->jm, w->huesos, w->off, w->desde, w->hasta, w->caja);
+    pthread_mutex_lock(&piel_cerrojo);
+    if (++piel_hechos == piel_puestos) pthread_cond_broadcast(&piel_fin);
+}
+static void *piel_hilo(void *nucleo) {
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), (intptr_t)nucleo == 1 ? SCE_KERNEL_CPU_MASK_USER_1 : SCE_KERNEL_CPU_MASK_USER_2);
+    pthread_mutex_lock(&piel_cerrojo);
+    for (;;) {
+        while (piel_cogidos >= piel_puestos) pthread_cond_wait(&piel_hay, &piel_cerrojo);
+        piel_hacer_uno();
+    }
+    return NULL;
+}
+static void piel_arrancar(void) {
+    piel_hilos = 0;
+    for (intptr_t k = 1; k <= 2; k++) { pthread_t h; if (!pthread_create(&h, NULL, piel_hilo, (void *)k)) { pthread_detach(h); piel_hilos++; } }
+}
+
+void g3d_skin_terminar(void) {
+    if (!piel_mallas) return;
+    pthread_mutex_lock(&piel_cerrojo);
+    while (piel_cogidos < piel_puestos) piel_hacer_uno();
+    while (piel_hechos < piel_puestos) pthread_cond_wait(&piel_fin, &piel_cerrojo);
+    piel_puestos = piel_cogidos = piel_hechos = 0;
+    pthread_mutex_unlock(&piel_cerrojo);
+    for (int i = 0; i < piel_mallas; i++) {
+        G3DMesh *mesh = piel_m[i].mesh;
+        const PielTrabajo *w = &piel_t[piel_m[i].primero];
+        for (int c = 0; c < 3; c++) { mesh->aabb_min[c] = w->caja[c]; mesh->aabb_max[c] = w->caja[3 + c]; }
+        for (int k = 1; k < piel_m[i].n; k++)
+            for (int c = 0; c < 3; c++) {
+                if (w[k].caja[c] < mesh->aabb_min[c]) mesh->aabb_min[c] = w[k].caja[c];
+                if (w[k].caja[3 + c] > mesh->aabb_max[c]) mesh->aabb_max[c] = w[k].caja[3 + c];
+            }
+        g3d_mesh_update_gpu(mesh);
+    }
+    piel_mallas = 0;
+}
+
+static void skin_mesh(G3DMesh *mesh, const Mat4 *JM, int joint_count,
+                      const float *off) {
+    if (!mesh->vertex_count) return;
+    if (piel_hilos < 0) piel_arrancar();
+    int n = (int)((mesh->vertex_count + PIEL_TROZO - 1) / PIEL_TROZO);
+    for (int i = 0; i < piel_mallas; i++) if (piel_m[i].mesh == mesh) { g3d_skin_terminar(); break; }   /* la misma, otra vez */
+    if (piel_mallas >= PIEL_MALLAS || piel_puestos + n > PIEL_TRABAJOS) g3d_skin_terminar();
+    if (!piel_hilos || joint_count > PIEL_HUESOS || n > PIEL_TRABAJOS) {    /* sin hilos, o enorme: aqui mismo */
+        float caja[6];
+        skin_tramo(mesh, JM, joint_count, off, 0, mesh->vertex_count, caja);
+        for (int c = 0; c < 3; c++) { mesh->aabb_min[c] = caja[c]; mesh->aabb_max[c] = caja[3 + c]; }
+        g3d_mesh_update_gpu(mesh);
+        return;
+    }
+    Mat4 *jm = piel_jm[piel_mallas];
+    memcpy(jm, JM, (size_t)joint_count * sizeof(Mat4));
+    pthread_mutex_lock(&piel_cerrojo);
+    piel_m[piel_mallas].mesh = mesh; piel_m[piel_mallas].primero = piel_puestos; piel_m[piel_mallas].n = n;
+    piel_mallas++;
+    for (int k = 0; k < n; k++) {
+        PielTrabajo *w = &piel_t[piel_puestos];
+        w->mesh = mesh; w->jm = jm; w->huesos = joint_count;
+        w->off[0] = off[0]; w->off[1] = off[1]; w->off[2] = off[2];
+        w->desde = (uint32_t)k * PIEL_TROZO;
+        w->hasta = w->desde + PIEL_TROZO < mesh->vertex_count ? w->desde + PIEL_TROZO : mesh->vertex_count;
+        piel_puestos++;
+    }
+    pthread_cond_broadcast(&piel_hay);
+    pthread_mutex_unlock(&piel_cerrojo);
+}
+#else
 /* Linear blend skinning of one mesh using the current joint matrices. */
 static void skin_mesh(G3DMesh *mesh, const Mat4 *JM, int joint_count,
                       const float *off) {
@@ -196,8 +344,25 @@ static void skin_mesh(G3DMesh *mesh, const Mat4 *JM, int joint_count,
     g3d_mesh_calculate_bounds(mesh);
     g3d_mesh_update_gpu(mesh);
 }
+#endif
 
 /* Compute joint matrices from the current node TRS and skin all meshes. */
+#ifdef __vita__
+/* PS Vita: mover la malla en la CPU es caro (unas decimas de ms por cada mil vertices). Cada modelo la rehace un
+   fotograma si y otro no; los huesos (y lo que cuelga de ellos) si se actualizan siempre. */
+static int vita_saltar_piel(const G3DModel *model) {
+    static struct { const G3DModel *m; unsigned char saltar; } t[64];
+    static unsigned nuevos = 0;      /* los modelos se reparten: unos en los fotogramas pares y otros en los impares */
+    unsigned h = ((unsigned)(uintptr_t)model >> 4) & 63;
+    if (t[h].m != model) { t[h].m = model; t[h].saltar = (unsigned char)(nuevos++ & 1); }
+    static unsigned char hecho[64];
+    if (t[h].saltar && !hecho[h]) t[h].saltar = 0;
+    hecho[h] = 1;
+    int r = t[h].saltar;
+    t[h].saltar = !r;
+    return r;
+}
+#endif
 static void apply_pose(G3DModel *model) {
     char *done = (char *)calloc(model->node_count, 1);
     if (!done)
@@ -214,6 +379,9 @@ static void apply_pose(G3DModel *model) {
        per-vertex work. Skip the expensive CPU skin + per-frame VBO re-upload. */
     if (model->gpu_skin)
         return;
+#ifdef __vita__
+    if (vita_saltar_piel(model)) return;
+#endif
 
     for (uint32_t i = 0; i < model->mesh_count; i++) {
         G3DMesh *mesh = &model->meshes[i];
@@ -344,7 +512,11 @@ void g3d_model_animate_all(G3DModel *model, float time, int loop) {
         for (int j = 0; j < model->joint_count; j++)
             model->joint_matrix[j] =
                 mat4_multiply(model->node_global[model->joint_node[j]], model->inverse_bind[j]);
-        if (!model->gpu_skin) {
+        if (!model->gpu_skin
+#ifdef __vita__
+            && !vita_saltar_piel(model)
+#endif
+        ) {
             for (uint32_t i = 0; i < model->mesh_count; i++) {
                 G3DMesh *mesh = &model->meshes[i];
                 if (mesh->skinned && mesh->bind_pos && mesh->vjoints)
