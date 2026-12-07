@@ -7,6 +7,7 @@
  */
 
 #include "libmod_3d_glcaps.h"
+#include "libmod_3d_rhi.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -202,13 +203,24 @@ void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellatio
     g_caps_valid = 1;
 }
 
+/* Con el backend Vulkan (lo elige libbggfx al abrir la pantalla) no hay contexto GL que consultar. */
+static int caps_vulkan(void) {
+    if (rhi_backend_current() != RHI_BACKEND_VULKAN) return 0;
+#ifdef G3D_HAVE_VULKAN
+    if (!g_caps_valid || strcmp(g_caps.vendor ? g_caps.vendor : "", "Vulkan")) g3d_glcaps_set_vulkan(rhi_vk_device_name(), 0, 0);
+#endif
+    return 1;
+}
+
 const G3DGLCaps *g3d_glcaps(void) {
+    if (caps_vulkan()) return &g_caps;
     if (!g_caps_valid) glcaps_detect();
     return &g_caps;
 }
 
 void g3d_glcaps_refresh(void) {
     g_caps_valid = 0;
+    if (caps_vulkan()) return;
     glcaps_detect();
 }
 

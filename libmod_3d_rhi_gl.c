@@ -663,7 +663,7 @@ static void gl_read_state(rhi_state *o) {
                  : (s == GL_ONE && d == GL_ONE) ? RHI_BLEND_ONE_ONE : (s == GL_ONE && d == GL_SRC_ALPHA) ? RHI_BLEND_ONE_SRCALPHA : RHI_BLEND_ALPHA;
     }
     glGetBooleanv(GL_COLOR_WRITEMASK, b); o->color_write_off = b[0] ? 0 : 1;
-#ifndef VITA
+#if !defined(VITA) && defined(GL_POLYGON_MODE)          /* GLES (web) no tiene modo alambre */
     glGetIntegerv(GL_POLYGON_MODE, v); o->wireframe = v[0] == GL_LINE ? 1 : 0;
 #endif
     if (glIsEnabled(GL_POLYGON_OFFSET_FILL)) { GLfloat f; glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &f); o->bias_factor = f; glGetFloatv(GL_POLYGON_OFFSET_UNITS, &f); o->bias_units = f; }

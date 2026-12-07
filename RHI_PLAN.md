@@ -112,9 +112,41 @@ Hecho (compila, sin probar en consola):
   superficie por `create_display_surface` (pantalla/plano/modo w x h; `G3D_PS5_RES=WxH`, defecto 1920x1080), SPIR-V desde `/app0/spv`.
   `libmod_3d_gpu2d.c`: sin SDL_Vulkan; tamano del destino = `rhi_vk_screen_size`. En esa build el backend es Vulkan siempre (g_video.c/libmod_3d.c).
 - CMake: `-DG3D_VK_PS5=ON` (solo PROSPERO); `PS5_VK=1 ./build.sh ps5 static one-job` -> build/x86_64-sie-ps5-vk/bin/*.a (16 archivos, OK).
-  Vendor nuevo: vendor/ps5-vulkan (volk + cabeceras Vulkan + vk_video).
+  Vendor: vendor/vulkan (volk + cabeceras Vulkan + vk_video), usado en PC y PS5 desde libbggfx.
 Falta:
 - ENLACE: el titulo Vulkan se enlaza con la receta de PS5_Vulkan (RADV .a + radv-link.sh + SDK/libc.prx propios, `ps5-native-tool`), no con native-app-boilerplate/libPS5OpenGL.
   Hay que meter ahi main.c/app_heap/ps5_paths de BennuGD2, el runtime de BennuGD2 (.a), SDL2 de PS5 (entrada/audio/ventana sin GL), ffmpeg, Jolt, freetype, theora..., y resolver simbolos.
   Modelo a copiar: ~/Escritorio/ps5-vulkan/PS5_KartsVk/ps5/tools/link-title.sh (enlace en dos pasadas con weak=0).
 - empaquetar SPIR-V en /app0/spv (spv_cache), game.dcb y assets; titulo NUEVO (no tocar PPSA00120).
+
+## Fase 3 (2026-12-07): todo BennuGD2 con Vulkan (rama `vulkan`)
+- El RHI se muda a **libbggfx**, para que el 2D use Vulkan sin libmod_3d:
+  - `libbggfx/g_rhi.h` / `g_rhi.c`: el despachador. Se compila siempre. `libmod_3d_rhi.h` queda como reenvío.
+  - `libbggfx/vulkan/g_rhi_vk.c`: el backend (antes `libmod_3d_rhi_vk.c`).
+  - `libbggfx/vulkan/g_gpu_vk.c`: el renderer de SDL_gpu (antes `libmod_3d_gpu2d.c`).
+  - `libmod_3d_rhi_gl.c` se queda en libmod_3d y se registra con `rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops)` en
+    `module_initialize`. Las capacidades (`g3d_glcaps`) salen de `rhi_backend_current()`.
+- Elección del backend: `BGD_BACKEND=vulkan|opengl`; `G3D_BACKEND` es el nombre antiguo. Por omisión, OpenGL en PC
+  (`BGD_BACKEND_DEFECTO_VULKAN` en g_video.c). PS5 Vulkan: siempre Vulkan.
+- Orden de SDL_gpu: [Vulkan, renderers GL]. Si Vulkan no arranca (sin cargador, GPU sin 1.3, fallo de dispositivo), se cierra
+  su ventana y se sigue con OpenGL. `init_fail` deshace lo creado.
+- PC: Vulkan se carga en ejecución con volk (`volkInitializeCustom(SDL_Vulkan_GetVkGetInstanceProcAddr())`). Ni libbggfx ni
+  libmod_3d enlazan libvulkan / vulkan-1.dll. Las cabeceras están en `vendor/vulkan`, antes `vendor/ps5-vulkan`.
+- CMake: `-DG3D_VULKAN=ON`. `build.sh` lo pone en Linux y Windows; `BGD_VULKAN=0` lo quita.
+- Swapchain: se rehace al cambiar el tamaño de la ventana (`SetWindowResolution`, `SetFullscreen`, `OUT_OF_DATE`/`SUBOPTIMAL`).
+- Lectura de la GPU: `rhi_vk_read_pixels`. Entrega lo grabado, espera y sigue el fotograma; el semáforo de adquisición se
+  espera una sola vez por fotograma (`avail_used`). Da `GetPixel`, `CopySurfaceFromTarget` y `CopySurfaceFromImage`.
+  `BGD_SHOT=N` captura igual en GL y en Vulkan.
+- El SPIR-V del 2D va dentro de libbggfx (`vulkan/g_spv_builtin.h`, generado con `vulkan/spv_embed.py`): un juego 2D no
+  necesita `G3D_SPV_DIR`.
+- Probado en PC (Linux):
+  - Karts con GL y Vulkan;
+  - ocho juegos 2D con Vulkan sin libmod_3d: bennushooter, galaxian, pacman, Goody, Joselkiller, MrBike, puzsion, Zverealm;
+  - la vuelta a OpenGL sin driver Vulkan;
+  - Zverealm comparado GL contra Vulkan con BGD_SHOT.
+- Windows: Pac-Man bajo Wine con Vulkan y con GL.
+- Compila: PS5 Vulkan (sin probar en consola), Vita y web.
+- Pendiente:
+  - shaders de usuario (`g_shaders.c`, `GPU_CompileShader`) y el shader YUV de libmod_video en Vulkan;
+  - `SaveImage`;
+  - poner Vulkan por omisión en PC cuando lo anterior esté.

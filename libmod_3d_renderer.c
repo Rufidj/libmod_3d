@@ -484,8 +484,10 @@ void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
         g_renderer.shadow_framebuffer = rhi_gl_target_fbo(g_renderer.shadow_rt);
         g_renderer.shadow_texture = rhi_gl_texture_id(rhi_target_color(g_renderer.shadow_rt));
     }
+#if !defined(__vita__)                                   /* en Vita no hay sombras de focos (ver create_spot_shadow_targets) */
     destroy_spot_shadow_targets();
     create_spot_shadow_targets();
+#endif
 #endif
 }
 
@@ -1227,8 +1229,10 @@ void g3d_probe_variants(const char *when) {
         printf("G3D: STRTOD mesa_strtof(0.5)=%f (consumed %ld) mesa_strtod(1.0)=%f (consumed %ld) libc strtof(0.5)=%f\n", a, e1 ? (long)(e1 - "0.5") : -1L, b, e2 ? (long)(e2 - "1.0") : -1L, c); }
     const char *H = "#version 330 core\nin vec2 vUV; out vec4 F;\n";
     char b[1024];
+#if defined(__x86_64__) || defined(__i386__)   /* estado de la FPU de x86 (diagnostico de zink en PS5) */
     {   unsigned int cw = 0; unsigned short x87 = 0; cw = __builtin_ia32_stmxcsr(); __asm__ volatile("fnstcw %0" : "=m"(x87));
         printf("G3D: FPSTATE mxcsr=0x%x x87cw=0x%x\n", cw, (unsigned)x87); }
+#endif
     g3d_probe_variant("A_full_tonemap", hdr_resolve_frag);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; void main(){ F = vec4(texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n", H); g3d_probe_variant("B_texelFetch_fragcoord", b);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; void main(){ F = vec4(texture(uHDR, vUV).rgb, 1.0); }\n", H); g3d_probe_variant("C_texture", b);
@@ -1236,10 +1240,12 @@ void g3d_probe_variants(const char *when) {
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform float uE; void main(){ vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; F = vec4(h * uE, 1.0); }\n", H); g3d_probe_variant("E_fetch_times_uniform", b);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform float uE; uniform int uU; void main(){ float ao = (uU == 1) ? 0.5 : 1.0; vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; F = vec4(h * uE * ao, 1.0); }\n", H); g3d_probe_variant("F_with_ao_branch", b);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform sampler2D uB; uniform float uE; uniform float uA; void main(){ vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; vec3 c = h * uE + texture(uB, vUV).rgb * uA; F = vec4(c, 1.0); }\n", H); g3d_probe_variant("G_plus_bloom", b);
+#if defined(__x86_64__) || defined(__i386__)
     {   unsigned int saved = __builtin_ia32_stmxcsr(); __builtin_ia32_ldmxcsr(0x1F80);
         snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform float uE; uniform int uU; void main(){ float ao = (uU == 1) ? 0.5 : 1.0; vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; F = vec4(h * uE * ao, 1.0); }\n", H);
         g3d_probe_variant("F_with_default_mxcsr", b); g3d_probe_variant("A_with_default_mxcsr", hdr_resolve_frag);
         __builtin_ia32_ldmxcsr(saved); }
+#endif
     snprintf(b, sizeof b, "%suniform int uU; void main(){ F = vec4((uU == 1) ? 0.5 : 1.0); }\n", H); g3d_probe_variant("F2_int_cmp_only", b);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform float uE; uniform int uU; void main(){ vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; F = vec4(h * uE * float(uU), 1.0); }\n", H); g3d_probe_variant("F4_int_to_float_mul", b);
     snprintf(b, sizeof b, "%suniform sampler2D uHDR; uniform float uE; uniform float uU; void main(){ float ao = (uU > 0.5) ? 0.5 : 1.0; vec3 h = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb; F = vec4(h * uE * ao, 1.0); }\n", H); g3d_probe_variant("F5_float_cond", b);
@@ -1353,7 +1359,9 @@ void g3d_renderer_resolve_hdr(void) {
             printf("G3D: TONEMAP-PROG id=%u linked=%d active_uniforms=%d isProgram=%d\n", ts->id, lk, nu, (int)glIsProgram(ts->id));
             for (GLint i = 0; i < nu && i < 16; i++) { char nm[64]; GLsizei l = 0; GLint sz = 0; GLenum ty = 0; glGetActiveUniform(ts->id, i, 64, &l, &sz, &ty, nm);
                 printf("G3D:   active[%d]=%s loc=%d\n", i, nm, glGetUniformLocation(ts->id, nm)); }
+#ifdef GL_CONTEXT_FLAGS
             GLint ct = 0; glGetIntegerv(GL_CONTEXT_FLAGS, &ct); printf("G3D: ctxflags=0x%x\n", ct);
+#endif
         }
     }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);

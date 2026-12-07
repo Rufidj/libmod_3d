@@ -58,19 +58,14 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
-# Backend Vulkan (opcional, solo PC por ahora): cmake -DG3D_VULKAN=ON. Activarlo en ejecucion: G3D_BACKEND=vulkan (+ G3D_SPV_DIR)
+# Backend Vulkan: el RHI y su backend Vulkan viven en libbggfx (g_rhi.c, vulkan/), que tambien dibuja el 2D con el. Aqui solo
+# se define G3D_HAVE_VULKAN (con la misma opcion) para el codigo que tiene casos propios de Vulkan (fsr, ibl).
 option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
-# PS5: -DG3D_VK_PS5=ON compila el backend Vulkan para la consola (RADV enlazado en el titulo; funciones por volk; pantalla por VK_KHR_display)
 option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
 if(G3D_VK_PS5 AND IS_PROSPERO)
     add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
-    include_directories(../../vendor/ps5-vulkan)
-    set(G3D_VK_SOURCES libmod_3d_rhi_vk.c libmod_3d_gpu2d.c ../../vendor/ps5-vulkan/volk.c)
-endif()
-if(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN)
-    find_package(Vulkan REQUIRED)
+elseif(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT APPLE)
     add_definitions(-DG3D_HAVE_VULKAN)
-    set(G3D_VK_SOURCES libmod_3d_rhi_vk.c libmod_3d_gpu2d.c)
 endif()
 
 # ============================================================================
@@ -115,9 +110,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_glcaps.c
     libmod_3d_shader.c
     libmod_3d_texture.c
-    libmod_3d_rhi.c
     libmod_3d_rhi_gl.c
-    ${G3D_VK_SOURCES}
     libmod_3d_mesh.c
     libmod_3d_gltf.c
     libmod_3d_trlevel.c
@@ -270,9 +263,6 @@ elseif(IS_PROSPERO)
         ${STDLIBSFLAGS}
     )
 else()
-    if(G3D_VK_SOURCES)
-        target_link_libraries(mod_3d Vulkan::Vulkan)
-    endif()
     target_link_libraries(mod_3d
         ${SDL2_LIBRARY}
         ${SDL2_LIBRARIES}

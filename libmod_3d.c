@@ -6,6 +6,7 @@
  */
 
 #include "libmod_3d.h"
+#include "libmod_3d_rhi.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_entity.h"
 
@@ -3211,14 +3212,9 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
 
 void __bgdexport( libmod_3d, module_initialize )() {
     printf("G3D: module_initialize\n");
-#ifdef G3D_VK_PS5
-#define G3D_FORCE_VULKAN 1
-#else
-#define G3D_FORCE_VULKAN 0
-#endif
-#ifdef G3D_HAVE_VULKAN
-    { const char *be = getenv("G3D_BACKEND"); if (be && !strcmp(be, "vulkan") || G3D_FORCE_VULKAN) { extern void g_gpu_rhi_register(void); g_gpu_rhi_register(); } }
-#endif
+    /* El RHI vive en libbggfx; su backend GL esta aqui. Si el 2D ya arranco con Vulkan, este no se elige (rhi_register_backend
+       solo lo pone por omision cuando aun no hay ninguno). */
+    { extern const rhi_backend_ops rhi_gl_ops; rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops); }
     g3d_engine_obj_id = gr_new_object(INT64_MAX, g3d_object_info, g3d_object_draw, NULL);
     /* Register per-process hook for all C_3D instances */
     gr_register_instance_ctype_hook( C_3D_CTYPE, g3d_process_instance_hook );
