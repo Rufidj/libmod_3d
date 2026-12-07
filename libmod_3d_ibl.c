@@ -15,6 +15,7 @@
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_renderer.h"
 #include "libmod_3d_math.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,10 +43,12 @@ static struct {
     int ready;
     float intensity;
 #ifndef VITA
-    GLuint env_cube, irr_cube, pref_cube, brdf_lut;
-    GLuint fbo;
-    GLuint cube_vao, cube_vbo;
-    GLuint quad_vao, quad_vbo;
+    rhi_texture *env_tex, *irr_tex, *pref_tex;
+    rhi_target *rt;                      /* destino sin textura propia: se le engancha cada cara/nivel */
+    rhi_target *brdf_rt;                 /* BRDF LUT (RG16F) */
+    rhi_geometry *cube_geo, *quad_geo;
+    rhi_buffer *cube_vb, *quad_vb;
+    GLuint env_cube, irr_cube, pref_cube, brdf_lut, fbo;     /* ids GL: espejo transitorio */
 #endif
     G3DShaderProgram *sh_irr, *sh_pref, *sh_brdf;
 } g_ibl = { 0, 1, 1, 0, 1.0f };
@@ -257,21 +260,16 @@ static const float QUAD_VERTS[] = {
     -1,-1,   1, 1,  -1, 1,
 };
 
-static void make_cubemap(GLuint *tex, int size, int mips) {
-    glGenTextures(1, tex);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, *tex);
-    for (int f = 0; f < 6; f++) {
-        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GL_RGB16F,
-                     size, size, 0, GL_RGB, GL_FLOAT, NULL);
-    }
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER,
-                    mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    if (mips)
-        glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+static rhi_texture *make_cubemap(int size, int mips) {
+    int levels = 1;
+    if (mips) for (int sz = size; sz > 1; sz >>= 1) levels++;
+    rhi_texture_desc d = {0};
+    d.format = RHI_FMT_RGB16F; d.width = d.height = (uint32_t)size; d.mip_levels = (uint32_t)levels; d.cube = 1;
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+    d.sampler.mip_mode = mips ? RHI_MIP_LINEAR : RHI_MIP_NONE;
+    rhi_texture *t = rhi_texture_create(&d);
+    if (mips) rhi_texture_generate_mips(t);
+    return t;
 }
 
 static int ibl_init(void) {
@@ -288,59 +286,43 @@ static int ibl_init(void) {
     }
 
     printf("G3D: TIMING ibl.shaders=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    glGenVertexArrays(1, &g_ibl.cube_vao);
-    glGenBuffers(1, &g_ibl.cube_vbo);
-    glBindVertexArray(g_ibl.cube_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ibl.cube_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(CUBE_VERTS), CUBE_VERTS, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-
-    glGenVertexArrays(1, &g_ibl.quad_vao);
-    glGenBuffers(1, &g_ibl.quad_vbo);
-    glBindVertexArray(g_ibl.quad_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ibl.quad_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(QUAD_VERTS), QUAD_VERTS, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int c3[1] = {3}; g_ibl.cube_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, CUBE_VERTS, sizeof(CUBE_VERTS), 1, c3, &g_ibl.cube_vb); }
+    { int c2[1] = {2}; g_ibl.quad_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, QUAD_VERTS, sizeof(QUAD_VERTS), 1, c2, &g_ibl.quad_vb); }
 
     printf("G3D: TIMING ibl.buffers=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    make_cubemap(&g_ibl.env_cube, ENV_SIZE, 1);
+    g_ibl.env_tex = make_cubemap(ENV_SIZE, 1); g_ibl.env_cube = rhi_gl_texture_id(g_ibl.env_tex);
     printf("G3D: TIMING ibl.env_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    make_cubemap(&g_ibl.irr_cube, IRR_SIZE, 0);
+    g_ibl.irr_tex = make_cubemap(IRR_SIZE, 0); g_ibl.irr_cube = rhi_gl_texture_id(g_ibl.irr_tex);
     printf("G3D: TIMING ibl.irr_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    make_cubemap(&g_ibl.pref_cube, PREF_SIZE, 1);
+    g_ibl.pref_tex = make_cubemap(PREF_SIZE, 1); g_ibl.pref_cube = rhi_gl_texture_id(g_ibl.pref_tex);
 
     printf("G3D: TIMING ibl.pref_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    glGenTextures(1, &g_ibl.brdf_lut);
-    glBindTexture(GL_TEXTURE_2D, g_ibl.brdf_lut);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, BRDF_SIZE, BRDF_SIZE, 0, GL_RG, GL_FLOAT, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    {
+        rhi_target_desc bd = {0};
+        bd.width = bd.height = BRDF_SIZE; bd.color_format = RHI_FMT_RG16F;
+        bd.sampler.min_filter = bd.sampler.mag_filter = RHI_FILTER_LINEAR; bd.sampler.wrap_u = bd.sampler.wrap_v = RHI_WRAP_CLAMP;
+        g_ibl.brdf_rt = rhi_target_create(&bd);
+        g_ibl.brdf_lut = rhi_gl_texture_id(rhi_target_color(g_ibl.brdf_rt));
+    }
 
     printf("G3D: TIMING ibl.brdf_tex=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    glGenFramebuffers(1, &g_ibl.fbo);
+    g_ibl.rt = rhi_target_create_view();
+    g_ibl.fbo = rhi_gl_target_fbo(g_ibl.rt);
 
     /* The BRDF LUT depends on nothing but the BRDF: bake it once. */
     GLint prev_fbo = 0, prev_vp[4];
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    glGetIntegerv(GL_VIEWPORT, prev_vp);
-    glBindFramebuffer(GL_FRAMEBUFFER, g_ibl.fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           g_ibl.brdf_lut, 0);
-    glViewport(0, 0, BRDF_SIZE, BRDF_SIZE);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    prev_fbo = (GLint)rhi_gl_target_current();
+    rhi_get_viewport(prev_vp);
+    rhi_target_bind(g_ibl.brdf_rt);
+    rhi_viewport(0, 0, BRDF_SIZE, BRDF_SIZE);
+    rhi_set_depth_test(0);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
     g3d_shader_use(g_ibl.sh_brdf);
-    glBindVertexArray(g_ibl.quad_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    rhi_draw(g_ibl.quad_geo, RHI_TOPO_TRIANGLES, 0, 6);
+    rhi_geometry_unbind();
+    rhi_gl_target_bind_raw((uint32_t)prev_fbo);
+    rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
 
     g_ibl.initialized = 1;
     printf("G3D: TIMING ibl_init=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
@@ -361,9 +343,8 @@ static void face_views(Mat4 out[6]) {
 }
 
 static void draw_cube(void) {
-    glBindVertexArray(g_ibl.cube_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
-    glBindVertexArray(0);
+    rhi_draw(g_ibl.cube_geo, RHI_TOPO_TRIANGLES, 0, 36);
+    rhi_geometry_unbind();
 }
 
 /* ---- Incremental bake -----------------------------------------------------------------------
@@ -386,31 +367,27 @@ static int g_ibl_running = 0;
 /* Returns 0 if the sky is not ready yet (the bake is abandoned and retried later). */
 static int ibl_run_step(int s, const Mat4 *views, Mat4 proj) {
     if (s < 6) {                                         /* 1. sky -> environment cubemap */
-        glViewport(0, 0, ENV_SIZE, ENV_SIZE);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_TEXTURE_CUBE_MAP_POSITIVE_X + s, g_ibl.env_cube, 0);
-        glClear(GL_COLOR_BUFFER_BIT);
+        rhi_viewport(0, 0, ENV_SIZE, ENV_SIZE);
+        rhi_target_attach(g_ibl.rt, g_ibl.env_tex, 0, (uint32_t)s);
+        { float cc_[4]; g3d_renderer_get_clear_color(cc_); rhi_clear(RHI_CLEAR_COLOR, cc_[0], cc_[1], cc_[2], cc_[3]); }
         return g3d_sky_render_env(views[s], proj) ? 1 : 0;
     }
     s -= 6;
-    glDisable(GL_DEPTH_TEST);
+    rhi_set_depth_test(0);
     if (s == 0) {                                        /* env mips: the prefilter samples them */
-        glBindTexture(GL_TEXTURE_CUBE_MAP, g_ibl.env_cube);
-        glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+        rhi_texture_generate_mips(g_ibl.env_tex);
         return 1;
     }
     s -= 1;
     if (s < 6) {                                         /* 2. diffuse irradiance */
         g3d_shader_use(g_ibl.sh_irr);
         g3d_shader_set_mat4(g_ibl.sh_irr, "uProjection", proj);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_CUBE_MAP, g_ibl.env_cube);
+        rhi_texture_bind(g_ibl.env_tex, 0);
         g3d_shader_set_int(g_ibl.sh_irr, "uEnv", 0);
-        glViewport(0, 0, IRR_SIZE, IRR_SIZE);
+        rhi_viewport(0, 0, IRR_SIZE, IRR_SIZE);
         g3d_shader_set_mat4(g_ibl.sh_irr, "uViewRot", views[s]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_TEXTURE_CUBE_MAP_POSITIVE_X + s, g_ibl.irr_cube, 0);
-        glClear(GL_COLOR_BUFFER_BIT);
+        rhi_target_attach(g_ibl.rt, g_ibl.irr_tex, 0, (uint32_t)s);
+        { float cc_[4]; g3d_renderer_get_clear_color(cc_); rhi_clear(RHI_CLEAR_COLOR, cc_[0], cc_[1], cc_[2], cc_[3]); }
         draw_cube();
         return 1;
     }
@@ -421,20 +398,32 @@ static int ibl_run_step(int s, const Mat4 *views, Mat4 proj) {
     g3d_shader_use(g_ibl.sh_pref);
     g3d_shader_set_mat4(g_ibl.sh_pref, "uProjection", proj);
     g3d_shader_set_float(g_ibl.sh_pref, "uEnvSize", (float)ENV_SIZE);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, g_ibl.env_cube);
+    rhi_texture_bind(g_ibl.env_tex, 0);
     g3d_shader_set_int(g_ibl.sh_pref, "uEnv", 0);
-    glViewport(0, 0, msize, msize);
+    rhi_viewport(0, 0, msize, msize);
     g3d_shader_set_float(g_ibl.sh_pref, "uRoughness", (float)mip / (float)(PREF_MIPS - 1));
     g3d_shader_set_mat4(g_ibl.sh_pref, "uViewRot", views[f]);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, g_ibl.pref_cube, mip);
-    glClear(GL_COLOR_BUFFER_BIT);
+    rhi_target_attach(g_ibl.rt, g_ibl.pref_tex, (uint32_t)mip, (uint32_t)f);
+    { float cc_[4]; g3d_renderer_get_clear_color(cc_); rhi_clear(RHI_CLEAR_COLOR, cc_[0], cc_[1], cc_[2], cc_[3]); }
     draw_cube();
     return 1;
 }
 
+#ifdef G3D_HAVE_VULKAN
+void rhi_vk_debug_texel(const char *name, rhi_texture *t, uint32_t level, uint32_t layer);
+void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer);
+#endif
 void g3d_ibl_update(void) {
+#ifdef G3D_HAVE_VULKAN
+    {   static int f = 0, on = -1; if (on < 0) on = getenv("G3D_IBL_DEBUG") != NULL;
+        if (on && g_ibl.env_tex && ++f == 400) {
+            for (int fc = 0; fc < 6; fc += 3) { rhi_vk_debug_texel("env", g_ibl.env_tex, 0, fc); rhi_vk_debug_texel("env", g_ibl.env_tex, 2, fc);
+                rhi_vk_debug_texel("irr", g_ibl.irr_tex, 0, fc); rhi_vk_debug_texel("pref", g_ibl.pref_tex, 0, fc); rhi_vk_debug_texel("pref", g_ibl.pref_tex, 2, fc); }
+            if (g_ibl.brdf_rt) rhi_vk_debug_texel("brdf(2D, RG16F)", rhi_target_color(g_ibl.brdf_rt), 0, 0);
+            rhi_vk_debug_clear_test(g_ibl.env_tex, 1); rhi_vk_debug_texel("env tras limpiar a 1,2,3,4", g_ibl.env_tex, 0, 1);
+            fprintf(stderr, "IBL-TEXEL ready=%d dirty=%d enabled=%d\n", g_ibl.ready, g_ibl.dirty, g_ibl.enabled);
+        } }
+#endif
     if (!g_ibl.enabled || !g_ibl.dirty)
         return;
     if (!ibl_init())
@@ -453,16 +442,16 @@ void g3d_ibl_update(void) {
     }
 
     GLint prev_fbo = 0, prev_vp[4];
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    glGetIntegerv(GL_VIEWPORT, prev_vp);
+    prev_fbo = (GLint)rhi_gl_target_current();
+    rhi_get_viewport(prev_vp);
 
     Mat4 views[6];
     face_views(views);
     Mat4 proj = mat4_perspective(90.0f, 1.0f, 0.1f, 10.0f);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_ibl.fbo);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    rhi_target_bind(g_ibl.rt);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
 
     int budget = g_ibl.ready ? IBL_STEPS_PER_UPDATE : IBL_STEPS;   /* first bake: all at once */
     int sky_ok = 1;
@@ -471,9 +460,9 @@ void g3d_ibl_update(void) {
         g_ibl_step++;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-    glEnable(GL_DEPTH_TEST);
+    rhi_gl_target_bind_raw((uint32_t)prev_fbo);
+    rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    rhi_set_depth_test(1);
 
     if (!sky_ok) {               /* the sky isn't up yet: stay dirty and retry later */
         g_ibl_running = 0; g_ibl_step = 0;
@@ -489,27 +478,19 @@ void g3d_ibl_update(void) {
 int g3d_ibl_bind(int unit_irradiance, int unit_prefilter, int unit_brdf) {
     if (!g_ibl.enabled || !g_ibl.ready)
         return 0;
-    glActiveTexture(GL_TEXTURE0 + unit_irradiance);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, g_ibl.irr_cube);
-    glActiveTexture(GL_TEXTURE0 + unit_prefilter);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, g_ibl.pref_cube);
-    glActiveTexture(GL_TEXTURE0 + unit_brdf);
-    glBindTexture(GL_TEXTURE_2D, g_ibl.brdf_lut);
+    rhi_texture_bind(g_ibl.irr_tex, unit_irradiance);
+    rhi_texture_bind(g_ibl.pref_tex, unit_prefilter);
+    rhi_texture_bind(rhi_target_color(g_ibl.brdf_rt), unit_brdf);
     return 1;
 }
 
 void g3d_ibl_shutdown(void) {
     if (!g_ibl.initialized)
         return;
-    glDeleteTextures(1, &g_ibl.env_cube);
-    glDeleteTextures(1, &g_ibl.irr_cube);
-    glDeleteTextures(1, &g_ibl.pref_cube);
-    glDeleteTextures(1, &g_ibl.brdf_lut);
-    glDeleteFramebuffers(1, &g_ibl.fbo);
-    glDeleteVertexArrays(1, &g_ibl.cube_vao);
-    glDeleteBuffers(1, &g_ibl.cube_vbo);
-    glDeleteVertexArrays(1, &g_ibl.quad_vao);
-    glDeleteBuffers(1, &g_ibl.quad_vbo);
+    rhi_texture_destroy(g_ibl.env_tex); rhi_texture_destroy(g_ibl.irr_tex); rhi_texture_destroy(g_ibl.pref_tex);
+    rhi_target_destroy(g_ibl.brdf_rt); rhi_target_destroy(g_ibl.rt);
+    rhi_geometry_destroy(g_ibl.cube_geo); rhi_buffer_destroy(g_ibl.cube_vb);
+    rhi_geometry_destroy(g_ibl.quad_geo); rhi_buffer_destroy(g_ibl.quad_vb);
     if (g_ibl.sh_irr)  g3d_shader_free(g_ibl.sh_irr);
     if (g_ibl.sh_pref) g3d_shader_free(g_ibl.sh_pref);
     if (g_ibl.sh_brdf) g3d_shader_free(g_ibl.sh_brdf);

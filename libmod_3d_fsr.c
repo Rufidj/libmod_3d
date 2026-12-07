@@ -23,6 +23,12 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include "fsr_shader.h"
+#ifdef G3D_HAVE_VULKAN
+#ifdef __cplusplus
+extern "C"
+#endif
+int rhi_vk_screen_flip_h(void);
+#endif
 #endif
 
 static int g_enabled = 0;          /* opt-in: it changes how the frame looks */
@@ -43,7 +49,8 @@ static struct {
     int rw, rh, dw, dh;
     GLuint in_tex, in_fbo;         /* render-res frame: EASU's input */
     GLuint up_tex, up_fbo;         /* display-res upscaled: RCAS's input */
-    GLuint vao, vbo;
+    rhi_target *in_rt, *up_rt;     /* los destinos en el RHI; *_tex/_fbo son su espejo GL */
+    rhi_geometry *geo; rhi_buffer *rvb;
     G3DShaderProgram *sh_easu, *sh_rcas;
 } g;
 
@@ -162,6 +169,7 @@ static int fsr_init(void) {
             "%s\n"
             "uniform uvec4 uConRcas;\n"
             "uniform vec2 uOutOffset;\n"
+            "uniform float uFlipH;\n"
             "out vec4 FragColor;\n"
             "void main() {\n"
             "    AF3 c;\n"
@@ -170,7 +178,10 @@ static int fsr_init(void) {
                letterboxed/offset viewport (BennuGD scales its physical viewport
                and renders into FBO 0) those differ and the image comes out
                shifted by the offset. */
-            "    FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy - uOutOffset), uConRcas);\n"
+            "    vec2 fc = gl_FragCoord.xy;\n"
+            /* Vulkan: en la pantalla gl_FragCoord.y empieza arriba; uFlipH = alto de la pantalla lo devuelve al origen de GL */
+            "    if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
+            "    FsrRcasF(c.r, c.g, c.b, AU2(fc - uOutOffset), uConRcas);\n"
             "    FragColor = vec4(c, 1.0);\n"
             "}\n",
             FFX_A_GLSL, FFX_FSR1_GLSL);
@@ -184,41 +195,26 @@ static int fsr_init(void) {
         return 0;
     }
 
-    glGenVertexArrays(1, &g.vao);
-    glGenBuffers(1, &g.vbo);
-    glBindVertexArray(g.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(QUAD), QUAD, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int c2[1] = {2}; g.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, QUAD, sizeof(QUAD), 1, c2, &g.rvb); }
 
     g.init = 1;
     printf("G3D: FSR 1 ready (EASU + RCAS, float path)\n");
     return 1;
 }
 
-static GLuint make_rt(GLuint *fbo, int w, int h, int point) {
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+static GLuint make_rt(rhi_target **rt, GLuint *fbo, int w, int h, int point) {
     /* EASU gathers exact texels and filters them itself: no hardware filtering. */
-    GLint f = point ? GL_NEAREST : GL_LINEAR;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenFramebuffers(1, fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-    return tex;
+    rhi_filter f = point ? RHI_FILTER_NEAREST : RHI_FILTER_LINEAR;
+    rhi_target_desc d = { (uint32_t)w, (uint32_t)h, RHI_FMT_RGBA8, 0, { f, f, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+    *rt = rhi_target_create(&d);
+    *fbo = rhi_gl_target_fbo(*rt);
+    return rhi_gl_texture_id(rhi_target_color(*rt));
 }
 
 static void free_targets(void) {
-    if (g.in_tex) { glDeleteTextures(1, &g.in_tex); glDeleteFramebuffers(1, &g.in_fbo); }
-    if (g.up_tex) { glDeleteTextures(1, &g.up_tex); glDeleteFramebuffers(1, &g.up_fbo); }
-    g.in_tex = g.up_tex = 0;
+    rhi_target_destroy(g.in_rt); rhi_target_destroy(g.up_rt);
+    g.in_rt = g.up_rt = NULL;
+    g.in_tex = g.up_tex = 0; g.in_fbo = g.up_fbo = 0;
 }
 
 unsigned int g3d_fsr_input_fbo(int render_w, int render_h, int display_w, int display_h) {
@@ -230,12 +226,11 @@ unsigned int g3d_fsr_input_fbo(int render_w, int render_h, int display_w, int di
         return 0;
     if (!g.in_tex || g.rw != render_w || g.rh != render_h ||
         g.dw != display_w || g.dh != display_h) {
-        GLint prev = 0;
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+        GLint prev = (GLint)rhi_gl_target_current();
         free_targets();
-        g.in_tex = make_rt(&g.in_fbo, render_w, render_h, 1);   /* point: EASU gathers */
-        g.up_tex = make_rt(&g.up_fbo, display_w, display_h, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+        g.in_tex = make_rt(&g.in_rt, &g.in_fbo, render_w, render_h, 1);   /* point: EASU gathers */
+        g.up_tex = make_rt(&g.up_rt, &g.up_fbo, display_w, display_h, 0);
+        rhi_gl_target_bind_raw((uint32_t)prev);
         g.rw = render_w; g.rh = render_h;
         g.dw = display_w; g.dh = display_h;
         printf("G3D: FSR upscaling %dx%d -> %dx%d (%.0f%% of the pixels)\n",
@@ -254,44 +249,47 @@ void g3d_fsr_apply(unsigned int dst_fbo, int vp_x, int vp_y, int vp_w, int vp_h)
              (float)g.rw, (float)g.rh, (float)g.dw, (float)g.dh);
     rcas_con(cr, g_sharpness);
 
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glBindVertexArray(g.vao);
+    rhi_set_depth_test(0);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
 
     /* EASU: render res -> display res */
-    glBindFramebuffer(GL_FRAMEBUFFER, g.up_fbo);
-    glViewport(0, 0, g.dw, g.dh);
+    rhi_target_bind(g.up_rt);
+    rhi_viewport(0, 0, g.dw, g.dh);
     g3d_shader_use(g.sh_easu);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g.in_tex);
+    rhi_texture_bind(rhi_target_color(g.in_rt), 0);
     g3d_shader_set_int(g.sh_easu, "uInput", 0);
-    glUniform4uiv(g3d_shader_get_uniform(g.sh_easu, "uCon0"), 1, c0);
-    glUniform4uiv(g3d_shader_get_uniform(g.sh_easu, "uCon1"), 1, c1);
-    glUniform4uiv(g3d_shader_get_uniform(g.sh_easu, "uCon2"), 1, c2);
-    glUniform4uiv(g3d_shader_get_uniform(g.sh_easu, "uCon3"), 1, c3);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    rhi_uniform_uvec4(g.sh_easu->rhi, "uCon0", c0);
+    rhi_uniform_uvec4(g.sh_easu->rhi, "uCon1", c1);
+    rhi_uniform_uvec4(g.sh_easu->rhi, "uCon2", c2);
+    rhi_uniform_uvec4(g.sh_easu->rhi, "uCon3", c3);
+    rhi_draw(g.geo, RHI_TOPO_TRIANGLES, 0, 6);
 
     /* RCAS: sharpen at display res, straight into the real target */
-    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
-    glViewport(vp_x, vp_y, vp_w, vp_h);
+    rhi_gl_target_bind_raw((uint32_t)(dst_fbo));
+    rhi_viewport(vp_x, vp_y, vp_w, vp_h);
     g3d_shader_use(g.sh_rcas);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g.up_tex);
+    rhi_texture_bind(rhi_target_color(g.up_rt), 0);
     g3d_shader_set_int(g.sh_rcas, "uInput", 0);
-    glUniform2f(g3d_shader_get_uniform(g.sh_rcas, "uOutOffset"), (float)vp_x, (float)vp_y);
-    glUniform4uiv(g3d_shader_get_uniform(g.sh_rcas, "uConRcas"), 1, cr);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    rhi_uniform_vec2(g.sh_rcas->rhi, "uOutOffset", (float)vp_x, (float)vp_y);
+    {
+        float fh = 0.0f;
+#ifdef G3D_HAVE_VULKAN
+        fh = (float)rhi_vk_screen_flip_h();
+#endif
+        rhi_uniform_float(g.sh_rcas->rhi, "uFlipH", fh);
+    }
+    rhi_uniform_uvec4(g.sh_rcas->rhi, "uConRcas", cr);
+    rhi_draw(g.geo, RHI_TOPO_TRIANGLES, 0, 6);
 
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
     glActiveTexture(GL_TEXTURE0);
 }
 
 void g3d_fsr_shutdown(void) {
     if (!g.init) return;
     free_targets();
-    if (g.vao) glDeleteVertexArrays(1, &g.vao);
-    if (g.vbo) glDeleteBuffers(1, &g.vbo);
+    rhi_geometry_destroy(g.geo); rhi_buffer_destroy(g.rvb); g.geo = NULL; g.rvb = NULL;
     if (g.sh_easu) g3d_shader_free(g.sh_easu);
     if (g.sh_rcas) g3d_shader_free(g.sh_rcas);
     memset(&g, 0, sizeof(g));

@@ -58,6 +58,21 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
+# Backend Vulkan (opcional, solo PC por ahora): cmake -DG3D_VULKAN=ON. Activarlo en ejecucion: G3D_BACKEND=vulkan (+ G3D_SPV_DIR)
+option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
+# PS5: -DG3D_VK_PS5=ON compila el backend Vulkan para la consola (RADV enlazado en el titulo; funciones por volk; pantalla por VK_KHR_display)
+option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
+if(G3D_VK_PS5 AND IS_PROSPERO)
+    add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
+    include_directories(../../vendor/ps5-vulkan)
+    set(G3D_VK_SOURCES libmod_3d_rhi_vk.c libmod_3d_gpu2d.c ../../vendor/ps5-vulkan/volk.c)
+endif()
+if(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN)
+    find_package(Vulkan REQUIRED)
+    add_definitions(-DG3D_HAVE_VULKAN)
+    set(G3D_VK_SOURCES libmod_3d_rhi_vk.c libmod_3d_gpu2d.c)
+endif()
+
 # ============================================================================
 # Include directories
 # ============================================================================
@@ -100,6 +115,9 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_glcaps.c
     libmod_3d_shader.c
     libmod_3d_texture.c
+    libmod_3d_rhi.c
+    libmod_3d_rhi_gl.c
+    ${G3D_VK_SOURCES}
     libmod_3d_mesh.c
     libmod_3d_gltf.c
     libmod_3d_trlevel.c
@@ -173,17 +191,11 @@ endif()
 # VITA always uses the fallback (Jolt is excluded there).
 # ============================================================================
 option(USE_JOLT "Use Jolt Physics for rigid bodies" ON)
-if(IS_PROSPERO)
-    # TODO(ps5): cross-compiling Jolt (C++17, exceptions/RTTI assumptions) through
-    # the prospero-clang18 wrapper is its own piece of work - deferred, fall back
-    # to the built-in rigid bodies for now so the rest of the module builds.
-    set(USE_JOLT OFF)
-endif()
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/jolt/Build/CMakeLists.txt")
+if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/jolt/Build/CMakeLists.txt")
     message(WARNING "USE_JOLT is ON but jolt/ is missing - falling back to the built-in rigid bodies")
     set(USE_JOLT OFF)
 endif()
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO)
+if(USE_JOLT AND NOT IS_VITA)
     list(APPEND SOURCES_LIBMOD_3D libmod_3d_jolt.cpp)
 endif()
 
@@ -197,19 +209,25 @@ set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c 
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
 
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO)
+if(USE_JOLT AND NOT IS_VITA)
     set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
     set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
     set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
     set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
     set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
     set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+    if(IS_PROSPERO)
+        # el perfilador de Jolt usa un thread_local con wrapper de init (_ZTH...), que el enlazador de PS5 no resuelve
+        set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+        set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+    endif()
     set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: el compute de DX12 de Jolt pide dxcapi.h (no se usa)
     # Jolt is a static lib linked into our .so -> must be position-independent.
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
     add_subdirectory(jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
-    set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF)
+    set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # cada plataforma en su carpeta: antes todas escribian en build/bin/libJolt.a y se pisaban
     target_compile_definitions(mod_3d PRIVATE USE_JOLT)
     target_link_libraries(mod_3d Jolt)
     set_target_properties(mod_3d PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -252,6 +270,9 @@ elseif(IS_PROSPERO)
         ${STDLIBSFLAGS}
     )
 else()
+    if(G3D_VK_SOURCES)
+        target_link_libraries(mod_3d Vulkan::Vulkan)
+    endif()
     target_link_libraries(mod_3d
         ${SDL2_LIBRARY}
         ${SDL2_LIBRARIES}

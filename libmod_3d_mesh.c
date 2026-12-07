@@ -124,7 +124,8 @@ static unsigned int g_fotograma = 0;
 
 static void sector_soltar(int i) {
     G3DMesh *m = g_res[i];
-    glDeleteVertexArrays(1, &m->vao); glDeleteBuffers(1, &m->vbo); glDeleteBuffers(1, &m->ebo);
+    rhi_geometry_destroy(m->rhi_geo); rhi_buffer_destroy(m->rhi_vb); rhi_buffer_destroy(m->rhi_ib);
+    m->rhi_geo = NULL; m->rhi_vb = m->rhi_ib = NULL;
     m->vao = m->vbo = m->ebo = 0; m->gpu_uploaded = 0;
     g_res[i] = g_res[--g_nres];
 }
@@ -154,47 +155,23 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     double T[8]; int ti = 0; T[ti++] = g3d_mesh_prof_now();
 
 #ifndef VITA
-    /* Create VAO */
-    glGenVertexArrays(1, &mesh->vao);
-    glBindVertexArray(mesh->vao);
-    T[ti++] = g3d_mesh_prof_now();   /* 1: after genVAO+bindVAO */
-
-    /* Create VBO (vertex buffer) */
-    glGenBuffers(1, &mesh->vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
-    T[ti++] = g3d_mesh_prof_now();   /* 2: after genBuffer+bind */
-    glBufferData(GL_ARRAY_BUFFER, mesh->vertex_count * sizeof(G3DVertex),
-                 mesh->vertices, GL_STATIC_DRAW);
-    T[ti++] = g3d_mesh_prof_now();   /* 3: after VBO glBufferData */
-
-    /* Vertex attributes */
-    /* Position (location 0) */
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, position));
-
-    /* Normal (location 1) */
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, normal));
-
-    /* Texcoord (location 2) */
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, texcoord));
-
-    /* Create EBO (element buffer) */
-    glGenBuffers(1, &mesh->ebo);
-    T[ti++] = g3d_mesh_prof_now();   /* 4: after attribs */
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, mesh->index_count * sizeof(uint32_t),
-                 mesh->indices, GL_STATIC_DRAW);
-    T[ti++] = g3d_mesh_prof_now();   /* 5: after EBO glBufferData */
-
-    /* Unbind VAO */
-    glBindVertexArray(0);
-    T[ti++] = g3d_mesh_prof_now();   /* 6: end */
-    { static int n = 0; if (n++ < 12) printf("G3D: PROF upload#%d v=%u i=%u: vao=%.1f genbuf=%.1f vbo=%.1f attribs=%.1f ebo=%.1f unbind=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2], T[4]-T[3], T[5]-T[4], T[6]-T[5]); }
+    /* Buffers y geometria por el RHI (el backend GL hace lo mismo que el codigo directo de antes) */
+    {
+        static const rhi_vertex_layout layout = { sizeof(G3DVertex), 3, {
+            { 0, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, position) },
+            { 1, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, normal) },
+            { 2, 2, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, texcoord) } } };
+        mesh->rhi_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, mesh->vertex_count * sizeof(G3DVertex), mesh->vertices);
+        T[ti++] = g3d_mesh_prof_now();   /* 1: VBO */
+        mesh->rhi_ib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, mesh->index_count * sizeof(uint32_t), mesh->indices);
+        T[ti++] = g3d_mesh_prof_now();   /* 2: EBO */
+        mesh->rhi_geo = rhi_geometry_create(&layout, mesh->rhi_vb, mesh->rhi_ib, RHI_INDEX_U32);
+        T[ti++] = g3d_mesh_prof_now();   /* 3: geometria */
+        mesh->vbo = rhi_gl_buffer_id(mesh->rhi_vb);        /* espejo transitorio */
+        mesh->ebo = rhi_gl_buffer_id(mesh->rhi_ib);
+        mesh->vao = rhi_gl_geometry_vao(mesh->rhi_geo);
+    }
+    { static int n = 0; if (n++ < 12) printf("G3D: PROF upload#%d v=%u i=%u: vbo=%.1f ebo=%.1f geometry=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2]); }
 
     mesh->gpu_uploaded = 1;
     if (mesh->sector) return 1;             /* se suben cientos mientras se conduce: sin registro */
@@ -222,9 +199,8 @@ void g3d_mesh_render(G3DMesh *mesh) {
         return;
 
 #ifndef VITA
-    glBindVertexArray(mesh->vao);
-    glDrawElements(GL_TRIANGLES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
+    rhi_draw_indexed(mesh->rhi_geo, RHI_TOPO_TRIANGLES, mesh->index_count, 0);
+    rhi_geometry_unbind();
 #endif
 }
 
@@ -234,16 +210,7 @@ void g3d_mesh_update_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->vertices)
         return;
 #ifndef VITA
-    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
-#ifdef __vita__
-    /* se cambia entero: pedir uno nuevo. En vitaGL, SubData de un buffer en uso copia antes todo el contenido viejo. */
-    glBufferData(GL_ARRAY_BUFFER, (long)(mesh->vertex_count * sizeof(G3DVertex)), mesh->vertices, GL_DYNAMIC_DRAW);
-#else
-    glBufferSubData(GL_ARRAY_BUFFER, 0,
-                    (long)(mesh->vertex_count * sizeof(G3DVertex)),
-                    mesh->vertices);
-#endif
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    rhi_buffer_update(mesh->rhi_vb, 0, mesh->vertex_count * sizeof(G3DVertex), mesh->vertices);
 #endif
 }
 
@@ -251,11 +218,7 @@ void g3d_mesh_update_indices_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->indices)
         return;
 #ifndef VITA
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->ebo);
-    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0,
-                    (long)(mesh->index_count * sizeof(uint32_t)),
-                    mesh->indices);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    rhi_buffer_update(mesh->rhi_ib, 0, mesh->index_count * sizeof(uint32_t), mesh->indices);
 #endif
 }
 
@@ -375,12 +338,10 @@ void g3d_mesh_free(G3DMesh *mesh) {
 #endif
 
 #ifndef VITA
-    if (mesh->vao)
-        glDeleteVertexArrays(1, &mesh->vao);
-    if (mesh->vbo)
-        glDeleteBuffers(1, &mesh->vbo);
-    if (mesh->ebo)
-        glDeleteBuffers(1, &mesh->ebo);
+    rhi_geometry_destroy(mesh->rhi_geo);
+    rhi_buffer_destroy(mesh->rhi_vb);
+    rhi_buffer_destroy(mesh->rhi_ib);
+    mesh->rhi_geo = NULL; mesh->rhi_vb = mesh->rhi_ib = NULL; mesh->vao = mesh->vbo = mesh->ebo = 0;
 #endif
 
     if (mesh->vertices)

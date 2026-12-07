@@ -121,7 +121,7 @@ static const char *flow_frag =
 /* ---- state ------------------------------------------------------------- */
 
 typedef struct {
-    unsigned int vao, vbo, ebo;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb, *rib;
     int index_count;
     float speed;
     float tiling;
@@ -200,26 +200,16 @@ static int flow_register(const float *vdata, int vcount, int cols, int rows,
 
     const int stride = 6; /* xyz, uv, turb */
     FlowQuad *q = &g_flow.quads[g_flow.count];
-    glGenVertexArrays(1, &q->vao);
-    glBindVertexArray(q->vao);
-    glGenBuffers(1, &q->vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, q->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (long)(vcount * stride * sizeof(float)), vdata,
-                 GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride * sizeof(float),
-                          (void *)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride * sizeof(float),
-                          (void *)(3 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, stride * sizeof(float),
-                          (void *)(5 * sizeof(float)));
-    glGenBuffers(1, &q->ebo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, q->ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (long)(icount * sizeof(unsigned short)),
-                 idata, GL_STATIC_DRAW);
-    glBindVertexArray(0);
+    {
+        rhi_vertex_layout lay = {0};
+        lay.stride = stride * sizeof(float); lay.attr_count = 3;
+        lay.attrs[0] = (rhi_vertex_attr){0, 3, RHI_ATTR_FLOAT, 0, 0};
+        lay.attrs[1] = (rhi_vertex_attr){1, 2, RHI_ATTR_FLOAT, 0, 3 * sizeof(float)};
+        lay.attrs[2] = (rhi_vertex_attr){2, 1, RHI_ATTR_FLOAT, 0, 5 * sizeof(float)};
+        q->rvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)vcount * stride * sizeof(float), vdata);
+        q->rib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, (size_t)icount * sizeof(unsigned short), idata);
+        q->geo = rhi_geometry_create(&lay, q->rvb, q->rib, RHI_INDEX_U16);
+    }
 
     q->index_count = icount;
     q->speed = speed * (g_flow.speed_mul > 0.0f ? g_flow.speed_mul : 1.0f);
@@ -605,11 +595,10 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(g_flow.shader, "uLightDir", ldir);
     g3d_shader_set_vec3(g_flow.shader, "uLightColor", lcol);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
+    rhi_set_cull(RHI_CULL_NONE);
 
     for (int i = 0; i < g_flow.count; i++) {
         FlowQuad *q = &g_flow.quads[i];
@@ -621,20 +610,18 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(g_flow.shader, "uColor",
                             vec3_make(q->color[0], q->color[1], q->color[2]));
         if (q->tex) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, q->tex);
+            rhi_texture_bind_gl(q->tex, 0);
             g3d_shader_set_int(g_flow.shader, "uTex", 0);
             g3d_shader_set_int(g_flow.shader, "uHasTex", 1);
         } else {
             g3d_shader_set_int(g_flow.shader, "uHasTex", 0);
         }
-        glBindVertexArray(q->vao);
-        glDrawElements(GL_TRIANGLES, q->index_count, GL_UNSIGNED_SHORT, 0);
+        rhi_draw_indexed(q->geo, RHI_TOPO_TRIANGLES, (uint32_t)q->index_count, 0);
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -643,11 +630,9 @@ void g3d_flow_clear(void) {
 #ifndef VITA
     for (int i = 0; i < g_flow.count; i++) {
         FlowQuad *q = &g_flow.quads[i];
-        if (q->vao) glDeleteVertexArrays(1, &q->vao);
-        if (q->vbo) glDeleteBuffers(1, &q->vbo);
-        if (q->ebo) glDeleteBuffers(1, &q->ebo);
+        rhi_geometry_destroy(q->geo); rhi_buffer_destroy(q->rvb); rhi_buffer_destroy(q->rib);
         q->active = 0;
-        q->vao = q->vbo = q->ebo = 0;
+        q->geo = NULL; q->rvb = q->rib = NULL;
     }
 #endif
     g_flow.count = 0;

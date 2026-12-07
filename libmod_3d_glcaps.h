@@ -57,6 +57,7 @@ typedef struct {
 
 /* Query (once) and return the capabilities of the CURRENT GL context. Must be
    called with a context bound; the result is cached, so call it freely. */
+void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellation);   /* backend Vulkan: sin contexto GL */
 const G3DGLCaps *g3d_glcaps(void);
 
 /* Re-query, e.g. after switching contexts. */

@@ -40,11 +40,12 @@ void g3d_smaa_set_enabled(int enable) { g_enabled = enable ? 1 : 0; }
 static struct {
     int init, failed;
     int w, h;
-    GLuint area_tex, search_tex;
+    rhi_texture *area_rhi, *search_rhi;
     GLuint scene_tex, scene_fbo;     /* resolved LDR scene: SMAA's input */
     GLuint edges_tex, edges_fbo;
     GLuint blend_tex, blend_fbo;
-    GLuint vao, vbo;
+    rhi_target *scene_rt, *edges_rt, *blend_rt;   /* los destinos en el RHI; *_tex/_fbo son su espejo GL */
+    rhi_geometry *geo; rhi_buffer *rvb;
     G3DShaderProgram *sh_edge, *sh_weight, *sh_blend;
 } g;
 
@@ -77,26 +78,18 @@ static G3DShaderProgram *make_prog(const char *vs_main, const char *fs_main) {
     return p;
 }
 
-static GLuint make_rt(GLuint *fbo, int w, int h, GLenum internal, GLenum fmt) {
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, internal, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenFramebuffers(1, fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-    return tex;
+static GLuint make_rt(rhi_target **rt, GLuint *fbo, int w, int h, rhi_format fmt) {
+    rhi_target_desc d = { (uint32_t)w, (uint32_t)h, fmt, 0, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+    *rt = rhi_target_create(&d);
+    *fbo = rhi_gl_target_fbo(*rt);
+    return rhi_gl_texture_id(rhi_target_color(*rt));
 }
 
 static void free_targets(void) {
-    if (g.scene_tex) { glDeleteTextures(1, &g.scene_tex); glDeleteFramebuffers(1, &g.scene_fbo); }
-    if (g.edges_tex) { glDeleteTextures(1, &g.edges_tex); glDeleteFramebuffers(1, &g.edges_fbo); }
-    if (g.blend_tex) { glDeleteTextures(1, &g.blend_tex); glDeleteFramebuffers(1, &g.blend_fbo); }
+    rhi_target_destroy(g.scene_rt); rhi_target_destroy(g.edges_rt); rhi_target_destroy(g.blend_rt);
+    g.scene_rt = g.edges_rt = g.blend_rt = NULL;
     g.scene_tex = g.edges_tex = g.blend_tex = 0;
+    g.scene_fbo = g.edges_fbo = g.blend_fbo = 0;
 }
 
 static int smaa_init(void) {
@@ -166,35 +159,15 @@ static int smaa_init(void) {
         return 0;
     }
 
-    glGenVertexArrays(1, &g.vao);
-    glGenBuffers(1, &g.vbo);
-    glBindVertexArray(g.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(QUAD), QUAD, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int c2[1] = {2}; g.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, QUAD, sizeof(QUAD), 1, c2, &g.rvb); }
 
     /* The two precomputed lookup tables, uploaded exactly as stored. */
-    glGenTextures(1, &g.area_tex);
-    glBindTexture(GL_TEXTURE_2D, g.area_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, AREATEX_WIDTH, AREATEX_HEIGHT, 0,
-                 GL_RG, GL_UNSIGNED_BYTE, areaTexBytes);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-    glGenTextures(1, &g.search_tex);
-    glBindTexture(GL_TEXTURE_2D, g.search_tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);          /* 64px of R8 rows */
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, 0,
-                 GL_RED, GL_UNSIGNED_BYTE, searchTexBytes);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    {
+        rhi_texture_desc ad = { RHI_FMT_RG8, AREATEX_WIDTH, AREATEX_HEIGHT, 1, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+        g.area_rhi = rhi_texture_create(&ad); rhi_texture_upload_level(g.area_rhi, 0, AREATEX_WIDTH, AREATEX_HEIGHT, areaTexBytes, 0);
+        rhi_texture_desc sd = { RHI_FMT_R8, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, 1, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+        g.search_rhi = rhi_texture_create(&sd); rhi_texture_upload_level(g.search_rhi, 0, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, searchTexBytes, 0);
+    }
 
     g.init = 1;
     printf("G3D: SMAA 1x ready (preset HIGH, GLSL_4)\n");
@@ -207,12 +180,11 @@ static int ensure_targets(int w, int h) {
     if (g.scene_tex && g.w == w && g.h == h)
         return 1;
     free_targets();
-    GLint prev = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
-    g.scene_tex = make_rt(&g.scene_fbo, w, h, GL_RGBA8, GL_RGBA);
-    g.edges_tex = make_rt(&g.edges_fbo, w, h, GL_RG8,   GL_RG);
-    g.blend_tex = make_rt(&g.blend_fbo, w, h, GL_RGBA8, GL_RGBA);
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    GLint prev = (GLint)rhi_gl_target_current();
+    g.scene_tex = make_rt(&g.scene_rt, &g.scene_fbo, w, h, RHI_FMT_RGBA8);
+    g.edges_tex = make_rt(&g.edges_rt, &g.edges_fbo, w, h, RHI_FMT_RG8);
+    g.blend_tex = make_rt(&g.blend_rt, &g.blend_fbo, w, h, RHI_FMT_RGBA8);
+    rhi_gl_target_bind_raw((uint32_t)prev);
     g.w = w; g.h = h;
     return g.scene_tex && g.edges_tex && g.blend_tex;
 }
@@ -229,48 +201,46 @@ void g3d_smaa_apply(unsigned int dst_fbo, int vp_x, int vp_y, int vp_w, int vp_h
 
     Vec4 metrics = vec4_make(1.0f / (float)g.w, 1.0f / (float)g.h, (float)g.w, (float)g.h);
 
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glBindVertexArray(g.vao);
+    rhi_set_depth_test(0);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
 
     /* 1. edges */
-    glBindFramebuffer(GL_FRAMEBUFFER, g.edges_fbo);
-    glViewport(0, 0, g.w, g.h);
-    glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
+    rhi_target_bind(g.edges_rt);
+    rhi_viewport(0, 0, g.w, g.h);
+    rhi_clear(RHI_CLEAR_COLOR, 0, 0, 0, 0);
     g3d_shader_use(g.sh_edge);
     g3d_shader_set_vec4(g.sh_edge, "uSMAARTMetrics", metrics);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g.scene_tex);
+    rhi_texture_bind(rhi_target_color(g.scene_rt), 0);
     g3d_shader_set_int(g.sh_edge, "uColorTex", 0);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    rhi_draw(g.geo, RHI_TOPO_TRIANGLES, 0, 6);
 
     /* 2. blending weights */
-    glBindFramebuffer(GL_FRAMEBUFFER, g.blend_fbo);
-    glViewport(0, 0, g.w, g.h);
-    glClear(GL_COLOR_BUFFER_BIT);
+    rhi_target_bind(g.blend_rt);
+    rhi_viewport(0, 0, g.w, g.h);
+    rhi_clear(RHI_CLEAR_COLOR, 0, 0, 0, 0);
     g3d_shader_use(g.sh_weight);
     g3d_shader_set_vec4(g.sh_weight, "uSMAARTMetrics", metrics);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g.edges_tex);
+    rhi_texture_bind(rhi_target_color(g.edges_rt), 0);
     g3d_shader_set_int(g.sh_weight, "uEdgesTex", 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g.area_tex);
+    rhi_texture_bind(g.area_rhi, 1);
     g3d_shader_set_int(g.sh_weight, "uAreaTex", 1);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g.search_tex);
+    rhi_texture_bind(g.search_rhi, 2);
     g3d_shader_set_int(g.sh_weight, "uSearchTex", 2);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    rhi_draw(g.geo, RHI_TOPO_TRIANGLES, 0, 6);
 
     /* 3. neighborhood blending -> the real target */
-    glBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
-    glViewport(vp_x, vp_y, vp_w, vp_h);
+    rhi_gl_target_bind_raw((uint32_t)(dst_fbo));
+    rhi_viewport(vp_x, vp_y, vp_w, vp_h);
     g3d_shader_use(g.sh_blend);
     g3d_shader_set_vec4(g.sh_blend, "uSMAARTMetrics", metrics);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g.scene_tex);
+    rhi_texture_bind(rhi_target_color(g.scene_rt), 0);
     g3d_shader_set_int(g.sh_blend, "uColorTex", 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g.blend_tex);
+    rhi_texture_bind(rhi_target_color(g.blend_rt), 1);
     g3d_shader_set_int(g.sh_blend, "uBlendTex", 1);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    rhi_draw(g.geo, RHI_TOPO_TRIANGLES, 0, 6);
 
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
     glActiveTexture(GL_TEXTURE0);
 }
 
@@ -278,10 +248,8 @@ void g3d_smaa_shutdown(void) {
     if (!g.init)
         return;
     free_targets();
-    if (g.area_tex)   glDeleteTextures(1, &g.area_tex);
-    if (g.search_tex) glDeleteTextures(1, &g.search_tex);
-    if (g.vao) glDeleteVertexArrays(1, &g.vao);
-    if (g.vbo) glDeleteBuffers(1, &g.vbo);
+    rhi_texture_destroy(g.area_rhi); rhi_texture_destroy(g.search_rhi); g.area_rhi = g.search_rhi = NULL;
+    rhi_geometry_destroy(g.geo); rhi_buffer_destroy(g.rvb); g.geo = NULL; g.rvb = NULL;
     if (g.sh_edge)   g3d_shader_free(g.sh_edge);
     if (g.sh_weight) g3d_shader_free(g.sh_weight);
     if (g.sh_blend)  g3d_shader_free(g.sh_blend);

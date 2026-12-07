@@ -82,7 +82,7 @@ typedef struct {
     int count;
     Particle *pool;
     float *buffer;          /* interleaved pos(3)+life01(1) for the VBO */
-    unsigned int vao, vbo;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb;
 } Emitter;
 
 static struct {
@@ -102,7 +102,11 @@ static struct {
     int active;
 } g_drops[G3D_MAX_DROPS];
 static int g_drops_inited = 0;
-static unsigned int g_drops_vao = 0, g_drops_vbo = 0;
+static struct rhi_geometry *pt_geo(size_t bytes, struct rhi_buffer **vb) {   /* x,y,z + vida normalizada, dinamica */
+    int comps[2] = {3, 1};
+    return rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, bytes, 2, comps, vb);
+}
+static struct rhi_geometry *g_drops_geo = NULL; static struct rhi_buffer *g_drops_rvb = NULL;
 static float *g_drops_buf = NULL;
 static float g_drops_size = 0.12f;
 static float g_drops_color[3] = {0.85f, 0.92f, 1.0f};
@@ -151,18 +155,7 @@ int g3d_particles_create(float x, float y, float z, float ex, float ey,
         e->pool[i].life = life * frand();
     }
 
-    glGenVertexArrays(1, &e->vao);
-    glBindVertexArray(e->vao);
-    glGenBuffers(1, &e->vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (long)(count * 4 * sizeof(float)), NULL,
-                 GL_STREAM_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-                          (void *)(3 * sizeof(float)));
-    glBindVertexArray(0);
+    e->geo = pt_geo((size_t)count * 4 * sizeof(float), &e->rvb);
 
     e->active = 1;
     return g_part.count++;
@@ -249,15 +242,21 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(g_part.shader, "uViewportH", 540.0f);
 
     glEnable(GL_PROGRAM_POINT_SIZE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
 
     for (int ei = 0; ei < g_part.count; ei++) {
         Emitter *e = &g_part.emitters[ei];
         if (!e->active)
             continue;
+#ifdef __PROSPERO__
+        {   /* lejos de la camara no se ve: ni se simula ni se sube ni se dibuja (cada subida y dibujo cuestan mucho en la consola) */
+            float cx = camera->position.x - e->ox, cy = camera->position.y - e->oy, cz = camera->position.z - e->oz;
+            float lim = 90.0f + e->ex + e->ey + e->ez;
+            if (cx * cx + cy * cy + cz * cz > lim * lim) continue;
+        }
+#endif
 
         int n = 0;
         for (int i = 0; i < e->count; i++) {
@@ -277,32 +276,22 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
             e->buffer[n++] = p->life / e->life; /* 0..1 */
         }
 
-        glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, (long)(e->count * 4 * sizeof(float)),
-                        e->buffer);
+#ifdef __PROSPERO__
+        /* buffer nuevo en cada subida: si la GPU aun usa el del fotograma anterior, SubData la esperaba (varios ms) */
+        rhi_buffer_respecify(e->rvb, (size_t)e->count * 4 * sizeof(float), e->buffer);
+#else
+        rhi_buffer_update(e->rvb, 0, (size_t)e->count * 4 * sizeof(float), e->buffer);
+#endif
         g3d_shader_set_float(g_part.shader, "uSize", e->size);
         g3d_shader_set_vec3(g_part.shader, "uColor",
                             vec3_make(e->color[0], e->color[1], e->color[2]));
-        glBindVertexArray(e->vao);
-        glDrawArrays(GL_POINTS, 0, e->count);
+        rhi_draw(e->geo, RHI_TOPO_POINTS, 0, (uint32_t)e->count);
     }
 
     /* one-shot droplet bursts (splashes): integrate + draw, free dead slots */
     if (any_drops) {
         if (!g_drops_inited) {
-            glGenVertexArrays(1, &g_drops_vao);
-            glBindVertexArray(g_drops_vao);
-            glGenBuffers(1, &g_drops_vbo);
-            glBindBuffer(GL_ARRAY_BUFFER, g_drops_vbo);
-            glBufferData(GL_ARRAY_BUFFER, G3D_MAX_DROPS * 4 * sizeof(float), NULL,
-                         GL_STREAM_DRAW);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-                                  (void *)0);
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-                                  (void *)(3 * sizeof(float)));
-            glBindVertexArray(0);
+            g_drops_geo = pt_geo(G3D_MAX_DROPS * 4 * sizeof(float), &g_drops_rvb);
             g_drops_buf = (float *)malloc(G3D_MAX_DROPS * 4 * sizeof(float));
             g_drops_inited = 1;
         }
@@ -321,21 +310,22 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
             g_drops_buf[n++] = g_drops[i].life / g_drops[i].max_life;
         }
         if (n > 0 && g_drops_buf) {
-            glBindBuffer(GL_ARRAY_BUFFER, g_drops_vbo);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, (long)(n * sizeof(float)),
-                            g_drops_buf);
+#ifdef __PROSPERO__
+            rhi_buffer_respecify(g_drops_rvb, (size_t)n * sizeof(float), g_drops_buf);
+#else
+            rhi_buffer_update(g_drops_rvb, 0, (size_t)n * sizeof(float), g_drops_buf);
+#endif
             g3d_shader_set_float(g_part.shader, "uSize", g_drops_size);
             g3d_shader_set_vec3(g_part.shader, "uColor",
                                 vec3_make(g_drops_color[0], g_drops_color[1],
                                           g_drops_color[2]));
-            glBindVertexArray(g_drops_vao);
-            glDrawArrays(GL_POINTS, 0, n / 4);
+            rhi_draw(g_drops_geo, RHI_TOPO_POINTS, 0, (uint32_t)(n / 4));
         }
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -343,11 +333,10 @@ void g3d_particles_clear(void) {
 #ifndef VITA
     for (int i = 0; i < g_part.count; i++) {
         Emitter *e = &g_part.emitters[i];
-        if (e->vao) glDeleteVertexArrays(1, &e->vao);
-        if (e->vbo) glDeleteBuffers(1, &e->vbo);
+        rhi_geometry_destroy(e->geo); rhi_buffer_destroy(e->rvb);
         free(e->pool); free(e->buffer);
         e->pool = NULL; e->buffer = NULL; e->active = 0;
-        e->vao = e->vbo = 0;
+        e->geo = NULL; e->rvb = NULL;
     }
 #endif
     g_part.count = 0;
@@ -356,10 +345,9 @@ void g3d_particles_clear(void) {
 void g3d_particles_shutdown(void) {
     g3d_particles_clear();
 #ifndef VITA
-    if (g_drops_vao) glDeleteVertexArrays(1, &g_drops_vao);
-    if (g_drops_vbo) glDeleteBuffers(1, &g_drops_vbo);
+    rhi_geometry_destroy(g_drops_geo); rhi_buffer_destroy(g_drops_rvb);
     free(g_drops_buf); g_drops_buf = NULL;
-    g_drops_vao = g_drops_vbo = 0; g_drops_inited = 0;
+    g_drops_geo = NULL; g_drops_rvb = NULL; g_drops_inited = 0;
     for (int i = 0; i < G3D_MAX_DROPS; i++) g_drops[i].active = 0;
 #endif
     if (g_part.shader) {

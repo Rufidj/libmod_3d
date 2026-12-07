@@ -61,7 +61,7 @@ void g3d_weather_get_wetness(float out[4]) { out[0] = g_wet; out[1] = g_puddle; 
 
 #ifndef VITA
 static G3DShaderProgram *g_w_shader = NULL;
-static GLuint g_w_vao = 0;
+static rhi_geometry *g_w_geo = NULL;
 
 static const char *w_vert =
     "#version 330 core\n"
@@ -98,8 +98,8 @@ static const char *w_frag =
     "in vec2 vUV; in float vA; uniform vec3 uColor; uniform float uType; out vec4 F;\n"
     "void main(){\n"
     "  vec2 p = vUV*2.0-1.0; float a;\n"
-    "  if (uType < 1.5) { a = smoothstep(1.0, 0.15, length(p)) * 0.95; }\n"
-    "  else { a = smoothstep(1.0, 0.0, abs(p.x)) * smoothstep(1.0, 0.55, abs(p.y)) * 0.5; }\n"
+    "  if (uType < 1.5) { a = (1.0 - smoothstep(0.15, 1.0, length(p))) * 0.95; }\n"
+    "  else { a = (1.0 - smoothstep(0.0, 1.0, abs(p.x))) * (1.0 - smoothstep(0.55, 1.0, abs(p.y))) * 0.5; }\n"   /* smoothstep con los bordes al reves es indefinido: en SPIR-V daba 0 y no se veia la lluvia */
     "  F = vec4(uColor, a * vA);\n"
     "}\n";
 
@@ -133,7 +133,7 @@ static unsigned char g_roof_ok[ROOF_N * ROOF_N];
 static int    g_roof_meshes = -1, g_roof_rr = 0, g_roof_on = 0, g_roof_dirty = 0;
 static int    g_roof_ccx = 0, g_roof_ccz = 0;          /* celda de la camara en la ultima puesta al dia */
 static float  g_roof_shelter = 0.0f;
-static GLuint g_roof_tex = 0;
+static GLuint g_roof_tex = 0; static rhi_texture *g_roof_rhi = NULL;
 
 static int roof_mod(int a) { a %= ROOF_N; return a < 0 ? a + ROOF_N : a; }
 static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f; }
@@ -200,14 +200,15 @@ static void roof_update(Vec3 cam) {
         g_roof_shelter = sum / wsum;
     }
     if (!g_roof_tex) {
-        glGenTextures(1, &g_roof_tex); glBindTexture(GL_TEXTURE_2D, g_roof_tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, ROOF_N, ROOF_N, 0, GL_RED, GL_FLOAT, g_roof);
+        rhi_texture_desc rd = {0};
+        rd.format = RHI_FMT_R32F; rd.width = rd.height = ROOF_N; rd.mip_levels = 1;
+        rd.sampler.wrap_u = rd.sampler.wrap_v = RHI_WRAP_REPEAT;     /* filtro NEAREST */
+        g_roof_rhi = rhi_texture_create(&rd);
+        rhi_texture_update(g_roof_rhi, 0, 0, 0, 0, ROOF_N, ROOF_N, g_roof);
+        g_roof_tex = rhi_gl_texture_id(g_roof_rhi);
         g_roof_dirty = 0;
     } else if (g_roof_dirty) {
-        glBindTexture(GL_TEXTURE_2D, g_roof_tex);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ROOF_N, ROOF_N, GL_RED, GL_FLOAT, g_roof);
+        rhi_texture_update(g_roof_rhi, 0, 0, 0, 0, ROOF_N, ROOF_N, g_roof);
         g_roof_dirty = 0;
     }
 #else
@@ -220,7 +221,7 @@ static void roof_update(Vec3 cam) {
 void g3d_weather_frame(G3DCamera *camera) { if (camera) roof_update(camera->position); }
 void g3d_weather_roof_bind(G3DShaderProgram *sh, int unit) {
     int on = g_roof_on && g_roof_tex;
-    if (on) { glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(GL_TEXTURE_2D, g_roof_tex); glActiveTexture(GL_TEXTURE0); }
+    if (on) { rhi_texture_bind_gl(g_roof_tex, unit); glActiveTexture(GL_TEXTURE0); }
     g3d_shader_set_sampler2d(sh, "uRoof", unit);
     g3d_shader_set_float(sh, "uRoofOn", on ? 1.0f : 0.0f);
     g3d_shader_set_float(sh, "uRoofCs", ROOF_CS);
@@ -242,7 +243,7 @@ float g3d_weather_shelter(void) { return g_roof_on ? g_roof_shelter : 0.0f; }
 static void ensure_w_gl(void) {
     if (g_w_shader) return;
     g_w_shader = g3d_shader_create(w_vert, w_frag);
-    glGenVertexArrays(1, &g_w_vao);                 /* sin atributos: los vertices salen de gl_VertexID */
+    g_w_geo = rhi_geometry_create_empty();          /* sin atributos: los vertices salen de gl_VertexID */
 }
 #endif
 
@@ -280,7 +281,7 @@ static const char *wv_frag =
     "  F = vec4(uColor, mix(lluvia, nieve, uSnow) * vA);\n"
     "}\n";
 static G3DShaderProgram *g_wv_shader = NULL;
-static GLuint g_wv_vao = 0, g_wv_vbo = 0;
+static rhi_geometry *g_wv_geo = NULL; static rhi_buffer *g_wv_rvb = NULL;
 
 static void ensure_wv_gl(void) {
     if (g_wv_shader) return;
@@ -295,13 +296,7 @@ static void ensure_wv_gl(void) {
     }
 #undef AZAR
     g_wv_shader = g3d_shader_create(wv_vert, wv_frag);
-    glGenVertexArrays(1, &g_wv_vao); glBindVertexArray(g_wv_vao);
-    glGenBuffers(1, &g_wv_vbo); glBindBuffer(GL_ARRAY_BUFFER, g_wv_vbo);
-    glBufferData(GL_ARRAY_BUFFER, WV_NIEVE * 6 * 8 * sizeof(float), b, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(3 * sizeof(float)));
-    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)(6 * sizeof(float)));
-    glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+    { int comps[3] = {3, 3, 2}; g_wv_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, b, WV_NIEVE * 6 * 8 * sizeof(float), 3, comps, &g_wv_rvb); }
     free(b);
 }
 
@@ -328,12 +323,11 @@ static void vita_weather_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(g_wv_shader, "uSpeed", g_w_speed);
     g3d_shader_set_vec3(g_wv_shader, "uBox", vec3_make(area, area * 0.6f, area));
     g3d_shader_set_vec3(g_wv_shader, "uColor", vec3_make(color[0], color[1], color[2]));
-    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
-    glBindVertexArray(g_wv_vao);
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)((int)((nieve ? WV_NIEVE : WV_LLUVIA) * fuerza) * 6));
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
+    rhi_draw(g_wv_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)((int)((nieve ? WV_NIEVE : WV_LLUVIA) * fuerza) * 6));
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1); rhi_set_blend(RHI_BLEND_NONE);
 }
 #endif
 
@@ -370,12 +364,15 @@ void g3d_weather_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(g_w_shader, "uBox", vec3_make(g_w_area, g_w_area * 0.6f, g_w_area));
     g3d_shader_set_vec3(g_w_shader, "uColor", vec3_make(color[0], color[1], color[2]));
     g3d_weather_roof_bind(g_w_shader, 0);
-    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
-    glBindVertexArray(g_w_vao);
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(WEATHER_MAX * 6));
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
+    {   /* solo las gotas que de verdad se pintan (el resto las descartaba el shader, pero tras ejecutarse): 6 vertices por gota */
+        int n_gotas = (int)(maxn * g_w_int) + 1;
+        if (n_gotas > WEATHER_MAX) n_gotas = WEATHER_MAX;
+        rhi_draw(g_w_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)(n_gotas * 6));
+    }
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
 #else
     (void)camera; (void)flip_y;
 #endif

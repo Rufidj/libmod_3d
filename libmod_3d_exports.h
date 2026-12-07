@@ -241,6 +241,7 @@ int64_t g3d_set_occlusion_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_smaa_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_output_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_render_width_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_render_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_ibl_refresh_bgd(INSTANCE *my, int64_t *params);
@@ -763,6 +764,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_SMAA", "I", TYPE_INT, g3d_set_smaa_bgd),
     FUNC("G3D_SET_FSR", "IFF", TYPE_INT, g3d_set_fsr_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),
+    FUNC("G3D_SET_OUTPUT", "III", TYPE_INT, g3d_set_output_bgd),
     FUNC("G3D_RENDER_WIDTH", "", TYPE_INT, g3d_render_width_bgd),
     FUNC("G3D_RENDER_HEIGHT", "", TYPE_INT, g3d_render_height_bgd),
     FUNC("G3D_IBL_REFRESH", "", TYPE_INT, g3d_ibl_refresh_bgd),

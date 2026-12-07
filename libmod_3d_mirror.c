@@ -48,8 +48,9 @@ typedef struct {
     float n[3];
     float tint[3];
     int flip;
-    unsigned int vao, vbo;
-    unsigned int fbo, tex, depth;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb;
+    unsigned int fbo, tex, depth;   /* fbo/tex: espejo GL del target (depth ya lo lleva el RHI) */
+    rhi_target *rt;
     int w, h;
     Vec3 aabb_min, aabb_max;   /* quad bounds, for frustum culling */
 } Mirror;
@@ -86,26 +87,15 @@ static void make_fbo(Mirror *mr, int w, int h) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     mr->w = w; mr->h = h;
-    glGenFramebuffers(1, &mr->fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, mr->fbo);
-    glGenTextures(1, &mr->tex);
-    glBindTexture(GL_TEXTURE_2D, mr->tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mr->tex, 0);
-    glGenRenderbuffers(1, &mr->depth);
-    glBindRenderbuffer(GL_RENDERBUFFER, mr->depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, mr->depth);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-        fprintf(stderr, "G3D: mirror framebuffer incomplete\n");
+    rhi_target_desc d = { (uint32_t)w, (uint32_t)h, RHI_FMT_RGBA8, 1, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+    mr->rt = rhi_target_create(&d);
+    if (!mr->rt) { fprintf(stderr, "G3D: mirror framebuffer incomplete\n"); return; }
+    mr->fbo = rhi_gl_target_fbo(mr->rt);
+    mr->tex = rhi_gl_texture_id(rhi_target_color(mr->rt));
     /* clear to sky so a not-yet-rendered (far) mirror isn't garbage */
-    glClearColor(0.62f, 0.74f, 0.90f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    rhi_target_bind(mr->rt);
+    rhi_clear(RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, 0.62f, 0.74f, 0.90f, 1.0f);
+    rhi_target_bind(NULL);
 }
 #endif
 
@@ -155,14 +145,7 @@ int g3d_mirror_create(float px, float py, float pz,
         if (cs[k].z > mr->aabb_max.z) mr->aabb_max.z = cs[k].z;
     }
 #ifndef VITA
-    glGenVertexArrays(1, &mr->vao);
-    glGenBuffers(1, &mr->vbo);
-    glBindVertexArray(mr->vao);
-    glBindBuffer(GL_ARRAY_BUFFER, mr->vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int comps[1] = {3}; mr->geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, verts, sizeof(verts), 1, comps, &mr->rvb); }
 
     /* Reflection at half display resolution (cheap, barely noticeable) */
     uint32_t dw = 1280, dh = 720;
@@ -190,11 +173,8 @@ void g3d_mirror_clear(void) {
     for (int i = 0; i < MAX_MIRRORS; i++) {
         Mirror *mr = &g_mir.m[i];
         if (!mr->active) continue;
-        if (mr->vbo) glDeleteBuffers(1, &mr->vbo);
-        if (mr->vao) glDeleteVertexArrays(1, &mr->vao);
-        if (mr->tex) glDeleteTextures(1, &mr->tex);
-        if (mr->depth) glDeleteRenderbuffers(1, &mr->depth);
-        if (mr->fbo) glDeleteFramebuffers(1, &mr->fbo);
+        rhi_geometry_destroy(mr->geo); rhi_buffer_destroy(mr->rvb); mr->geo = NULL; mr->rvb = NULL;
+        rhi_target_destroy(mr->rt); mr->rt = NULL; mr->tex = mr->fbo = 0;
         mr->active = 0;
     }
 #endif
@@ -245,25 +225,24 @@ void g3d_mirror_render_surfaces(G3DCamera *camera, int flip_y) {
     g3d_shader_set_mat4(g_mir.shader, "uView", view);
     g3d_shader_set_mat4(g_mir.shader, "uProjection", proj);
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    rhi_set_depth_test(1);
+    rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
     glActiveTexture(GL_TEXTURE0);
 
     for (int i = 0; i < MAX_MIRRORS; i++) {
         Mirror *mr = &g_mir.m[i];
         if (!mr->active) continue;
-        glBindTexture(GL_TEXTURE_2D, mr->tex);
+        rhi_texture_bind_gl(mr->tex, 0);
         g3d_shader_set_int(g_mir.shader, "uReflTex", 0);
         g3d_shader_set_vec3(g_mir.shader, "uTint",
                             vec3_make(mr->tint[0], mr->tint[1], mr->tint[2]));
         g3d_shader_set_int(g_mir.shader, "uFlipV", mr->flip);
-        glBindVertexArray(mr->vao);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        rhi_draw(mr->geo, RHI_TOPO_TRIANGLES, 0, 6);
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 #endif
 }
 

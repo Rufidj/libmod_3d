@@ -1,0 +1,4 @@
+block 128
+u uViewRot mat4 0 0 0
+u uProjection mat4 0 64 0
+s uEnv samplerCube 0 0

@@ -1,0 +1,4 @@
+block 32
+u uConRcas uvec4 0 0 0
+u uOutOffset vec2 0 16 0
+s uInput sampler2D 0 0

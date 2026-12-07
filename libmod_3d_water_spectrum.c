@@ -51,10 +51,10 @@ static struct {
 
     G3DShaderProgram *cs_butterfly, *cs_h0, *cs_spectrum, *cs_fft, *cs_assemble;
 
-    unsigned int butterfly;
-    unsigned int h0[G3D_WATER_CASCADES];
-    unsigned int ppA[2], ppB[2];      /* shared scratch, ping-ponged */
-    unsigned int displacement, derivative;   /* 2D array textures, one layer per cascade */
+    rhi_texture *butterfly;
+    rhi_texture *h0[G3D_WATER_CASCADES];
+    rhi_texture *ppA[2], *ppB[2];      /* shared scratch, ping-ponged */
+    rhi_texture *displacement, *derivative;   /* 2D array textures, one layer per cascade */
 
     float tile[G3D_WATER_CASCADES];
     float band[G3D_WATER_CASCADES + 1];
@@ -71,60 +71,34 @@ static struct {
    Setup
    -------------------------------------------------------------------------- */
 
-static unsigned int tex2d(int n, unsigned int fmt) {
-    unsigned int t = 0;
-    glGenTextures(1, &t);
-    glBindTexture(GL_TEXTURE_2D, t);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, (GLint)fmt, n, n, 0, GL_RGBA, GL_FLOAT, NULL);
-    return t;
+static rhi_texture *tex2d(int n, rhi_format fmt) {
+    rhi_texture_desc d = {0};
+    d.format = fmt; d.width = d.height = (uint32_t)n; d.mip_levels = 1; d.storage = 1;
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR;     /* wrap por omision: repetir */
+    return rhi_texture_create(&d);
 }
 
-static unsigned int tex2d_array(int n, int layers, unsigned int fmt) {
-    unsigned int t = 0;
-    glGenTextures(1, &t);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, t);
-    /* Mip-mapped on purpose. Sampled at level 0 from far away, a wave field
-       aliases badly: each pixel lands on an arbitrary wave and the surface
-       crawls with shimmer. The mip chain averages the waves the pixel actually
-       covers, which is the only way a distant sea reads as calm rather than as
-       noise. */
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
-
-    /* EVERY mip level has to be allocated, not just level 0. Asking for a
-       mip-mapped filter on a texture that only has level 0 leaves it INCOMPLETE,
-       and an incomplete texture does not merely sample oddly -- glGetTexImage
-       hands back garbage, which looks exactly like a broken compute shader and
-       sends you hunting in the wrong place entirely. glGenerateMipmap fills the
-       levels each frame; this only reserves them. */
+static rhi_texture *tex2d_array(int n, int layers, rhi_format fmt) {
+    /* Con mips a proposito. Muestreada al nivel 0 desde lejos, una malla de olas hace aliasing: cada pixel cae en una ola
+       cualquiera y la superficie reluce. La cadena de mips promedia las olas que el pixel cubre de verdad, que es lo unico
+       que hace que un mar lejano se vea calmado y no ruido. rhi_texture_create reserva TODOS los niveles. */
     int levels = 0;
-    for (int s = n; s >= 1; s >>= 1) {
-        glTexImage3D(GL_TEXTURE_2D_ARRAY, levels, (GLint)fmt, s, s, layers, 0,
-                     GL_RGBA, GL_FLOAT, NULL);
-        levels++;
-        if (s == 1) break;
-    }
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, levels - 1);
-    return t;
+    for (int sz = n; sz >= 1; sz >>= 1) { levels++; if (sz == 1) break; }
+    rhi_texture_desc d = {0};
+    d.format = fmt; d.width = d.height = (uint32_t)n; d.mip_levels = (uint32_t)levels; d.layers = (uint32_t)layers; d.storage = 1;
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.mip_mode = RHI_MIP_LINEAR;
+    return rhi_texture_create(&d);
 }
 
 static void spectrum_free_gl(void) {
-    if (S.butterfly) { glDeleteTextures(1, &S.butterfly); S.butterfly = 0; }
-    for (int i = 0; i < G3D_WATER_CASCADES; i++)
-        if (S.h0[i]) { glDeleteTextures(1, &S.h0[i]); S.h0[i] = 0; }
+    rhi_texture_destroy(S.butterfly); S.butterfly = NULL;
+    for (int i = 0; i < G3D_WATER_CASCADES; i++) { rhi_texture_destroy(S.h0[i]); S.h0[i] = NULL; }
     for (int i = 0; i < 2; i++) {
-        if (S.ppA[i]) { glDeleteTextures(1, &S.ppA[i]); S.ppA[i] = 0; }
-        if (S.ppB[i]) { glDeleteTextures(1, &S.ppB[i]); S.ppB[i] = 0; }
+        rhi_texture_destroy(S.ppA[i]); S.ppA[i] = NULL;
+        rhi_texture_destroy(S.ppB[i]); S.ppB[i] = NULL;
     }
-    if (S.displacement) { glDeleteTextures(1, &S.displacement); S.displacement = 0; }
-    if (S.derivative)   { glDeleteTextures(1, &S.derivative);   S.derivative = 0; }
+    rhi_texture_destroy(S.displacement); S.displacement = NULL;
+    rhi_texture_destroy(S.derivative);   S.derivative = NULL;
 }
 
 static char *cs_src(const char *body) {
@@ -153,7 +127,7 @@ static void build_butterfly(void) {
     g3d_shader_use(S.cs_butterfly);
     g3d_shader_set_int(S.cs_butterfly, "uN", S.N);
     g3d_shader_set_int(S.cs_butterfly, "uStages", S.stages);
-    glBindImageTexture(0, S.butterfly, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+    rhi_texture_bind_image(S.butterfly, 0, RHI_ACCESS_WRITE, 0, 0);
     g3d_shader_dispatch(S.cs_butterfly, S.stages, S.N / 16, 1);
     g3d_shader_image_barrier();
 }
@@ -179,7 +153,7 @@ static void build_h0(void) {
         g3d_shader_set_float(S.cs_h0, "uTileSize", S.tile[c]);
         g3d_shader_set_vec2(S.cs_h0, "uBandLimit", S.band[c], S.band[c + 1]);
         g3d_shader_set_int(S.cs_h0, "uSeed", 1013 + c * 7717);
-        glBindImageTexture(0, S.h0[c], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+        rhi_texture_bind_image(S.h0[c], 0, RHI_ACCESS_WRITE, 0, 0);
         g3d_shader_dispatch(S.cs_h0, S.N / 16, S.N / 16, 1);
     }
     g3d_shader_image_barrier();
@@ -221,20 +195,19 @@ int g3d_water_spectrum_init(int resolution) {
     S.band[2] = TAU * 6.0f / S.tile[2];
     S.band[3] = 1.0e9f;
 
-    S.butterfly = 0;
-    glGenTextures(1, &S.butterfly);
-    glBindTexture(GL_TEXTURE_2D, S.butterfly);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, S.stages, S.N, 0, GL_RGBA, GL_FLOAT, NULL);
-
-    for (int c = 0; c < G3D_WATER_CASCADES; c++) S.h0[c] = tex2d(S.N, GL_RGBA32F);
-    for (int i = 0; i < 2; i++) {
-        S.ppA[i] = tex2d(S.N, GL_RGBA32F);
-        S.ppB[i] = tex2d(S.N, GL_RGBA32F);
+    {
+        rhi_texture_desc bd = {0};
+        bd.format = RHI_FMT_RGBA32F; bd.width = (uint32_t)S.stages; bd.height = (uint32_t)S.N; bd.mip_levels = 1; bd.storage = 1;
+        S.butterfly = rhi_texture_create(&bd);     /* filtro NEAREST (por omision) */
     }
-    S.displacement = tex2d_array(S.N, G3D_WATER_CASCADES, GL_RGBA16F);
-    S.derivative   = tex2d_array(S.N, G3D_WATER_CASCADES, GL_RGBA16F);
+
+    for (int c = 0; c < G3D_WATER_CASCADES; c++) S.h0[c] = tex2d(S.N, RHI_FMT_RGBA32F);
+    for (int i = 0; i < 2; i++) {
+        S.ppA[i] = tex2d(S.N, RHI_FMT_RGBA32F);
+        S.ppB[i] = tex2d(S.N, RHI_FMT_RGBA32F);
+    }
+    S.displacement = tex2d_array(S.N, G3D_WATER_CASCADES, RHI_FMT_RGBA16F);
+    S.derivative   = tex2d_array(S.N, G3D_WATER_CASCADES, RHI_FMT_RGBA16F);
 
     build_butterfly();
     build_h0();
@@ -283,13 +256,13 @@ void g3d_water_spectrum_tile_sizes(float *out) {
 
 /* Run log2(N) butterfly passes over one ping-pong pair, in one direction.
    Returns the index of the buffer holding the result. */
-static int fft_direction(unsigned int *pp, int start, int vertical) {
+static int fft_direction(rhi_texture **pp, int start, int vertical) {
     int src = start;
     for (int stage = 0; stage < S.stages; stage++) {
         g3d_shader_set_int(S.cs_fft, "uStage", stage);
         g3d_shader_set_int(S.cs_fft, "uVertical", vertical);
-        glBindImageTexture(0, pp[src],     0, GL_FALSE, 0, GL_READ_ONLY,  GL_RGBA32F);
-        glBindImageTexture(1, pp[1 - src], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+        rhi_texture_bind_image(pp[src], 0, RHI_ACCESS_READ, 0, 0);
+        rhi_texture_bind_image(pp[1 - src], 1, RHI_ACCESS_WRITE, 0, 0);
         g3d_shader_dispatch(S.cs_fft, S.N / 16, S.N / 16, 1);
         /* Each pass reads what the previous one wrote, so they cannot overlap. */
         g3d_shader_image_barrier();
@@ -308,16 +281,16 @@ void g3d_water_spectrum_update(float t) {
         g3d_shader_set_int(S.cs_spectrum, "uN", S.N);
         g3d_shader_set_float(S.cs_spectrum, "uTileSize", S.tile[c]);
         g3d_shader_set_float(S.cs_spectrum, "uTime", t);
-        glBindImageTexture(0, S.h0[c],  0, GL_FALSE, 0, GL_READ_ONLY,  GL_RGBA32F);
-        glBindImageTexture(1, S.ppA[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-        glBindImageTexture(2, S.ppB[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+        rhi_texture_bind_image(S.h0[c], 0, RHI_ACCESS_READ, 0, 0);
+        rhi_texture_bind_image(S.ppA[0], 1, RHI_ACCESS_WRITE, 0, 0);
+        rhi_texture_bind_image(S.ppB[0], 2, RHI_ACCESS_WRITE, 0, 0);
         g3d_shader_dispatch(S.cs_spectrum, S.N / 16, S.N / 16, 1);
         g3d_shader_image_barrier();
 
         /* 2. inverse FFT: rows, then columns, for both packed field pairs */
         g3d_shader_use(S.cs_fft);
         g3d_shader_set_int(S.cs_fft, "uN", S.N);
-        glBindImageTexture(2, S.butterfly, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
+        rhi_texture_bind_image(S.butterfly, 2, RHI_ACCESS_READ, 0, 0);
         int ia = fft_direction(S.ppA, 0, 0);
         ia = fft_direction(S.ppA, ia, 1);
         int ib = fft_direction(S.ppB, 0, 0);
@@ -329,30 +302,25 @@ void g3d_water_spectrum_update(float t) {
         g3d_shader_set_int(S.cs_assemble, "uLayer", c);
         g3d_shader_set_float(S.cs_assemble, "uTileSize", S.tile[c]);
         g3d_shader_set_float(S.cs_assemble, "uChoppy", S.choppy);
-        glBindImageTexture(0, S.ppA[ia], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
-        glBindImageTexture(1, S.ppB[ib], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
-        glBindImageTexture(2, S.displacement, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        glBindImageTexture(3, S.derivative,   0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        rhi_texture_bind_image(S.ppA[ia], 0, RHI_ACCESS_READ, 0, 0);
+        rhi_texture_bind_image(S.ppB[ib], 1, RHI_ACCESS_READ, 0, 0);
+        rhi_texture_bind_image(S.displacement, 2, RHI_ACCESS_WRITE, 0, 1);
+        rhi_texture_bind_image(S.derivative, 3, RHI_ACCESS_WRITE, 0, 1);
         g3d_shader_dispatch(S.cs_assemble, S.N / 16, S.N / 16, 1);
         g3d_shader_image_barrier();
     }
 
     /* Rebuild the mip chains from the new level 0. Without this the distance
        LOD would keep sampling last frame's -- or an empty -- mip. */
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, S.displacement);
-    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, S.derivative);
-    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    rhi_texture_generate_mips(S.displacement);
+    rhi_texture_generate_mips(S.derivative);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 int g3d_water_spectrum_bind(int unit_displacement, int unit_derivative) {
     if (!S.ready) return 0;
-    glActiveTexture(GL_TEXTURE0 + unit_displacement);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, S.displacement);
-    glActiveTexture(GL_TEXTURE0 + unit_derivative);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, S.derivative);
+    rhi_texture_bind(S.displacement, unit_displacement);
+    rhi_texture_bind(S.derivative, unit_derivative);
     glActiveTexture(GL_TEXTURE0);
     return G3D_WATER_CASCADES;
 }

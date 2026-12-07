@@ -36,9 +36,9 @@ static void fp_spawn(int kind, float x, float y, float z, float vx, float vy, fl
 
 #ifndef VITA
 static G3DShaderProgram *g_fire_shader = NULL;
-static GLuint g_fire_vao = 0, g_fire_vbo = 0;
+static rhi_geometry *g_fire_geo = NULL;
 static G3DShaderProgram *g_part_shader = NULL;
-static GLuint g_part_vao = 0, g_part_vbo = 0;
+static rhi_geometry *g_part_geo = NULL;
 
 static const char *part_vert =
     "#version 330 core\n"
@@ -94,26 +94,12 @@ static void ensure_fire_gl(void) {
     if (g_fire_shader) return;
     g_fire_shader = g3d_shader_create(fire_vert, fire_frag);
     float quad[8] = { -0.5f,0.0f,  0.5f,0.0f,  -0.5f,1.0f,  0.5f,1.0f };
-    glGenVertexArrays(1, &g_fire_vao);
-    glGenBuffers(1, &g_fire_vbo);
-    glBindVertexArray(g_fire_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_fire_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int comps[1] = {2}; g_fire_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 1, comps, NULL); }
 
     /* centred quad for smoke/spark particles */
     g_part_shader = g3d_shader_create(part_vert, part_frag);
     float cq[8] = { -0.5f,-0.5f,  0.5f,-0.5f,  -0.5f,0.5f,  0.5f,0.5f };
-    glGenVertexArrays(1, &g_part_vao);
-    glGenBuffers(1, &g_part_vbo);
-    glBindVertexArray(g_part_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_part_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(cq), cq, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int comps[1] = {2}; g_part_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, cq, sizeof(cq), 1, comps, NULL); }
 }
 #endif
 
@@ -178,12 +164,10 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(g_fire_shader, "uUp", up);
     g3d_shader_set_float(g_fire_shader, "uTime", t);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);      /* additive -> glowing fire */
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    glBindVertexArray(g_fire_vao);
+    rhi_set_blend(RHI_BLEND_ADD);      /* additive -> glowing fire */
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
+    rhi_set_cull(RHI_CULL_NONE);
     for (int i = 0; i < g_nfire; i++) {
         Fire *f = &g_fires[i];
         if (!f->active) continue;
@@ -191,9 +175,9 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(g_fire_shader, "uW", f->size * 0.9f);
         g3d_shader_set_float(g_fire_shader, "uH", f->size * 1.7f);
         g3d_shader_set_float(g_fire_shader, "uSeed", f->seed);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        rhi_draw(g_fire_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 
     /* ---- smoke + sparks ---- */
     static float last_t = 0.0f;
@@ -226,8 +210,7 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_mat4(g_part_shader, "uViewProj", vp);
     g3d_shader_set_vec3(g_part_shader, "uRight", cR);
     g3d_shader_set_vec3(g_part_shader, "uUp", cU);
-    glBindVertexArray(g_part_vao);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);   /* smoke: soft grey */
+    rhi_set_blend(RHI_BLEND_ALPHA);   /* smoke: soft grey */
     g3d_shader_set_float(g_part_shader, "uSoft", 0.0f);
     g3d_shader_set_vec3(g_part_shader, "uColor", vec3_make(0.18f, 0.18f, 0.20f));
     for (int i = 0; i < FPART_MAX; i++) {
@@ -237,9 +220,9 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(g_part_shader, "uCenter", vec3_make(p->x, p->y, p->z));
         g3d_shader_set_float(g_part_shader, "uSize", p->s0 + (p->s1-p->s0)*u);
         g3d_shader_set_float(g_part_shader, "uAlpha", a);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        rhi_draw(g_part_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
     }
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);                   /* sparks: additive HDR */
+    rhi_set_blend(RHI_BLEND_ADD);                   /* sparks: additive HDR */
     g3d_shader_set_float(g_part_shader, "uSoft", 0.35f);
     g3d_shader_set_vec3(g_part_shader, "uColor", vec3_make(2.4f, 1.1f, 0.25f));
     for (int i = 0; i < FPART_MAX; i++) {
@@ -248,12 +231,12 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(g_part_shader, "uCenter", vec3_make(p->x, p->y, p->z));
         g3d_shader_set_float(g_part_shader, "uSize", p->s0 + (p->s1-p->s0)*u);
         g3d_shader_set_float(g_part_shader, "uAlpha", 1.0f - u);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        rhi_draw(g_part_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
     }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_BLEND);
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_blend(RHI_BLEND_NONE);
 #else
     (void)camera; (void)flip_y;
 #endif

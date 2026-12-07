@@ -1,0 +1,3 @@
+block 128
+u uLightSpaceMatrix mat4 0 0 0
+u uModel mat4 0 64 0

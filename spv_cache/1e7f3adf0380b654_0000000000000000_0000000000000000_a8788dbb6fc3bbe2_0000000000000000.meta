@@ -1,0 +1,4 @@
+block 16
+u uTexelX float 0 0 0
+u uTexelY float 0 4 0
+s uTex sampler2D 0 0

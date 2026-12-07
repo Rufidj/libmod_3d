@@ -68,56 +68,61 @@ static G3DTexture *load_dds_from_memory(const uint8_t *d, size_t size) {
     if (mips == 0) mips = 1;
     const uint8_t *fc = d + 84;   /* pixel-format FourCC */
 
-    GLenum glfmt; int block; size_t data_off = 128;
-    if      (!memcmp(fc, "DXT1", 4)) { glfmt = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;  block = 8;  }
-    else if (!memcmp(fc, "DXT3", 4)) { glfmt = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT; block = 16; }
-    else if (!memcmp(fc, "DXT5", 4)) { glfmt = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; block = 16; }
-    else if (!memcmp(fc, "ATI2", 4)) { glfmt = GL_COMPRESSED_RG_RGTC2;           block = 16; }
+    rhi_format rfmt; size_t data_off = 128;
+    if      (!memcmp(fc, "DXT1", 4)) { rfmt = RHI_FMT_BC1;  }
+    else if (!memcmp(fc, "DXT3", 4)) { rfmt = RHI_FMT_BC2; }
+    else if (!memcmp(fc, "DXT5", 4)) { rfmt = RHI_FMT_BC3; }
+    else if (!memcmp(fc, "ATI2", 4)) { rfmt = RHI_FMT_BC5; }
     else if (!memcmp(fc, "DX10", 4)) {
         /* DDS_HEADER_DXT10 follows (20 bytes) -> pixel data starts at 148. */
         if (size < 148) return NULL;
         uint32_t dxgi = (uint32_t)d[128] | ((uint32_t)d[129]<<8) | ((uint32_t)d[130]<<16) | ((uint32_t)d[131]<<24);
         data_off = 148;
         switch (dxgi) {
-            case 98: case 99: glfmt = GL_COMPRESSED_RGBA_BPTC_UNORM;   block = 16; break; /* BC7 (/sRGB) */
-            case 71: case 72: glfmt = GL_COMPRESSED_RGB_S3TC_DXT1_EXT; block = 8;  break; /* BC1 */
-            case 74: case 75: glfmt = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;block = 16; break; /* BC2 */
-            case 77: case 78: glfmt = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;block = 16; break; /* BC3 */
-            case 83:          glfmt = GL_COMPRESSED_RG_RGTC2;          block = 16; break; /* BC5 */
+            case 98: case 99: rfmt = RHI_FMT_BC7; break; /* BC7 (/sRGB) */
+            case 71: case 72: rfmt = RHI_FMT_BC1;  break; /* BC1 */
+            case 74: case 75: rfmt = RHI_FMT_BC2; break; /* BC2 */
+            case 77: case 78: rfmt = RHI_FMT_BC3; break; /* BC3 */
+            case 83:          rfmt = RHI_FMT_BC5; break; /* BC5 */
             default: return NULL;
         }
     }
     else return NULL;   /* unsupported DDS variant */
 
-    GLuint handle = 0;
-    glGenTextures(1, &handle);
-    glBindTexture(GL_TEXTURE_2D, handle);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    (mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-
+    /* niveles que caben en el fichero (se cuentan antes para crear la textura con su numero final de niveles) */
+    uint32_t done = 0;
+    {
+        uint32_t w = width, h = height; size_t left = size - data_off;
+        for (uint32_t level = 0; level < mips; level++) {
+            if (w == 0) w = 1;
+            if (h == 0) h = 1;
+            size_t lvl = rhi_format_level_size(rfmt, w, h);
+            if (lvl > left) break;
+            left -= lvl; done++;
+            w /= 2; h /= 2;
+        }
+    }
+    if (done == 0) return NULL;
+    rhi_texture_desc td = { rfmt, width, height, done,
+                            { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, (mips > 1) ? RHI_MIP_LINEAR : RHI_MIP_NONE, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+    rhi_texture *rt = rhi_texture_create(&td);
+    if (!rt) return NULL;
     const uint8_t *p = d + data_off;
-    size_t left = size - data_off;
-    uint32_t w = width, h = height, level, done = 0;
-    for (level = 0; level < mips; level++) {
+    uint32_t w = width, h = height;
+    for (uint32_t level = 0; level < done; level++) {
         if (w == 0) w = 1;
         if (h == 0) h = 1;
-        size_t lvl = (size_t)((w + 3) / 4) * ((h + 3) / 4) * block;
-        if (lvl > left) break;
-        glCompressedTexImage2D(GL_TEXTURE_2D, level, glfmt, w, h, 0, (GLsizei)lvl, p);
-        p += lvl; left -= lvl; done++;
+        size_t lvl = rhi_format_level_size(rfmt, w, h);
+        rhi_texture_upload_level(rt, level, w, h, p, lvl);
+        p += lvl;
         w /= 2; h /= 2;
     }
-    if (done == 0) { glDeleteTextures(1, &handle); return NULL; }
-    if (done == 1 && mips > 1) glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)done - 1);
+    if (done == 1 && mips > 1) rhi_texture_generate_mips(rt);
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
-    if (!tex) { glDeleteTextures(1, &handle); return NULL; }
+    if (!tex) { rhi_texture_destroy(rt); return NULL; }
     tex->width = width; tex->height = height; tex->channels = 4;
-    tex->gl_handle = handle; tex->gpu_uploaded = 1;
+    tex->rhi = rt; tex->gl_handle = rhi_gl_texture_id(rt); tex->gpu_uploaded = 1;
     return tex;
 #endif
 }

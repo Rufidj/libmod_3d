@@ -210,7 +210,9 @@ static void skin_tramo(G3DMesh *mesh, const Mat4 *JM, int joint_count,
 
 /* Reparto entre nucleos. La Vita da tres al programa y el juego solo usaba uno: las mallas se trocean y las mueven dos
    hilos (nucleos 1 y 2) mientras el principal sigue con el script. g3d_skin_terminar() (antes de dibujar, o antes de
-   tocar o liberar una malla) espera, ayuda con lo que quede y sube los vertices a la GPU, que solo se puede desde aqui. */
+   tocar o liberar una malla) espera, ayuda con lo que quede y sube los vertices a la GPU, que solo se puede desde aqui.
+   El dibujado NO espera a los de su fotograma (g3d_skin_fotograma): pinta la pose del anterior, y la tanda se recoge al
+   encargar la siguiente. Cuesta un fotograma de retraso en la animacion y quita 2-4 ms de espera. */
 #include <pthread.h>
 #include <psp2/kernel/threadmgr.h>
 #define PIEL_TROZO   1500          /* vertices por trabajo */
@@ -222,6 +224,7 @@ static PielTrabajo piel_t[PIEL_TRABAJOS];
 static struct { G3DMesh *mesh; int primero, n; } piel_m[PIEL_MALLAS];
 static Mat4 piel_jm[PIEL_MALLAS][PIEL_HUESOS];       /* copia de los huesos: el juego puede cambiarlos mientras se calcula */
 static int piel_puestos = 0, piel_cogidos = 0, piel_hechos = 0, piel_mallas = 0, piel_hilos = -1;
+static int piel_pasada = 0;      /* la tanda pendiente ya ha visto un dibujado */
 static pthread_mutex_t piel_cerrojo = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t piel_hay = PTHREAD_COND_INITIALIZER, piel_fin = PTHREAD_COND_INITIALIZER;
 
@@ -265,16 +268,27 @@ void g3d_skin_terminar(void) {
         g3d_mesh_update_gpu(mesh);
     }
     piel_mallas = 0;
+    piel_pasada = 0;
+}
+
+/* Antes de dibujar. Si la tanda es de este fotograma se deja trabajando; si ya se quedo sin recoger (nadie ha animado
+   nada desde el dibujado anterior) se recoge ahora. */
+void g3d_skin_fotograma(void) {
+    if (!piel_mallas) return;
+    if (piel_pasada) g3d_skin_terminar();
+    else piel_pasada = 1;
 }
 
 static void skin_mesh(G3DMesh *mesh, const Mat4 *JM, int joint_count,
                       const float *off) {
     if (!mesh->vertex_count) return;
     if (piel_hilos < 0) piel_arrancar();
+    if (piel_pasada) g3d_skin_terminar();                          /* la tanda anterior, antes de empezar otra */
     int n = (int)((mesh->vertex_count + PIEL_TROZO - 1) / PIEL_TROZO);
     for (int i = 0; i < piel_mallas; i++) if (piel_m[i].mesh == mesh) { g3d_skin_terminar(); break; }   /* la misma, otra vez */
     if (piel_mallas >= PIEL_MALLAS || piel_puestos + n > PIEL_TRABAJOS) g3d_skin_terminar();
-    if (!piel_hilos || joint_count > PIEL_HUESOS || n > PIEL_TRABAJOS) {    /* sin hilos, o enorme: aqui mismo */
+    if (!piel_hilos || joint_count > PIEL_HUESOS || n > PIEL_TRABAJOS || !mesh->piel_lista) {   /* sin hilos, enorme, o la primera vez (no hay pose anterior que pintar): aqui mismo */
+        mesh->piel_lista = 1;
         float caja[6];
         skin_tramo(mesh, JM, joint_count, off, 0, mesh->vertex_count, caja);
         for (int c = 0; c < 3; c++) { mesh->aabb_min[c] = caja[c]; mesh->aabb_max[c] = caja[3 + c]; }

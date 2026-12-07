@@ -52,6 +52,10 @@ typedef struct {
     /* Shadow mapping */
     uint32_t shadow_map_width;
     uint32_t shadow_map_height;
+    struct rhi_target *shadow_rt, *refl_rt, *hdr_rt, *bloom_rt[2], *ssao_rt[2], *cloud_rt;
+    struct rhi_target *spot_rt[4]; struct rhi_texture *spot_rhi;
+    struct rhi_geometry *post_geo; struct rhi_buffer *post_vb;
+    struct rhi_texture *white_rhi, *noise_rhi, *scene_cap, *scene_depth_cap;
     uint32_t shadow_framebuffer;
     uint32_t shadow_texture;
     int shadow_enabled;
@@ -184,6 +188,7 @@ void g3d_renderer_set_shadow_resolution(uint32_t resolution);
 
 /* Set clear color */
 void g3d_renderer_set_clear_color(float r, float g, float b, float a);
+void g3d_renderer_get_clear_color(float out[4]);
 
 /* HDR post pipeline */
 void g3d_renderer_set_hdr(int enabled);                 /* master toggle (default on) */
@@ -223,6 +228,10 @@ uint32_t g3d_renderer_reflection_texture(void);
    and return its GL handle. Call right before the transparent water pass. */
 uint32_t g3d_renderer_capture_scene(void);
 uint32_t g3d_renderer_scene_texture(void);
+void g3d_renderer_bind_scene(int unit);
+void g3d_renderer_bind_scene_depth(int unit);
+void g3d_renderer_bind_reflection(int unit);
+void g3d_renderer_bind_shadow(int unit);
 uint32_t g3d_renderer_capture_depth(void);         /* copy scene depth (for water SSR) */
 uint32_t g3d_renderer_scene_depth_texture(void);
 

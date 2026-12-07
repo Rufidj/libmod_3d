@@ -19,22 +19,24 @@
 typedef struct { float x, y, z, vx, vy, vz, rx, ry, rz, age, life, s0, s1, alpha, stretch, seed; int kind, pal, alive; } FxP;
 static FxP g_fx[FX_MAX];
 static int g_fx_head = 0;
+static int g_fx_act[FX_MAX], g_fx_nact = 0;      /* huecos con particula viva: no se recorren los 6144 en cada fotograma */
 static unsigned int g_fx_seed = 987654321u;
 static float fxr(void) { g_fx_seed = g_fx_seed * 1103515245u + 12345u; return (float)((g_fx_seed >> 8) & 0xFFFF) / 65535.0f; }
 
 void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float vy, float vz,
                  float life, float size0, float size1, float alpha, float stretch, float rvx, float rvy, float rvz) {
+    if (!g_fx[g_fx_head].alive) g_fx_act[g_fx_nact++] = g_fx_head;      /* si seguia viva ya esta en la lista */
     FxP *p = &g_fx[g_fx_head]; g_fx_head = (g_fx_head + 1) % FX_MAX;
     p->x = x; p->y = y; p->z = z; p->vx = vx; p->vy = vy; p->vz = vz;
     p->age = 0; p->life = life > 0.02f ? life : 0.02f; p->s0 = size0; p->s1 = size1; p->alpha = alpha; p->stretch = stretch;
     p->rx = rvx; p->ry = rvy; p->rz = rvz; p->seed = fxr(); p->kind = kind; p->pal = pal; p->alive = 1;
 }
-void g3d_fx_clear(void) { memset(g_fx, 0, sizeof(g_fx)); g_fx_head = 0; }
+void g3d_fx_clear(void) { memset(g_fx, 0, sizeof(g_fx)); g_fx_head = 0; g_fx_nact = 0; }
 
 #ifndef VITA
 #define VF 11   /* floats por vertice: pos3 uv2 p4 a2 */
 static G3DShaderProgram *g_fx_shader = NULL;
-static GLuint g_fx_vao = 0, g_fx_vbo = 0;
+static rhi_geometry *g_fx_geo = NULL; static rhi_buffer *g_fx_rvb = NULL;
 static float *g_fx_buf = NULL;
 
 static const char *fx_vert =
@@ -91,17 +93,89 @@ static const char *fx_frag =
     "  }\n"
     "}\n";
 
+#ifdef __vita__
+/* PS Vita: el shader de arriba calcula ruido de cuatro capas en cada pixel y la grafica se hundia (a 12 fps) en cuanto se
+   juntaban karts derrapando: las volutas son grandes y se amontonan. Aqui el ruido sale ya hecho de una textura (una sola
+   lectura por pixel) y el humo y lo que brilla llevan cada uno su shader, sin elegir en cada pixel. */
+static G3DShaderProgram *g_fx_humo = NULL;
+static GLuint g_fx_ruido = 0;
+static const char *fx_humo_vita =
+    "#version 330 core\n"
+    "in vec2 vUV; in vec4 vP; in vec2 vA; out vec4 F; uniform sampler2D uRuido;\n"
+    "void main(){\n"
+    "  vec2 p = vUV*2.0-1.0;\n"
+    "  float n = texture(uRuido, vUV*0.42 + vec2(vP.y*7.0, vP.y*3.0 + vP.x*0.3)).r;\n"
+    "  float a = 1.0 - smoothstep(0.10, 1.0, length(p) + (n-0.5)*0.95);\n"
+    "  float negro = step(0.5, vP.w);\n"
+    "  vec3 col = mix(vec3(0.70,0.70,0.72), vec3(0.12,0.115,0.12), negro) * (0.78 + 0.34*n) * (1.0 - 0.14*vUV.y);\n"
+    "  F = vec4(col, a*vA.x);\n"
+    "}\n";
+static const char *fx_brillo_vita =
+    "#version 330 core\n"
+    "in vec2 vUV; in vec4 vP; in vec2 vA; out vec4 F; uniform sampler2D uRuido;\n"
+    "void main(){\n"
+    "  float age = vP.x; float seed = vP.y; float pal = vP.w; vec2 p = vUV*2.0-1.0;\n"
+    "  if (vP.z < 1.5) {\n"
+    "    float n = texture(uRuido, vUV*0.55 + vec2(seed*11.0 - age*1.6, seed*5.0)).r;\n"
+    "    float body;\n"
+    "    if (vA.y > 0.5) { float t = vUV.x; float w = (1.0-t)*0.95 + 0.04; body = (1.0 - smoothstep(0.25, 1.0, abs(p.y)/w + (n-0.5)*0.7)) * smoothstep(0.0,0.07,t) * (1.0 - smoothstep(0.55,1.0,t)); }\n"
+    "    else body = 1.0 - smoothstep(0.2, 1.0, length(p) + (n-0.5)*0.8);\n"
+    "    float T = clamp(body * (1.05 - age*0.9) * (0.75 + 0.5*n), 0.0, 1.0);\n"
+    "    vec3 c0 = vec3(1.0,0.10,0.02); vec3 c1 = vec3(1.0,0.62,0.05); vec3 c2 = vec3(1.0,0.96,0.72);\n"
+    "    if (pal > 1.5) { c0 = vec3(0.45,0.05,0.9); c1 = vec3(0.85,0.30,1.0); c2 = vec3(1.0,0.88,1.0); }\n"
+    "    else if (pal > 0.5) { c0 = vec3(0.05,0.18,1.0); c1 = vec3(0.15,0.65,1.0); c2 = vec3(0.85,0.95,1.0); }\n"
+    "    vec3 col = mix(mix(c0, c1, smoothstep(0.12,0.50,T)), c2, smoothstep(0.62,1.0,T));\n"
+    "    float a = clamp(T*1.5,0.0,1.0) * vA.x;\n"
+    "    F = vec4(col*a*1.25, a*0.50);\n"
+    "  } else {\n"
+    "    vec2 q = vec2(p.x*0.9, p.y*mix(1.0, 2.2, vA.y)); float core = clamp(1.0 - dot(q,q), 0.0, 1.0);\n"
+    "    vec3 c = vec3(1.0,0.92,0.55);\n"
+    "    if (pal > 2.5) c = vec3(0.85,0.35,1.0); else if (pal > 1.5) c = vec3(1.0,0.55,0.10); else if (pal > 0.5) c = vec3(0.30,0.60,1.0);\n"
+    "    float a = core*core * vA.x * (1.0-age*0.6);\n"
+    "    F = vec4(mix(c, vec3(1.0), core*core*0.7)*a*1.4, a*0.55);\n"
+    "  }\n"
+    "}\n";
+
+/* ruido de cuatro capas, de 64x64 y que se repite sin costuras */
+static void fx_crear_ruido(void) {
+    static unsigned char px[64 * 64 * 4];
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            float s = 0.0f, a = 0.5f;
+            for (int o = 0, lado = 4; o < 4; o++, lado *= 2, a *= 0.5f) {
+                float fx = x * lado / 64.0f, fy = y * lado / 64.0f;
+                int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy;
+                fx = fx * fx * (3.0f - 2.0f * fx); fy = fy * fy * (3.0f - 2.0f * fy);
+                float v[4];
+                for (int k = 0; k < 4; k++) {
+                    unsigned h = (unsigned)((ix + (k & 1)) % lado) * 374761393u + (unsigned)((iy + (k >> 1)) % lado) * 668265263u + (unsigned)o * 2246822519u;
+                    h = (h ^ (h >> 13)) * 1274126177u; v[k] = ((h >> 16) & 255) / 255.0f;
+                }
+                s += a * ((v[0] + (v[1] - v[0]) * fx) * (1.0f - fy) + (v[2] + (v[3] - v[2]) * fx) * fy);
+            }
+            unsigned char *d = &px[(y * 64 + x) * 4];
+            d[0] = d[1] = d[2] = (unsigned char)(s * 255.0f); d[3] = 255;
+        }
+    glGenTextures(1, &g_fx_ruido); glBindTexture(GL_TEXTURE_2D, g_fx_ruido);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+#endif
+
 static void ensure_fx_gl(void) {
     if (g_fx_shader) return;
+#ifdef __vita__
+    g_fx_humo = g3d_shader_create(fx_vert, fx_humo_vita);
+    g_fx_shader = g3d_shader_create(fx_vert, fx_brillo_vita);
+    fx_crear_ruido();
+    (void)fx_frag;
+#else
     g_fx_shader = g3d_shader_create(fx_vert, fx_frag);
+#endif
     g_fx_buf = (float *)malloc(sizeof(float) * VF * 6 * FX_MAX);
-    glGenVertexArrays(1, &g_fx_vao); glGenBuffers(1, &g_fx_vbo);
-    glBindVertexArray(g_fx_vao); glBindBuffer(GL_ARRAY_BUFFER, g_fx_vbo);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, VF * 4, (void *)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(3 * 4));
-    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, VF * 4, (void *)(5 * 4));
-    glEnableVertexAttribArray(3); glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, VF * 4, (void *)(9 * 4));
-    glBindVertexArray(0);
+    { int comps[4] = {3, 2, 4, 2}; g_fx_geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, sizeof(float) * VF * 6 * FX_MAX, 4, comps, &g_fx_rvb); }
 }
 
 static float *g_depth_ref;
@@ -155,15 +229,16 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
     if (dt > 0.05f) dt = 0.05f;
 
     int live = 0;
-    for (int i = 0; i < FX_MAX; i++) {
-        FxP *p = &g_fx[i]; if (!p->alive) continue;
+    for (int a = 0; a < g_fx_nact; a++) {
+        FxP *p = &g_fx[g_fx_act[a]];
         p->age += dt; if (p->age >= p->life) { p->alive = 0; continue; }
-        live++;
+        g_fx_act[live++] = g_fx_act[a];
         if (p->kind == 0)      { float d = 1.0f - 1.3f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 0.5f * dt; }
         else if (p->kind == 1) { float d = 1.0f - 2.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.6f * dt; }
         else                   { p->vy -= 9.8f * dt; }
         p->x += (p->vx + p->rx) * dt; p->y += (p->vy + p->ry) * dt; p->z += (p->vz + p->rz) * dt;
     }
+    g_fx_nact = live;
     if (!live) return;
 
     ensure_fx_gl();
@@ -174,14 +249,21 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
     Mat4 vp = mat4_multiply(proj, view);
     Vec3 cR = g3d_camera_get_right(camera), cU = g3d_camera_get_up(camera), cF = g3d_camera_get_forward(camera);
 
+#ifdef __vita__
+    if (!g_fx_humo) return;
+    rhi_texture_bind_gl(g_fx_ruido, 0);
+    g3d_shader_use(g_fx_humo);
+    g3d_shader_set_mat4(g_fx_humo, "uVP", vp);
+    g3d_shader_set_int(g_fx_humo, "uRuido", 0);
+#else
     g3d_shader_use(g_fx_shader);
     g3d_shader_set_mat4(g_fx_shader, "uVP", vp);
-    glEnable(GL_BLEND); glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
-    glBindVertexArray(g_fx_vao); glBindBuffer(GL_ARRAY_BUFFER, g_fx_vbo);
+#endif
+    rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
 
     /* ---- humo: de lejos a cerca, mezcla normal ---- */
     static int idx[FX_MAX]; static float dep[FX_MAX]; int n = 0;
-    for (int i = 0; i < FX_MAX; i++) if (g_fx[i].alive && g_fx[i].kind == 0) { dep[i] = g_fx[i].x * cF.x + g_fx[i].y * cF.y + g_fx[i].z * cF.z; idx[n++] = i; }
+    for (int a = 0; a < g_fx_nact; a++) { int i = g_fx_act[a]; if (g_fx[i].kind == 0) { dep[i] = g_fx[i].x * cF.x + g_fx[i].y * cF.y + g_fx[i].z * cF.z; idx[n++] = i; } }
     if (n) {
         g_depth_ref = dep; qsort(idx, n, sizeof(int), cmp_depth);
         float *o = g_fx_buf;
@@ -190,27 +272,35 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
             float env = (u < 0.12f ? u / 0.12f : 1.0f - (u - 0.12f) / 0.88f);
             o += emit_quad(o, p, p->s0 + (p->s1 - p->s0) * u, p->alpha * env, cR, cU);
         }
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((char *)o - (char *)g_fx_buf), g_fx_buf, GL_STREAM_DRAW);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDrawArrays(GL_TRIANGLES, 0, n * 6);
+        rhi_buffer_respecify(g_fx_rvb, (size_t)((char *)o - (char *)g_fx_buf), g_fx_buf);
+        rhi_set_blend(RHI_BLEND_ALPHA);
+        rhi_draw(g_fx_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)n * 6);
     }
     /* ---- llamas y chispas: mezcla "brillante" (premultiplicada, parte aditiva) ---- */
+#ifdef __vita__
+    g3d_shader_use(g_fx_shader);
+    g3d_shader_set_mat4(g_fx_shader, "uVP", vp);
+    g3d_shader_set_int(g_fx_shader, "uRuido", 0);
+#endif
     n = 0; { float *o = g_fx_buf;
-        for (int i = 0; i < FX_MAX; i++) {
-            FxP *p = &g_fx[i]; if (!p->alive || p->kind == 0) continue;
+        for (int a = 0; a < g_fx_nact; a++) {
+            FxP *p = &g_fx[g_fx_act[a]]; if (p->kind == 0) continue;
             float u = p->age / p->life;
             float env = (u < 0.06f ? u / 0.06f : 1.0f);
             if (p->kind == 2) env = 1.0f;
             o += emit_quad(o, p, p->s0 + (p->s1 - p->s0) * u, p->alpha * env, cR, cU); n++;
         }
         if (n) {
-            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((char *)o - (char *)g_fx_buf), g_fx_buf, GL_STREAM_DRAW);
-            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            glDrawArrays(GL_TRIANGLES, 0, n * 6);
+            rhi_buffer_respecify(g_fx_rvb, (size_t)((char *)o - (char *)g_fx_buf), g_fx_buf);
+            rhi_set_blend(RHI_BLEND_PREMUL);
+            rhi_draw(g_fx_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)n * 6);
         }
     }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDisable(GL_BLEND);
+    rhi_geometry_unbind();
+#ifdef __vita__
+    glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+    rhi_set_depth_write(1); rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_blend(RHI_BLEND_NONE);
 #else
     (void)camera; (void)flip_y;
 #endif

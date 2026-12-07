@@ -1,0 +1,84 @@
+block 2112
+u uModel mat4 0 0 0
+u uView mat4 0 64 0
+u uProjection mat4 0 128 0
+u uNormalMatrix mat3 0 192 0
+u uHasNormalMap int 0 240 0
+u uHasMetalMap int 0 244 0
+u uHasRoughMap int 0 248 0
+u uAlbedoColor vec3 0 256 0
+u uMetallic float 0 268 0
+u uRoughness float 0 272 0
+u uCameraPosition vec3 0 288 0
+u uAmbientLight vec3 0 304 0
+u uAmbientIntensity float 0 316 0
+u uFlipWinding int 0 320 0
+u uHasIBL int 0 324 0
+u uIBLIntensity float 0 328 0
+u uPrefilterMips float 0 332 0
+u uOpacity float 0 336 0
+u uEntityColor vec3 0 352 0
+u uWet vec4 0 368 0
+u uWetGround int 0 384 0
+u uRoofOn float 0 388 0
+u uRoofCs float 0 392 0
+u uRoofN float 0 396 0
+u uRoofHalf float 0 400 0
+u uRoofCtr vec2 0 408 0
+u uLightDirection vec3 0 416 0
+u uLightColor vec3 0 432 0
+u uLightIntensity float 0 444 0
+u uLightSpaceMatrix mat4 0 448 0
+u uLightSpaceMatrix2 mat4 0 512 0
+u uCastShadow int 0 576 0
+u uFogEnabled int 0 580 0
+u uFogColor vec3 0 592 0
+u uFogStart float 0 604 0
+u uFogEnd float 0 608 0
+u uNumPL int 0 612 0
+u uPLType int 8 624 16
+u uPLPos vec3 8 752 16
+u uPLDir vec3 8 880 16
+u uPLCol vec3 8 1008 16
+u uPLInt float 8 1136 16
+u uPLRange float 8 1264 16
+u uPLCosIn float 8 1392 16
+u uPLCosOut float 8 1520 16
+u uSpotLightSpaceMatrix mat4 4 1648 64
+u uCasterSlot int 4 1904 16
+u uNumShadowCasters int 0 1968 0
+u uSpotShadowEnabled int 0 1972 0
+u uClipEnable int 0 1976 0
+u uClipPlane vec4 0 1984 0
+u uTriplanar int 0 2000 0
+u uHasWallTex int 0 2004 0
+u uScreen int 0 2008 0
+u uScreenGain float 0 2012 0
+u uScreenAces int 0 2016 0
+u uBiome int 0 2020 0
+u uBiomeAmp float 0 2024 0
+u uBiomeSea float 0 2028 0
+u uHasBiomeTex int 0 2032 0
+u uBiomeTexScale float 0 2036 0
+u uBiomeTexMask vec4 0 2048 0
+u uTime float 0 2064 0
+u uSunDir vec3 0 2080 0
+u uCloudCover float 0 2092 0
+u uCloudSpeed float 0 2096 0
+u uCloudBase float 0 2100 0
+u uCloudThick float 0 2104 0
+s uAlbedoTexture sampler2D 0 0
+s uNormalMap sampler2D 0 1
+s uMetalMap sampler2D 0 2
+s uRoughMap sampler2D 0 3
+s uShadowMap sampler2D 0 4
+s uIrradiance samplerCube 0 5
+s uPrefilter samplerCube 0 6
+s uBRDFLUT sampler2D 0 7
+s uRoof sampler2D 0 8
+s uSpotShadowMap sampler2D 4 9
+s uWallTexture sampler2D 0 10
+s uBiomeSand sampler2D 0 11
+s uBiomeGrass sampler2D 0 12
+s uBiomeRock sampler2D 0 13
+s uBiomeSnow sampler2D 0 14

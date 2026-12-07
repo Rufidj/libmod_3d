@@ -9,6 +9,7 @@
 #define __LIBMOD_3D_TEXTURE_H
 
 #include <stdint.h>
+#include "libmod_3d_rhi.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -36,7 +37,8 @@ typedef struct {
     uint32_t channels;           /* 3 or 4 */
 
     /* GPU Object */
-    uint32_t gl_handle;          /* OpenGL texture handle */
+    uint32_t gl_handle;          /* OpenGL texture handle (ESPEJO TRANSITORIO de rhi; tambien lo rellenan a mano otros modulos) */
+    rhi_texture *rhi;            /* recurso del RHI (NULL si el handle GL viene de fuera) */
     int gpu_uploaded;            /* 1 if uploaded to GPU */
 
     /* Pixel data (CPU-side) */

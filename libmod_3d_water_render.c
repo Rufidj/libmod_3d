@@ -72,14 +72,14 @@ static struct {
     int use_tess;
     int force_tess;              /* -1 auto, 0 off, 1 on */
 
-    unsigned int field_tex;
+    unsigned int field_tex; struct rhi_texture *field_rt;   /* id GL = espejo transitorio */
     int   tex_side;
     unsigned int field_rev;      /* field revision the texture reflects */
     float *stage;                /* CPU staging buffer for texture updates */
     float *level;                /* per-cell surface level, incl. dry shoreline */
     int   up_i0, up_j0, up_i1, up_j1;   /* rect uploaded last time; i1<i0 = none */
 
-    unsigned int vao, vbo, ibo;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb, *rib;
     int   index_count;
     int   grid_res;
     float grid_extent;
@@ -94,7 +94,7 @@ static struct {
     float spectrum_scale;
     float caustics;
     G3DShaderProgram *caustics_prog;
-    unsigned int caustics_vao;
+    struct rhi_geometry *caustics_geo;
     int   caustics_failed;
     G3DShaderProgram *under_prog;
     int   under_failed;
@@ -112,7 +112,7 @@ static struct {
     /* Persistent foam: two R16F fields, ping-ponged by a compute pass. */
     G3DShaderProgram *foam_prog;
     int   foam_failed;
-    unsigned int foam_tex[2];
+    unsigned int foam_tex[2]; struct rhi_texture *foam_rt[2];
     int   foam_side;
     int   foam_cur;
     float foam_last_t;
@@ -254,19 +254,18 @@ static int wr_build_grid(float extent, int res, int tess) {
         }
     }
 
-    if (!R.vao) glGenVertexArrays(1, &R.vao);
-    if (!R.vbo) glGenBuffers(1, &R.vbo);
-    if (!R.ibo) glGenBuffers(1, &R.ibo);
-
-    glBindVertexArray(R.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, R.vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvert * 3 * sizeof(float), verts, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, R.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)ncell * per * sizeof(unsigned int),
-                 idx, GL_STATIC_DRAW);
-    glBindVertexArray(0);
+    /* la malla se rehace entera al cambiar de resolucion: se libera la anterior y se crea una nueva */
+    rhi_geometry_destroy(R.geo); rhi_buffer_destroy(R.rvb); rhi_buffer_destroy(R.rib);
+    {
+        int comps[1] = {3};
+        R.geo = NULL;
+        rhi_vertex_layout lay = {0};
+        lay.stride = 3 * sizeof(float); lay.attr_count = 1;
+        lay.attrs[0].location = 0; lay.attrs[0].components = 3; lay.attrs[0].type = RHI_ATTR_FLOAT; (void)comps;
+        R.rvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)nvert * 3 * sizeof(float), verts);
+        R.rib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, (size_t)ncell * per * sizeof(unsigned int), idx);
+        R.geo = rhi_geometry_create(&lay, R.rvb, R.rib, RHI_INDEX_U32);
+    }
 
     free(verts); free(idx);
     R.index_count = ncell * per;
@@ -322,8 +321,8 @@ static int wr_ensure_field_texture(void) {
 
     int recreate = (!R.field_tex || R.tex_side != S);
     if (recreate) {
-        if (R.field_tex) { glDeleteTextures(1, &R.field_tex); R.field_tex = 0; }
-    if (R.foam_tex[0]) { glDeleteTextures(2, R.foam_tex); R.foam_tex[0] = R.foam_tex[1] = 0; }
+        if (R.field_tex) { rhi_texture_destroy(R.field_rt); R.field_rt = NULL; R.field_tex = 0; }
+    if (R.foam_tex[0]) { rhi_texture_destroy(R.foam_rt[0]); rhi_texture_destroy(R.foam_rt[1]); R.foam_rt[0] = R.foam_rt[1] = NULL; R.foam_tex[0] = R.foam_tex[1] = 0; }
     R.foam_side = 0; R.foam_last_t = 0.0f;
     if (R.foam_prog) { g3d_shader_free(R.foam_prog); R.foam_prog = NULL; }
         free(R.stage); free(R.level);
@@ -331,16 +330,13 @@ static int wr_ensure_field_texture(void) {
         R.level = (float *)malloc((size_t)S * S * sizeof(float));
         if (!R.stage || !R.level) return 0;
 
-        glGenTextures(1, &R.field_tex);
-        glBindTexture(GL_TEXTURE_2D, R.field_tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        /* Clamping matters: sampling past the edge must repeat the shoreline,
-           not wrap the far side of the map into it. */
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, S, S, 0, GL_RGBA, GL_FLOAT, NULL);
+        {   /* Con CLAMP importa: muestrear pasado el borde debe repetir la orilla, no envolver el otro lado del mapa. */
+            rhi_texture_desc fd = {0};
+            fd.format = RHI_FMT_RGBA32F; fd.width = fd.height = (uint32_t)S; fd.mip_levels = 1;
+            fd.sampler.min_filter = fd.sampler.mag_filter = RHI_FILTER_LINEAR; fd.sampler.wrap_u = fd.sampler.wrap_v = RHI_WRAP_CLAMP;
+            R.field_rt = rhi_texture_create(&fd);
+            R.field_tex = rhi_gl_texture_id(R.field_rt);
+        }
         R.tex_side = S;
         R.field_rev = 0;
         R.up_i0 = 0; R.up_j0 = 0; R.up_i1 = -1; R.up_j1 = -1;
@@ -411,8 +407,7 @@ static int wr_ensure_field_texture(void) {
         }
     }
 
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, i0, j0, w, h, GL_RGBA, GL_FLOAT, R.stage);
+    rhi_texture_update(R.field_rt, 0, 0, (uint32_t)i0, (uint32_t)j0, (uint32_t)w, (uint32_t)h, R.stage);
     return 1;
 }
 
@@ -451,20 +446,18 @@ static int wr_ensure_field_texture(void) {
 
 static int wr_ensure_foam_textures(int S) {
     if (R.foam_tex[0] && R.foam_side == S) return 1;
-    if (R.foam_tex[0]) { glDeleteTextures(2, R.foam_tex); R.foam_tex[0] = R.foam_tex[1] = 0; }
+    if (R.foam_tex[0]) { rhi_texture_destroy(R.foam_rt[0]); rhi_texture_destroy(R.foam_rt[1]); R.foam_rt[0] = R.foam_rt[1] = NULL; R.foam_tex[0] = R.foam_tex[1] = 0; }
 
     float *zero = (float *)calloc((size_t)S * S, sizeof(float));
     if (!zero) return 0;
-    glGenTextures(2, R.foam_tex);
     for (int k = 0; k < 2; k++) {
-        glBindTexture(GL_TEXTURE_2D, R.foam_tex[k]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, S, S, 0, GL_RED, GL_FLOAT, zero);
+        rhi_texture_desc fd = {0};
+        fd.format = RHI_FMT_R16F; fd.width = fd.height = (uint32_t)S; fd.mip_levels = 1; fd.storage = 1;
+        fd.sampler.min_filter = fd.sampler.mag_filter = RHI_FILTER_LINEAR; fd.sampler.wrap_u = fd.sampler.wrap_v = RHI_WRAP_CLAMP;
+        R.foam_rt[k] = rhi_texture_create(&fd);
+        rhi_texture_update(R.foam_rt[k], 0, 0, 0, 0, (uint32_t)S, (uint32_t)S, zero);
+        R.foam_tex[k] = rhi_gl_texture_id(R.foam_rt[k]);
     }
-    glBindTexture(GL_TEXTURE_2D, 0);
     free(zero);
     R.foam_side = S;
     R.foam_cur = 0;
@@ -526,13 +519,11 @@ static void wr_foam_update(float t) {
     g3d_shader_set_vec4(sh, "uFieldOriginSize",
                         vec4_make(-ffsize * 0.5f, -ffsize * 0.5f, ffsize, ffsize));
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
+    rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, R.foam_tex[R.foam_cur]);
+    rhi_texture_bind(R.foam_rt[R.foam_cur], 1);
     g3d_shader_set_int(sh, "uFoamPrev", 1);
-    glBindImageTexture(0, R.foam_tex[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+    rhi_texture_bind_image(R.foam_rt[nxt], 0, RHI_ACCESS_WRITE, 0, 0);
 
     g3d_shader_dispatch(sh, (S + 15) / 16, (S + 15) / 16, 1);
     g3d_shader_image_barrier();
@@ -565,7 +556,7 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
         if (v && f) R.caustics_prog = g3d_shader_create(v, f);
         free(v); free(f);
         if (!R.caustics_prog) { R.caustics_failed = 1; return; }
-        glGenVertexArrays(1, &R.caustics_vao);   /* empty VAO: the vertices are generated */
+        R.caustics_geo = rhi_geometry_create_empty();   /* los vertices los genera el shader */
     }
 
     G3DShaderProgram *sh = R.caustics_prog;
@@ -593,11 +584,9 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
         g3d_shader_set_vec3(sh, "uSunColor", vec3_make(sc[0], sc[1], sc[2]));
     }
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
+    rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, dep);
+    g3d_renderer_bind_scene_depth(2);
     g3d_shader_set_int(sh, "uDepthTex", 2);
     if (g3d_water_spectrum_ready()) {
         g3d_water_spectrum_bind(3, 4);
@@ -611,19 +600,17 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
     }
 
     /* Light is added, never removed: caustics brighten, they do not tint. */
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glBindVertexArray(R.caustics_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
+    rhi_set_blend(RHI_BLEND_ONE_ONE);
+    rhi_set_depth_test(0);
+    rhi_set_depth_write(0);
+    rhi_draw(R.caustics_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_geometry_unbind();
     /* Hand the state back exactly as it was found. Leaving the depth mask off
        silently breaks every later pass that wants to write depth -- including
        the next frame's glClear, which honours the write mask. */
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_ALPHA);
     glActiveTexture(GL_TEXTURE0);
     (void)view; (void)proj;
 }
@@ -648,7 +635,7 @@ static void wr_underwater(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
         if (v && f) R.under_prog = g3d_shader_create(v, f);
         free(v); free(f);
         if (!R.under_prog) { R.under_failed = 1; return; }
-        if (!R.caustics_vao) glGenVertexArrays(1, &R.caustics_vao);
+        if (!R.caustics_geo) R.caustics_geo = rhi_geometry_create_empty();
     }
 
     G3DShaderProgram *sh = R.under_prog;
@@ -671,26 +658,22 @@ static void wr_underwater(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
         g3d_shader_set_vec3(sh, "uSunDir", vec3_make(sd[0]*inv, sd[1]*inv, sd[2]*inv));
         g3d_shader_set_vec3(sh, "uSunColor", vec3_make(sc[0], sc[1], sc[2]));
     }
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, dep);
+    g3d_renderer_bind_scene_depth(2);
     g3d_shader_set_int(sh, "uDepthTex", 2);
     float fsize = g3d_waterfield_world_size();
     g3d_shader_set_vec4(sh, "uFieldOriginSize",
                         vec4_make(-fsize * 0.5f, -fsize * 0.5f, fsize, fsize));
     g3d_shader_set_float(sh, "uSeaLevel", g3d_waterfield_get_sea_level());
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
+    rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glBindVertexArray(R.caustics_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(0);
+    rhi_set_depth_write(0);
+    rhi_draw(R.caustics_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_geometry_unbind();
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(1);
     glActiveTexture(GL_TEXTURE0);
 }
 
@@ -713,7 +696,7 @@ static void wr_swash(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
         if (v && f) R.swash_prog = g3d_shader_create(v, f);
         free(v); free(f);
         if (!R.swash_prog) { R.swash_failed = 1; return; }
-        if (!R.caustics_vao) glGenVertexArrays(1, &R.caustics_vao);
+        if (!R.caustics_geo) R.caustics_geo = rhi_geometry_create_empty();
     }
 
     G3DShaderProgram *sh = R.swash_prog;
@@ -741,22 +724,18 @@ static void wr_swash(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
     g3d_shader_set_vec4(sh, "uFieldOriginSize",
                         vec4_make(-fsize * 0.5f, -fsize * 0.5f, fsize, fsize));
     g3d_shader_set_float(sh, "uSeaLevel", g3d_waterfield_get_sea_level());
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
+    rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, dep);
+    g3d_renderer_bind_scene_depth(2);
     g3d_shader_set_int(sh, "uDepthTex", 2);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glBindVertexArray(R.caustics_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(0);
+    rhi_set_depth_write(0);
+    rhi_draw(R.caustics_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_geometry_unbind();
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(1);
     glActiveTexture(GL_TEXTURE0);
 }
 
@@ -798,7 +777,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     float sea = g3d_waterfield_get_sea_level();
     float extent = (sea > G3D_NO_WATER_TEST) ? fsize * R.sea_extent : fsize;
     int res = R.use_tess ? WR_PATCHES_TESS : WR_PATCHES_FLAT;
-    if (!R.vao || R.grid_extent != extent || R.grid_res != res) {
+    if (!R.geo || R.grid_extent != extent || R.grid_res != res) {
         if (!wr_build_grid(extent, res, R.use_tess)) return;
     }
 
@@ -878,8 +857,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(sh, "uOpacity", R.opacity);
     g3d_shader_set_float(sh, "uFoamAmount", R.foam);
     g3d_shader_set_float(sh, "uFoamMaxCover", R.foam_max_cover);
-    glActiveTexture(GL_TEXTURE7);
-    glBindTexture(GL_TEXTURE_2D, R.foam_tex[R.foam_cur]);
+    rhi_texture_bind(R.foam_rt[R.foam_cur], 7);
     g3d_shader_set_int(sh, "uFoamTex", 7);
     glActiveTexture(GL_TEXTURE0);
     g3d_shader_set_float(sh, "uRefractStrength", R.refract);
@@ -925,18 +903,15 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uFogEnd", fnd);
     }
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, R.field_tex);
+    rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
 
     unsigned int scn = g3d_renderer_scene_texture();
     unsigned int dep = g3d_renderer_scene_depth_texture();
     if (scn && dep) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, scn);
+        g3d_renderer_bind_scene(1);
         g3d_shader_set_int(sh, "uSceneTex", 1);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, dep);
+        g3d_renderer_bind_scene_depth(2);
         g3d_shader_set_int(sh, "uDepthTex", 2);
         g3d_shader_set_int(sh, "uHasScene", 1);
     } else {
@@ -973,23 +948,16 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uTessMax", 14.0f);
     }
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
     /* Transparent: test against the world but do not occlude what comes after. */
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
+    rhi_set_depth_write(0);
+    rhi_set_cull(RHI_CULL_NONE);
 
-    glBindVertexArray(R.vao);
-    if (R.use_tess) {
-        glPatchParameteri(GL_PATCH_VERTICES, 4);
-        glDrawElements(GL_PATCHES, R.index_count, GL_UNSIGNED_INT, 0);
-    } else {
-        glDrawElements(GL_TRIANGLES, R.index_count, GL_UNSIGNED_INT, 0);
-    }
-    glBindVertexArray(0);
+    rhi_draw_indexed(R.geo, R.use_tess ? RHI_TOPO_PATCH4 : RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
+    rhi_set_depth_write(1);
     glActiveTexture(GL_TEXTURE0);
 
     /* The surface mesh above already drew the falls, so this normally only
@@ -1095,12 +1063,10 @@ void g3d_water_render_shutdown(void) {
     if (R.swash_prog) { g3d_shader_free(R.swash_prog); R.swash_prog = NULL; }
     R.swash_failed = 0;
     R.under_failed = 0;
-    if (R.caustics_vao) { glDeleteVertexArrays(1, &R.caustics_vao); R.caustics_vao = 0; }
+    if (R.caustics_geo) { rhi_geometry_destroy(R.caustics_geo); R.caustics_geo = NULL; }
     R.caustics_failed = 0;
-    if (R.field_tex) { glDeleteTextures(1, &R.field_tex); R.field_tex = 0; }
-    if (R.vbo) { glDeleteBuffers(1, &R.vbo); R.vbo = 0; }
-    if (R.ibo) { glDeleteBuffers(1, &R.ibo); R.ibo = 0; }
-    if (R.vao) { glDeleteVertexArrays(1, &R.vao); R.vao = 0; }
+    if (R.field_tex) { rhi_texture_destroy(R.field_rt); R.field_rt = NULL; R.field_tex = 0; }
+    rhi_geometry_destroy(R.geo); rhi_buffer_destroy(R.rvb); rhi_buffer_destroy(R.rib); R.geo = NULL; R.rvb = R.rib = NULL;
     free(R.stage); R.stage = NULL;
     free(R.level); R.level = NULL;
     R.inited = 0; R.failed = 0; R.tex_side = 0; R.grid_res = 0;

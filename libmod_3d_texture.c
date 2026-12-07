@@ -225,22 +225,16 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
         return 1;  /* Already uploaded */
 
 #ifndef VITA
-    glGenTextures(1, &texture->gl_handle);
-    glBindTexture(GL_TEXTURE_2D, texture->gl_handle);
-
-    /* Texture parameters: trilinear with mipmaps to kill minification aliasing
-       (the "static/noise" look when a detailed texture is tiled into the
-       distance). */
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    /* Upload to GPU */
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height,
-                 0, GL_RGBA, GL_UNSIGNED_BYTE, texture->data);
-    glGenerateMipmap(GL_TEXTURE_2D);
+    /* Filtro trilineal con mipmaps: quita el aliasing de minificacion (el "ruido" de una textura detallada en bucle
+       hacia el horizonte). */
+    {
+        rhi_texture_desc d = { RHI_FMT_RGBA8, texture->width, texture->height, 0,
+                               { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_LINEAR, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+        texture->rhi = rhi_texture_create(&d);
+        rhi_texture_upload_level(texture->rhi, 0, texture->width, texture->height, texture->data, 0);
+        rhi_texture_generate_mips(texture->rhi);
+        texture->gl_handle = rhi_gl_texture_id(texture->rhi);   /* espejo transitorio */
+    }
 #ifdef __vita__
     {   /* se apunta si la textura tiene huecos (alfa < 128) */
         size_t n = (size_t)texture->width * texture->height, k;
@@ -327,17 +321,14 @@ static int mip_worker(void *arg) {
 /* GL side of one texture: all levels from the prepared chain. Main thread only. */
 static void upload_prepared(PendingTex *p) {
     G3DTexture *t = p->tex;
-    glGenTextures(1, &t->gl_handle);
-    glBindTexture(GL_TEXTURE_2D, t->gl_handle);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    p->nlev > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    for (uint32_t l = 0; l < p->nlev; l++)
-        glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA, (GLsizei)p->lw[l], (GLsizei)p->lh[l],
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, p->lev[l]);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)p->nlev - 1);
+    {
+        rhi_texture_desc d = { RHI_FMT_RGBA8, p->lw[0], p->lh[0], p->nlev,
+                               { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, p->nlev > 1 ? RHI_MIP_LINEAR : RHI_MIP_NONE, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+        t->rhi = rhi_texture_create(&d);
+        for (uint32_t l = 0; l < p->nlev; l++)
+            rhi_texture_upload_level(t->rhi, l, p->lw[l], p->lh[l], p->lev[l], 0);
+        t->gl_handle = rhi_gl_texture_id(t->rhi);   /* espejo transitorio */
+    }
     t->gpu_uploaded = 1;
     for (uint32_t l = 1; l < p->nlev; l++) free(p->lev[l]);
 }
@@ -392,7 +383,8 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit) {
         return;
 
 #ifndef VITA
-    glActiveTexture(GL_TEXTURE0 + texture_unit);
+    if (texture->rhi) { rhi_texture_bind(texture->rhi, texture_unit); return; }
+    glActiveTexture(GL_TEXTURE0 + texture_unit);      /* handle GL puesto a mano por otro modulo */
     glBindTexture(GL_TEXTURE_2D, texture->gl_handle);
 #endif
 }
@@ -402,7 +394,10 @@ void g3d_texture_free(G3DTexture *texture) {
         return;
 
 #ifndef VITA
-    if (texture->gl_handle) {
+    if (texture->rhi) {
+        rhi_texture_destroy(texture->rhi);
+        texture->rhi = NULL;
+    } else if (texture->gl_handle) {
         glDeleteTextures(1, &texture->gl_handle);
     }
 #endif

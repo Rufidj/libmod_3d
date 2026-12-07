@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""GLSL (libmod_3d, estilo GL con uniformes sueltos) -> SPIR-V Vulkan + metadatos.
+
+Entrada: carpeta volcada con G3D_DUMP_SHADERS (ficheros <hash>.{vert,tesc,tese,frag,comp} + programs.txt).
+Por cada programa: preprocesa cada etapa, recoge los `uniform` sueltos de todas las etapas, los mete en UN bloque std140
+(set 0, binding 0) comun a las etapas, pone los samplers/imagenes en set 1 con binding propio, compila con glslangValidator
+y escribe <salida>/<clave>.<etapa>.spv y <clave>.json (offsets del bloque + bindings), donde clave = los 5 hashes unidos.
+El backend Vulkan resuelve rhi_uniform_*(nombre) con ese json (sin reflexion en ejecucion).
+Uso: glsl2spv.py <carpeta_volcado> <carpeta_salida>
+"""
+import sys, os, re, json, subprocess, hashlib
+
+EXT = ['vert', 'tesc', 'tese', 'frag', 'comp']
+STAGE = {'vert': 'vert', 'tesc': 'tesc', 'tese': 'tese', 'frag': 'frag', 'comp': 'comp'}
+SIZES = {  # tipo: (tamano, alineacion) en std140 para un valor suelto
+    'float': (4, 4), 'int': (4, 4), 'uint': (4, 4), 'bool': (4, 4),
+    'vec2': (8, 8), 'ivec2': (8, 8), 'uvec2': (8, 8),
+    'vec3': (12, 16), 'ivec3': (12, 16), 'uvec3': (12, 16),
+    'vec4': (16, 16), 'ivec4': (16, 16), 'uvec4': (16, 16),
+    'mat3': (48, 16), 'mat4': (64, 16), 'mat2': (32, 16),
+}
+OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage)')
+DECL = re.compile(r'(?<![\w])uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(\w+)[ \t]+([^;{}]+);')
+IFACE = re.compile(r'(?<![\w])([ \t]*)((?:layout[ \t]*\([^)]*\)[ \t]*)?(?:(?:flat|smooth|noperspective|centroid|patch)[ \t]+)*)(in|out)([ \t]+)((?:highp|mediump|lowp)[ \t]+)?(\w+)([ \t]+)(\w+)((?:\[[^\]]*\])?)[ \t]*;', re.M)
+IFBLOCK = re.compile(r'(?<![\w])([ \t]*)((?:patch[ \t]+)?(?:in|out))[ \t]+(\w+)[ \t]*\{([^}]*)\}')
+LOCSZ = {'mat4': 4, 'mat3': 3, 'mat2': 2}
+
+def run(cmd, inp=None):
+    r = subprocess.run(cmd, input=inp, capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+def preprocess(src, ext):
+    # -E preprocesa (macros, #if); lo hacemos por fichero temporal
+    tmp = '/tmp/_g2s_%d.%s' % (os.getpid(), ext)
+    open(tmp, 'w').write(src)
+    rc, out, err = run(['glslangValidator', '-E', '-S', STAGE[ext], tmp])
+    os.unlink(tmp)
+    if rc != 0:
+        raise RuntimeError('preprocess %s: %s%s' % (ext, out, err))
+    return out
+
+def parse_decls(pp):
+    """-> lista [(tipo, nombre, cuenta|0, span)] de uniformes sueltos del texto preprocesado"""
+    res = []
+    for m in DECL.finditer(pp):
+        t = m.group(1)
+        for part in m.group(2).split(','):
+            part = part.strip()
+            mm = re.match(r'^(\w+)\s*(?:\[\s*(\d+)\s*\])?$', part)
+            if not mm:
+                raise RuntimeError('uniform no soportado: %s' % m.group(0).strip())
+            res.append((t, mm.group(1), int(mm.group(2)) if mm.group(2) else 0))
+    return res
+
+def build_program(srcs):
+    pps = {e: preprocess(s, e) for e, s in srcs.items()}
+    block, opaque, seen = [], [], {}
+    for e in EXT:
+        if e not in pps: continue
+        for (t, n, c) in parse_decls(pps[e]):
+            if n in seen:
+                if seen[n] != (t, c): raise RuntimeError('uniform %s con dos tipos' % n)
+                continue
+            seen[n] = (t, c)
+            (opaque if OPAQUE.match(t) else block).append((t, n, c))
+    # offsets std140
+    off, entries = 0, []
+    decl = []
+    for (t, n, c) in block:
+        if t not in SIZES: raise RuntimeError('tipo %s' % t)
+        sz, al = SIZES[t]
+        if c:
+            al = 16
+            stride = (sz + 15) // 16 * 16 if not t.startswith('mat') else sz
+            off = (off + al - 1) // al * al
+            entries.append({'name': n, 'type': t, 'count': c, 'offset': off, 'stride': stride})
+            off += stride * c
+            decl.append('    %s %s[%d];' % (t, n, c))
+        else:
+            off = (off + al - 1) // al * al
+            entries.append({'name': n, 'type': t, 'count': 0, 'offset': off, 'stride': 0})
+            off += sz
+            decl.append('    %s %s;' % (t, n))
+    size = (off + 15) // 16 * 16
+    binds = []
+    decl_op = []
+    for i, (t, n, c) in enumerate(opaque):
+        binds.append({'name': n, 'type': t, 'count': c, 'binding': i})
+        decl_op.append('layout(set = 1, binding = %d) uniform %s %s%s;' % (i, t, n, '[%d]' % c if c else ''))
+    header = ''
+    if decl:
+        header += 'layout(std140, set = 0, binding = 0) uniform G3DParams {\n' + '\n'.join(decl) + '\n};\n'
+    header += '\n'.join(decl_op) + '\n'
+    # localizaciones de las interfaces entre etapas, por nombre (las ES/GL-330 no las traen)
+    locs, nxt, fouts = {}, [0], {}
+    def iface(e, txt):
+        def f(m):
+            if 'location' in m.group(2): return m.group(0)
+            io, ty, nm, arr = m.group(3), m.group(6), m.group(8), m.group(9)
+            if e == 'frag' and io == 'out':
+                if nm not in fouts: fouts[nm] = len(fouts)
+                loc = fouts[nm]
+            else:
+                if nm not in locs:
+                    locs[nm] = nxt[0]; nxt[0] += LOCSZ.get(ty, 1)
+                loc = locs[nm]
+            q = m.group(2)
+            return '%slayout(location = %d) %s%s%s%s%s%s%s%s;' % (m.group(1), loc, q, io, m.group(4), m.group(5) or '', ty, m.group(7), nm, arr)
+        def fb(m):
+            nm = m.group(3)
+            if nm not in locs:
+                locs[nm] = nxt[0]; nxt[0] += max(1, m.group(4).count(';'))
+            return '%slayout(location = %d) %s %s {%s}' % (m.group(1), locs[nm], m.group(2), nm, m.group(4))
+        txt = IFBLOCK.sub(fb, txt)
+        txt = txt.replace('gl_VertexID', 'gl_VertexIndex').replace('gl_InstanceID', 'gl_InstanceIndex')
+        if e == 'frag' and 'gl_FragColor' in txt:
+            txt = txt.replace('gl_FragColor', 'g3d_FragColor')
+            txt = re.sub(r'(void\s+main)', 'layout(location = 0) out vec4 g3d_FragColor;\n\\1', txt, count=1)
+        return IFACE.sub(f, txt)
+    out = {}
+    for e in EXT:
+        if e not in pps: continue
+        pp = pps[e]
+        txt = iface(e, DECL.sub('', pp))
+        # tras #version / #extension, antes del resto
+        lines = txt.split('\n')
+        pos = 0
+        for i, l in enumerate(lines):
+            if l.startswith('#version') or l.startswith('#extension'): pos = i + 1
+        ver = '#version 450\n'
+        body = '\n'.join(l for l in lines if not l.startswith('#version'))
+        body = re.sub(r'^(#extension.*\n)', r'\1', body, flags=re.M)
+        # los #extension deben ir antes que cualquier otra cosa
+        exts = ''.join(l + '\n' for l in body.split('\n') if l.startswith('#extension'))
+        body = '\n'.join(l for l in body.split('\n') if not l.startswith('#extension'))
+        last = 'tese' if 'tese' in pps else 'vert'
+        if e == last:   # GL: z clip en [-w,w]; Vulkan: [0,w]. Se remapea al final de main para no tocar los shaders.
+            body = re.sub(r'void\s+main\s*\(\s*(?:void)?\s*\)', 'void g3d_main()', body, count=1)
+            body += '\nvoid main() { g3d_main(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n'
+        out[e] = ver + exts + header + body
+    meta = {'block_size': size, 'uniforms': entries, 'samplers': binds}
+    return out, meta
+
+def main():
+    d, o = sys.argv[1], sys.argv[2]
+    os.makedirs(o, exist_ok=True)
+    progs = sorted(set(l.strip() for l in open(os.path.join(d, 'programs.txt')) if l.strip()))
+    ok = bad = 0
+    for line in progs:
+        hs = line.split()
+        key = '_'.join(hs)
+        srcs = {}
+        for e, h in zip(EXT, hs):
+            if int(h, 16): srcs[e] = open(os.path.join(d, '%s.%s' % (h, e))).read()
+        try:
+            vk, meta = build_program(srcs)
+            for e, txt in vk.items():
+                p = os.path.join(o, '%s.%s' % (key, e))
+                open(p, 'w').write(txt)
+                rc, out, err = run(['glslangValidator', '-V', '--target-env', 'vulkan1.1', '-S', STAGE[e], p, '-o', p + '.spv'])
+                if rc != 0: raise RuntimeError('compile %s: %s%s' % (e, out, err))
+            json.dump(meta, open(os.path.join(o, key + '.json'), 'w'), indent=1)
+            with open(os.path.join(o, key + '.meta'), 'w') as mf:   # formato de texto simple para el backend en C
+                mf.write('block %d\n' % meta['block_size'])
+                for u in meta['uniforms']: mf.write('u %s %s %d %d %d\n' % (u['name'], u['type'], u['count'], u['offset'], u['stride']))
+                for sm in meta['samplers']: mf.write('s %s %s %d %d\n' % (sm['name'], sm['type'], sm['count'], sm['binding']))
+            ok += 1
+        except Exception as ex:
+            bad += 1
+            print('FALLA', key, str(ex)[:600])
+    print('programas: %d ok, %d fallan' % (ok, bad))
+
+main()

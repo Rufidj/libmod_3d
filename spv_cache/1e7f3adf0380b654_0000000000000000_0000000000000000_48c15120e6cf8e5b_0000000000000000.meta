@@ -1,0 +1,10 @@
+block 656
+u uProj mat4 0 0 0
+u uInvProj mat4 0 64 0
+u uKernel vec3 32 128 16
+u uNoiseScaleX float 0 640 0
+u uNoiseScaleY float 0 644 0
+u uRadius float 0 648 0
+u uPower float 0 652 0
+s uDepth sampler2D 0 0
+s uNoise sampler2D 0 1

@@ -1,0 +1,4 @@
+block 32
+u uXf vec4 0 0 0
+u uTextured float 0 16 0
+s uTex sampler2D 0 0

@@ -628,8 +628,7 @@ static void set_ripple_uniforms(G3DShaderProgram *sh) {
         n++;
     }
 #ifndef VITA
-    int loc = g3d_shader_get_uniform(sh, "uRipples");
-    if (loc >= 0 && n > 0) glUniform4fv(loc, (GLsizei)n, data);
+    if (n > 0) rhi_uniform_vec4_array(sh->rhi, "uRipples", n, data);
 #endif
     g3d_shader_set_int(sh, "uRippleCount", n);
     g3d_shader_set_float(sh, "uRippleStrength", g_ripple_strength);
@@ -845,8 +844,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
     {
         uint32_t scn = g3d_renderer_scene_texture();
         if (scn) {
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, scn);
+            g3d_renderer_bind_scene(2);
             g3d_shader_set_int(g_water.shader, "uSceneTex", 2);
             g3d_shader_set_int(g_water.shader, "uHasScene", 1);
             g3d_shader_set_float(g_water.shader, "uRefract", 0.14f);
@@ -888,8 +886,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
 
     /* Optional surface texture (ripple detail + tint) */
     if (g_water.tex_handle) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_water.tex_handle);
+        rhi_texture_bind_gl(g_water.tex_handle, 0);
         g3d_shader_set_int(g_water.shader, "uWaterTex", 0);
         g3d_shader_set_int(g_water.shader, "uHasTex", 1);
     } else {
@@ -898,8 +895,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
 
     /* Planar reflection texture (unit 1) */
     if (g_water.refl_enabled) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, g3d_renderer_reflection_texture());
+        g3d_renderer_bind_reflection(1);
         g3d_shader_set_int(g_water.shader, "uReflTex", 1);
         g3d_shader_set_int(g_water.shader, "uHasRefl", 1);
         g3d_shader_set_float(g_water.shader, "uReflStrength", g_water.refl_strength);
@@ -910,17 +906,15 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
     }
 
     /* Transparent surface: blend, keep depth test, don't write depth */
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
 
-    glBindVertexArray(g_water.mesh->vao);
-    glDrawElements(GL_TRIANGLES, g_water.mesh->index_count, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
+    rhi_draw_indexed(g_water.mesh->rhi_geo, RHI_TOPO_TRIANGLES, g_water.mesh->index_count, 0);
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -1228,8 +1222,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
     set_ripple_uniforms(sh);
     uint32_t scn = g3d_renderer_scene_texture();
     if (scn) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, scn);
+        g3d_renderer_bind_scene(2);
         g3d_shader_set_int(sh, "uSceneTex", 2);
         g3d_shader_set_int(sh, "uHasScene", 1);
         g3d_shader_set_float(sh, "uRefract", 0.13f);
@@ -1244,8 +1237,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_mat4(sh, "uViewProj", mat4_multiply(proj, view));
         g3d_shader_set_mat4(sh, "uInvProj", mat4_inverse(proj));
         g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(mat4_multiply(proj, view)));
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, dep);
+        g3d_renderer_bind_scene_depth(3);
         g3d_shader_set_int(sh, "uDepthTex", 3);
         g3d_shader_set_int(sh, "uHasDepth", 1);
         g3d_shader_set_int(sh, "uDepthShore", 1);   /* orilla suave por pixel */
@@ -1272,10 +1264,9 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(sh, "uLightDir", ldir);
     g3d_shader_set_vec3(sh, "uLightColor", lcol);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
     if (use_tess) glPatchParameteri(GL_PATCH_VERTICES, 3);
     for (int i = 0; i < g_fluid.count; i++) {
         FluidZone *z = &g_fluid.zones[i];
@@ -1294,35 +1285,32 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(sh, "uWaterShallow", vec3_make(shc[0], shc[1], shc[2]));
         g3d_shader_set_float(sh, "uOpacity", op > 0.0f ? op : 0.85f);
         if (tex) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, tex);
+            rhi_texture_bind_gl(tex, 0);
             g3d_shader_set_int(sh, "uWaterTex", 0);
             g3d_shader_set_int(sh, "uHasTex", 1);
         } else {
             g3d_shader_set_int(sh, "uHasTex", 0);
         }
         g3d_shader_set_float(sh, "uDepth", z->depth);
-        GLenum prim = use_tess ? GL_PATCHES : GL_TRIANGLES;
+        rhi_topology prim = use_tess ? RHI_TOPO_PATCH3 : RHI_TOPO_TRIANGLES;
         if (z->mesh) {
             /* custom lake surface: already in world space at its level; its
                texcoord.x carries the shore depth, so enable shoreline foam */
             g3d_shader_set_int(sh, "uShoreFoam", 1);
             g3d_shader_set_mat4(sh, "uModel", mat4_identity());
-            glBindVertexArray(z->mesh->vao);
-            glDrawElements(prim, z->mesh->index_count, GL_UNSIGNED_INT, 0);
+            rhi_draw_indexed(z->mesh->rhi_geo, prim, z->mesh->index_count, 0);
         } else {
             g3d_shader_set_int(sh, "uShoreFoam", 0);
             Mat4 model = mat4_multiply(mat4_translate(z->cx, z->level, z->cz),
                                        mat4_scale(z->size_x, 1.0f, z->size_z));
             g3d_shader_set_mat4(sh, "uModel", model);
-            glBindVertexArray(g_fluid.unit_mesh ? g_fluid.unit_mesh->vao : 0);
             if (g_fluid.unit_mesh)
-                glDrawElements(prim, g_fluid.unit_mesh->index_count, GL_UNSIGNED_INT, 0);
+                rhi_draw_indexed(g_fluid.unit_mesh->rhi_geo, prim, g_fluid.unit_mesh->index_count, 0);
         }
     }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -1438,8 +1426,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     {
         uint32_t scn = g3d_renderer_scene_texture();
         if (scn) {
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, scn);
+            g3d_renderer_bind_scene(2);
             g3d_shader_set_int(sh, "uSceneTex", 2);
             g3d_shader_set_int(sh, "uHasScene", 1);
             g3d_shader_set_float(sh, "uRefract", 0.13f);
@@ -1453,8 +1440,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
         if (scn && dep) {
             g3d_shader_set_mat4(sh, "uViewProj", mat4_multiply(proj, view));
             g3d_shader_set_mat4(sh, "uInvProj", mat4_inverse(proj));
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D, dep);
+            g3d_renderer_bind_scene_depth(3);
             g3d_shader_set_int(sh, "uDepthTex", 3);
             g3d_shader_set_int(sh, "uHasDepth", 1);
             g3d_shader_set_int(sh, "uSSR", g_water.ssr ? 1 : 0);
@@ -1481,28 +1467,20 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(sh, "uLightDir", ldir);
     g3d_shader_set_vec3(sh, "uLightColor", lcol);
     if (g_fluid.tex) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_fluid.tex);
+        rhi_texture_bind_gl(g_fluid.tex, 0);
         g3d_shader_set_int(sh, "uWaterTex", 0);
         g3d_shader_set_int(sh, "uHasTex", 1);
     } else {
         g3d_shader_set_int(sh, "uHasTex", 0);
     }
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glBindVertexArray(mesh->vao);
-    if (use_tess) {
-        glPatchParameteri(GL_PATCH_VERTICES, 3);
-        glDrawElements(GL_PATCHES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    } else {
-        glDrawElements(GL_TRIANGLES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
+    rhi_draw_indexed(mesh->rhi_geo, use_tess ? RHI_TOPO_PATCH3 : RHI_TOPO_TRIANGLES, mesh->index_count, 0);
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #else
     (void)mesh; (void)camera; (void)flip_y;
 #endif

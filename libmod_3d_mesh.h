@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 #include "libmod_3d_math.h"
+#include "libmod_3d_rhi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,11 @@ typedef struct {
     uint32_t vbo;               /* Vertex Buffer Object */
     uint32_t ebo;               /* Element Buffer Object */
     int gpu_uploaded;           /* 1 if VAO/VBO/EBO are uploaded to GPU */
+    /* RHI (libmod_3d_rhi.h): los recursos reales. vao/vbo/ebo de arriba son un ESPEJO TRANSITORIO de los ids GL para el
+       codigo que aun usa GL directo (renderer, instance, ...); se borrara cuando esos llamantes migren al RHI. */
+    rhi_buffer *rhi_vb;
+    rhi_buffer *rhi_ib;
+    rhi_geometry *rhi_geo;
 
     /* Bounds (for culling) */
     float aabb_min[3];          /* Bounding box min */
@@ -90,6 +96,7 @@ typedef struct {
 
     /* Skinning (CPU). All NULL / 0 when the mesh is not skinned. */
     int skinned;
+    int piel_lista;             /* PS Vita: ya se ha movido alguna vez (la primera se hace sin hilos) */
     float *bind_pos;            /* vertex_count*3 — raw bind positions */
     float *bind_nrm;            /* vertex_count*3 — raw bind normals */
     uint16_t *vjoints;          /* vertex_count*4 — joint indices (skin-relative) */

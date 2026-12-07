@@ -1,0 +1,18 @@
+block 208
+u uVP mat4 0 0 0
+u uCam vec3 0 64 0
+u uRight vec3 0 80 0
+u uTime float 0 92 0
+u uCount float 0 96 0
+u uWind vec3 0 112 0
+u uType float 0 124 0
+u uSize float 0 128 0
+u uSpeed float 0 132 0
+u uBox vec3 0 144 0
+u uRoofOn float 0 156 0
+u uRoofCs float 0 160 0
+u uRoofN float 0 164 0
+u uRoofCtr vec2 0 168 0
+u uRoofHalf float 0 176 0
+u uColor vec3 0 192 0
+s uRoof sampler2D 0 0

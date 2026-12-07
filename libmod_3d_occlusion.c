@@ -36,7 +36,7 @@ int g3d_occlusion_visible(G3DEntity *entity) {
 #ifndef VITA
 
 static G3DShaderProgram *g_sh = NULL;
-static unsigned int g_vao = 0, g_vbo = 0, g_ebo = 0;
+static rhi_geometry *g_geo = NULL; static rhi_buffer *g_rvb = NULL, *g_rib = NULL;
 static int g_init = 0;
 
 static const char *VS_BOX =
@@ -70,17 +70,14 @@ static int occ_init(void) {
         g_enabled = 0;
         return 0;
     }
-    glGenVertexArrays(1, &g_vao);
-    glGenBuffers(1, &g_vbo);
-    glGenBuffers(1, &g_ebo);
-    glBindVertexArray(g_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(CUBE_V), CUBE_V, GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(CUBE_I), CUBE_I, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    {
+        rhi_vertex_layout lay = {0};
+        lay.stride = 3 * sizeof(float); lay.attr_count = 1;
+        lay.attrs[0].location = 0; lay.attrs[0].components = 3; lay.attrs[0].type = RHI_ATTR_FLOAT;
+        g_rvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, sizeof(CUBE_V), CUBE_V);
+        g_rib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, sizeof(CUBE_I), CUBE_I);
+        g_geo = rhi_geometry_create(&lay, g_rvb, g_rib, RHI_INDEX_U32);
+    }
     g_init = 1;
     printf("G3D: occlusion culling ready (GL occlusion queries, 1-frame latency)\n");
     return 1;
@@ -106,13 +103,12 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
     /* Test against the opaque depth without touching colour or depth. Culling
        off so the box still rasterises when seen from inside. */
     g3d_shader_use(g_sh);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
-    glBindVertexArray(g_vao);
+    rhi_set_depth_test(1);
+    rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+    rhi_set_depth_write(0);
+    rhi_set_color_write(0);
+    rhi_set_cull(RHI_CULL_NONE);
+    rhi_set_blend(RHI_BLEND_NONE);
 
     /* A box closer than this to the camera can be clipped by the near plane,
        which would return zero samples and wrongly hide it. */
@@ -188,23 +184,21 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
         g3d_shader_set_mat4(g_sh, "uMVP", mat4_multiply(viewproj, model));
 
         glBeginQuery(GL_ANY_SAMPLES_PASSED, e->occ_query);
-        glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0);
+        rhi_draw_indexed(g_geo, RHI_TOPO_TRIANGLES, 36, 0);
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         e->occ_pending = 1;
     }
 
-    glBindVertexArray(0);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glDepthMask(GL_TRUE);
+    rhi_geometry_unbind();
+    rhi_set_color_write(1);
+    rhi_set_depth_write(1);
 }
 
 void g3d_occlusion_shutdown(void) {
     if (!g_init)
         return;
     if (g_sh) g3d_shader_free(g_sh);
-    glDeleteVertexArrays(1, &g_vao);
-    glDeleteBuffers(1, &g_vbo);
-    glDeleteBuffers(1, &g_ebo);
+    rhi_geometry_destroy(g_geo); rhi_buffer_destroy(g_rvb); rhi_buffer_destroy(g_rib); g_geo = NULL; g_rvb = g_rib = NULL;
     g_sh = NULL;
     g_init = 0;
 }

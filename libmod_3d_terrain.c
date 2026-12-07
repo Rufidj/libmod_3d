@@ -165,13 +165,8 @@ void g3d_terrain_update(G3DMesh *m) {
     g3d_mesh_calculate_bounds(m);
 
 #ifndef VITA
-    if (m->gpu_uploaded && m->vbo) {
-        glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0,
-                        (long)(m->vertex_count * sizeof(G3DVertex)),
-                        m->vertices);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-    }
+    if (m->gpu_uploaded && m->rhi_vb)
+        rhi_buffer_update(m->rhi_vb, 0, m->vertex_count * sizeof(G3DVertex), m->vertices);
 #endif
 }
 

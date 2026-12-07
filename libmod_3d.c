@@ -1584,6 +1584,20 @@ int64_t g3d_set_fsr_bgd(INSTANCE *my, int64_t *params) {
    think "render at 720p and upscale to whatever the window is", not "0.5".
    Survives a set_mode change, which a fixed fraction wouldn't. The height
    drives it (the aspect ratio comes from the display). */
+/* g3d_set_output(ancho, alto, hz): salida de video de la consola (PS5 con Vulkan). Solo vale ANTES del primer set_mode:
+   lo leen libbggfx (escala del juego) y el backend Vulkan (modo de pantalla) al abrir el video. En PC no hace nada. */
+int64_t g3d_set_output_bgd(INSTANCE *my, int64_t *params) {
+    (void)my;
+#ifdef __PROSPERO__
+    char v[32];
+    if (params[0] > 0 && params[1] > 0) { snprintf(v, sizeof v, "%dx%d", (int)params[0], (int)params[1]); setenv("G3D_PS5_RES", v, 1); }
+    if (params[2] > 0) { snprintf(v, sizeof v, "%d", (int)params[2]); setenv("G3D_PS5_HZ", v, 1); }
+    return 1;
+#else
+    (void)params;
+    return 0;
+#endif
+}
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params) {
     int on = (int)params[0];
     int render_h = (int)params[1];
@@ -3197,6 +3211,14 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
 
 void __bgdexport( libmod_3d, module_initialize )() {
     printf("G3D: module_initialize\n");
+#ifdef G3D_VK_PS5
+#define G3D_FORCE_VULKAN 1
+#else
+#define G3D_FORCE_VULKAN 0
+#endif
+#ifdef G3D_HAVE_VULKAN
+    { const char *be = getenv("G3D_BACKEND"); if (be && !strcmp(be, "vulkan") || G3D_FORCE_VULKAN) { extern void g_gpu_rhi_register(void); g_gpu_rhi_register(); } }
+#endif
     g3d_engine_obj_id = gr_new_object(INT64_MAX, g3d_object_info, g3d_object_draw, NULL);
     /* Register per-process hook for all C_3D instances */
     gr_register_instance_ctype_hook( C_3D_CTYPE, g3d_process_instance_hook );

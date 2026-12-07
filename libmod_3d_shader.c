@@ -45,60 +45,22 @@
 #endif
 
 /* ============================================================================
-   SHADER COMPILATION
+   SHADER COMPILATION  (compilacion, enlace y uniformes en el RHI: libmod_3d_rhi.h)
    ============================================================================
  */
 
-static int g3d_shader_compile(G3DShader *shader) {
-    /* Compile individual shader (vertex or fragment) */
-    const char *source = shader->source;
-
-    if (!source) {
-        snprintf(shader->error_log, sizeof(shader->error_log),
-                 "No shader source provided");
-        return 0;
+static G3DShaderProgram *program_from_rhi(const rhi_program_desc *d, const char *what) {
+    G3DShaderProgram *program = (G3DShaderProgram *)calloc(1, sizeof(G3DShaderProgram));
+    if (!program) return NULL;
+    program->rhi = rhi_program_create(d, program->error_log, sizeof(program->error_log));
+    if (!program->rhi) {
+        fprintf(stderr, "G3D: %s compilation/link failed\n%s\n", what, program->error_log);
+        free(program);
+        return NULL;
     }
-
-#ifndef VITA
-    shader->id = glCreateShader(shader->type);
-    if (!shader->id) {
-        snprintf(shader->error_log, sizeof(shader->error_log),
-                 "Failed to create shader object");
-        return 0;
-    }
-
-    glShaderSource(shader->id, 1, &source, NULL);
-    glCompileShader(shader->id);
-
-    /* Check compilation status */
-    int compiled;
-    glGetShaderiv(shader->id, GL_COMPILE_STATUS, &compiled);
-
-    if (!compiled) {
-        int log_length = 0;
-        glGetShaderiv(shader->id, GL_INFO_LOG_LENGTH, &log_length);
-
-        if (log_length > 0) {
-            char *error = (char *)malloc(log_length);
-            glGetShaderInfoLog(shader->id, log_length, NULL, error);
-            snprintf(shader->error_log, sizeof(shader->error_log),
-                     "Shader compilation failed:\n%s", error);
-            free(error);
-        }
-
-        glDeleteShader(shader->id);
-        shader->id = 0;
-        return 0;
-    }
-
-    shader->compiled = 1;
-    return 1;
-#else
-    /* VITA: Stub for now (VitaGL shader handling) */
-    shader->compiled = 1;
-    shader->id = 1;
-    return 1;
-#endif
+    program->linked = 1;
+    program->id = (int)rhi_gl_program_id(program->rhi);   /* espejo transitorio */
+    return program;
 }
 
 /* PS5: the shader driver links each program slowly and modules request the
@@ -142,82 +104,9 @@ G3DShaderProgram *g3d_shader_create(const char *vert_source, const char *frag_so
 }
 
 static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source) {
-    G3DShaderProgram *program =
-        (G3DShaderProgram *)malloc(sizeof(G3DShaderProgram));
-    if (!program)
-        return NULL;
-
-    memset(program, 0, sizeof(G3DShaderProgram));
-
-    /* Compile vertex shader */
-    program->vertex_shader.type = GL_VERTEX_SHADER;
-    program->vertex_shader.source = vert_source;
-    if (!g3d_shader_compile(&program->vertex_shader)) {
-        fprintf(stderr, "G3D: Vertex shader compilation failed\n");
-        fprintf(stderr, "%s\n", program->vertex_shader.error_log);
-        free(program);
-        return NULL;
-    }
-
-    /* Compile fragment shader */
-    program->fragment_shader.type = GL_FRAGMENT_SHADER;
-    program->fragment_shader.source = frag_source;
-    if (!g3d_shader_compile(&program->fragment_shader)) {
-        fprintf(stderr, "G3D: Fragment shader compilation failed\n");
-        fprintf(stderr, "%s\n", program->fragment_shader.error_log);
-        glDeleteShader(program->vertex_shader.id);
-        free(program);
-        return NULL;
-    }
-
-#ifndef VITA
-    /* Link program */
-    program->id = glCreateProgram();
-    if (!program->id) {
-        fprintf(stderr, "G3D: Failed to create program\n");
-        glDeleteShader(program->vertex_shader.id);
-        glDeleteShader(program->fragment_shader.id);
-        free(program);
-        return NULL;
-    }
-
-    glAttachShader(program->id, program->vertex_shader.id);
-    glAttachShader(program->id, program->fragment_shader.id);
-    glLinkProgram(program->id);
-
-    /* Check link status */
-    int linked;
-    glGetProgramiv(program->id, GL_LINK_STATUS, &linked);
-
-    if (!linked) {
-        int log_length = 0;
-        glGetProgramiv(program->id, GL_INFO_LOG_LENGTH, &log_length);
-
-        if (log_length > 0) {
-            char *error = (char *)malloc(log_length);
-            glGetProgramInfoLog(program->id, log_length, NULL, error);
-            snprintf(program->error_log, sizeof(program->error_log),
-                     "Program linking failed:\n%s", error);
-            free(error);
-        }
-
-        fprintf(stderr, "G3D: Program linking failed\n");
-        fprintf(stderr, "%s\n", program->error_log);
-
-        glDeleteProgram(program->id);
-        glDeleteShader(program->vertex_shader.id);
-        glDeleteShader(program->fragment_shader.id);
-        free(program);
-        return NULL;
-    }
-
-    program->linked = 1;
-    printf("G3D: Shader program linked successfully (id=%d)\n", program->id);
-#else
-    program->linked = 1;
-    program->id = 1;
-#endif
-
+    rhi_program_desc d = { .vertex = vert_source, .fragment = frag_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "shader program");
+    if (program) printf("G3D: Shader program linked successfully (id=%d)\n", program->id);
     return program;
 }
 
@@ -226,95 +115,31 @@ static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, con
    GL 4.0 context (GLEW provides the entry points). Returns NULL on failure. */
 G3DShaderProgram *g3d_shader_create_tess(const char *vert_source, const char *tcs_source,
                                          const char *tes_source, const char *frag_source) {
-    G3DShaderProgram *program = (G3DShaderProgram *)malloc(sizeof(G3DShaderProgram));
-    if (!program) return NULL;
-    memset(program, 0, sizeof(G3DShaderProgram));
-
-    program->vertex_shader.type = GL_VERTEX_SHADER;
-    program->vertex_shader.source = vert_source;
-    program->fragment_shader.type = GL_FRAGMENT_SHADER;
-    program->fragment_shader.source = frag_source;
-    G3DShader tcs; memset(&tcs, 0, sizeof(tcs)); tcs.type = GL_TESS_CONTROL_SHADER; tcs.source = tcs_source;
-    G3DShader tes; memset(&tes, 0, sizeof(tes)); tes.type = GL_TESS_EVALUATION_SHADER; tes.source = tes_source;
-
-    if (!g3d_shader_compile(&program->vertex_shader) || !g3d_shader_compile(&tcs) ||
-        !g3d_shader_compile(&tes) || !g3d_shader_compile(&program->fragment_shader)) {
-        fprintf(stderr, "G3D: tess shader compile failed\n");
-        fprintf(stderr, "vert: %s\ntcs: %s\ntes: %s\nfrag: %s\n",
-                program->vertex_shader.error_log, tcs.error_log, tes.error_log,
-                program->fragment_shader.error_log);
-        free(program); return NULL;
-    }
-
-    program->id = glCreateProgram();
-    glAttachShader(program->id, program->vertex_shader.id);
-    glAttachShader(program->id, tcs.id);
-    glAttachShader(program->id, tes.id);
-    glAttachShader(program->id, program->fragment_shader.id);
-    glLinkProgram(program->id);
-    int linked; glGetProgramiv(program->id, GL_LINK_STATUS, &linked);
-    glDeleteShader(tcs.id); glDeleteShader(tes.id);
-    if (!linked) {
-        char log[1024]; glGetProgramInfoLog(program->id, sizeof(log), NULL, log);
-        fprintf(stderr, "G3D: tess program link failed:\n%s\n", log);
-        glDeleteProgram(program->id); free(program); return NULL;
-    }
-    program->linked = 1;
-    printf("G3D: Tess shader program linked (id=%d)\n", program->id);
+    rhi_program_desc d = { .vertex = vert_source, .tess_control = tcs_source, .tess_eval = tes_source, .fragment = frag_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "tess shader program");
+    if (program) printf("G3D: Tess shader program linked (id=%d)\n", program->id);
     return program;
 }
 
-/* Compute program. The compute stage is stored in vertex_shader so the normal
-   g3d_shader_free() path deletes it. */
+/* Compute program. */
 G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) {
     if (!g3d_glcaps()->compute) {
         fprintf(stderr, "G3D: compute shaders unavailable on this GL context\n");
         return NULL;
     }
-    G3DShaderProgram *program = (G3DShaderProgram *)malloc(sizeof(G3DShaderProgram));
-    if (!program) return NULL;
-    memset(program, 0, sizeof(G3DShaderProgram));
-
-    program->vertex_shader.type = GL_COMPUTE_SHADER;
-    program->vertex_shader.source = comp_source;
-    if (!g3d_shader_compile(&program->vertex_shader)) {
-        fprintf(stderr, "G3D: compute shader compile failed\n%s\n",
-                program->vertex_shader.error_log);
-        free(program); return NULL;
-    }
-
-    program->id = glCreateProgram();
-    glAttachShader(program->id, program->vertex_shader.id);
-    glLinkProgram(program->id);
-    int linked; glGetProgramiv(program->id, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char log[1024]; glGetProgramInfoLog(program->id, sizeof(log), NULL, log);
-        fprintf(stderr, "G3D: compute program link failed:\n%s\n", log);
-        glDeleteProgram(program->id);
-        glDeleteShader(program->vertex_shader.id);
-        free(program); return NULL;
-    }
-    program->linked = 1;
-    printf("G3D: Compute shader program linked (id=%d)\n", program->id);
+    rhi_program_desc d = { .compute = comp_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "compute shader program");
+    if (program) printf("G3D: Compute shader program linked (id=%d)\n", program->id);
     return program;
 }
 
 void g3d_shader_dispatch(G3DShaderProgram *program, int gx, int gy, int gz) {
     if (!program || !program->linked) return;
     if (gx < 1) gx = 1; if (gy < 1) gy = 1; if (gz < 1) gz = 1;
-    glDispatchCompute((GLuint)gx, (GLuint)gy, (GLuint)gz);
+    rhi_dispatch(program->rhi, gx, gy, gz);
 }
 
-void g3d_shader_image_barrier(void) {
-    /* TEXTURE_UPDATE matters as much as the other two: without it, results
-       written by imageStore are not guaranteed to be visible to glGetTexImage,
-       glTexSubImage or glGenerateMipmap. Leaving it out mostly "works" and then
-       hands back garbage on the first read after a dispatch, which reads as a
-       broken compute shader rather than as the missing barrier it is. */
-    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                    GL_TEXTURE_FETCH_BARRIER_BIT |
-                    GL_TEXTURE_UPDATE_BARRIER_BIT);
-}
+void g3d_shader_image_barrier(void) { rhi_image_barrier(); }
 #else
 G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) { (void)comp_source; return NULL; }
 void g3d_shader_dispatch(G3DShaderProgram *p, int gx, int gy, int gz) { (void)p; (void)gx; (void)gy; (void)gz; }
@@ -328,89 +153,29 @@ void g3d_shader_free(G3DShaderProgram *program) {
     if (g3d_shader_is_cached(program))
         return;
 #endif
-
-#ifndef VITA
-    if (program->vertex_shader.id)
-        glDeleteShader(program->vertex_shader.id);
-    if (program->fragment_shader.id)
-        glDeleteShader(program->fragment_shader.id);
-    if (program->id)
-        glDeleteProgram(program->id);
-#endif
-
+    rhi_program_destroy(program->rhi);
     free(program);
 }
 
 void g3d_shader_use(G3DShaderProgram *program) {
     if (!program || !program->linked)
         return;
-
-#ifndef VITA
-    glUseProgram(program->id);
-#endif
+    rhi_program_use(program->rhi);
 }
 
 /* ============================================================================
-   UNIFORM MANAGEMENT
+   UNIFORM MANAGEMENT  (la cache de ubicaciones vive en el backend del RHI)
    ============================================================================
  */
 
-static unsigned int uniform_hash(const char *s) {
-    unsigned int h = 2166136261u;          /* FNV-1a */
-    while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
-    return h;
-}
-
-unsigned int g3d_uloc_gl_calls = 0, g3d_uloc_full = 0;
 int g3d_shader_get_uniform(G3DShaderProgram *program, const char *name) {
     if (!program || !program->linked)
         return -1;
-
-    /* Compare hashes, not strings: this runs ~100 times per draw call and a
-       strcmp scan over the whole cache was a measurable slice of frame time. */
-    unsigned int h = uniform_hash(name);
-    for (int i = 0; i < program->uniform_count; i++) {
-        if (program->uniform_hashes[i] == h &&
-            strcmp(program->uniform_names[i], name) == 0) {
-            return program->uniform_locations[i];
-        }
-    }
-
-    /* Not in cache, ask GL */
-#ifndef VITA
-    int location = glGetUniformLocation(program->id, name);
-    g3d_uloc_gl_calls++;
-#else
-    int location = -1;
-#endif
-
-    /* Cache the answer even when it's -1: a uniform the shader doesn't have
-       (or that got optimised out) is asked for on every draw too, and each miss
-       is a driver-side string lookup. */
-    if (program->uniform_count >= G3D_MAX_UNIFORMS) g3d_uloc_full++;
-    if (program->uniform_count < G3D_MAX_UNIFORMS) {
-        program->uniform_locations[program->uniform_count] = location;
-        program->uniform_hashes[program->uniform_count] = h;
-        strncpy(program->uniform_names[program->uniform_count], name, 63);
-        program->uniform_names[program->uniform_count][63] = '\0';
-        program->uniform_count++;
-    }
-
-    return location;
+    return rhi_program_uniform_location(program->rhi, name);
 }
 
-void g3d_shader_set_mat4(G3DShaderProgram *program, const char *name,
-                         Mat4 mat) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniformMatrix4fv(loc, 1, GL_FALSE, mat.m);
-#endif
+void g3d_shader_set_mat4(G3DShaderProgram *program, const char *name, Mat4 mat) {
+    if (program) rhi_uniform_mat4(program->rhi, name, mat.m, 1);
 }
 
 /* Upload an array of Mat4 (contiguous, column-major) to a uniform array, e.g.
@@ -419,114 +184,35 @@ void g3d_shader_set_mat4_array(G3DShaderProgram *program, const char *name,
                                const Mat4 *mats, int count) {
     if (!program || !mats || count <= 0)
         return;
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-#ifndef VITA
-    glUniformMatrix4fv(loc, count, GL_FALSE, (const float *)mats);
-#endif
+    rhi_uniform_mat4(program->rhi, name, (const float *)mats, count);
 }
 
-void g3d_shader_set_mat3(G3DShaderProgram *program, const char *name,
-                         Mat4 mat) {
+void g3d_shader_set_mat3(G3DShaderProgram *program, const char *name, Mat4 mat) {
     if (!program)
         return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
     /* Extract 3x3 (for normal matrix) */
     float mat3[9] = {mat.m[0], mat.m[1], mat.m[2],   mat.m[4], mat.m[5],
                      mat.m[6], mat.m[8], mat.m[9],   mat.m[10]};
-
-#ifndef VITA
-    glUniformMatrix3fv(loc, 1, GL_FALSE, mat3);
-#endif
+    rhi_uniform_mat3(program->rhi, name, mat3);
 }
 
-void g3d_shader_set_vec2(G3DShaderProgram *program, const char *name,
-                         float x, float y) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform2f(loc, x, y);
-#endif
+void g3d_shader_set_vec2(G3DShaderProgram *program, const char *name, float x, float y) {
+    if (program) rhi_uniform_vec2(program->rhi, name, x, y);
 }
-
-void g3d_shader_set_vec3(G3DShaderProgram *program, const char *name,
-                         Vec3 vec) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform3f(loc, vec.x, vec.y, vec.z);
-#endif
+void g3d_shader_set_vec3(G3DShaderProgram *program, const char *name, Vec3 vec) {
+    if (program) rhi_uniform_vec3(program->rhi, name, vec.x, vec.y, vec.z);
 }
-
-void g3d_shader_set_vec4(G3DShaderProgram *program, const char *name,
-                         Vec4 vec) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform4f(loc, vec.x, vec.y, vec.z, vec.w);
-#endif
+void g3d_shader_set_vec4(G3DShaderProgram *program, const char *name, Vec4 vec) {
+    if (program) rhi_uniform_vec4(program->rhi, name, vec.x, vec.y, vec.z, vec.w);
 }
-
-void g3d_shader_set_float(G3DShaderProgram *program, const char *name,
-                          float value) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform1f(loc, value);
-#endif
+void g3d_shader_set_float(G3DShaderProgram *program, const char *name, float value) {
+    if (program) rhi_uniform_float(program->rhi, name, value);
 }
-
-void g3d_shader_set_int(G3DShaderProgram *program, const char *name,
-                        int value) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform1i(loc, value);
-#endif
+void g3d_shader_set_int(G3DShaderProgram *program, const char *name, int value) {
+    if (program) rhi_uniform_int(program->rhi, name, value);
 }
-
-void g3d_shader_set_sampler2d(G3DShaderProgram *program, const char *name,
-                              int texture_unit) {
-    if (!program)
-        return;
-
-    int loc = g3d_shader_get_uniform(program, name);
-    if (loc < 0)
-        return;
-
-#ifndef VITA
-    glUniform1i(loc, texture_unit);
-#endif
+void g3d_shader_set_sampler2d(G3DShaderProgram *program, const char *name, int texture_unit) {
+    if (program) rhi_uniform_int(program->rhi, name, texture_unit);
 }
 
 /* ============================================================================
@@ -667,8 +353,24 @@ uniform float uPLCosOut[MAX_PL];  // cos(outer cone half-angle)
 
 // Dynamic shadow maps for up to 4 spot/point lights (torches). Each shadows the point
 // light in uPL slot uCasterSlot[k].
-)glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n" R"glsl(
+)glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n"
+#ifdef G3D_SPOT_ARRAY
+"#define SPOT_ARRAY 1\n"
+#endif
+R"glsl(
+#ifdef SPOT_ARRAY
+uniform sampler2DArray uSpotShadowMap;
+#define SPOTMAP(k) k
+#define SPOTMAP_T int
+#define SPOT_SIZE(m) textureSize(uSpotShadowMap, 0).xy
+#define SPOT_TEX(m, uv) texture(uSpotShadowMap, vec3(uv, float(m))).r
+#else
 uniform sampler2D uSpotShadowMap[MAX_SC];
+#define SPOTMAP(k) uSpotShadowMap[k]
+#define SPOTMAP_T sampler2D
+#define SPOT_SIZE(m) textureSize(m, 0)
+#define SPOT_TEX(m, uv) texture(m, uv).r
+#endif
 uniform mat4 uSpotLightSpaceMatrix[MAX_SC];
 uniform int uCasterSlot[MAX_SC];
 uniform int uNumShadowCasters;
@@ -757,7 +459,7 @@ float calculateFog() {
     return fogFactor;
 }
 
-float calcCasterShadow(sampler2D map, mat4 lsm) {
+float calcCasterShadow(SPOTMAP_T map, mat4 lsm) {
     vec4 ls = lsm * vec4(fs_in.position, 1.0);
     vec3 proj = ls.xyz / ls.w;
     proj = proj * 0.5 + 0.5;
@@ -765,10 +467,10 @@ float calcCasterShadow(sampler2D map, mat4 lsm) {
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
     float current = proj.z;
     float shadow = 0.0;
-    vec2 texelSize = 1.0 / vec2(textureSize(map, 0));
+    vec2 texelSize = 1.0 / vec2(SPOT_SIZE(map));
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            float pcf = texture(map, proj.xy + vec2(x, y) * texelSize).r;
+            float pcf = SPOT_TEX(map, proj.xy + vec2(x, y) * texelSize);
             shadow += current - 0.0015 > pcf ? 1.0 : 0.0;
         }
     }
@@ -981,14 +683,16 @@ void main() {
         casterMul[k] = 1.0;
     }
 
+#ifndef SPOT_ARRAY
     if (uSpotShadowEnabled == 1) {
-        if (0 < uNumShadowCasters) casterMul[0] = 1.0 - calcCasterShadow(uSpotShadowMap[0], uSpotLightSpaceMatrix[0]);
-        if (1 < uNumShadowCasters) casterMul[1] = 1.0 - calcCasterShadow(uSpotShadowMap[1], uSpotLightSpaceMatrix[1]);
+        if (0 < uNumShadowCasters) casterMul[0] = 1.0 - calcCasterShadow(SPOTMAP(0), uSpotLightSpaceMatrix[0]);
+        if (1 < uNumShadowCasters) casterMul[1] = 1.0 - calcCasterShadow(SPOTMAP(1), uSpotLightSpaceMatrix[1]);
 #if MAX_SC > 2
-        if (2 < uNumShadowCasters) casterMul[2] = 1.0 - calcCasterShadow(uSpotShadowMap[2], uSpotLightSpaceMatrix[2]);
-        if (3 < uNumShadowCasters) casterMul[3] = 1.0 - calcCasterShadow(uSpotShadowMap[3], uSpotLightSpaceMatrix[3]);
+        if (2 < uNumShadowCasters) casterMul[2] = 1.0 - calcCasterShadow(SPOTMAP(2), uSpotLightSpaceMatrix[2]);
+        if (3 < uNumShadowCasters) casterMul[3] = 1.0 - calcCasterShadow(SPOTMAP(3), uSpotLightSpaceMatrix[3]);
 #endif
     }
+#endif
 
     // Direct: point / spot lights
     for (int i = 0; i < uNumPL; i++) {
@@ -1003,9 +707,18 @@ void main() {
             spotF = clamp((theta - uPLCosOut[i]) /
                           max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);
         }
+        if (att * spotF <= 0.0) continue;       // esta luz no llega a este pixel: ni sombra ni BRDF (con 8 luces de noche, la mayoria no llegan)
         // apply the shadow map whose caster slot matches this light
+#ifdef SPOT_ARRAY
+        // con la textura de capas el indice puede ser dinamico: la sombra (9 lecturas) solo se calcula donde la luz llega
+        if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
+            for (int k = 0; k < MAX_SC; k++)
+                if (k < uNumShadowCasters && uCasterSlot[k] == i) spotF *= 1.0 - calcCasterShadow(k, uSpotLightSpaceMatrix[k]);
+        }
+#else
         for (int k = 0; k < MAX_SC; k++)
             if (k < uNumShadowCasters && uCasterSlot[k] == i) spotF *= casterMul[k];
+#endif
         vec3 radiance = uPLCol[i] * uPLInt[i] * att * spotF;
         Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
     }

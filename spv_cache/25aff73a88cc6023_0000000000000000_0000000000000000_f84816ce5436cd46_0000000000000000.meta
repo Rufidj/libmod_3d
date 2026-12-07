@@ -1,0 +1,4 @@
+block 16
+u uSMAARTMetrics vec4 0 0 0
+s uColorTex sampler2D 0 0
+s uBlendTex sampler2D 0 1

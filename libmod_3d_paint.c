@@ -59,15 +59,14 @@ G3DPaintCanvas *g3d_paint_create(int width, int height) {
     }
 
 #ifndef VITA
-    glGenTextures(1, &c->gl_handle);
-    glBindTexture(GL_TEXTURE_2D, c->gl_handle);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, c->pixels);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    {
+        rhi_texture_desc d = {0};
+        d.format = RHI_FMT_RGBA8; d.width = (uint32_t)width; d.height = (uint32_t)height; d.mip_levels = 1;
+        d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+        c->rhi = rhi_texture_create(&d);
+        rhi_texture_update(c->rhi, 0, 0, 0, 0, (uint32_t)width, (uint32_t)height, c->pixels);
+        c->gl_handle = rhi_gl_texture_id(c->rhi);
+    }
     c->gpu_uploaded = 1;
 #endif
     return c;
@@ -77,8 +76,7 @@ void g3d_paint_free(G3DPaintCanvas *c) {
     if (!c)
         return;
 #ifndef VITA
-    if (c->gl_handle)
-        glDeleteTextures(1, &c->gl_handle);
+    rhi_texture_destroy(c->rhi);
 #endif
     free(c->pixels);
     free(c);
@@ -178,10 +176,7 @@ void g3d_paint_upload(G3DPaintCanvas *c) {
     if (!c || !c->pixels)
         return;
 #ifndef VITA
-    glBindTexture(GL_TEXTURE_2D, c->gl_handle);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c->width, c->height, GL_RGBA,
-                    GL_UNSIGNED_BYTE, c->pixels);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    rhi_texture_update(c->rhi, 0, 0, 0, 0, (uint32_t)c->width, (uint32_t)c->height, c->pixels);
 #endif
 }
 

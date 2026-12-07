@@ -189,6 +189,19 @@ static void glcaps_detect(void) {
     g_caps_valid = 1;
 }
 
+/* Backend Vulkan: las capacidades no se leen de GL (no hay contexto). Tier MID mientras compute/teselacion no esten en el
+   backend (el agua y demas usan sus rutas sin compute). */
+void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellation) {
+    memset(&g_caps, 0, sizeof(g_caps));
+    g_caps.major = 4; g_caps.minor = 6; g_caps.compute = compute; g_caps.tessellation = tessellation;
+    g_caps.float_textures = g_caps.float_render = g_caps.texture_float_linear = g_caps.instancing = g_caps.depth_texture = g_caps.texture_array = g_caps.npot = 1;
+    g_caps.max_texture_size = 16384; g_caps.max_color_attachments = 8; g_caps.max_compute_work_group_invocations = compute ? 1024 : 0;
+    g_caps.native_tier = g_caps.tier = compute ? G3D_TIER_ULTRA : tessellation ? G3D_TIER_HIGH : G3D_TIER_MID;
+    if (g_max_tier >= 0 && g_caps.tier > g_max_tier) g_caps.tier = g_max_tier;
+    g_caps.vendor = "Vulkan"; g_caps.renderer = device_name; g_caps.version_string = "Vulkan 1.3";
+    g_caps_valid = 1;
+}
+
 const G3DGLCaps *g3d_glcaps(void) {
     if (!g_caps_valid) glcaps_detect();
     return &g_caps;
