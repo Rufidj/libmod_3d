@@ -52,8 +52,25 @@ def parse_decls(pp):
             res.append((t, mm.group(1), int(mm.group(2)) if mm.group(2) else 0))
     return res
 
+def modernize(pp, e):
+    """GLSL 1.x / ES 1.00 (attribute, varying, texture2D...) -> sintaxis de 1.30+, que es la que entiende el resto"""
+    m = re.search(r'^[ \t]*#version[ \t]+(\d+)', pp, re.M)
+    ver = int(m.group(1)) if m else 110
+    if ver < 130 or ver == 100:
+        if e == 'vert':
+            pp = re.sub(r'(?<![\w])attribute(?![\w])', 'in', pp)
+            pp = re.sub(r'(?<![\w])varying(?![\w])', 'out', pp)
+        else:
+            pp = re.sub(r'(?<![\w])varying(?![\w])', 'in', pp)
+    for old, new in (('texture2DLod', 'textureLod'), ('textureCubeLod', 'textureLod'), ('texture2DProj', 'textureProj'),
+                     ('texture2D', 'texture'), ('textureCube', 'texture'), ('texture3D', 'texture'), ('shadow2D', 'texture')):
+        pp = re.sub(r'(?<![\w])' + old + r'(?=\s*\()', new, pp)
+    if e == 'frag':
+        pp = re.sub(r'gl_FragData\s*\[\s*0\s*\]', 'gl_FragColor', pp)
+    return pp
+
 def build_program(srcs):
-    pps = {e: preprocess(s, e) for e, s in srcs.items()}
+    pps = {e: modernize(preprocess(s, e), e) for e, s in srcs.items()}
     block, opaque, seen = [], [], {}
     for e in EXT:
         if e not in pps: continue

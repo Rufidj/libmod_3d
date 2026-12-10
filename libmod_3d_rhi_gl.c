@@ -519,6 +519,7 @@ static unsigned int uniform_hash(const char *s) {
     while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
     return h;
 }
+static int gl_attrib_location(rhi_program *p, const char *name) { return glGetAttribLocation(p->id, name); }
 static int gl_uniform_location(rhi_program *p, const char *name) {
     unsigned int h = uniform_hash(name);
     for (int i = 0; i < p->count; i++)
@@ -583,6 +584,7 @@ static rhi_program *gl_program_create(const rhi_program_desc *d, char *err, size
 static void gl_program_destroy(rhi_program *p) { free(p); }
 static void gl_program_use(rhi_program *p) { (void)p; }
 static int gl_uniform_location(rhi_program *p, const char *name) { (void)p; (void)name; return -1; }
+static int gl_attrib_location(rhi_program *p, const char *name) { (void)p; (void)name; return -1; }
 static void gl_uniform_mat4(rhi_program *p, const char *n, const float *m, int c) { (void)p; (void)n; (void)m; (void)c; }
 static void gl_uniform_mat3(rhi_program *p, const char *n, const float *m) { (void)p; (void)n; (void)m; }
 static void gl_uniform_f(rhi_program *p, const char *n, int c, const float *v) { (void)p; (void)n; (void)c; (void)v; }
@@ -683,7 +685,7 @@ const rhi_backend_ops rhi_gl_ops = {
     gl_texture_create, gl_texture_upload_level, gl_texture_generate_mips, gl_texture_bind, gl_texture_update, gl_texture_bind_image, gl_texture_destroy,
     gl_target_create, gl_target_destroy, gl_target_bind, gl_target_create_view, gl_target_attach, gl_viewport, gl_clear,
     gl_program_create, gl_program_destroy, gl_program_use, gl_uniform_location,
-    gl_uniform_mat4, gl_uniform_mat3, gl_uniform_f, gl_uniform_i, gl_dispatch, gl_image_barrier, gl_uniform_v4, gl_uniform_u4, gl_capture, gl_set_state, gl_read_viewport, gl_texture_id, gl_target_fbo, gl_bind_fbo, gl_current_fbo, gl_bind_tex_id, gl_buffer_id, gl_geometry_vao, gl_target_color, gl_target_depth, gl_read_state, gl_texture_set_sampler,
+    gl_uniform_mat4, gl_uniform_mat3, gl_uniform_f, gl_uniform_i, gl_dispatch, gl_image_barrier, gl_uniform_v4, gl_uniform_u4, gl_capture, gl_set_state, gl_read_viewport, gl_texture_id, gl_target_fbo, gl_bind_fbo, gl_current_fbo, gl_bind_tex_id, gl_buffer_id, gl_geometry_vao, gl_target_color, gl_target_depth, gl_read_state, gl_texture_set_sampler, gl_attrib_location,
 };
 
 static uint32_t gl_buffer_id(const rhi_buffer *b) { return b ? b->id : 0; }

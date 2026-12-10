@@ -58,7 +58,7 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
-# Backend Vulkan: el RHI y su backend Vulkan viven en libbggfx (g_rhi.c, vulkan/), que tambien dibuja el 2D con el. Aqui solo
+# Backend Vulkan: el RHI y su backend Vulkan viven en la capa grafica libbggpu (g_rhi.c, vulkan/), que dibuja tambien el 2D. Aqui solo
 # se define G3D_HAVE_VULKAN (con la misma opcion) para el codigo que tiene casos propios de Vulkan (fsr, ibl).
 option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
 option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
@@ -78,6 +78,7 @@ if(IS_VITA)
         ../../core/include
         ../../core/bgdrtm
         ../../modules/libbggfx
+        ../../modules/libbggpu
         ../../modules/libsdlhandler
         ../../vendor/sdl-gpu/include
         ${INCLUDE_DIRECTORIES}
@@ -91,6 +92,7 @@ else()
         ../../core/include
         ../../core/bgdrtm
         ../../modules/libbggfx
+        ../../modules/libbggpu
         ../../modules/libsdlhandler
         ../../vendor/sdl-gpu/include
         ${INCLUDE_DIRECTORIES}
@@ -243,6 +245,7 @@ if(IS_VITA)
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
         -lm
@@ -259,6 +262,7 @@ elseif(IS_PROSPERO)
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
     )
@@ -273,6 +277,7 @@ else()
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
         -lm

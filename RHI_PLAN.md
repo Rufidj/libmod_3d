@@ -121,16 +121,18 @@ Falta:
 
 ## Fase 3 (2026-12-07): todo BennuGD2 con Vulkan (rama `vulkan`)
 - El RHI se muda a **libbggfx**, para que el 2D use Vulkan sin libmod_3d:
-  - `libbggfx/g_rhi.h` / `g_rhi.c`: el despachador. Se compila siempre. `libmod_3d_rhi.h` queda como reenvío.
-  - `libbggfx/vulkan/g_rhi_vk.c`: el backend (antes `libmod_3d_rhi_vk.c`).
-  - `libbggfx/vulkan/g_gpu_vk.c`: el renderer de SDL_gpu (antes `libmod_3d_gpu2d.c`).
+  - ACTUALIZADO (2026-12-10): todo esto vive ahora en la capa grafica **libbggpu**, fuera de libbggfx. BennuGD solo habla con
+    SDL_gpu y con `bggpu.h` (`bggpu_register_renderers`, `bggpu_max_texture_size`, `bggpu_set_vsync`): ni `if vulkan` ni `gl*`.
+  - `libbggpu/g_rhi.h` / `g_rhi.c`: el despachador. Se compila siempre. `libmod_3d_rhi.h` queda como reenvío.
+  - `libbggpu/vulkan/g_rhi_vk.c`: el backend (antes `libmod_3d_rhi_vk.c`).
+  - `libbggpu/vulkan/g_gpu_vk.c`: el renderer de SDL_gpu (antes `libmod_3d_gpu2d.c`).
   - `libmod_3d_rhi_gl.c` se queda en libmod_3d y se registra con `rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops)` en
     `module_initialize`. Las capacidades (`g3d_glcaps`) salen de `rhi_backend_current()`.
 - Elección del backend: `BGD_BACKEND=vulkan|opengl`; `G3D_BACKEND` es el nombre antiguo. Por omisión, OpenGL en PC
-  (`BGD_BACKEND_DEFECTO_VULKAN` en g_video.c). PS5 Vulkan: siempre Vulkan.
+  (`BGD_BACKEND_DEFECTO_VULKAN` en libbggpu/bggpu.c). PS5 Vulkan: siempre Vulkan.
 - Orden de SDL_gpu: [Vulkan, renderers GL]. Si Vulkan no arranca (sin cargador, GPU sin 1.3, fallo de dispositivo), se cierra
   su ventana y se sigue con OpenGL. `init_fail` deshace lo creado.
-- PC: Vulkan se carga en ejecución con volk (`volkInitializeCustom(SDL_Vulkan_GetVkGetInstanceProcAddr())`). Ni libbggfx ni
+- PC: Vulkan se carga en ejecución con volk (`volkInitializeCustom(SDL_Vulkan_GetVkGetInstanceProcAddr())`). Ni libbggpu ni
   libmod_3d enlazan libvulkan / vulkan-1.dll. Las cabeceras están en `vendor/vulkan`, antes `vendor/ps5-vulkan`.
 - CMake: `-DG3D_VULKAN=ON`. `build.sh` lo pone en Linux y Windows; `BGD_VULKAN=0` lo quita.
 - Swapchain: se rehace al cambiar el tamaño de la ventana (`SetWindowResolution`, `SetFullscreen`, `OUT_OF_DATE`/`SUBOPTIMAL`).
