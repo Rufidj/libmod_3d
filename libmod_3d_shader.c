@@ -884,6 +884,45 @@ G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro) {
     return p;
 }
 #endif
+/* El PBR con trazado de rayos (solo Vulkan con ray_query, ver libmod_3d_rt.c). Se monta sobre el texto de siempre (que
+   no cambia: su SPIR-V ya hecho sigue valiendo): la extension y G3D_RT tras el #version, y un rayo hacia el sol al
+   principio de calculateShadow() contra la escena (TLAS con las mallas de las entidades): sombra exacta a cualquier
+   distancia, sin cascadas ni dientes de sierra. Lo que no esta en la TLAS (vegetacion por instancias, sprites) sigue en el
+   mapa de sombras, que con el trazado solo los lleva a ellos. OpenGL nunca ve este texto. */
+static const char g3d_rt_cabecera[] = "#extension GL_EXT_ray_query : require\n#define G3D_RT 1\n";
+static const char g3d_rt_sombra_antes[] = "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n";
+static const char g3d_rt_sombra_despues[] =
+"uniform accelerationStructureEXT uTLAS;\n"
+"uniform int uRTShadow;\n"
+"float rtSunShadow() {\n"
+"    vec3 L = normalize(-uLightDirection);\n"
+"    vec3 n = normalize(fs_in.normal);\n"
+"    if (dot(n, L) < 0.0) n = -n;\n"                                       /* caras dobles: desplazar del lado de la luz */
+"    float d = length(fs_in.position - uCameraPosition);\n"
+"    vec3 o = fs_in.position + n * (0.01 + d * 0.0004) + L * 0.005;\n"     /* fuera de la propia superficie (acne) */
+"    rayQueryEXT rq;\n"
+"    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, L, 3000.0);\n"
+"    while (rayQueryProceedEXT(rq)) {}\n"
+"    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;\n"
+"}\n"
+"float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
+"    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
+G3DShaderProgram *g3d_shader_load_phong_rt(void) {
+    const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL, *cs = strstr(src, g3d_rt_sombra_antes);
+    if (!nl || !cs || cs < nl) { fprintf(stderr, "G3D: el shader PBR ha cambiado: no se puede montar su variante con trazado de rayos\n"); return NULL; }
+    size_t n = strlen(src), a = (size_t)(nl + 1 - src), b = (size_t)(cs - src), la = sizeof(g3d_rt_sombra_antes) - 1;
+    char *f = (char *)malloc(n + sizeof(g3d_rt_cabecera) + sizeof(g3d_rt_sombra_despues));
+    if (!f) return NULL;
+    char *w = f;
+    memcpy(w, src, a); w += a;                                                     /* #version */
+    memcpy(w, g3d_rt_cabecera, sizeof(g3d_rt_cabecera) - 1); w += sizeof(g3d_rt_cabecera) - 1;
+    memcpy(w, src + a, b - a); w += b - a;                                         /* hasta calculateShadow */
+    memcpy(w, g3d_rt_sombra_despues, sizeof(g3d_rt_sombra_despues) - 1); w += sizeof(g3d_rt_sombra_despues) - 1;
+    memcpy(w, src + b + la, n - b - la + 1);                                       /* el resto (con el '\0') */
+    G3DShaderProgram *p = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    free(f);
+    return p;
+}
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type) {
     switch (type) {
     case G3D_SHADER_PHONG:

@@ -249,6 +249,8 @@ int64_t g3d_set_exposure_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_underwater_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ocean_bgd(INSTANCE *my, int64_t *params);
@@ -979,6 +981,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_MAP", "III", TYPE_INT, g3d_material_set_map_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
+    FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),
+    FUNC("G3D_RAYTRACING_AVAILABLE", "", TYPE_INT, g3d_raytracing_available_bgd),
     FUNC(NULL, NULL, 0, NULL)};
 
 /* Hooks del módulo */

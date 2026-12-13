@@ -1641,6 +1641,10 @@ int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params) {
     g3d_renderer_set_bloom((int)params[0], *(float *)&params[1], *(float *)&params[2]);
     return 1;
 }
+/* Trazado de rayos (Vulkan con ray_query): G3D_SET_RAYTRACING(1/0) devuelve si queda encendido (0 si no hay soporte). */
+extern int g3d_rt_available(void); extern int g3d_rt_enabled(void); extern void g3d_rt_set(int on);
+int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params) { g3d_rt_set((int)params[0]); return g3d_rt_enabled(); }
+int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params) { return g3d_rt_available(); }
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params) {
     g3d_renderer_set_tonemap((int)params[0]);
     return 1;

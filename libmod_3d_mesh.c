@@ -337,6 +337,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     for (int i = g_nres - 1; i >= 0; i--) if (g_res[i] == mesh) sector_soltar(i);
 #endif
 
+    {   extern void g3d_rt_mesh_free(G3DMesh *m); g3d_rt_mesh_free(mesh); }   /* su BLAS, si la tiene */
 #ifndef VITA
     rhi_geometry_destroy(mesh->rhi_geo);
     rhi_buffer_destroy(mesh->rhi_vb);

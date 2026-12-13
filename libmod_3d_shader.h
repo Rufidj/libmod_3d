@@ -92,6 +92,7 @@ void g3d_shader_image_barrier(void);
 
 /* Load built-in shader (by type) */
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type);
+G3DShaderProgram *g3d_shader_load_phong_rt(void);   /* el PBR con sombra del sol por trazado de rayos (Vulkan + ray_query) */
 
 /* Free shader program */
 void g3d_shader_free(G3DShaderProgram *program);

@@ -117,6 +117,9 @@ typedef struct {
     /* PS Vita: trozo de un mapa grande que solo esta en la memoria grafica mientras la camara anda cerca (sectores) */
     unsigned char sector;
     unsigned int ultimo_uso;    /* ultimo fotograma en el que estuvo a tiro */
+    /* Trazado de rayos (libmod_3d_rt.c): su BLAS (rhi_blas*, Vulkan) y el fotograma en que se reajusto (piel) */
+    void *rt_blas;
+    unsigned int rt_stamp;
 } G3DMesh;
 
 typedef struct {

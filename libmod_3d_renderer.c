@@ -15,6 +15,7 @@
 #define G3D_SHADOW_EVERY_DEFAULT 1
 #endif
 static int g3d_dev_cfg(const char *key, int def);
+static int g_renderer_phong_rt;   /* 1: g_renderer.phong_shader es la variante con trazado de rayos (libmod_3d_rt.c) */
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
@@ -308,6 +309,7 @@ void g3d_renderer_shutdown(void) {
     if (g_renderer.phong_shader) {
         g3d_shader_free((G3DShaderProgram *)g_renderer.phong_shader);
     }
+    g_renderer_phong_rt = 0;
     if (g_renderer.shadow_shader) {
         g3d_shader_free((G3DShaderProgram *)g_renderer.shadow_shader);
     }
@@ -774,6 +776,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
 
     int entity_count = 0;
     int *entities = g3d_scene_impl_get_entities(&entity_count);
+    if (g_renderer_phong_rt) entity_count = 0;    /* con trazado de rayos las entidades dan sombra por rayos: aqui solo instancias y sprites */
 #ifdef __vita__
     int solo_marcadas = 0;                         /* con alguna entidad marcada (los karts), solo ellas dan sombra */
     for (int i = 0; i < entity_count && !solo_marcadas; i++) {
@@ -2127,6 +2130,17 @@ void g3d_renderer_render(void) {
 #endif
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
+    {   /* trazado de rayos (libmod_3d_rt.c): el PBR que toca y la TLAS de este fotograma, antes de cualquier pasada que lo use */
+        extern int g3d_rt_enabled(void); extern void g3d_rt_frame(void); extern void g3d_rt_set(int on);
+        int rt = g3d_rt_enabled();
+        if (rt != g_renderer_phong_rt) {
+            G3DShaderProgram *np = rt ? g3d_shader_load_phong_rt() : g3d_shader_load_builtin(G3D_SHADER_PHONG);
+            if (np) { g3d_shader_free((G3DShaderProgram *)g_renderer.phong_shader); g_renderer.phong_shader = np; g_renderer_phong_rt = rt; }
+            else if (rt) { fprintf(stderr, "G3D: sin el PBR con trazado de rayos: se apaga\n"); g3d_rt_set(0); }
+        }
+        if (g_renderer_phong_rt) g3d_rt_frame();
+        G3D_STG("r_rt_tlas");
+    }
     if (g3d_water_reflection_enabled()) {
         g3d_renderer_reflection_pass_plane(0.0f, g3d_water_get_level(), 0.0f,
                                            0.0f, 1.0f, 0.0f,
@@ -2652,6 +2666,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_mat4(shader, "uLightSpaceMatrix2",
                             g_renderer.light_space_matrix2);
         g3d_shader_set_int(shader, "uCastShadow", 1);
+        g3d_shader_set_int(shader, "uRTShadow", g_renderer_phong_rt);
         glActiveTexture(GL_TEXTURE0);
     } else {
         g3d_shader_set_int(shader, "uCastShadow", 0);

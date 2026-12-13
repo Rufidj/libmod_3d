@@ -73,7 +73,7 @@ def modernize(pp, e):
 
 def build_program(srcs):
     pps = {e: modernize(preprocess(s, e), e) for e, s in srcs.items()}
-    block, opaque, seen = [], [], {}
+    block, opaque, seen, accel = [], [], {}, []
     imgs = {}   # nombre -> (tipo, formato, unidad, calificadores)
     for e in EXT:
         if e not in pps: continue
@@ -89,7 +89,8 @@ def build_program(srcs):
                 if seen[n] != (t, c): raise RuntimeError('uniform %s con dos tipos' % n)
                 continue
             seen[n] = (t, c)
-            (opaque if OPAQUE.match(t) else block).append((t, n, c))
+            if t == 'accelerationStructureEXT': accel.append(n)   # trazado de rayos: la TLAS del fotograma (la pone el backend)
+            else: (opaque if OPAQUE.match(t) else block).append((t, n, c))
     # offsets std140
     off, entries = 0, []
     decl = []
@@ -118,6 +119,11 @@ def build_program(srcs):
         bnd = len(opaque) + j
         binds.append({'name': n, 'type': t, 'count': 0, 'binding': bnd, 'unit': unit, 'image': 1})
         decl_op.append('layout(set = 1, binding = %d%s) %suniform %s %s;' % (bnd, ', ' + fmt if fmt else '', quals + ' ' if quals else '', t, n))
+    for j, n in enumerate(accel):
+        bnd = len(binds)
+        binds.append({'name': n, 'type': 'accelerationStructureEXT', 'count': 0, 'binding': bnd, 'accel': 1})
+        decl_op.append('layout(set = 1, binding = %d) uniform accelerationStructureEXT %s;' % (bnd, n))
+    rq = any('GL_EXT_ray_query' in t for t in pps.values())   # consultas de rayos: GLSL 460 y SPIR-V 1.4+ (Vulkan 1.2)
     header = ''
     if decl:
         header += 'layout(std140, set = 0, binding = 0) uniform G3DParams {\n' + '\n'.join(decl) + '\n};\n'
@@ -158,18 +164,19 @@ def build_program(srcs):
         pos = 0
         for i, l in enumerate(lines):
             if l.startswith('#version') or l.startswith('#extension'): pos = i + 1
-        ver = '#version 450\n'
+        ver = '#version 460\n' if rq else '#version 450\n'
         body = '\n'.join(l for l in lines if not l.startswith('#version'))
         body = re.sub(r'^(#extension.*\n)', r'\1', body, flags=re.M)
         # los #extension deben ir antes que cualquier otra cosa
         exts = ''.join(l + '\n' for l in body.split('\n') if l.startswith('#extension'))
+        if rq and 'GL_EXT_ray_query' not in exts: exts += '#extension GL_EXT_ray_query : require\n'   # la TLAS va en la cabecera comun
         body = '\n'.join(l for l in body.split('\n') if not l.startswith('#extension'))
         last = 'tese' if 'tese' in pps else 'vert'
         if e == last:   # GL: z clip en [-w,w]; Vulkan: [0,w]. Se remapea al final de main para no tocar los shaders.
             body = re.sub(r'void\s+main\s*\(\s*(?:void)?\s*\)', 'void g3d_main()', body, count=1)
             body += '\nvoid main() { g3d_main(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n'
         out[e] = ver + exts + header + body
-    meta = {'block_size': size, 'uniforms': entries, 'samplers': binds}
+    meta = {'block_size': size, 'uniforms': entries, 'samplers': binds, 'rq': rq}
     return out, meta
 
 def main():
@@ -188,14 +195,15 @@ def main():
             for e, txt in vk.items():
                 p = os.path.join(o, '%s.%s' % (key, e))
                 open(p, 'w').write(txt)
-                rc, out, err = run(['glslangValidator', '-V', '--target-env', 'vulkan1.1', '-S', STAGE[e], p, '-o', p + '.spv'])
+                rc, out, err = run(['glslangValidator', '-V', '--target-env', 'vulkan1.2' if meta.get('rq') else 'vulkan1.1', '-S', STAGE[e], p, '-o', p + '.spv'])
                 if rc != 0: raise RuntimeError('compile %s: %s%s' % (e, out, err))
             json.dump(meta, open(os.path.join(o, key + '.json'), 'w'), indent=1)
             with open(os.path.join(o, key + '.meta'), 'w') as mf:   # formato de texto simple para el backend en C
                 mf.write('block %d\n' % meta['block_size'])
                 for u in meta['uniforms']: mf.write('u %s %s %d %d %d\n' % (u['name'], u['type'], u['count'], u['offset'], u['stride']))
                 for sm in meta['samplers']:
-                    if sm.get('image'): mf.write('i %s %s %d %d\n' % (sm['name'], sm['type'], sm['binding'], sm['unit']))
+                    if sm.get('accel'): mf.write('a %s %d\n' % (sm['name'], sm['binding']))
+                    elif sm.get('image'): mf.write('i %s %s %d %d\n' % (sm['name'], sm['type'], sm['binding'], sm['unit']))
                     else: mf.write('s %s %s %d %d\n' % (sm['name'], sm['type'], sm['count'], sm['binding']))
             ok += 1
         except Exception as ex:
