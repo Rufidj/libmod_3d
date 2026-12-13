@@ -20,6 +20,8 @@ SIZES = {  # tipo: (tamano, alineacion) en std140 para un valor suelto
     'mat3': (48, 16), 'mat4': (64, 16), 'mat2': (32, 16),
 }
 OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage)')
+# imagenes de almacenamiento (compute): layout(formato, binding = unidad) [readonly|writeonly...] uniform image2D nombre;
+IMG = re.compile(r'(?<![\w])layout[ \t]*\(([^)]*)\)[ \t]*((?:(?:readonly|writeonly|coherent|restrict|volatile|highp|mediump|lowp)[ \t]+)*)uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?([iu]?image\w+)[ \t]+(\w+)[ \t]*;')
 DECL = re.compile(r'(?<![\w])uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(\w+)[ \t]+([^;{}]+);')
 IFACE = re.compile(r'(?<![\w])([ \t]*)((?:layout[ \t]*\([^)]*\)[ \t]*)?(?:(?:flat|smooth|noperspective|centroid|patch)[ \t]+)*)(in|out)([ \t]+)((?:highp|mediump|lowp)[ \t]+)?(\w+)([ \t]+)(\w+)((?:\[[^\]]*\])?)[ \t]*;', re.M)
 IFBLOCK = re.compile(r'(?<![\w])([ \t]*)((?:patch[ \t]+)?(?:in|out))[ \t]+(\w+)[ \t]*\{([^}]*)\}')
@@ -72,8 +74,16 @@ def modernize(pp, e):
 def build_program(srcs):
     pps = {e: modernize(preprocess(s, e), e) for e, s in srcs.items()}
     block, opaque, seen = [], [], {}
+    imgs = {}   # nombre -> (tipo, formato, unidad, calificadores)
     for e in EXT:
         if e not in pps: continue
+        for m in IMG.finditer(pps[e]):
+            lay = [x.strip() for x in m.group(1).split(',')]
+            fmt = next((x for x in lay if '=' not in x), None)
+            unit = next((int(x.split('=')[1]) for x in lay if x.replace(' ', '').startswith('binding=')), 0)
+            quals = ' '.join(q for q in m.group(2).split() if q not in ('highp', 'mediump', 'lowp'))
+            imgs[m.group(4)] = (m.group(3), fmt, unit, quals)
+        pps[e] = IMG.sub('', pps[e])
         for (t, n, c) in parse_decls(pps[e]):
             if n in seen:
                 if seen[n] != (t, c): raise RuntimeError('uniform %s con dos tipos' % n)
@@ -104,6 +114,10 @@ def build_program(srcs):
     for i, (t, n, c) in enumerate(opaque):
         binds.append({'name': n, 'type': t, 'count': c, 'binding': i})
         decl_op.append('layout(set = 1, binding = %d) uniform %s %s%s;' % (i, t, n, '[%d]' % c if c else ''))
+    for j, (n, (t, fmt, unit, quals)) in enumerate(sorted(imgs.items(), key=lambda kv: kv[1][2])):
+        bnd = len(opaque) + j
+        binds.append({'name': n, 'type': t, 'count': 0, 'binding': bnd, 'unit': unit, 'image': 1})
+        decl_op.append('layout(set = 1, binding = %d%s) %suniform %s %s;' % (bnd, ', ' + fmt if fmt else '', quals + ' ' if quals else '', t, n))
     header = ''
     if decl:
         header += 'layout(std140, set = 0, binding = 0) uniform G3DParams {\n' + '\n'.join(decl) + '\n};\n'
@@ -180,7 +194,9 @@ def main():
             with open(os.path.join(o, key + '.meta'), 'w') as mf:   # formato de texto simple para el backend en C
                 mf.write('block %d\n' % meta['block_size'])
                 for u in meta['uniforms']: mf.write('u %s %s %d %d %d\n' % (u['name'], u['type'], u['count'], u['offset'], u['stride']))
-                for sm in meta['samplers']: mf.write('s %s %s %d %d\n' % (sm['name'], sm['type'], sm['count'], sm['binding']))
+                for sm in meta['samplers']:
+                    if sm.get('image'): mf.write('i %s %s %d %d\n' % (sm['name'], sm['type'], sm['binding'], sm['unit']))
+                    else: mf.write('s %s %s %d %d\n' % (sm['name'], sm['type'], sm['count'], sm['binding']))
             ok += 1
         except Exception as ex:
             bad += 1

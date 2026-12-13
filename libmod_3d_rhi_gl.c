@@ -138,14 +138,15 @@ static GLenum gl_topo(rhi_topology t) {
                  case RHI_TOPO_TRIANGLE_STRIP: return GL_TRIANGLE_STRIP; default: return GL_TRIANGLES; }
 }
 
-static void gl_draw_indexed(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first) {
+static int glpq_draws;   /* draws (para G3D_GL_GPUPASS) */
+static void gl_draw_indexed(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first) { glpq_draws++;
     const size_t isz = g->index_type == RHI_INDEX_U16 ? 2 : 4;
     glBindVertexArray(g->vao);
     glDrawElements(gl_topo(t), (GLsizei)n, g->index_type == RHI_INDEX_U16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
                    (const void *)(uintptr_t)(first * isz));
 }
 
-static void gl_draw_indexed_instanced(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first, uint32_t inst) {
+static void gl_draw_indexed_instanced(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first, uint32_t inst) { glpq_draws++;
     const size_t isz = g->index_type == RHI_INDEX_U16 ? 2 : 4;
     glBindVertexArray(g->vao);
 #ifndef VITA
@@ -156,7 +157,7 @@ static void gl_draw_indexed_instanced(rhi_geometry *g, rhi_topology t, uint32_t 
 #endif
 }
 
-static void gl_draw(rhi_geometry *g, rhi_topology t, uint32_t first, uint32_t n) {
+static void gl_draw(rhi_geometry *g, rhi_topology t, uint32_t first, uint32_t n) { glpq_draws++;
     glBindVertexArray(g->vao);
     glDrawArrays(gl_topo(t), (GLint)first, (GLsizei)n);
 }
@@ -402,7 +403,8 @@ static void gl_target_destroy(rhi_target *t) {
     if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
     free(t->color); free(t);
 }
-static void gl_target_bind(rhi_target *t) { glBindFramebuffer(GL_FRAMEBUFFER, t ? t->fbo : 0); }
+static void glpq_mark_fbo(GLuint fbo);
+static void gl_target_bind(rhi_target *t) { glpq_mark_fbo(t ? t->fbo : 0); glBindFramebuffer(GL_FRAMEBUFFER, t ? t->fbo : 0); }
 #else
 static rhi_target *gl_target_create(const rhi_target_desc *d) { (void)d; return NULL; }
 static rhi_target *gl_target_create_view(void) { return NULL; }
@@ -418,7 +420,46 @@ static void gl_clear(int flags, float r, float g, float b, float a) {
     if (flags & RHI_CLEAR_DEPTH) m |= GL_DEPTH_BUFFER_BIT;
     glClear(m);
 }
-static void gl_bind_fbo(uint32_t fbo) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); }
+/* G3D_GL_GPUPASS=1 (Linux de escritorio): marca de tiempo de GPU en cada cambio de framebuffer, para comparar con G3D_VK_GPUPASS.
+   Cada tramo va hasta el siguiente cambio: lo dibujado en ese framebuffer. */
+#if defined(__linux__) && !defined(VITA) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && defined(GL_TIMESTAMP)
+#define GLPQ 96
+static int glpq_on = -1, glpq_set, glpq_n[2], glpq_frames, glpq_d0; static GLuint glpq_q[2][GLPQ]; static char glpq_lab[2][GLPQ][40]; static GLuint glpq_last = 0xffffffffu;
+static void glpq_mark(const char *lab) {
+    if (glpq_on <= 0 || glpq_n[glpq_set] >= GLPQ) return;
+    int k = glpq_n[glpq_set]++; snprintf(glpq_lab[glpq_set][k], 40, "%s", lab); glQueryCounter(glpq_q[glpq_set][k], GL_TIMESTAMP);
+}
+static void glpq_mark_fbo(GLuint fbo) {
+    if (glpq_on <= 0 || fbo == glpq_last) return;
+    char lab[40]; GLint w = 0, h = 0;
+    if (glpq_last == 0) snprintf(lab, sizeof(lab), "pantalla");
+    else {   /* el framebuffer que se deja (aun enlazado): tamano de su color o, si no tiene, de su profundidad */
+        GLint ot = 0, nm = 0, att = GL_COLOR_ATTACHMENT0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &ot);
+        if (ot == GL_NONE) { att = GL_DEPTH_ATTACHMENT; glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &ot); }
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &nm);
+        if (ot == GL_TEXTURE && nm) { GLint lv = 0; glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &lv); glGetTextureLevelParameteriv((GLuint)nm, lv, GL_TEXTURE_WIDTH, &w); glGetTextureLevelParameteriv((GLuint)nm, lv, GL_TEXTURE_HEIGHT, &h); }
+        snprintf(lab, sizeof(lab), "fbo %u %dx%d%s n=%d", glpq_last, w, h, att == GL_DEPTH_ATTACHMENT ? " prof" : "", glpq_draws - glpq_d0);
+    }
+    (void)w; (void)h; glpq_mark(lab); glpq_last = fbo; glpq_d0 = glpq_draws;
+}
+void rhi_gl_gpupass_frame(void) {
+    if (glpq_on < 0) { glpq_on = getenv("G3D_GL_GPUPASS") != NULL; if (glpq_on) { glGenQueries(GLPQ, glpq_q[0]); glGenQueries(GLPQ, glpq_q[1]); } }
+    if (glpq_on <= 0) return;
+    glpq_mark_fbo(0xfffffffdu); glpq_set ^= 1;
+    int n = glpq_n[glpq_set];
+    if (n > 1 && ++glpq_frames % 240 == 0) {
+        GLuint64 ts[GLPQ]; for (int i = 0; i < n; i++) glGetQueryObjectui64v(glpq_q[glpq_set][i], GL_QUERY_RESULT, &ts[i]);
+        fprintf(stderr, "GL-GPUPASS total=%.2fms\n", (double)(ts[n - 1] - ts[0]) / 1e6);
+        for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) / 1e6; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, glpq_lab[glpq_set][i]); }
+    }
+    glpq_n[glpq_set] = 0; { GLint cur = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &cur); glpq_mark("inicio"); glpq_last = (GLuint)cur; }
+}
+#else
+static void glpq_mark_fbo(GLuint fbo) { (void)fbo; }
+void rhi_gl_gpupass_frame(void) {}
+#endif
+static void gl_bind_fbo(uint32_t fbo) { glpq_mark_fbo(fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo); }
 static uint32_t gl_current_fbo(void) { GLint v = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &v); return (uint32_t)v; }
 static rhi_texture *gl_target_color(rhi_target *t) { return t ? t->color : NULL; }
 static rhi_texture *gl_target_depth(rhi_target *t) { return t ? t->depth_tex : NULL; }

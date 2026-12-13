@@ -207,7 +207,7 @@ void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellatio
 static int caps_vulkan(void) {
     if (rhi_backend_current() != RHI_BACKEND_VULKAN) return 0;
 #ifdef G3D_HAVE_VULKAN
-    if (!g_caps_valid || strcmp(g_caps.vendor ? g_caps.vendor : "", "Vulkan")) g3d_glcaps_set_vulkan(rhi_vk_device_name(), 0, 0);
+    if (!g_caps_valid || strcmp(g_caps.vendor ? g_caps.vendor : "", "Vulkan")) g3d_glcaps_set_vulkan(rhi_vk_device_name(), rhi_vk_has_compute(), rhi_vk_has_tessellation());
 #endif
     return 1;
 }

@@ -603,9 +603,11 @@ static void apply_entity_blend(const G3DEntity *e) {
 static void ensure_hdr_targets(uint32_t w, uint32_t h);
 #endif
 
+void rhi_gl_gpupass_frame(void);
 void g3d_renderer_begin_frame(void) {
     if (!g_renderer.initialized)
         return;
+    if (rhi_backend_current() == RHI_BACKEND_GL) rhi_gl_gpupass_frame();
 
 #ifndef VITA
     /* Refresh the IBL environment before binding our targets (it captures the
