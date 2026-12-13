@@ -134,7 +134,7 @@ static const char *inst_depth_frag =
    per-instance matrix in 3..6, bone matrices in uBones). Reuses inst_frag. ---- */
 /* PS5's GL caps a vertex shader at 1024 default-uniform components (256 vec4);
    uBones is mat4[N] = 4N vec4, so it must stay well under that there. */
-#ifdef __PROSPERO__
+#if defined(__PROSPERO__) || defined(G3D_PS5_SHADERS)
 #define INST_MAX_BONES 60
 #else
 #define INST_MAX_BONES 100

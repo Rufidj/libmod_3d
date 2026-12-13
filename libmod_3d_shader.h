@@ -17,8 +17,9 @@
 #    define G3D_MAX_SC 4
 #  endif
 #endif
-/* PS5: los mapas de sombra de los focos van en UNA textura con capas (sampler2DArray): gasta 1 sampler en vez de 4 */
-#if defined(__PROSPERO__) || defined(G3D_FORCE_SPOT_ARRAY)
+/* PS5: los mapas de sombra de los focos van en UNA textura con capas (sampler2DArray): gasta 1 sampler en vez de 4.
+   G3D_PS5_SHADERS: en PC, generar los mismos shaders que la consola (para preparar su SPIR-V, ver tools/rhi_vk). */
+#if defined(__PROSPERO__) || defined(G3D_FORCE_SPOT_ARRAY) || defined(G3D_PS5_SHADERS)
 #  define G3D_SPOT_ARRAY 1
 #endif
 #define G3D_STR_(x) #x
