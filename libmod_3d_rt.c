@@ -123,7 +123,7 @@ void g3d_rt_frame(void) {
                 rgba |= (uint32_t)(sqrtf(v) * 255.0f + 0.5f) << (8 * k);
             }
         }
-        rhi_vk_tlas_add(b, w.m, 0xFF, tex, rgba, fl);
+        rhi_vk_tlas_add(b, w.m, 0xFF, tex, rgba, fl, m->emissive);
     }
     rhi_vk_tlas_build();
     g_rt_ninst = rhi_vk_rt_stats(&g_rt_nblas, &g_rt_nrefit);

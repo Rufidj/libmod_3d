@@ -1223,6 +1223,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     void **key_rgh = (void **)calloc(model->mesh_count, sizeof(void *));
     int *key_mat = (int *)calloc(model->mesh_count, sizeof(int));
     unsigned char *key_out = (unsigned char *)calloc(model->mesh_count, 1);
+    float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* material pulido del glTF (G3DMesh.gloss) */
     int key_count = 0;
 
     for (uint32_t j = 0; j < model->mesh_count; j++) {
@@ -1234,13 +1235,15 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
            planos, asi que entra en la clave: si no, se fusionarian y el contorno
            acabaria aplicandose a piezas que no lo son (o al reves). */
         unsigned char outl = (model->mesh_outline && model->mesh_outline[j] == 1) ? 1 : 0;   /* 2 = agua (sin colision), no es contorno */
+        const float *gl = model->meshes[j].gloss;
 
         int mat = -1;
         if (key_mat) {
             for (int k = 0; k < key_count; k++) {
                 if (key_alb[k] == alb && key_nrm[k] == nrm &&
                     key_met[k] == met && key_rgh[k] == rgh &&
-                    (!key_out || key_out[k] == outl)) {
+                    (!key_out || key_out[k] == outl) &&
+                    (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1]))) {
                     mat = key_mat[k];
                     break;
                 }
@@ -1258,6 +1261,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                    as a bright "seam". High roughness keeps it flat and even. */
                 m->roughness = 0.9f;
                 m->metallic  = 0.0f;
+                if (gl[0] > 0.0f) { m->roughness = gl[0]; m->metallic = gl[1]; }   /* hielo, cristal, acero pulido: brillan (y reflejan con rayos) */
                 m->outline   = outl;
                 if (nrm) g3d_material_impl_set_map(mat, 1, nrm);
                 if (met) g3d_material_impl_set_map(mat, 2, met);
@@ -1268,6 +1272,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 key_met[key_count] = met; key_rgh[key_count] = rgh;
                 key_mat[key_count] = mat;
                 if (key_out) key_out[key_count] = outl;
+                if (key_gl) { key_gl[key_count*2] = gl[0]; key_gl[key_count*2+1] = gl[1]; }
                 key_count++;
             }
         }
@@ -1287,7 +1292,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     if (model->mesh_count > (uint32_t)key_count)
         printf("G3D: model spawn: %u submeshes sharing %d materials\n",
                model->mesh_count, key_count);
-    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out);
+    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl);
 
     /* Far-LOD: one merged, decimated mesh drawn (with the model albedo) instead
        of all the submesh children when the model is beyond g3d_set_lod distance. */
@@ -1329,6 +1334,11 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
             }
             re->lod_material = lmat;
         }
+    }
+    /* fuegos marcados en el modelo (empties "Antorcha_fuego_N", "hoguera"...): llama + luz, se van con la raiz */
+    for (int i = 0; i < model->fire_n; i++) {
+        const float *p = model->fire_pts + i * 4;
+        g3d_fire_add_owned(p[0] * s, p[1] * s, p[2] * s, p[3] * s, root);
     }
     return root;
 }
@@ -1644,6 +1654,9 @@ int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params) {
 /* Trazado de rayos (Vulkan con ray_query): G3D_SET_RAYTRACING(1/0) devuelve si queda encendido (0 si no hay soporte). */
 extern int g3d_rt_available(void); extern int g3d_rt_enabled(void); extern void g3d_rt_set(int on);
 int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params) { g3d_rt_set((int)params[0]); return g3d_rt_enabled(); }
+/* G3D_SET_AUTO_LIGHTS(fuerza): las luces que salen solas de las piezas que brillan (bombillas de farola...); 0 = apagadas */
+extern void g3d_auto_lights_set(float k);
+int64_t g3d_set_auto_lights_bgd(INSTANCE *my, int64_t *params) { g3d_auto_lights_set(*(float *)&params[0]); return 1; }
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params) { return g3d_rt_available(); }
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params) {
     g3d_renderer_set_tonemap((int)params[0]);

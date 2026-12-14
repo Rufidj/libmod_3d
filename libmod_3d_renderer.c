@@ -135,6 +135,14 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
 
 #if defined(_WIN32) && !defined(VITA)
     /* Carga las entradas GL modernas (el contexto ya es actual en este punto). */
+    /* Con Vulkan no hay contexto GL y GLEW dejaria NULL las entradas GL 2.0+; aun quedan llamadas GL sueltas (glActiveTexture...)
+       que en Linux no hacen nada sin contexto, pero aqui saltarian a NULL. Un contexto GL oculto las deja igual de inofensivas. */
+    if (!SDL_GL_GetCurrentContext()) {
+        SDL_Window *gw = SDL_CreateWindow("g3d-gl", 0, 0, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+        SDL_GLContext gc = gw ? SDL_GL_CreateContext(gw) : NULL;
+        if (gc) SDL_GL_MakeCurrent(gw, gc);
+        else fprintf(stderr, "G3D: sin contexto GL de apoyo: %s\n", SDL_GetError());
+    }
     glewExperimental = GL_TRUE;
     GLenum gerr = glewInit();
     if (gerr != GLEW_OK)
@@ -1700,14 +1708,22 @@ void g3d_renderer_rt_refl_pass(void) {
             g3d_shader_set_vec3(sh, "uLightColor", vec3_make(l->color[0], l->color[1], l->color[2]));
             g3d_shader_set_float(sh, "uLightIntensity", l->intensity);
             sun_toward = vec3_scale(vec3_normalize(l->direction), -1.0f);
-        } else if ((l->type == G3D_LIGHT_TYPE_POINT || l->type == G3D_LIGHT_TYPE_SPOT) && npl < 8) {
-            char n[32]; float outer = (l->cone_angle > 0.5f) ? l->cone_angle : 40.0f;
+        }
+    }
+    {   /* luces puntuales: las que alcanzan los alrededores de la camara (lo que reflejan los charcos esta cerca) */
+        Vec3 c = g_renderer.active_camera->position; int pick[8];   /* el pase de reflejos tiene MAX_PL 8 */
+        float mn[3] = { c.x - 60.0f, c.y - 30.0f, c.z - 60.0f }, mx[3] = { c.x + 60.0f, c.y + 30.0f, c.z + 60.0f };
+        int np = g3d_frame_lights_pick(mn, mx, NULL, pick, 8);
+        for (int q = 0; q < np; q++) {
+            const G3DFrameLight *l = g3d_frame_light(pick[q]);
+            if (!l) continue;
+            char n[32]; float outer = (l->cone > 0.5f) ? l->cone : 40.0f;
             snprintf(n, sizeof(n), "uPLType[%d]", npl); g3d_shader_set_int(sh, n, l->type);
-            snprintf(n, sizeof(n), "uPLPos[%d]", npl); g3d_shader_set_vec3(sh, n, l->position);
-            snprintf(n, sizeof(n), "uPLDir[%d]", npl); g3d_shader_set_vec3(sh, n, vec3_normalize(l->direction));
-            snprintf(n, sizeof(n), "uPLCol[%d]", npl); g3d_shader_set_vec3(sh, n, vec3_make(l->color[0], l->color[1], l->color[2]));
+            snprintf(n, sizeof(n), "uPLPos[%d]", npl); g3d_shader_set_vec3(sh, n, l->pos);
+            snprintf(n, sizeof(n), "uPLDir[%d]", npl); g3d_shader_set_vec3(sh, n, l->dir);
+            snprintf(n, sizeof(n), "uPLCol[%d]", npl); g3d_shader_set_vec3(sh, n, vec3_make(l->col[0], l->col[1], l->col[2]));
             snprintf(n, sizeof(n), "uPLInt[%d]", npl); g3d_shader_set_float(sh, n, l->intensity);
-            snprintf(n, sizeof(n), "uPLRange[%d]", npl); g3d_shader_set_float(sh, n, (l->range > 0.01f) ? l->range : 20.0f);
+            snprintf(n, sizeof(n), "uPLRange[%d]", npl); g3d_shader_set_float(sh, n, l->range);
             snprintf(n, sizeof(n), "uPLCosOut[%d]", npl); g3d_shader_set_float(sh, n, cosf(outer * 0.5f * 3.14159265f / 180.0f));
             snprintf(n, sizeof(n), "uPLCosIn[%d]", npl); g3d_shader_set_float(sh, n, cosf(outer * 0.5f * 0.75f * 3.14159265f / 180.0f));
             npl++;
@@ -2258,6 +2274,7 @@ void g3d_renderer_render(void) {
 #endif
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
+    if (g_renderer.active_camera) g3d_frame_lights_build(g_renderer.active_camera->position);   /* faros + luces automaticas */
     {   /* trazado de rayos (libmod_3d_rt.c): el PBR que toca y la TLAS de este fotograma, antes de cualquier pasada que lo use */
         extern int g3d_rt_enabled(void); extern int g3d_rt_reflections(void); extern void g3d_rt_frame(void); extern void g3d_rt_set(int on);
         int rt = g3d_rt_enabled() ? (g3d_rt_reflections() ? 2 : 1) : 0;   /* 1 = sombras por rayos, 2 = y reflejos */
@@ -2689,6 +2706,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         }
         g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
         g3d_shader_set_int(shader, "uWetGround", ground);
+        g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0], g3d_mesh->emissive[1], g3d_mesh->emissive[2]));
         if (g_renderer_phong_rt == 2) {   /* reflejos por rayos (variante del PBR); G3D_RT_VERREFL=1: el suelo mojado muestra solo el reflejo */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
@@ -2736,37 +2754,36 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uCloudSpeed", speed);
     }
 
-    /* Extra point / spot lights (up to MAX_PL=8) */
-    int pl_lightid[8];
+    /* Extra point / spot lights (up to MAX_PL=16) */
+    int pl_lightid[G3D_FRAME_PL];
     int npl_total = 0;
     {
         int npl = 0;
-        for (int i = 0; i < light_count && npl < 8; i++) {
-            G3DLight *l = g3d_light_impl_get(light_ids[i]);
-            if (!l || !l->active)
-                continue;
-            if (l->type != G3D_LIGHT_TYPE_POINT && l->type != G3D_LIGHT_TYPE_SPOT)
-                continue;
+        int pick[G3D_FRAME_PL];   /* las que alcanzan a esta malla, las mas cerca de la camara primero */
+        int npick = g3d_frame_lights_pick(g3d_mesh->aabb_min, g3d_mesh->aabb_max, model_matrix.m, pick, G3D_FRAME_PL);
+        for (int i = 0; i < npick; i++) {
+            const G3DFrameLight *l = g3d_frame_light(pick[i]);
+            if (!l) continue;
 
-            pl_lightid[npl] = light_ids[i];   /* remember which light is in this slot */
+            pl_lightid[npl] = l->lid;   /* remember which light is in this slot (-1 = automatica, sin sombra) */
 
             char name[32];
             snprintf(name, sizeof(name), "uPLType[%d]", npl);
             g3d_shader_set_int(shader, name, l->type);
             snprintf(name, sizeof(name), "uPLPos[%d]", npl);
-            g3d_shader_set_vec3(shader, name, l->position);
+            g3d_shader_set_vec3(shader, name, l->pos);
             snprintf(name, sizeof(name), "uPLDir[%d]", npl);
-            g3d_shader_set_vec3(shader, name, vec3_normalize(l->direction));
+            g3d_shader_set_vec3(shader, name, l->dir);
             snprintf(name, sizeof(name), "uPLCol[%d]", npl);
             g3d_shader_set_vec3(shader, name,
-                                vec3_make(l->color[0], l->color[1], l->color[2]));
+                                vec3_make(l->col[0], l->col[1], l->col[2]));
             snprintf(name, sizeof(name), "uPLInt[%d]", npl);
             g3d_shader_set_float(shader, name, l->intensity);
             snprintf(name, sizeof(name), "uPLRange[%d]", npl);
-            g3d_shader_set_float(shader, name, (l->range > 0.01f) ? l->range : 20.0f);
+            g3d_shader_set_float(shader, name, l->range);
 
             /* Cone: cone_angle is the full angle in degrees; inner = 0.85*outer */
-            float outer = (l->cone_angle > 0.5f) ? l->cone_angle : 40.0f;
+            float outer = (l->cone > 0.5f) ? l->cone : 40.0f;
             float cos_out = cosf(outer * 0.5f * 3.14159265f / 180.0f);
             float cos_in = cosf(outer * 0.5f * 0.75f * 3.14159265f / 180.0f);
             snprintf(name, sizeof(name), "uPLCosOut[%d]", npl);

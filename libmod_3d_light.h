@@ -65,6 +65,24 @@ int *g3d_light_impl_get_all(int *count);
 /* Cleanup */
 void g3d_light_impl_shutdown(void);
 
+/* Luces del fotograma: las puntuales/focos del juego + las automaticas de las piezas que brillan (farolas, luces de
+   tunel...). g3d_frame_lights_build una vez por fotograma; luego cada dibujo pide las que le tocan (como mucho 8). */
+typedef struct {
+    int type;          /* G3D_LIGHT_TYPE_POINT / _SPOT */
+    int lid;           /* id de la luz del juego (para su sombra), -1 = automatica */
+    Vec3 pos, dir;
+    float col[3], intensity, range, cone;
+} G3DFrameLight;
+void g3d_frame_lights_build(Vec3 cam);
+/* las (como mucho maxn) que alcanzan la caja (aabb local de la malla, m16 = su matriz de mundo; m16 NULL = caja ya en mundo) */
+#define G3D_FRAME_PL 16   /* luces puntuales como mucho por dibujo (MAX_PL del PBR) */
+int  g3d_frame_lights_pick(const float aabb_min[3], const float aabb_max[3], const float *m16, int *out, int maxn);
+const G3DFrameLight *g3d_frame_light(int i);
+G3DFrameLight *g3d_frame_light_add(void);   /* para quien aporte luces propias (fuegos) durante g3d_frame_lights_build */
+/* fuerza de las luces automaticas (0 = apagadas; el juego la sube de noche) y si se crean (G3D_AUTO_LIGHTS=0 las quita) */
+void  g3d_auto_lights_set(float k);
+float g3d_auto_lights_get(void);
+
 #ifdef __cplusplus
 }
 #endif

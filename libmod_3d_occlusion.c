@@ -27,8 +27,12 @@ int g3d_occlusion_enabled(void) { return g_enabled; }
 void g3d_occlusion_set_enabled(int enable) { g_enabled = enable ? 1 : 0; }
 unsigned int g3d_occlusion_culled(void) { return g_culled; }
 
+/* Las consultas de oclusion son de OpenGL: con Vulkan no hay (en Windows el contexto GL de apoyo las contestaria con 0
+   muestras, porque ahi no se dibuja nada, y escondia el suelo y los karts). */
+static int occ_gl(void) { return rhi_backend_current() == RHI_BACKEND_GL; }
+
 int g3d_occlusion_visible(G3DEntity *entity) {
-    if (!g_enabled || !entity)
+    if (!g_enabled || !entity || !occ_gl())
         return 1;
     return entity->occ_visible;
 }
@@ -85,7 +89,7 @@ static int occ_init(void) {
 
 void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int flip_y) {
     g_culled = 0;
-    if (!g_enabled || !camera || !entities || entity_count <= 0)
+    if (!g_enabled || !camera || !entities || entity_count <= 0 || !occ_gl())
         return;
     if (!occ_init())
         return;

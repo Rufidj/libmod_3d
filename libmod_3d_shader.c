@@ -340,7 +340,7 @@ uniform float uFogStart;
 uniform float uFogEnd;
 
 // Extra point / spot lights (no shadows; directional above carries the shadow)
-#define MAX_PL 8
+#define MAX_PL 16
 uniform int   uNumPL;
 uniform int   uPLType[MAX_PL];    // 1 = point, 2 = spot
 uniform vec3  uPLPos[MAX_PL];
@@ -391,6 +391,7 @@ uniform int uHasWallTex;
 // rock -> snow, dark basalt + glowing lava on volcano peaks). No textures, no
 // per-vertex data: the streamed terrain sets uBiome=1 and this paints itself.
 uniform int   uScreen;     // 1 = a video screen: shows its picture as it is (emissive)
+uniform vec3  uEmissive;   // own light of the material (glTF emissive, linear): lamps, signs, neon; tinted by the colour texture
 uniform float uScreenGain; // undoes the exposure of the resolve pass
 uniform int   uScreenAces; // the resolve pass tonemaps with ACES: pre-invert it
 uniform int   uBiome;
@@ -754,6 +755,7 @@ void main() {
 
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
     result += vec3(1.0, 0.32, 0.05) * biomeLava * 2.2;
+    result += uEmissive * texel.rgb * uAlbedoColor;
 
     if (uScreen == 1) {
         vec3 y = clamp(texel.rgb * uAlbedoColor, 0.0, 0.93);
@@ -919,7 +921,7 @@ static const char g3d_rt_sombra_despues[] =
 static const char g3d_rt_reflejo[] =
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTU { uint v[]; };\n"
-"struct RTInst { uvec2 pos; uvec2 idx; uvec2 uv; uint tex; uint color; uint flags; uint p0; uint p1; uint p2; };\n"
+"struct RTInst { uvec2 pos; uvec2 idx; uvec2 uv; uint tex; uint color; uint flags; uint em0; uint em1; uint p2; };\n"
 "layout(std430, set = 2, binding = 0) readonly buffer RTInstBuf { RTInst rtInst[]; };\n"
 "layout(set = 2, binding = 1) uniform sampler2D uRTTex[4096];\n"
 "uniform int uRTRefl;\n"
@@ -972,6 +974,7 @@ static const char g3d_rt_reflejo[] =
 "        if (uPLType[i] == 2) att *= clamp((dot(normalize(uPLDir[i]), -Lp) - uPLCosOut[i]) / max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);\n"
 "        col += alb * uPLCol[i] * uPLInt[i] * att * max(dot(hn, Lp), 0.0);\n"
 "    }\n"
+"    col += vec3(unpackHalf2x16(it.em0), unpackHalf2x16(it.em1).x) * alb;\n"   /* farolas, letreros: su luz propia */
 "    if (uFogEnabled == 1) col = mix(uFogColor, col, clamp((uFogEnd - t) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
 "    return col;\n"
 "}\n";
@@ -988,11 +991,12 @@ static const g3d_rt_parche g3d_rt_parches[] = {
       "        if (uRTRefl >= 1) g3dPuddleW = clamp(puddle * (0.45 + 0.50 * pow(1.0 - max(dot(N, V), 0.0), 2.0)), 0.0, 1.0); else result = mix(result, sky, puddle * fres);\n", 0, 1 },
     /* superficies brillantes (pintura, cristal, metal pulido): el especular del entorno pasa a ser la escena */
     { "    vec3 result = iblDiff + iblSpec + Lo;\n",
-      "    if (uRTRefl >= 1 && rough < 0.4 && puddle < 0.5 && wetV.x * wetUp < 0.05) {\n"
+      "    float g3dGlossD = length(fs_in.position - uCameraPosition);\n"   /* lejos ya no se distingue: sin rayos (cristales de los edificios) */
+      "    if (uRTRefl >= 1 && rough < 0.4 && puddle < 0.5 && wetV.x * wetUp < 0.05 && g3dGlossD < 90.0) {\n"
       "        vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity : skyEnv(R);\n"
       "        vec2 ab2 = texture(uBRDFLUT, vec2(NdotV, rough)).rg;\n"
       "        vec3 w = (uHasIBL == 1) ? (Fenv * ab2.x + ab2.y) : Fenv * (1.0 - rough * 0.6);\n"
-      "        iblSpec = mix(iblSpec, rtReflect(fs_in.position, N, R, envR, 1500.0, true) * w, 1.0 - smoothstep(0.12, 0.4, rough));\n"
+      "        iblSpec = mix(iblSpec, rtReflect(fs_in.position, N, R, envR, 1500.0, true) * w, (1.0 - smoothstep(0.12, 0.4, rough)) * (1.0 - smoothstep(60.0, 90.0, g3dGlossD)));\n"
       "    }\n", 1, 1 },
     /* el peso del charco va en el alfa de salida (el HDR no lo usa) para el pase de reflejos; el resto del suelo mojado
        no refleja la escena (seria un espejo: no se veria el asfalto) */

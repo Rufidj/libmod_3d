@@ -119,6 +119,15 @@ typedef struct {
     unsigned int ultimo_uso;    /* ultimo fotograma en el que estuvo a tiro */
     /* Trazado de rayos (libmod_3d_rt.c): su BLAS (rhi_blas*, Vulkan) y el fotograma en que se reajusto (piel) */
     void *rt_blas;
+    /* Luz propia del material (glTF emissiveFactor x emissiveStrength, lineal): farolas, letreros, neones. 0 = no brilla */
+    float emissive[3];
+    /* Material pulido del glTF (hielo, cristal, acero): gloss[0] = rugosidad, gloss[1] = metal; gloss[0] = 0 = mate
+       (la geometria de los mapas se pinta mate salvo esto: con trazado de rayos refleja la escena) */
+    float gloss[2];
+    /* Luces automaticas (libmod_3d_light.c): una luz puntual por cada pieza compacta que brilla (bombilla de farola...);
+       auto_l = auto_n * 7 floats (x, y, z locales, r, g, b, fuerza); auto_n 0 y auto_l NULL = sin calcular; -1 = sin luces */
+    int auto_n;
+    float *auto_l;
     unsigned int rt_stamp;
 } G3DMesh;
 
@@ -181,6 +190,11 @@ typedef struct {
     /* malla unica simplificada para el LOD lejano de G3D_MODEL_SPAWN: se fabrica una vez y la comparten las copias */
     G3DMesh *spawn_lod;
     float spawn_lod_s, spawn_lod_rgb[3];
+
+    /* fuegos marcados en el glTF: nodos VACIOS cuyo nombre lleva fuego/fire/flame/hoguera/fogata.
+       G3D_MODEL_SPAWN enciende uno en cada punto (x,y,z,tamano por punto, en espacio del modelo). */
+    int fire_n;
+    float *fire_pts;
 } G3DModel;
 
 /* ============================================================================

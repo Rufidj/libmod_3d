@@ -320,6 +320,7 @@ G3DMesh *g3d_mesh_lod(G3DMesh *mesh) {
     if (!mesh) return NULL;
     if (mesh->lod) return (G3DMesh *)mesh->lod;
     G3DMesh *l = (mesh->vertex_count >= 48) ? g3d_mesh_simplify(mesh, 12) : NULL;
+    if (l) { memcpy(l->emissive, mesh->emissive, sizeof(l->emissive)); memcpy(l->gloss, mesh->gloss, sizeof(l->gloss)); }
     mesh->lod = l ? l : mesh;   /* cache (self if not simplifiable) */
     return (G3DMesh *)mesh->lod;
 }
@@ -355,6 +356,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh->vweights);
     free(mesh->terrain_holes);
     free(mesh->phys_pos);
+    free(mesh->auto_l);
 
     free(mesh);
 }
@@ -451,6 +453,7 @@ void g3d_model_free(G3DModel *model) {
     if (model->meshes)
         free(model->meshes);
     if (model->spawn_lod) { g3d_mesh_free(model->spawn_lod); model->spawn_lod = NULL; }
+    free(model->fire_pts); model->fire_pts = NULL; model->fire_n = 0;
 
     free(model);
 }

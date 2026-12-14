@@ -7,6 +7,7 @@
 #include "libmod_3d_material.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_sprite.h"
+#include "libmod_3d_fire.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +93,7 @@ int g3d_entity_impl_destroy(int entity_id) {
     g3d_scene_impl_remove_entity(entity->scene_id, entity_id);
 
     entity->active = 0;
+    g3d_fire_owner_gone(entity_id);
     return 1;
 }
 
@@ -107,6 +109,7 @@ void g3d_entity_impl_destroy_all_in_scene(int scene_id) {
             if (m && m->from_spawn)
                 g3d_material_impl_destroy(g_entities[i].material_id);
             g_entities[i].active = 0;
+            g3d_fire_owner_gone(i);
         }
 }
 
@@ -144,6 +147,7 @@ int g3d_entity_impl_destroy_tree(int root_id, int free_materials) {
         g3d_material_impl_destroy(entity->material_id);
     g3d_scene_impl_remove_entity(entity->scene_id, root_id);
     entity->active = 0;
+    g3d_fire_owner_gone(root_id);
     return 1;
 }
 

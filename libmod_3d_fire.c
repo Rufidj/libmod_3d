@@ -5,6 +5,8 @@
 #include "libmod_3d_shader.h"
 #include "libmod_3d_light.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_entity.h"
+#include "libmod_3d_scene.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -17,8 +19,27 @@
 
 #define FIRE_MAX 128
 
-typedef struct { float x, y, z, size; int light; float seed; float base_int; int active;
-                 float smoke_acc, spark_acc; } Fire;
+typedef struct { float x, y, z, size; int owner; float seed; float base_int; int active;
+                 float smoke_acc, spark_acc; } Fire;   /* owner: entidad raiz del modelo que lo trajo (-1 = puesto desde el juego) */
+
+#define FIRE_VIEW_DIST  170.0f   /* mas lejos ni se dibuja ni alumbra */
+#define FIRE_FX_DIST     60.0f   /* humo y chispas solo de los cercanos */
+
+/* el fuego cuenta si es de la escena activa (los de un modelo siguen a su entidad raiz) */
+static int fire_live(const Fire *f) {
+    if (!f->active) return 0;
+    if (f->owner < 0) return 1;
+    G3DEntity *e = g3d_entity_impl_get(f->owner);
+    return e && e->scene_id == g3d_scene_impl_get_active();
+}
+/* posicion de mundo: los de un modelo guardan la local y siguen a su raiz (se mueve, gira, origen flotante) */
+static Vec3 fire_pos(const Fire *f) {
+    if (f->owner < 0) return vec3_make(f->x, f->y, f->z);
+    Mat4 w = g3d_entity_impl_get_world_matrix(f->owner);
+    return vec3_make(w.m[0]*f->x + w.m[4]*f->y + w.m[8]*f->z + w.m[12],
+                     w.m[1]*f->x + w.m[5]*f->y + w.m[9]*f->z + w.m[13],
+                     w.m[2]*f->x + w.m[6]*f->y + w.m[10]*f->z + w.m[14]);
+}
 static Fire g_fires[FIRE_MAX];
 static int  g_nfire = 0;
 
@@ -103,21 +124,45 @@ static void ensure_fire_gl(void) {
 }
 #endif
 
-int g3d_fire_add(float x, float y, float z, float size) {
+int g3d_fire_add_owned(float x, float y, float z, float size, int owner) {
     if (g_nfire >= FIRE_MAX) return -1;
     Fire *f = &g_fires[g_nfire];
     f->x = x; f->y = y; f->z = z; f->size = size > 0.1f ? size : 1.0f;
     f->seed = (float)rand() / (float)RAND_MAX;
-    f->base_int = 1.6f + size * 0.25f;
-    f->active = 1;
-    /* warm flickering point light at the flame's heart */
-    f->light = g3d_light_impl_create(1 /* point */, 1.0f, 0.55f, 0.22f);
-    if (f->light >= 0) {
-        g3d_light_impl_set_position(f->light, x, y + f->size * 0.5f, z);
-        g3d_light_impl_set_range(f->light, f->size * 14.0f);
-        g3d_light_impl_set_intensity(f->light, f->base_int);
-    }
+    f->base_int = 3.0f + f->size * 1.5f;
+    f->active = 1; f->owner = owner;
+    f->smoke_acc = f->spark_acc = 0.0f;
     return g_nfire++;
+}
+int g3d_fire_add(float x, float y, float z, float size) { return g3d_fire_add_owned(x, y, z, size, -1); }
+
+/* la entidad se destruyo: fuera sus fuegos (se compacta la tabla) */
+void g3d_fire_owner_gone(int owner) {
+    if (owner < 0 || g_nfire == 0) return;
+    int n = 0;
+    for (int i = 0; i < g_nfire; i++) if (g_fires[i].owner != owner) g_fires[n++] = g_fires[i];
+    g_nfire = n;
+}
+
+/* la luz calida que parpadea de cada fuego va en la lista de luces del fotograma (no gasta luces del motor ni sombras) */
+void g3d_fire_frame_lights(Vec3 cam) {
+    if (g_nfire == 0) return;
+    float t = (float)SDL_GetTicks() / 1000.0f;
+    for (int i = 0; i < g_nfire; i++) {
+        Fire *f = &g_fires[i];
+        if (!fire_live(f)) continue;
+        Vec3 P = fire_pos(f);
+        float dx = P.x - cam.x, dy = P.y - cam.y, dz = P.z - cam.z;
+        if (dx*dx + dy*dy + dz*dz > FIRE_VIEW_DIST * FIRE_VIEW_DIST) continue;
+        G3DFrameLight *L = g3d_frame_light_add(); if (!L) return;
+        float s = f->seed * 6.28f;
+        float fl = 0.80f + 0.14f * sinf(t * 11.0f + s) + 0.08f * sinf(t * 23.0f + s * 2.0f) + 0.05f * sinf(t * 41.0f + s * 3.7f);
+        L->type = G3D_LIGHT_TYPE_POINT; L->lid = -1;
+        L->pos = vec3_make(P.x + 0.05f * sinf(t * 9.0f + s), P.y + f->size * 0.6f, P.z + 0.05f * cosf(t * 7.0f + s));
+        L->dir = vec3_make(0, -1, 0);
+        L->col[0] = 1.0f; L->col[1] = 0.52f; L->col[2] = 0.18f;
+        L->intensity = f->base_int * fl; L->range = 8.0f + f->size * 8.0f; L->cone = 0.0f;
+    }
 }
 
 void g3d_fire_move(int id, float x, float y, float z) {
@@ -136,18 +181,21 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
 
     float t = (float)SDL_GetTicks() / 1000.0f;
 
-    /* flicker the torch lights */
+    /* que fuegos se ven: de la escena activa, cerca y delante de la camara */
+    static unsigned char vis[FIRE_MAX];
+    static Vec3 wp[FIRE_MAX];
+    Vec3 cp = camera->position, cf = g3d_camera_get_forward(camera);
+    int nvis = 0;
     for (int i = 0; i < g_nfire; i++) {
-        Fire *f = &g_fires[i];
-        if (!f->active || f->light < 0) continue;
-        float s = f->seed * 6.28f;
-        float fl = 0.80f + 0.14f * sinf(t * 11.0f + s) + 0.08f * sinf(t * 23.0f + s * 2.0f)
-                        + 0.05f * sinf(t * 41.0f + s * 3.7f);
-        g3d_light_impl_set_intensity(f->light, f->base_int * fl);
-        g3d_light_impl_set_position(f->light, f->x + 0.05f * sinf(t * 9.0f + s),
-                                    f->y + f->size * 0.5f, f->z + 0.05f * cosf(t * 7.0f + s));
+        Fire *f = &g_fires[i]; vis[i] = 0;
+        if (!fire_live(f)) continue;
+        wp[i] = fire_pos(f);
+        float dx = wp[i].x - cp.x, dy = wp[i].y + f->size - cp.y, dz = wp[i].z - cp.z, d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 > FIRE_VIEW_DIST * FIRE_VIEW_DIST) continue;
+        if (d2 > FIRE_FX_DIST * FIRE_FX_DIST && dx*cf.x + dy*cf.y + dz*cf.z < 0.0f) continue;   /* detras: ni se dibuja */
+        vis[i] = d2 < FIRE_FX_DIST * FIRE_FX_DIST ? 2 : 1;   /* 2 = cerca: tambien humo y chispas */
+        nvis++;
     }
-
     Mat4 view = g3d_camera_get_view(camera);
     Mat4 proj = g3d_camera_get_projection(camera);
     if (flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
@@ -168,10 +216,10 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     rhi_set_depth_test(1);
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
-    for (int i = 0; i < g_nfire; i++) {
+    for (int i = 0; i < g_nfire && nvis; i++) {
         Fire *f = &g_fires[i];
-        if (!f->active) continue;
-        g3d_shader_set_vec3(g_fire_shader, "uCenter", vec3_make(f->x, f->y, f->z));
+        if (!vis[i]) continue;
+        g3d_shader_set_vec3(g_fire_shader, "uCenter", wp[i]);
         g3d_shader_set_float(g_fire_shader, "uW", f->size * 0.9f);
         g3d_shader_set_float(g_fire_shader, "uH", f->size * 1.7f);
         g3d_shader_set_float(g_fire_shader, "uSeed", f->seed);
@@ -185,15 +233,15 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     if (dt > 0.1f) dt = 0.1f; if (dt < 0.0f) dt = 0.0f;
 
     for (int i = 0; i < g_nfire; i++) {          /* emit from each fire */
-        Fire *f = &g_fires[i]; if (!f->active) continue;
-        float top = f->y + f->size * 1.3f;
+        Fire *f = &g_fires[i]; if (vis[i] != 2) { f->smoke_acc = f->spark_acc = 0.0f; continue; }
+        float top = wp[i].y + f->size * 1.3f, fx = wp[i].x, fz = wp[i].z;
         for (f->smoke_acc += dt; f->smoke_acc > 0.10f; f->smoke_acc -= 0.10f)
-            fp_spawn(0, f->x + (frnd()-0.5f)*f->size*0.3f, top, f->z + (frnd()-0.5f)*f->size*0.3f,
+            fp_spawn(0, fx + (frnd()-0.5f)*f->size*0.3f, top, fz + (frnd()-0.5f)*f->size*0.3f,
                      (frnd()-0.5f)*0.3f, 1.2f + frnd()*0.6f, (frnd()-0.5f)*0.3f,
                      2.0f + frnd()*1.5f, f->size*0.5f, f->size*2.0f);
         for (f->spark_acc += dt; f->spark_acc > 0.05f; f->spark_acc -= 0.05f)
             if (frnd() < 0.6f)
-                fp_spawn(1, f->x + (frnd()-0.5f)*f->size*0.2f, top - f->size*0.4f, f->z + (frnd()-0.5f)*f->size*0.2f,
+                fp_spawn(1, fx + (frnd()-0.5f)*f->size*0.2f, top - f->size*0.4f, fz + (frnd()-0.5f)*f->size*0.2f,
                          (frnd()-0.5f)*1.5f, 2.5f + frnd()*2.5f, (frnd()-0.5f)*1.5f,
                          0.5f + frnd()*0.5f, f->size*0.06f, f->size*0.02f);
     }

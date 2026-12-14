@@ -15,6 +15,7 @@ static double g3d_prof_now(void);
 #include "libmod_3d_anim.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_math.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -403,6 +404,23 @@ static G3DTexture *gltf_load_base_color(cgltf_material *mat,
     return tex;
 }
 
+/* Luz propia del material: emissiveFactor x KHR_materials_emissive_strength (lineal; la textura de color la modula en el shader) */
+static int gltf_is_water_material(cgltf_material *mat);
+/* Material pulido (rugosidad < 0.35, no agua: esa va aparte): su rugosidad y metal; si no, mate (0) */
+static void gltf_gloss(cgltf_material *mat, float out[2]) {
+    out[0] = out[1] = 0.0f;
+    if (!mat || !mat->has_pbr_metallic_roughness || gltf_is_water_material(mat)) return;
+    float r = mat->pbr_metallic_roughness.roughness_factor;
+    if (r >= 0.35f) return;
+    out[0] = r < 0.02f ? 0.02f : r; out[1] = mat->pbr_metallic_roughness.metallic_factor;
+}
+static void gltf_emissive(const cgltf_material *mat, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (!mat) return;
+    float k = mat->has_emissive_strength ? mat->emissive_strength.emissive_strength : 1.0f;
+    for (int i = 0; i < 3; i++) out[i] = mat->emissive_factor[i] * k;
+}
+
 /* Filtro opcional por material cuando build_submesh se usa con only_node: una pieza animada con varios materiales se parte en una
    submalla por material (cada una con su textura). Sin esto toda la pieza usaba la textura de su PRIMERA primitiva. */
 static int g_node_mat_filter = 0;
@@ -699,6 +717,8 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
             *tlist = (void **)realloc(*tlist, (size_t)*cap * sizeof(void *));
         }
         mesh_own_buffers(&(*list)[*count], "chunk", cv, vc, ci, ic);
+        memcpy((*list)[*count].emissive, src->emissive, sizeof(src->emissive));
+        memcpy((*list)[*count].gloss, src->gloss, sizeof(src->gloss));
         (*tlist)[*count] = tex;      /* chunks share the material's texture */
         (*count)++;
         made++;
@@ -884,6 +904,37 @@ static void decompose_matrix(const float *m, Vec3 *t, Quat *r, Vec3 *s) {
     if (sy > 1e-8f) { R.m[4]=m[4]/sy; R.m[5]=m[5]/sy; R.m[6]=m[6]/sy; }
     if (sz > 1e-8f) { R.m[8]=m[8]/sz; R.m[9]=m[9]/sz; R.m[10]=m[10]/sz; }
     *r = mat4_get_rotation(R);
+}
+
+/* Nodos vacios marcados como fuego (antorchas, hogueras): se guardan sus posiciones de mundo para que
+   G3D_MODEL_SPAWN encienda ahi un fuego con luz. Sin malla: el modelador pone un "empty" donde va la llama. */
+static int gltf_name_is_fire(const char *n) {
+    static const char *k[] = { "fuego", "fire", "flame", "hoguera", "fogata", NULL };
+    if (!n) return 0;
+    char low[128]; size_t i = 0;
+    for (; n[i] && i < sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)n[i]);
+    low[i] = 0;
+    for (int j = 0; k[j]; j++) if (strstr(low, k[j])) return 1;
+    return 0;
+}
+static void gltf_fire_points(cgltf_data *data, G3DModel *model, const float off[3]) {
+    int n = 0;
+    for (cgltf_size i = 0; i < data->nodes_count; i++)
+        if (!data->nodes[i].mesh && gltf_name_is_fire(data->nodes[i].name)) n++;
+    if (!n) return;
+    model->fire_pts = (float *)malloc((size_t)n * 4 * sizeof(float));
+    if (!model->fire_pts) return;
+    for (cgltf_size i = 0; i < data->nodes_count; i++) {
+        cgltf_node *nd = &data->nodes[i];
+        if (nd->mesh || !gltf_name_is_fire(nd->name)) continue;
+        float M[16]; cgltf_node_transform_world(nd, M);
+        float *p = model->fire_pts + model->fire_n * 4;
+        p[0] = M[12] + off[0]; p[1] = M[13] + off[1]; p[2] = M[14] + off[2];
+        float sc = sqrtf(M[0]*M[0] + M[1]*M[1] + M[2]*M[2]);   /* escala del empty = tamano: 1 = antorcha, 3 = hoguera */
+        p[3] = 0.75f * (sc > 0.01f ? sc : 1.0f);
+        model->fire_n++;
+    }
+    printf("G3D: glTF: %d fuegos marcados en el modelo\n", model->fire_n);
 }
 
 /* Read the node hierarchy, the first skin's joints/inverse-binds and all the
@@ -1120,6 +1171,8 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         pf_build += g3d_prof_now() - z0;
         if (!sm)
             continue;
+        gltf_emissive(&data->materials[m], sm->emissive);
+        gltf_gloss(&data->materials[m], sm->gloss);
         meshes[sub] = *sm;           /* copy mesh struct into the array */
         free(sm);
         z0 = g3d_prof_now();
@@ -1250,6 +1303,8 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         }
         for (int k = 0; k < 3; k++) { sm->aabb_min[k] = mn[k]; sm->aabb_max[k] = mx[k]; }
         sm->phys_pos = pp;
+        gltf_emissive(mats_n[mi], sm->emissive);
+        gltf_gloss(mats_n[mi], sm->gloss);
         g3d_mesh_upload_gpu(sm);
         meshes[sub] = *sm;
         free(sm);
@@ -1285,6 +1340,8 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
            filepath, sub, (int)data->images_count, (int)data->materials_count,
            meshes[0].aabb_max[1] - meshes[0].aabb_min[1],
            model->animation_count, model->joint_count);
+
+    gltf_fire_points(data, model, off);
 
     gltf_ph("skeleton_and_nodes");
     g3d_texture_flush_pending();   /* GL handles for every texture queued above */

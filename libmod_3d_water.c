@@ -1175,7 +1175,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
        no hay, cae al shader plano de forma segura. */
     if (!g_water.tess_checked) {
         GLint major = 0; glGetIntegerv(GL_MAJOR_VERSION, &major);
-        g_water.tess_avail = (major >= 4) ? 1 : 0;
+        g_water.tess_avail = (major >= 4 && rhi_backend_current() == RHI_BACKEND_GL) ? 1 : 0;   /* con Vulkan: agua plana (Windows tiene un contexto GL de apoyo que diria 4) */
         if (!g_water.tess_init) g_water.tess = 1;
         g_water.tess_checked = 1;
     }
@@ -1370,7 +1370,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     /* GL4 tessellation: detect once, lazily build the tess program; fall back safely. */
     if (!g_water.tess_checked) {
         GLint major = 0; glGetIntegerv(GL_MAJOR_VERSION, &major);
-        g_water.tess_avail = (major >= 4) ? 1 : 0;
+        g_water.tess_avail = (major >= 4 && rhi_backend_current() == RHI_BACKEND_GL) ? 1 : 0;   /* con Vulkan: agua plana (Windows tiene un contexto GL de apoyo que diria 4) */
         if (!g_water.tess_init) g_water.tess = 1;   /* default on when GL4 is present */
         g_water.tess_checked = 1;
     }
