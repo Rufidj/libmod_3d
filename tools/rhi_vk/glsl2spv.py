@@ -26,6 +26,9 @@ DECL = re.compile(r'(?<![\w])uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(\w+)
 IFACE = re.compile(r'(?<![\w])([ \t]*)((?:layout[ \t]*\([^)]*\)[ \t]*)?(?:(?:flat|smooth|noperspective|centroid|patch)[ \t]+)*)(in|out)([ \t]+)((?:highp|mediump|lowp)[ \t]+)?(\w+)([ \t]+)(\w+)((?:\[[^\]]*\])?)[ \t]*;', re.M)
 IFBLOCK = re.compile(r'(?<![\w])([ \t]*)((?:patch[ \t]+)?(?:in|out))[ \t]+(\w+)[ \t]*\{([^}]*)\}')
 LOCSZ = {'mat4': 4, 'mat3': 3, 'mat2': 2}
+# declaraciones con su propio 'set = 2' (trazado de rayos: tabla de instancias y texturas de los reflejos, las pone el
+# backend): pasan tal cual, sin moverlas al bloque comun ni al set 1
+SET2 = re.compile(r'layout[ \t]*\([^)]*\bset[ \t]*=[ \t]*2\b[^)]*\)[^;{]*(?:\{[^}]*\}[^;]*)?;')
 
 def run(cmd, inp=None):
     r = subprocess.run(cmd, input=inp, capture_output=True, text=True)
@@ -73,6 +76,10 @@ def modernize(pp, e):
 
 def build_program(srcs):
     pps = {e: modernize(preprocess(s, e), e) for e, s in srcs.items()}
+    keep = []
+    def guarda(m):
+        keep.append(m.group(0)); return '__G3D_SET2_%d__' % (len(keep) - 1)
+    pps = {e: SET2.sub(guarda, t) for e, t in pps.items()}
     block, opaque, seen, accel = [], [], {}, []
     imgs = {}   # nombre -> (tipo, formato, unidad, calificadores)
     for e in EXT:
@@ -175,6 +182,7 @@ def build_program(srcs):
         if e == last:   # GL: z clip en [-w,w]; Vulkan: [0,w]. Se remapea al final de main para no tocar los shaders.
             body = re.sub(r'void\s+main\s*\(\s*(?:void)?\s*\)', 'void g3d_main()', body, count=1)
             body += '\nvoid main() { g3d_main(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n'
+        for k, d in enumerate(keep): body = body.replace('__G3D_SET2_%d__' % k, d)
         out[e] = ver + exts + header + body
     meta = {'block_size': size, 'uniforms': entries, 'samplers': binds, 'rq': rq}
     return out, meta

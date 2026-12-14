@@ -198,6 +198,7 @@ void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* world-space volumetric low clouds */
+void g3d_renderer_rt_refl_pass(void);                    /* reflejos por rayos del suelo mojado (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 
 /* Enable/disable features */

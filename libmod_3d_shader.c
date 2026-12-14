@@ -889,7 +889,15 @@ G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro) {
    principio de calculateShadow() contra la escena (TLAS con las mallas de las entidades): sombra exacta a cualquier
    distancia, sin cascadas ni dientes de sierra. Lo que no esta en la TLAS (vegetacion por instancias, sprites) sigue en el
    mapa de sombras, que con el trazado solo los lleva a ellos. OpenGL nunca ve este texto. */
+/* ---- Variante del PBR con trazado de rayos (Vulkan + VK_KHR_ray_query) ----
+   Se monta parcheando el texto del PBR normal (que no cambia: su SPIR-V ya hecho sigue valiendo):
+   - sombra del sol por un rayo (sustituye al mapa de sombras para las entidades);
+   - con refl: reflejos de verdad en charcos, suelo mojado y superficies brillantes. El rayo choca con la escena (TLAS) y
+     el punto tocado se pinta con la textura y el color de su material (tabla de instancias y array de texturas del set 2,
+     ver g_rhi_vk_rt.c), iluminado por el sol (con su sombra), el ambiente y las luces puntuales/focos. */
 static const char g3d_rt_cabecera[] = "#extension GL_EXT_ray_query : require\n#define G3D_RT 1\n";
+static const char g3d_rt_cabecera_refl[] =
+"#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n#define G3D_RT_REFL 1\n";
 static const char g3d_rt_sombra_antes[] = "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n";
 static const char g3d_rt_sombra_despues[] =
 "uniform accelerationStructureEXT uTLAS;\n"
@@ -907,21 +915,193 @@ static const char g3d_rt_sombra_despues[] =
 "}\n"
 "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
 "    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
-G3DShaderProgram *g3d_shader_load_phong_rt(void) {
-    const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL, *cs = strstr(src, g3d_rt_sombra_antes);
-    if (!nl || !cs || cs < nl) { fprintf(stderr, "G3D: el shader PBR ha cambiado: no se puede montar su variante con trazado de rayos\n"); return NULL; }
-    size_t n = strlen(src), a = (size_t)(nl + 1 - src), b = (size_t)(cs - src), la = sizeof(g3d_rt_sombra_antes) - 1;
-    char *f = (char *)malloc(n + sizeof(g3d_rt_cabecera) + sizeof(g3d_rt_sombra_despues));
+/* antes de main: la funcion del reflejo (necesita el cielo, las luces y las nubes ya declarados) */
+static const char g3d_rt_reflejo[] =
+"layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
+"layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTU { uint v[]; };\n"
+"struct RTInst { uvec2 pos; uvec2 idx; uvec2 uv; uint tex; uint color; uint flags; uint p0; uint p1; uint p2; };\n"
+"layout(std430, set = 2, binding = 0) readonly buffer RTInstBuf { RTInst rtInst[]; };\n"
+"layout(set = 2, binding = 1) uniform sampler2D uRTTex[4096];\n"
+"uniform int uRTRefl;\n"
+"vec3 rtPos(uvec2 a, uint i) { RTF p = RTF(a); return vec3(p.v[i * 3u], p.v[i * 3u + 1u], p.v[i * 3u + 2u]); }\n"
+"vec2 rtUV(uvec2 a, uint i) { RTF p = RTF(a); return vec2(p.v[i * 2u], p.v[i * 2u + 1u]); }\n"
+/* color de lo que se ve en la direccion R desde P (n: normal de P, para salir de la superficie); miss si no hay nada */
+"vec3 rtReflect(vec3 P, vec3 n, vec3 R, vec3 miss, float tmax, bool sombra) {\n"
+"    float d = length(P - uCameraPosition);\n"
+"    vec3 o = P + n * (0.02 + d * 0.0005);\n"
+"    rayQueryEXT rq;\n"
+"    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, R, tmax);\n"
+"    while (rayQueryProceedEXT(rq)) {}\n"
+"    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return miss;\n"
+"    float t = rayQueryGetIntersectionTEXT(rq, true);\n"
+"    RTInst it = rtInst[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)];\n"
+"    uint pr = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));\n"
+"    vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, true);\n"
+"    RTU ix = RTU(it.idx);\n"
+"    uint i0 = ix.v[pr * 3u], i1 = ix.v[pr * 3u + 1u], i2 = ix.v[pr * 3u + 2u];\n"
+"    vec3 hp = o + R * t;\n"
+"    vec3 hn = -R;\n"
+"    if (it.pos != uvec2(0u)) {\n"
+"        vec3 a = rtPos(it.pos, i0), b = rtPos(it.pos, i1), c = rtPos(it.pos, i2);\n"
+"        mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);\n"
+"        vec3 gn = mat3(o2w) * cross(b - a, c - a);\n"
+"        if (dot(gn, gn) > 1e-20) hn = normalize(gn);\n"
+"    }\n"
+"    if (dot(hn, R) > 0.0) hn = -hn;\n"
+"    vec4 mc = unpackUnorm4x8(it.color);\n"
+"    vec3 alb = mc.rgb * mc.rgb;\n"                                       /* el color va en raiz cuadrada (mas precision en oscuros) */
+"    if (it.tex != 0xFFFFFFFFu && it.uv != uvec2(0u)) {\n"
+"        vec2 uv = rtUV(it.uv, i0) * (1.0 - bc.x - bc.y) + rtUV(it.uv, i1) * bc.x + rtUV(it.uv, i2) * bc.y;\n"
+"        float lod = clamp(log2(1.0 + (d + t) * 0.08), 0.0, 9.0);\n"         /* sin derivadas: nivel por distancia */
+"        alb *= textureLod(uRTTex[nonuniformEXT(it.tex)], uv, lod).rgb;\n"
+"    }\n"
+"    if ((it.flags & 1u) != 0u) return alb;\n"                              /* pantallas: se ven tal cual */
+"    vec3 L = normalize(-uLightDirection);\n"
+"    float ndl = max(dot(hn, L), 0.0);\n"
+"    if (ndl > 0.0 && sombra) {\n"
+"        rayQueryEXT sq;\n"
+"        rayQueryInitializeEXT(sq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, hp + hn * 0.03, 0.0, L, 3000.0);\n"
+"        while (rayQueryProceedEXT(sq)) {}\n"
+"        if (rayQueryGetIntersectionTypeEXT(sq, true) != gl_RayQueryCommittedIntersectionNoneEXT) ndl *= 0.3;\n"
+"    }\n"
+"    vec3 amb = (uHasIBL == 1) ? texture(uIrradiance, hn).rgb * uIBLIntensity : uAmbientLight * uAmbientIntensity;\n"
+"    vec3 col = alb * (amb + uLightColor * uLightIntensity * ndl * cloudShadow(hp));\n"
+"    for (int i = 0; i < uNumPL; i++) {\n"                                  /* farolas, faros: tambien alumbran lo reflejado */
+"        vec3 toL = uPLPos[i] - hp; float dist = length(toL); vec3 Lp = toL / max(dist, 0.0001);\n"
+"        float att = clamp(1.0 - dist / max(uPLRange[i], 0.0001), 0.0, 1.0); att *= att;\n"
+"        if (uPLType[i] == 2) att *= clamp((dot(normalize(uPLDir[i]), -Lp) - uPLCosOut[i]) / max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);\n"
+"        col += alb * uPLCol[i] * uPLInt[i] * att * max(dot(hn, Lp), 0.0);\n"
+"    }\n"
+"    if (uFogEnabled == 1) col = mix(uFogColor, col, clamp((uFogEnd - t) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
+"    return col;\n"
+"}\n";
+/* parches de la variante: { ancla, texto, modo } (0 = sustituir el ancla, 1 = insertar antes, 2 = insertar despues) */
+typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
+static const g3d_rt_parche g3d_rt_parches[] = {
+    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 0, 0 },
+    { "void main() {\n    if (uClipEnable == 1 &&", g3d_rt_reflejo, 1, 1 },
+    /* charcos: aqui no se mezcla el cielo; se apunta su peso y el reflejo de verdad (edificios, karts, farolas, y el
+       cielo si el rayo no choca) lo pone el pase de pantalla g3d_renderer_rt_refl_pass, un rayo por pixel visible */
+    { "    // a puddle mirrors the sky, more the flatter you look at it\n", "    float g3dPuddleW = 0.0;\n", 1, 1 },
+    { "        result = mix(result, sky, puddle * fres);\n",
+      /* con rayos el charco refleja mas aun mirandolo desde arriba (exagerado a proposito: si no, solo se ve en rasante) */
+      "        if (uRTRefl >= 1) g3dPuddleW = clamp(puddle * (0.45 + 0.50 * pow(1.0 - max(dot(N, V), 0.0), 2.0)), 0.0, 1.0); else result = mix(result, sky, puddle * fres);\n", 0, 1 },
+    /* superficies brillantes (pintura, cristal, metal pulido): el especular del entorno pasa a ser la escena */
+    { "    vec3 result = iblDiff + iblSpec + Lo;\n",
+      "    if (uRTRefl >= 1 && rough < 0.4 && puddle < 0.5 && wetV.x * wetUp < 0.05) {\n"
+      "        vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity : skyEnv(R);\n"
+      "        vec2 ab2 = texture(uBRDFLUT, vec2(NdotV, rough)).rg;\n"
+      "        vec3 w = (uHasIBL == 1) ? (Fenv * ab2.x + ab2.y) : Fenv * (1.0 - rough * 0.6);\n"
+      "        iblSpec = mix(iblSpec, rtReflect(fs_in.position, N, R, envR, 1500.0, true) * w, 1.0 - smoothstep(0.12, 0.4, rough));\n"
+      "    }\n", 1, 1 },
+    /* el peso del charco va en el alfa de salida (el HDR no lo usa) para el pase de reflejos; el resto del suelo mojado
+       no refleja la escena (seria un espejo: no se veria el asfalto) */
+    { "    // Lava glows (emissive)",
+      "    float g3dRefMask = (uRTRefl >= 1 && uWetGround == 1) ? g3dPuddleW : 0.0;\n", 1, 1 },
+    { "    FragColor = vec4(result, uOpacity);\n",
+      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : uOpacity);\n", 0, 1 },
+};
+G3DShaderProgram *g3d_shader_load_phong_rt(int refl) {
+    const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL;
+    if (!nl) return NULL;
+    size_t cap = strlen(src) + sizeof(g3d_rt_cabecera) + sizeof(g3d_rt_cabecera_refl) + 1;
+    for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++) cap += strlen(g3d_rt_parches[i].texto);
+    char *f = (char *)malloc(cap), *w = f;
     if (!f) return NULL;
-    char *w = f;
-    memcpy(w, src, a); w += a;                                                     /* #version */
-    memcpy(w, g3d_rt_cabecera, sizeof(g3d_rt_cabecera) - 1); w += sizeof(g3d_rt_cabecera) - 1;
-    memcpy(w, src + a, b - a); w += b - a;                                         /* hasta calculateShadow */
-    memcpy(w, g3d_rt_sombra_despues, sizeof(g3d_rt_sombra_despues) - 1); w += sizeof(g3d_rt_sombra_despues) - 1;
-    memcpy(w, src + b + la, n - b - la + 1);                                       /* el resto (con el '\0') */
-    G3DShaderProgram *p = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    memcpy(w, src, (size_t)(nl + 1 - src)); w += nl + 1 - src;            /* #version */
+    w += sprintf(w, "%s%s", g3d_rt_cabecera, refl ? g3d_rt_cabecera_refl : "");
+    const char *r = nl + 1;
+    for (;;) {   /* el siguiente parche que toque en el texto */
+        const g3d_rt_parche *pc = NULL; const char *at = NULL;
+        for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++) {
+            if (g3d_rt_parches[i].solo_refl && !refl) continue;
+            const char *x = strstr(r, g3d_rt_parches[i].ancla);
+            if (x && (!at || x < at)) { at = x; pc = &g3d_rt_parches[i]; }
+        }
+        if (!pc) break;
+        size_t la = strlen(pc->ancla), lt = strlen(pc->texto);
+        memcpy(w, r, (size_t)(at - r)); w += at - r;
+        if (pc->modo == 1) { memcpy(w, pc->texto, lt); w += lt; memcpy(w, at, la); w += la; }
+        else if (pc->modo == 2) { memcpy(w, at, la); w += la; memcpy(w, pc->texto, lt); w += lt; }
+        else { memcpy(w, pc->texto, lt); w += lt; }
+        r = at + la;
+    }
+    strcpy(w, r);
+    /* todos los parches tienen que haber encontrado su sitio */
+    int falta = 0;
+    for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++)
+        if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { fprintf(stderr, "G3D: el shader PBR ha cambiado: falta el ancla %d de la variante con trazado de rayos\n", (int)i); falta = 1; }
+    G3DShaderProgram *p = falta ? NULL : g3d_shader_create(g3d_shader_phong_vert_gl33, f);
     free(f);
     return p;
+}
+/* Fragmento del pase de reflejos del suelo mojado (pantalla completa, tras lo opaco y el cielo): reconstruye posicion y
+   normal desde la profundidad, lee del alfa de la escena cuanto refleja cada pixel y lanza el rayo con rtReflect.
+   Salida: color reflejado y su peso (se mezcla con RHI_BLEND_ALPHA). Devuelve memoria propia (free). */
+char *g3d_shader_rt_refl_pass_frag(void) {
+    static const char cab[] =
+        "#version 330 core\n#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n"
+        "in vec2 vUV; out vec4 F;\n"
+        "uniform sampler2D uDepth; uniform sampler2D uScene; uniform mat4 uInvViewProj; uniform vec2 uTexel;\n"
+        "uniform vec3 uCameraPosition; uniform vec3 uLightDirection; uniform vec3 uLightColor; uniform float uLightIntensity;\n"
+        "uniform vec3 uAmbientLight; uniform float uAmbientIntensity;\n"
+        "uniform int uHasIBL; uniform float uIBLIntensity; uniform samplerCube uIrradiance; uniform samplerCube uPrefilter;\n"
+        "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+        "#define MAX_PL 8\n"
+        "uniform int uNumPL; uniform int uPLType[MAX_PL]; uniform vec3 uPLPos[MAX_PL]; uniform vec3 uPLDir[MAX_PL]; uniform vec3 uPLCol[MAX_PL];\n"
+        "uniform float uPLInt[MAX_PL]; uniform float uPLRange[MAX_PL]; uniform float uPLCosIn[MAX_PL]; uniform float uPLCosOut[MAX_PL];\n"
+        "uniform float uTime; uniform vec3 uSunDir;\n"
+        "uniform accelerationStructureEXT uTLAS;\n"
+        "uniform int uVer;\n"
+        G3D_CLOUD_GLSL;
+    static const char cuerpo[] =
+        "vec3 wpos(vec2 uv, float d) { vec4 p = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }\n"
+        "void main() {\n"
+        "    float d0 = texture(uDepth, vUV).r;\n"
+        "    float m = 1.0 - texture(uScene, vUV).a;\n"
+        "    if (d0 >= 1.0 || m < 0.004) { F = vec4(0.0); return; }\n"
+        "    vec3 P = wpos(vUV, d0);\n"
+        /* la superficie exacta con un rayo desde la camara (triangulo, normal y punto reales): sacar la normal de la
+           profundidad da bandas, sobre todo a mucha resolucion (filas de pixeles con la misma profundidad cuantizada) */
+        "    vec3 N = vec3(0.0); bool ok = false;\n"
+        "    {\n"
+        "        vec3 dir = P - uCameraPosition; float L = length(dir); dir /= max(L, 1e-4);\n"
+        "        rayQueryEXT pq;\n"
+        "        rayQueryInitializeEXT(pq, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, uCameraPosition, 0.0, dir, L * 1.02 + 0.5);\n"
+        "        while (rayQueryProceedEXT(pq)) {}\n"
+        "        if (rayQueryGetIntersectionTypeEXT(pq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {\n"
+        "            float t = rayQueryGetIntersectionTEXT(pq, true);\n"
+        "            RTInst it = rtInst[rayQueryGetIntersectionInstanceCustomIndexEXT(pq, true)];\n"
+        "            if (it.pos != uvec2(0u) && abs(t - L) < L * 0.02 + 0.3) {\n"
+        "                uint pr = uint(rayQueryGetIntersectionPrimitiveIndexEXT(pq, true)); RTU ix = RTU(it.idx);\n"
+        "                vec3 a = rtPos(it.pos, ix.v[pr * 3u]), b = rtPos(it.pos, ix.v[pr * 3u + 1u]), c = rtPos(it.pos, ix.v[pr * 3u + 2u]);\n"
+        "                vec3 gn = mat3(rayQueryGetIntersectionObjectToWorldEXT(pq, true)) * cross(b - a, c - a);\n"
+        "                if (dot(gn, gn) > 1e-20) { N = normalize(gn); P = uCameraPosition + dir * t; ok = true; }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    if (!ok) {\n"   /* sin triangulo (p. ej. lo que no esta en la escena de rayos): la profundidad, enderezada si casi es suelo */
+        "        vec2 ex = vec2(uTexel.x, 0.0) * 2.0, ey = vec2(0.0, uTexel.y) * 2.0;\n"
+        "        float dl = texture(uDepth, vUV - ex).r, dr = texture(uDepth, vUV + ex).r, dd = texture(uDepth, vUV - ey).r, du = texture(uDepth, vUV + ey).r;\n"
+        "        vec3 dx = abs(dr - d0) < abs(d0 - dl) ? wpos(vUV + ex, dr) - P : P - wpos(vUV - ex, dl);\n"
+        "        vec3 dy = abs(du - d0) < abs(d0 - dd) ? wpos(vUV + ey, du) - P : P - wpos(vUV - ey, dd);\n"
+        "        N = normalize(cross(dx, dy));\n"
+        "        if (abs(N.y) > 0.9) N = vec3(0.0, sign(N.y), 0.0);\n"
+        "    }\n"
+        "    vec3 V = normalize(uCameraPosition - P);\n"
+        "    if (dot(N, V) < 0.0) N = -N;\n"
+        "    vec3 R = reflect(-V, N);\n"
+        "    if (R.y <= 0.0) { F = vec4(0.0); return; }\n"
+                "    vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, 1.5).rgb * uIBLIntensity : uFogColor;\n"
+        "    vec3 rc = rtReflect(P, N, R, envR, 400.0, false);\n"
+        "    if (uFogEnabled == 1) rc = mix(uFogColor, rc, clamp((uFogEnd - length(P - uCameraPosition)) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
+        "    F = uVer == 1 ? vec4(rc, 1.0) : vec4(rc, clamp(m, 0.0, 1.0));\n"
+        "}\n";
+    size_t n = sizeof(cab) + sizeof(g3d_rt_reflejo) + sizeof(cuerpo);
+    char *f = (char *)malloc(n);
+    if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
+    return f;
 }
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type) {
     switch (type) {

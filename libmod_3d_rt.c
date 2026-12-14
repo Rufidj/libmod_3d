@@ -1,7 +1,7 @@
 /*
  * libmod_3d_rt.c - Trazado de rayos (Vulkan con VK_KHR_ray_query; en OpenGL no hay y todo sigue como siempre).
  *
- * Fase 1: sombra del sol por rayos. Cada fotograma se rehace la TLAS con las mallas de las entidades (cada malla tiene
+ * Sombra del sol por rayos y reflejos (charcos, suelo mojado, superficies brillantes). Cada fotograma se rehace la TLAS con las mallas de las entidades (cada malla tiene
  * su BLAS, hecha una vez; las de piel por CPU se reajustan cuando se mueven) y el PBR lanza un rayo hacia el sol
  * (g3d_shader_load_phong_rt). La vegetacion por instancias y los sprites siguen en el mapa de sombras, que con el
  * trazado ya no lleva las entidades.
@@ -16,6 +16,9 @@
 #include "libmod_3d_entity.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_material.h"
+#include "libmod_3d_texture.h"
+#include <math.h>
 
 extern int g3d_dev_cfg_pub(const char *key, int def);
 
@@ -33,6 +36,17 @@ int g3d_rt_enabled(void) {
     return g_rt_want && g3d_rt_available();
 }
 void g3d_rt_set(int on) { g_rt_want = on ? 1 : 0; }
+/* reflejos: con el trazado encendido, si el dispositivo los admite (G3D_RT_REFL=0 o g3d_rt_set_reflections(0) los quita) */
+static int g_rt_refl_want = -1;
+int g3d_rt_reflections(void) {
+#ifdef G3D_HAVE_VULKAN
+    if (g_rt_refl_want < 0) { const char *e = getenv("G3D_RT_REFL"); g_rt_refl_want = e ? atoi(e) != 0 : g3d_dev_cfg_pub("raytracing_reflections", 1) != 0; }
+    return g_rt_refl_want && rhi_vk_rt_reflections();
+#else
+    return 0;
+#endif
+}
+void g3d_rt_set_reflections(int on) { g_rt_refl_want = on ? 1 : 0; }
 
 void g3d_rt_mesh_free(G3DMesh *m) {
 #ifdef G3D_HAVE_VULKAN
@@ -49,7 +63,7 @@ static int g_rt_ninst, g_rt_nblas, g_rt_nrefit;
 static rhi_blas *mesh_blas(G3DMesh *m) {
     if (!m->vertices || !m->indices || m->vertex_count < 3 || m->index_count < 3) return NULL;
     if (!m->rt_blas) {
-        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned);
+        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned);
         m->rt_stamp = g_rt_frame;
     } else if (m->skinned && m->rt_stamp != g_rt_frame) {
         rhi_vk_blas_update((rhi_blas *)m->rt_blas, &m->vertices[0].position[0], sizeof(G3DVertex));
@@ -93,7 +107,23 @@ void g3d_rt_frame(void) {
             }
         }
         if (!rt_matriz_sana(w.m)) { g_rt_malas++; continue; }   /* una matriz degenerada rompe el recorrido de TODOS los rayos */
-        rhi_vk_tlas_add(b, w.m, 0xFF);
+        /* lo que los reflejos necesitan del material: textura de color, color (con el tinte de la entidad) y si es pantalla */
+        int tex = -1; uint32_t rgba = 0xFFFFFFFFu, fl = 0;
+        {   G3DMaterial *mt = e->material_id >= 0 ? g3d_material_impl_get(e->material_id) : NULL;
+            float c[3] = { 1, 1, 1 };
+            if (mt) {
+                for (int k = 0; k < 3; k++) c[k] = mt->color[k];
+                G3DTexture *at = (G3DTexture *)mt->albedo_texture;
+                if (at && at->rhi) tex = rhi_vk_rt_texture_slot(at->rhi);
+                if (mt->screen) fl |= 1;
+            }
+            rgba = 0xFF000000u;
+            for (int k = 0; k < 3; k++) {
+                float v = c[k] * e->tint[k]; v = v < 0 ? 0 : v > 1 ? 1 : v;
+                rgba |= (uint32_t)(sqrtf(v) * 255.0f + 0.5f) << (8 * k);
+            }
+        }
+        rhi_vk_tlas_add(b, w.m, 0xFF, tex, rgba, fl);
     }
     rhi_vk_tlas_build();
     g_rt_ninst = rhi_vk_rt_stats(&g_rt_nblas, &g_rt_nrefit);
