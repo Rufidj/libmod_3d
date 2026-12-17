@@ -6,12 +6,14 @@
   g3d_native_wrap.c    compila libmod_3d.c tal cual (G3D_NATIVE: INSTANCE = bgc_instance, cadenas = punteros)
                        y da un punto de entrada publico `bgdn_w_<envoltorio>` por cada funcion.
 
-Uso: gen_native.py <carpeta de salida> <carpeta de la libreria nativa (para @libdir)>"""
+Uso: gen_native.py <carpeta de salida> <carpeta de libg3dnative para @libdir: ruta, o '${DIR}/..' si va junto al bin>"""
 import os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 g3d = os.path.dirname(here)
-out, libdir = sys.argv[1], os.path.abspath(sys.argv[2])
+out, libdir = sys.argv[1], sys.argv[2]
+if not libdir.startswith('$'):   # '${DIR}/..' = relativa a la carpeta del .bgdn (bgd3c la expande)
+    libdir = os.path.abspath(libdir)
 os.makedirs(out, exist_ok=True)
 
 exp = open(os.path.join(g3d, 'libmod_3d_exports.h'), encoding='latin-1').read()
