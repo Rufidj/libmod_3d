@@ -40,6 +40,12 @@ static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3
 #include "libmod_3d_sky.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
+#ifdef G3D_HAVE_VULKAN
+#ifdef __cplusplus
+extern "C"
+#endif
+int rhi_vk_screen_flip_h(void);
+#endif
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
 #include "libmod_3d_cloud_glsl.h"
@@ -1164,10 +1170,12 @@ static const char *hdr_resolve_frag =
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uHDR; uniform sampler2D uBloom; uniform sampler2D uAO;\n"
     "uniform float uExposure; uniform float uBloomAmt; uniform int uTonemap; uniform int uUseAO;\n"
+    "uniform float uFlipH;\n"   /* Vulkan: en la pantalla gl_FragCoord.y empieza arriba; uFlipH = alto de la pantalla lo devuelve al origen de GL */
     "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
     "void main(){\n"
     "  float ao = (uUseAO == 1) ? mix(1.0, texture(uAO, vUV).r, 0.75) : 1.0;\n"   /* 75% strength: darken crevices, keep open areas clean */
-    "  vec3 hdr = texelFetch(uHDR, ivec2(gl_FragCoord.xy), 0).rgb;\n"   /* 1:1, no bilinear softening */
+    "  vec2 fc = gl_FragCoord.xy; if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
+    "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb;\n"   /* 1:1, no bilinear softening */
     "  vec3 c = hdr * uExposure * ao + texture(uBloom, vUV).rgb * uBloomAmt;\n"
     "  c = (uTonemap == 1) ? aces(c) : min(c, vec3(1.0));\n"
     "  F = vec4(c, 1.0); }\n";
@@ -1351,6 +1359,13 @@ void g3d_renderer_resolve_hdr(void) {
     g3d_shader_set_float(ts, "uExposure", g_renderer.exposure);
     g3d_shader_set_float(ts, "uBloomAmt", g_renderer.bloom_enabled ? g_renderer.bloom_amount : 0.0f);
     g3d_shader_set_int(ts, "uTonemap", g_renderer.tonemap_mode);
+    {   /* sin SMAA ni FSR el tonemap escribe directo en la pantalla: en Vulkan su gl_FragCoord va de arriba abajo */
+        float fh = 0.0f;
+#ifdef G3D_HAVE_VULKAN
+        fh = (float)rhi_vk_screen_flip_h();
+#endif
+        g3d_shader_set_float(ts, "uFlipH", fh);
+    }
     if (g3d_dev_cfg("glerr", 0)) {
         static int dn = 0;
         if (dn++ < 4) {
@@ -1540,13 +1555,13 @@ static const char *cloud_frag =
     "  float sd = texture(uDepth, uv).r; float maxT;\n"
     "  if (sd < 1.0){ vec4 ns=uInvViewProj*vec4(uv*2.0-1.0, sd*2.0-1.0, 1.0); vec3 ws=ns.xyz/ns.w; maxT=length(ws-uCamPos); }\n"
     "  else maxT = 8000.0;\n"
-    "  float yb=uCloudBase, yt=uCloudBase+uCloudThick;\n"
+    "  float yb=uCloudBase-0.5*uCloudThick, yt=uCloudBase+1.8*uCloudThick;\n"
     "  float T=1.0; vec3 scat=vec3(0.0);\n"
     "  if (abs(rd.y) > 1e-4){\n"
     "    float ta=(yb-uCamPos.y)/rd.y, tb=(yt-uCamPos.y)/rd.y;\n"
     "    float d0=max(min(ta,tb),0.0), d1=min(max(ta,tb),maxT);\n"
     "    if (d1>d0){\n"
-    "      int N=26; float dtS=(d1-d0)/float(N);\n"
+    "      int N=36; float dtS=(d1-d0)/float(N);\n"
     "      float jit=h13(vec3(gl_FragCoord.xy,uTime))*dtS;\n"
     "      vec3 sunN=normalize(uSunDir); vec3 sunC=uSunColor*3.0;\n"
     "      for(int i=0;i<N;i++){\n"

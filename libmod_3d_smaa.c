@@ -33,7 +33,11 @@
 static int g_enabled = 1;
 
 int g3d_smaa_enabled(void) { return g_enabled; }
-void g3d_smaa_set_enabled(int enable) { g_enabled = enable ? 1 : 0; }
+void g3d_smaa_set_enabled(int enable) {
+    const char *o = getenv("G3D_OFF");            /* depuracion: G3D_OFF=smaa manda sobre lo que pida el juego */
+    if (o && strstr(o, "smaa")) enable = 0;
+    g_enabled = enable ? 1 : 0;
+}
 
 #ifndef VITA
 
