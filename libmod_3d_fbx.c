@@ -370,6 +370,12 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     model->meshes = meshes; model->mesh_count = (uint32_t)scount;
     model->mesh_textures = textures; model->albedo_texture = textures[0];
     model->mesh_normal = normals; model->mesh_metallic = metals; model->mesh_roughness = roughs;
+    /* relieve automatico donde el FBX no trae normal map (ver g3d_texture_auto_normal) */
+    if (normals && g3d_texture_auto_normal_get() > 0.0f) {
+        for (int s2 = 0; s2 < scount; s2++)
+            if (!normals[s2] && textures[s2]) normals[s2] = g3d_texture_auto_normal((G3DTexture *)textures[s2]);
+        g3d_texture_flush_pending();
+    }
     model->skinned = any_skin;
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
 

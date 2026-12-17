@@ -78,6 +78,14 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit);
 /* Free texture (GPU and CPU memory) */
 void g3d_texture_free(G3DTexture *texture);
 
+/* Normal map generado a partir de la textura de color (relieve por luminancia).
+   Cacheado por textura; NULL si la textura es lisa, comprimida o esta apagado.
+   La fuerza (1 = por defecto, 0 = apagado) vale para lo que se cargue despues;
+   la variable de entorno G3D_AUTO_NORMAL la fija si el script no la cambia. */
+G3DTexture *g3d_texture_auto_normal(G3DTexture *albedo);
+void g3d_texture_auto_normal_set(float strength);
+float g3d_texture_auto_normal_get(void);
+
 /* Generate default white/normal textures */
 G3DTexture *g3d_texture_create_default_white(void);
 G3DTexture *g3d_texture_create_default_normal(void);

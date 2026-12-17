@@ -1065,6 +1065,7 @@ static struct { char path[512]; G3DModel *model; } g_gltf_shared[GLTF_SHARED_MAX
 static int g_gltf_shared_count = 0;
 
 G3DModel *g3d_gltf_load_impl_timed(const char *filepath);
+static void gltf_attach_auto_normals(G3DModel *model);
 G3DModel *g3d_gltf_load(const char *filepath) {
     if (!filepath) return NULL;
     for (int i = 0; i < g_gltf_shared_count; i++)
@@ -1344,10 +1345,30 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
     gltf_fire_points(data, model, off);
 
     gltf_ph("skeleton_and_nodes");
+    gltf_attach_auto_normals(model);
     g3d_texture_flush_pending();   /* GL handles for every texture queued above */
     gltf_ph("texture_flush");
     cgltf_free(data);
     return model;
+}
+
+/* Relieve automatico: a cada submalla con textura de color y sin normal map se le da
+   el generado desde esa textura (ver g3d_texture_auto_normal). Las de contorno y las
+   de agua (mesh_outline 1/2) se quedan lisas. Antes del flush: los normal maps se
+   suben en el mismo lote que el resto. */
+static void gltf_attach_auto_normals(G3DModel *model) {
+    if (!model || !model->mesh_textures || g3d_texture_auto_normal_get() <= 0.0f) return;
+    if (!model->mesh_normal) model->mesh_normal = (void **)calloc(model->mesh_count, sizeof(void *));
+    if (!model->mesh_normal) return;
+    int made = 0;
+    double t0 = g3d_prof_now();
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        if (model->mesh_normal[i] || !model->mesh_textures[i]) continue;
+        if (model->mesh_outline && model->mesh_outline[i]) continue;
+        model->mesh_normal[i] = g3d_texture_auto_normal((G3DTexture *)model->mesh_textures[i]);
+        if (model->mesh_normal[i]) made++;
+    }
+    printf("G3D: relieve automatico: %d de %u submallas (%.1f ms)\n", made, model->mesh_count, g3d_prof_now() - t0);
 }
 
 /* Fracture loader: one submesh PER NODE (not per material), so a pre-fractured
@@ -1428,6 +1449,7 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     printf("G3D: glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
            filepath, sub, mc);
 
+    gltf_attach_auto_normals(model);
     g3d_texture_flush_pending();   /* GL handles for every texture queued above */
     cgltf_free(data);
     return model;
