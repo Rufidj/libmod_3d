@@ -19,9 +19,6 @@
 #include "libmod_3d_camera.h"
 #include "libmod_3d_renderer.h"
 
-#include "bgddl.h"
-#include "libbggfx.h"
-#include "dlvaracc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -396,69 +393,8 @@ extern G3D_Engine g_3d_engine;
    ============================================================================
  */
 
-/* Core */
-int g3d_init(int width, int height);
-int g3d_shutdown(void);
-int g3d_render(void);
-
-/* Scenes */
-int g3d_scene_create(const char *name);
-int g3d_scene_destroy(int scene_id);
-int g3d_scene_set_active(int scene_id);
-int g3d_scene_get_active(void);
-
-/* Entities */
-int g3d_entity_spawn(int scene_id, int model_id, float x, float y, float z);
-int g3d_entity_destroy(int entity_id);
-int g3d_entity_set_position(int entity_id, float x, float y, float z);
-int g3d_entity_set_rotation(int entity_id, float pitch, float yaw, float roll);
-int g3d_entity_set_scale(int entity_id, float sx, float sy, float sz);
-int g3d_entity_get_position(int entity_id, float *x, float *y, float *z);
-int g3d_entity_set_parent(int entity_id, int parent_id);
-
-/* Cameras */
-int g3d_camera_create(void);
-int g3d_camera_set_active(int camera_id);
-int g3d_camera_set_position(int camera_id, float x, float y, float z);
-int g3d_camera_look_at(int camera_id, float tx, float ty, float tz,
-                       float ux, float uy, float uz);
-int g3d_camera_set_projection(int camera_id, int projection_type);
-int g3d_camera_set_fov(int camera_id, float fov);
-
-/* Assets */
-int g3d_model_load_gltf(const char *filename);
-int g3d_model_load_md3(const char *filename);
-int g3d_texture_load(const char *filename);
-
-/* Lighting */
-int g3d_light_create(int type, float r, float g, float b);
-int g3d_light_set_position(int light_id, float x, float y, float z);
-int g3d_light_set_direction(int light_id, float dx, float dy, float dz);
-int g3d_light_set_intensity(int light_id, float intensity);
-int g3d_light_set_range(int light_id, float range);
-int g3d_light_enable_shadow(int light_id, int enabled);
-int g3d_light_set_shadow_quality(int light_id, int resolution);
-
-/* Materials */
-int g3d_material_create(void);
-int g3d_material_set_color(int material_id, float r, float g, float b, float a);
-int g3d_material_set_metallic(int material_id, float value);
-int g3d_material_set_roughness(int material_id, float value);
-
-/* Physics */
-int g3d_physics_body_create(int entity_id, int shape, float mass, float radius);
-int g3d_physics_body_set_velocity(int body_id, float vx, float vy, float vz);
-int g3d_physics_step(float delta_time);
-
-/* Rendering config */
-int g3d_set_clear_color(float r, float g, float b, float a);
-int g3d_set_ambient_light(float r, float g, float b, float intensity);
-int g3d_set_fog(int enabled, float r, float g, float b, float start, float end);
-int g3d_set_wireframe_mode(int enabled);
-
-/* Raycasting / Picking */
-int g3d_raycast(float sx, float sy, float sz, float dx, float dy, float dz,
-                float max_distance, int *hit_entity, float *hit_distance);
+/* (La API en C esta en g3d.h. Aqui habia prototipos de una primera version que
+   nunca se llegaron a implementar.) */
 
 #ifdef __cplusplus
 }
@@ -466,6 +402,5 @@ int g3d_raycast(float sx, float sy, float sz, float dx, float dy, float dz,
 
 /* --------------------------------------------------------------------------- */
 
-extern DLVARFIXUP __bgdexport( libmod_3d, locals_fixup )[];
 
 #endif /* __LIBMOD_3D_H */

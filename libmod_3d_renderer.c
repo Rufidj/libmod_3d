@@ -1205,11 +1205,14 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
     g_renderer.hdr_ready = 1;
 }
 
-extern int gr_clear_was_deferred;
-/* The screen clear libbggfx skipped at the start of this frame (see g_frame.c). */
+/* Borrado de pantalla aplazado: en PS5/Vita el anfitrion (libbggfx, g_frame.c) se salta el
+   borrado al empezar el fotograma y lo deja para el 3D. El motor no conoce al anfitrion:
+   este le pasa la direccion de su bandera con g3d_renderer_set_deferred_clear_flag(). */
+static int *g_deferred_clear_flag = NULL;
+void g3d_renderer_set_deferred_clear_flag(int *flag) { g_deferred_clear_flag = flag; }
 static void g3d_screen_clear_if_deferred(void) {
-    if (!gr_clear_was_deferred) return;
-    gr_clear_was_deferred = 0;
+    if (!g_deferred_clear_flag || !*g_deferred_clear_flag) return;
+    *g_deferred_clear_flag = 0;
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.target_fbo));
     rhi_set_scissor(0, 0, 0, 0, 0);
     rhi_viewport(0, 0, g_renderer.display_width, g_renderer.display_height);

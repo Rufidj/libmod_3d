@@ -1,0 +1,248 @@
+/* g3d.h - API publica en C del motor 3D, sin dependencias de BennuGD.
+
+   Cada funcion G3D_XXX del .prg tiene aqui su g3d_xxx con los mismos parametros en
+   el mismo orden. Diferencias con el .prg:
+     - los angulos van en RADIANES (el .prg usa milesimas de grado; el modulo convierte);
+     - las cadenas son char * normales y los recursos (modelos, mallas, texturas) son
+       punteros donde la funcion C ya los usaba asi (p. ej. G3DMesh *).
+   Las funciones que el .prg llama de otra forma (G3D_SKY_ENABLE -> g3d_sky_set_enabled,
+   G3D_JOLT_GROUND -> g3d_jolt_set_ground) estan en libmod_3d_exports.h, tabla de nombres.
+
+   Uso sin BennuGD (ver tools/g3d_demo/cubos.c):
+     1. crear una ventana con contexto OpenGL (SDL u otra);
+     2. rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops);   (libmod_3d_rhi.h)
+     3. g3d_engine_init(ancho, alto) y g3d_renderer_set_viewport_physical(0, 0, ancho, alto);
+     4. en cada fotograma: g3d_engine_render() y presentar.
+   El modulo de BennuGD (libmod_3d.c) hace exactamente eso y ademas sincroniza los
+   procesos (locales x/y/z/angle...) con las entidades. */
+#ifndef G3D_H
+#define G3D_H
+
+#include <stdint.h>
+#include "libmod_3d_renderer.h"
+#include "libmod_3d_scene.h"
+#include "libmod_3d_entity.h"
+#include "libmod_3d_material.h"
+#include "libmod_3d_light.h"
+#include "libmod_3d_primitives.h"
+#include "libmod_3d_lvl.h"
+#include "libmod_3d_terrain.h"
+#include "libmod_3d_zone.h"
+#include "libmod_3d_water.h"
+#include "libmod_3d_water_field.h"
+#include "libmod_3d_water_render.h"
+#include "libmod_3d_water_splash.h"
+#include "libmod_3d_scatter.h"
+#include "libmod_3d_watersim.h"
+#include "libmod_3d_fire.h"
+#include "libmod_3d_fx.h"
+#include "libmod_3d_weather.h"
+#include "libmod_3d_obj.h"
+#include "libmod_3d_fbx.h"
+#include "libmod_3d_flow.h"
+#include "libmod_3d_particles.h"
+#include "libmod_3d_sky.h"
+#include "libmod_3d_ibl.h"
+#include "libmod_3d_occlusion.h"
+#include "libmod_3d_smaa.h"
+#include "libmod_3d_fsr.h"
+#include "libmod_3d_trlevel.h"
+#include "libmod_3d_physics.h"
+#include "libmod_3d_anim.h"
+#include "libmod_3d_collide.h"
+#include "libmod_3d_mirror.h"
+#include "libmod_3d_instance.h"
+#include "libmod_3d_stream.h"
+#include "libmod_3d_worldgen.h"
+#include "libmod_3d_prefab.h"
+#include "libmod_3d_scenefile.h"
+#include "libmod_3d_road.h"
+#include "libmod_3d_voxterrain.h"
+#include "libmod_3d_pick.h"
+#include "libmod_3d_paint.h"
+#include "libmod_3d_cloth.h"
+#include "libmod_3d_rope.h"
+#include "libmod_3d_sprite.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define G3D_MD2RAD(md) ((float)((md) * 0.00001745329252))
+#define G3D_RAD2MD(r)  ((float)((r) * 57295.7795131))
+
+int g3d_engine_init(int width, int height);
+int g3d_engine_shutdown(void);
+int g3d_engine_render(void);
+int g3d_engine_initialized(void);
+G3DCamera *g3d_bgd_camera_get(int id);
+
+#ifdef USE_JOLT   /* solo con Jolt (libmod_3d_jolt.cpp) */
+void  g3d_jolt_set_ground(int on);
+float g3d_jolt_ray_dist(float ox, float oy, float oz, float dx, float dy, float dz, float maxd);
+#endif
+
+int64_t g3d_scene_create(const char *name);
+int64_t g3d_scene_destroy(int scene_id);
+int64_t g3d_scene_set_active(int scene_id);
+int64_t g3d_entity_spawn(int scene_id, int model_id, float x, float y, float z);
+int64_t g3d_entity_destroy(int entity_id);
+int64_t g3d_model_despawn(int root_id);
+int64_t g3d_entity_set_position(int entity_id, float x, float y, float z);
+int64_t g3d_entity_set_rotation(int entity_id, float pitch, float yaw, float roll);
+int64_t g3d_entity_set_scale(int entity_id, float sx, float sy, float sz);
+int64_t g3d_entity_get_rotation(int entity_id, float *pitch, float *yaw, float *roll);
+int64_t g3d_entity_get_position(int entity_id, float *x, float *y, float *z);
+int64_t g3d_entity_set_material(int entity_id, int material_id);
+int64_t g3d_entity_set_alpha(int entity_id, int64_t alpha);
+int64_t g3d_entity_set_color(int entity_id, int64_t r, int64_t g, int64_t b);
+int64_t g3d_entity_set_blend(int64_t entity_id, int64_t mode);
+int64_t g3d_entity_set_xray(int64_t entity_id, int64_t on);
+int64_t g3d_entity_set_parent(int entity_id, int parent_id);
+int64_t g3d_entity_set_shadow(int64_t entity_id, int64_t enabled);
+int64_t g3d_camera_create(void);
+int64_t g3d_camera_set_active(int64_t camera_id);
+int64_t g3d_camera_set_position(int64_t camera_id, float x, float y, float z);
+int64_t g3d_camera_look_at(int64_t camera_id, float tx, float ty, float tz, float ux, float uy, float uz);
+int64_t g3d_entity_set_mesh(int entity_id, G3DMesh *mesh);
+int64_t g3d_primitive_cube(void);
+int64_t g3d_primitive_column(int64_t blocks);
+int64_t g3d_lvl_planes(int64_t l);
+int64_t g3d_lvl_w(int64_t l, int64_t plane);
+int64_t g3d_lvl_h(int64_t l, int64_t plane);
+int64_t g3d_set_spawn_parent(int64_t parent_id);
+int64_t g3d_primitive_wedge(void);
+int64_t g3d_primitive_sphere(int segments);
+int64_t g3d_primitive_plane(void);
+int64_t g3d_primitive_terrain(int grid, float world_size, float height, float tiling, unsigned int seed);
+int64_t g3d_terrain_hole(G3DMesh *mesh, float wx, float wz, float radius, int64_t on);
+int64_t g3d_primitive_cliffs(int grid, float world_size, float height, float tiling, unsigned int seed, float steepness, float water_floor);
+int64_t g3d_primitive_mountain(int grid, float world_size, float peak, float tiling, unsigned int seed, float channel);
+int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *texture);
+int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled);
+int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture);
+int64_t g3d_texture_load(const char *filename);
+int64_t g3d_load_tr(const char *filename);
+int64_t g3d_model_load_gltf(const char *filename);
+int64_t g3d_model_unload(int64_t model);
+int64_t g3d_model_load_gltf_fractured(const char *filename);
+int64_t g3d_model_load_obj(const char *filename);
+int64_t g3d_model_load_fbx(const char *filename);
+int64_t g3d_model_mesh(G3DModel *model);
+int64_t g3d_model_texture(G3DModel *model);
+int64_t g3d_model_submesh_count(G3DModel *model);
+int64_t g3d_model_submesh_lod(G3DModel *model, int i, int grid);
+int64_t g3d_model_anim_count(G3DModel *model);
+float g3d_model_anim_duration(G3DModel *model, int anim);
+int64_t g3d_model_lock_root(G3DModel *model, int64_t enable);
+int64_t g3d_entity_set_collider(int64_t entity_id, int64_t enabled);
+int64_t g3d_collide_move(float x, float y, float z, float radius, float height, float dx, float dz);
+float g3d_collide_x(void);
+float g3d_collide_z(void);
+int64_t g3d_raycast(float ox, float oy, float oz, float dx, float dy, float dz, float maxd, void *hit_entity, void *hit_distance);
+float g3d_ray_hit_x(void);
+float g3d_ray_hit_y(void);
+float g3d_ray_hit_z(void);
+int64_t g3d_ray_entity(void);
+float g3d_model_height(G3DModel *model);
+float g3d_model_size(G3DModel *model);
+int64_t g3d_model_submesh(G3DModel *model, int i);
+int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type);
+int64_t g3d_model_submesh_texture(G3DModel *model, int i);
+int64_t g3d_model_submesh_is_water(G3DModel *model, int i);
+int64_t g3d_model_node_find_ci(G3DModel *m, const char *name);
+float g3d_model_node_x(int64_t model, int64_t node);
+float g3d_model_node_y(int64_t model, int64_t node);
+float g3d_model_node_z(int64_t model, int64_t node);
+float g3d_model_submesh_cx(int64_t model, int64_t submesh);
+float g3d_model_submesh_cy(int64_t model, int64_t submesh);
+float g3d_model_submesh_cz(int64_t model, int64_t submesh);
+float g3d_model_submesh_hx(int64_t model, int64_t submesh);
+float g3d_model_submesh_hy(int64_t model, int64_t submesh);
+float g3d_model_submesh_hz(int64_t model, int64_t submesh);
+int64_t g3d_model_load_md3(const char *filename);
+int64_t g3d_material_create(void);
+int64_t g3d_material_set_color(int material_id, float r, float g, float b, float a);
+int64_t g3d_material_set_metallic(int material_id, float value);
+int64_t g3d_material_set_roughness(int material_id, float value);
+int64_t g3d_physics_body_create(int64_t entity_id, int64_t shape, float mass, float radius);
+int64_t g3d_physics_body_set_velocity(int64_t body_id, float vx, float vy, float vz);
+int64_t g3d_physics_step(float delta_time);
+int64_t g3d_set_clear_color(float r, float g, float b, float a);
+int64_t g3d_set_ambient_light(float r, float g, float b, float intensity);
+int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float end);
+int64_t g3d_mouse_capture(int enable);
+int64_t g3d_mouse_update(void);
+int64_t g3d_mouse_dx(void);
+int64_t g3d_mouse_dy(void);
+int64_t g3d_set_auto_relief(float strength);
+int64_t g3d_set_wireframe_mode(int enabled);
+int64_t g3d_set_shadows(int enabled);
+int64_t g3d_set_shadow_resolution(int64_t resolution);
+int64_t g3d_set_hdr(int64_t enabled);
+int64_t g3d_set_ibl(int64_t enable, float intensity);
+int64_t g3d_set_occlusion(int64_t enable);
+int64_t g3d_set_smaa(int64_t enable);
+int64_t g3d_set_fsr(int on, float scale, float sharp);
+int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh);
+int64_t g3d_set_fsr_height(int on, int render_h, float sharp);
+int64_t g3d_render_width(void);
+int64_t g3d_render_height(void);
+int64_t g3d_ibl_refresh(void);
+int64_t g3d_set_exposure(float exposure);
+int64_t g3d_set_bloom(int64_t enabled, float amount, float threshold);
+int64_t g3d_set_raytracing(int64_t enabled);
+int64_t g3d_set_auto_lights(float k);
+int64_t g3d_raytracing_available(void);
+int64_t g3d_set_tonemap(int64_t mode);
+int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
+int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
+int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);
+int64_t g3d_water_set_surf_wave(float height, float direction_deg);
+int64_t g3d_water_set_foam(float foam, float refraction);
+int64_t g3d_water_set_splash(float amount, float speed);
+int64_t g3d_draw_calls(void);
+int64_t g3d_triangles(void);
+int64_t g3d_culled(void);
+int64_t g3d_watersim_set_viscosity(float scale);
+int64_t g3d_water_set_caustics(float strength);
+int64_t g3d_water_set_underwater_look(float visibility, float shafts);
+float g3d_weather_puddle(float x, float z);
+int64_t g3d_weather_wetness(float wet, float puddles, float rain);
+int64_t g3d_weather_wind(float wx, float wz);
+int64_t g3d_weather_style(float size_mul, float speed_mul, float r, float g, float b, float area);
+int64_t g3d_sprite_set_ppu(int64_t id, float ppu);
+int64_t g3d_sprite_dir(int64_t sprite_id, float angle_rad, int64_t ndirs);
+int64_t g3d_fluid_kind(int64_t kind);
+int64_t g3d_fluid_style(float amp, float len, float speed, float dr, float dg, float db, float sr, float sg, float sb, float opacity);
+int64_t g3d_mirror_set_distance(float dist);
+int64_t g3d_set_lod(float d);
+int64_t g3d_set_culling(int64_t enabled);
+int64_t g3d_set_backface_cull(int64_t enabled);
+int64_t g3d_world_rebase(float dx, float dy, float dz);
+float g3d_rope_x(int64_t rope, int64_t punto);
+float g3d_rope_y(int64_t rope, int64_t punto);
+float g3d_rope_z(int64_t rope, int64_t punto);
+int64_t g3d_light_create_type(int64_t type);
+int64_t g3d_light_create(int type, float r, float g, float b);
+int64_t g3d_light_set_position(int light_id, float x, float y, float z);
+int64_t g3d_light_set_direction(int light_id, float dx, float dy, float dz);
+int64_t g3d_light_set_intensity(int light_id, float intensity);
+int64_t g3d_light_set_color(int light_id, float r, float g, float b);
+int64_t g3d_set_sun(float t);
+int64_t g3d_light_set_range(int light_id, float range);
+int64_t g3d_light_set_cone(int light_id, float angle);
+int64_t g3d_light_enable_shadow(int light_id, int enabled);
+int64_t g3d_light_set_shadow_quality(int light_id, int resolution);
+int64_t g3d_camera_set_projection(int64_t camera_id, int64_t projection_type);
+int64_t g3d_camera_set_fov(int64_t camera_id, float fov);
+
+/* pantalla 3D con una textura GL ajena (en BennuGD2: la de un GRAPH) */
+int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, float rz, float hh,
+                          unsigned int gl_texture, int tex_w, int tex_h);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* G3D_H */

@@ -1,0 +1,1555 @@
+/* g3d_api.c - API en C del motor 3D (sin nada de BennuGD: ni INSTANCE, ni cadenas del
+   interprete, ni GRAPH). Generado al separar libmod_3d.c; el modulo de BennuGD
+   (libmod_3d.c) solo traduce parametros y llama aqui. */
+/*
+ - Modern 3D Engine for BennuGD2
+ *
+ * Core module initialization and lifecycle
+ * Individual subsystems (camera, renderer, assets) are in separate modules
+ */
+
+#include "g3d.h"
+#include "libmod_3d.h"
+#include "libmod_3d_rhi.h"
+#include "libmod_3d_scene.h"
+#include "libmod_3d_entity.h"
+
+#include "libmod_3d_material.h"
+#include "libmod_3d_light.h"
+#include "libmod_3d_primitives.h"
+#include "libmod_3d_lvl.h"
+#include "libmod_3d_terrain.h"
+#include "libmod_3d_zone.h"
+#include "libmod_3d_water.h"
+#include "libmod_3d_water_field.h"
+#include "libmod_3d_water_render.h"
+#include "libmod_3d_water_splash.h"
+#include "libmod_3d_scatter.h"
+#include "libmod_3d_watersim.h"
+#include "libmod_3d_fire.h"
+#include "libmod_3d_fx.h"
+#include "libmod_3d_weather.h"
+#include "libmod_3d_obj.h"
+#include "libmod_3d_fbx.h"
+#include "libmod_3d_flow.h"
+#include "libmod_3d_particles.h"
+#include "libmod_3d_sky.h"
+#include "libmod_3d_ibl.h"
+#include "libmod_3d_occlusion.h"
+#include "libmod_3d_smaa.h"
+#include "libmod_3d_fsr.h"
+#include "libmod_3d_trlevel.h"
+#include "libmod_3d_physics.h"
+#include "libmod_3d_anim.h"
+#include "libmod_3d_collide.h"
+#include "libmod_3d_mirror.h"
+#include "libmod_3d_instance.h"
+#include "libmod_3d_stream.h"
+#include "libmod_3d_worldgen.h"
+#include "libmod_3d_prefab.h"
+#include "libmod_3d_scenefile.h"
+#include "libmod_3d_road.h"
+#include "libmod_3d_voxterrain.h"
+#include "libmod_3d_pick.h"
+#include "libmod_3d_paint.h"
+#include "libmod_3d_cloth.h"
+#include "libmod_3d_rope.h"
+#include "libmod_3d_sprite.h"
+
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/* ============================================================================
+   GLOBAL STATE
+   ============================================================================
+ */
+
+static int g_3d_initialized = 0;
+int g3d_engine_initialized(void) { return g_3d_initialized; }
+
+
+/* ============================================================================
+   CORE INITIALIZATION
+   ============================================================================
+ */
+
+int g3d_engine_init(int width, int height) {
+    if (g_3d_initialized) {
+        fprintf(stderr, "G3D: Engine already initialized\n");
+        return 0;
+    }
+
+    printf("G3D: Initializing 3D engine\n");
+    printf("G3D: Display: %dx%d\n", width, height);
+
+    /* Initialize renderer */
+    if (!g3d_renderer_init(width, height)) {
+        fprintf(stderr, "G3D: Renderer initialization failed\n");
+        return 0;
+    }
+
+    g_3d_initialized = 1;
+    printf("G3D: Engine initialized successfully\n");
+    {   /* dev tuning (g3d.cfg): fsr_height=<px> renders at that height and upscales with FSR 1 */
+        extern int g3d_dev_cfg_pub(const char *key, int def);
+        int fh = g3d_dev_cfg_pub("fsr_height", 0);
+        if (fh > 0) {
+            int sharp = g3d_dev_cfg_pub("fsr_sharp_pct", 20);
+            uint32_t dw = 0, dh = 0;
+            g3d_renderer_get_display_size(&dw, &dh);
+            if (dh > 0) {
+                float sc = (float)fh / (float)dh; if (sc > 1.0f) sc = 1.0f;
+                g3d_fsr_set_enabled(1);
+                g3d_fsr_set_sharpness(sharp / 100.0f);
+                g3d_renderer_set_render_scale(sc);
+                printf("G3D: cfg FSR on: render %d of %u (scale %.3f, sharp %.2f)\n", fh, dh, sc, sharp / 100.0f);
+            }
+        }
+    }
+
+    return 1;
+}
+
+int g3d_engine_shutdown(void) {
+    if (!g_3d_initialized)
+        return 0;
+
+    printf("G3D: Shutting down engine\n");
+
+    g3d_cloth_shutdown();
+    g3d_sky_shutdown();
+    g3d_mirror_shutdown();
+    g3d_instances_shutdown();
+    g3d_prefab_shutdown();
+    g3d_renderer_shutdown();
+
+    g_3d_initialized = 0;
+    printf("G3D: Engine shutdown complete\n");
+
+    return 1;
+}
+
+int g3d_engine_render(void) {
+    if (!g_3d_initialized)
+        return 0;
+
+    g3d_renderer_render();
+    return 1;
+}
+
+/* ============================================================================
+   BGD WRAPPERS (Simple delegation to C API)
+   ============================================================================
+ */
+
+
+/* Scene wrappers */
+int64_t g3d_scene_create(const char *name) {
+    
+    int64_t result = g3d_scene_impl_create(name);
+    return result;
+}
+
+int64_t g3d_scene_destroy(int scene_id) {
+    return g3d_scene_impl_destroy(scene_id);
+}
+
+int64_t g3d_scene_set_active(int scene_id) {
+    return g3d_scene_impl_set_active(scene_id);
+}
+
+/* Entity wrappers */
+int64_t g3d_entity_spawn(int scene_id, int model_id, float x, float y, float z) {
+    return g3d_entity_impl_spawn(scene_id, model_id, x, y, z);
+}
+
+int64_t g3d_entity_destroy(int entity_id) {
+    return g3d_entity_impl_destroy(entity_id);
+}
+
+/* Despawn a model spawned with g3d_model_spawn: destroys the root, all its
+   submesh children and releases their private materials. Also works on a
+   single entity+material (e.g. a fracture chunk). Use this to avoid leaking
+   entity/material pool slots when spawning/despawning constantly. */
+int64_t g3d_model_despawn(int root_id) {
+    return g3d_entity_impl_destroy_tree(root_id, 1);
+}
+
+int64_t g3d_entity_set_position(int entity_id, float x, float y, float z) {
+    return g3d_entity_impl_set_position(entity_id, x, y, z);
+}
+
+/* BGD angles use BennuGD's unit (thousandths of a degree, like sin/cos/angle);
+   the C core uses radians. Convert only at this boundary. */
+#define G3D_MD2RAD(md) ((float)((md) * 0.00001745329252))
+#define G3D_RAD2MD(r)  ((float)((r) * 57295.7795131))
+
+int64_t g3d_entity_set_rotation(int entity_id, float pitch, float yaw, float roll) {
+    return g3d_entity_impl_set_rotation(entity_id, pitch, yaw, roll);
+}
+
+int64_t g3d_entity_set_scale(int entity_id, float sx, float sy, float sz) {
+    return g3d_entity_impl_set_scale(entity_id, sx, sy, sz);
+}
+
+int64_t g3d_entity_get_rotation(int entity_id, float *pitch, float *yaw, float *roll) {
+    float p = 0, y = 0, r = 0;
+    int ok = g3d_entity_impl_get_rotation(entity_id, &p, &y, &r);
+    if (pitch) *pitch = p;
+    if (yaw)   *yaw = y;
+    if (roll)  *roll = r;
+    return ok;
+}
+
+int64_t g3d_entity_get_position(int entity_id, float *x, float *y, float *z) {
+    return g3d_entity_impl_get_position(entity_id, x, y, z);
+}
+
+int64_t g3d_entity_set_material(int entity_id, int material_id) {
+    return g3d_entity_impl_set_material(entity_id, material_id);
+}
+
+/* Opacity from BennuGD's 0..255 `alpha` convention (255 = opaque). Applies to
+   the whole model tree. Pass your process' `alpha` local straight in. */
+int64_t g3d_entity_set_alpha(int entity_id, int64_t alpha) {
+    float a = (float)alpha / 255.0f;
+    return g3d_entity_impl_set_alpha(entity_id, a);
+}
+
+/* RGB tint from BennuGD's 0..255 color convention (255,255,255 = no tint). */
+int64_t g3d_entity_set_color(int entity_id, int64_t r, int64_t g, int64_t b) {
+    return g3d_entity_impl_set_color(entity_id, (float)r / 255.0f,
+                                     (float)g / 255.0f,
+                                     (float)b / 255.0f);
+}
+
+/* Blend mode, using BennuGD's blend_mode constants (BLEND_NORMAL, BLEND_ADD,
+   BLEND_MULTIPLY, BLEND_SUBTRACT). Applies to the whole model tree. */
+int64_t g3d_entity_set_blend(int64_t entity_id, int64_t mode) {
+    return g3d_entity_impl_set_blend((int)entity_id, (int)mode);
+}
+
+/* X-ray: g3d_entity_set_xray(entidad, 1) marca un muro; g3d_xray_update(camara, objetivo, radio, alfa_minimo, velocidad)
+   se llama una vez por frame y desvanece los marcados que tapan al objetivo. */
+int64_t g3d_entity_set_xray(int64_t entity_id, int64_t on) {
+    return g3d_entity_impl_set_xray((int)entity_id, (int)on);
+}
+
+
+int64_t g3d_entity_set_parent(int entity_id, int parent_id) {
+    return g3d_entity_impl_set_parent(entity_id, parent_id);
+}
+
+int64_t g3d_entity_set_shadow(int64_t entity_id, int64_t enabled) {
+    G3DEntity *e = g3d_entity_impl_get((int)entity_id);
+    if (!e) return 0;
+    e->sombra_marcada = enabled != 0;
+    return 1;
+}
+
+/* Camera wrappers - backed by a small camera pool */
+#define G3D_MAX_BGD_CAMERAS 16
+static G3DCamera *g_bgd_cameras[G3D_MAX_BGD_CAMERAS] = {0};
+static int g_bgd_camera_count = 0;
+
+G3DCamera *g3d_bgd_camera_get(int id) {
+    if (id < 0 || id >= g_bgd_camera_count)
+        return NULL;
+    return g_bgd_cameras[id];
+}
+
+int64_t g3d_camera_create(void) {
+    
+    if (g_bgd_camera_count >= G3D_MAX_BGD_CAMERAS)
+        return -1;
+
+    G3DCamera *cam = g3d_camera_impl_create(G3D_CAMERA_PERSPECTIVE);
+    if (!cam)
+        return -1;
+
+    /* Sensible default perspective (aspect 16:9, 60 deg FOV) */
+    g3d_camera_set_perspective(cam, 60.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    g3d_camera_set_position_impl(cam, vec3_make(0, 0, 0));
+
+    int id = g_bgd_camera_count++;
+    g_bgd_cameras[id] = cam;
+    return id;
+}
+
+int64_t g3d_camera_set_active(int64_t camera_id) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam)
+        return 0;
+    g3d_renderer_set_camera(cam);
+    return 1;
+}
+
+int64_t g3d_camera_set_position(int64_t camera_id, float x, float y, float z) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam)
+        return 0;
+    g3d_camera_set_position_impl(cam, vec3_make(x, y, z));
+    return 1;
+}
+
+int64_t g3d_camera_look_at(int64_t camera_id, float tx, float ty, float tz, float ux, float uy, float uz) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam)
+        return 0;
+    g3d_camera_look_at_impl(cam, vec3_make(tx, ty, tz), vec3_make(ux, uy, uz));
+    return 1;
+}
+
+
+/* Entity mesh assignment */
+int64_t g3d_entity_set_mesh(int entity_id, G3DMesh *mesh) {
+
+    G3DEntity *entity = g3d_entity_impl_get(entity_id);
+    if (!entity)
+        return 0;
+
+    /* Store full 64-bit pointer; flag model_id as "has mesh" */
+    entity->mesh = (void *)mesh;
+    entity->model_id = mesh ? 0 : -1;
+    return 1;
+}
+
+/* Primitive mesh creation */
+int64_t g3d_primitive_cube(void) {
+    G3DMesh *mesh = g3d_primitive_create_cube();
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+/* Columna de `blocks` bloques de alto con la textura repetida por bloque (ver g3d_primitive_create_column). */
+int64_t g3d_primitive_column(int64_t blocks) {
+    G3DMesh *mesh = g3d_primitive_create_column((int)blocks);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+/* ---- Niveles binarios (.lvl): ver libmod_3d_lvl.h ---- */
+
+
+int64_t g3d_lvl_planes(int64_t l) { return g3d_lvl_plane_count((G3DLvl *)(intptr_t)l); }
+int64_t g3d_lvl_w(int64_t l, int64_t plane) { return g3d_lvl_width((G3DLvl *)(intptr_t)l, (int)plane); }
+int64_t g3d_lvl_h(int64_t l, int64_t plane) { return g3d_lvl_height((G3DLvl *)(intptr_t)l, (int)plane); }
+
+
+/* Padre de creacion: lo que se cree despues cuelga de esa entidad (-1 = nada). Ver g3d_entity_impl_set_spawn_parent. */
+int64_t g3d_set_spawn_parent(int64_t parent_id) { g3d_entity_impl_set_spawn_parent((int)parent_id); return 1; }
+
+/* Cuña / rampa que sube hacia +x (ver g3d_primitive_create_wedge). */
+int64_t g3d_primitive_wedge(void) {
+    G3DMesh *mesh = g3d_primitive_create_wedge();
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+int64_t g3d_primitive_sphere(int segments) {
+    G3DMesh *mesh = g3d_primitive_create_sphere(segments);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+int64_t g3d_primitive_plane(void) {
+    G3DMesh *mesh = g3d_primitive_create_plane();
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+int64_t g3d_primitive_terrain(int grid, float world_size, float height, float tiling, unsigned int seed) {
+    G3DMesh *mesh =
+        g3d_primitive_create_terrain(grid, world_size, height, tiling, seed);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+
+int64_t g3d_terrain_hole(G3DMesh *mesh, float wx, float wz, float radius, int64_t on) {
+    return g3d_terrain_set_hole(mesh, wx, wz,
+                                radius, (int)on);
+}
+
+
+int64_t g3d_primitive_cliffs(int grid, float world_size, float height, float tiling, unsigned int seed, float steepness, float water_floor) {
+    G3DMesh *mesh = g3d_primitive_create_cliffs(grid, world_size, height, tiling,
+                                                seed, steepness, water_floor);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+int64_t g3d_primitive_mountain(int grid, float world_size, float peak, float tiling, unsigned int seed, float channel) {
+    G3DMesh *mesh = g3d_primitive_create_mountain(grid, world_size, peak, tiling,
+                                                  seed, channel);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+/* Material texture assignment */
+int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *texture) {
+
+    G3DMaterial *material = g3d_material_impl_get(material_id);
+    if (!material)
+        return 0;
+
+    /* Slot 0 = albedo: store the full 64-bit texture pointer */
+    if (texture_type == 0) {
+        material->albedo_texture = (void *)texture;
+        material->albedo_texture_id = texture ? 0 : -1;
+    } else {
+        g3d_material_impl_set_map(material_id, texture_type, (void *)texture);
+    }
+    return 1;
+}
+/* Marca/desmarca un material como contorno toon (se dibuja con culling de caras
+   frontales). Sirve para corregir la deteccion automatica del cargador glTF. */
+int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled) {
+    G3DMaterial *material = g3d_material_impl_get((int)material_id);
+    if (!material) return 0;
+    material->outline = (int)enabled ? 1 : 0;
+    return 1;
+}
+
+int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
+    /* (material, type 1=normal/2=metallic/3=roughness, texture handle) */
+    g3d_material_impl_set_map((int)material_id, (int)map_type, (void *)(intptr_t)map_texture);
+    return 1;
+}
+
+/* Texture & Model wrappers */
+int64_t g3d_texture_load(const char *filename) {
+    
+    G3DTexture *tex = g3d_texture_load_impl(filename);
+    if (!tex)
+        return -1;
+    g3d_texture_upload_gpu(tex);
+    return (int64_t)(intptr_t)tex;
+}
+
+/* Load an original Tomb Raider level (.PHD/.TR2/.tr4/.TRC) with no conversion
+   step. Returns the model handle, or -1. */
+int64_t g3d_load_tr(const char *filename) {
+    
+    G3DModel *model = g3d_tr_load(filename);
+    if (!model) return -1;
+    return (int64_t)(intptr_t)model;
+}
+
+/* Which TR game a file is (1..5), 0 if it isn't a level. Doesn't load it. */
+
+
+int64_t g3d_model_load_gltf(const char *filename) {
+    
+    G3DModel *model = g3d_gltf_load_shared(filename);   /* static props shared */
+    if (!model)
+        return -1;
+    return (int64_t)(intptr_t)model;
+}
+
+/* G3D_MODEL_UNLOAD(model): libera el modelo, sus mallas y sus texturas. Antes: destruir la escena y las colisiones que lo usan. */
+int64_t g3d_model_unload(int64_t model) {
+    if (model == 0 || model == -1) return 0;
+    g3d_gltf_unload((G3DModel *)(intptr_t)model);
+    return 1;
+}
+
+
+/* Spatial chunking of map-scale models (-1 auto, 0 off, >0 cell size). */
+
+
+int64_t g3d_model_load_gltf_fractured(const char *filename) {
+    
+    G3DModel *model = g3d_gltf_load_fractured(filename);
+    if (!model)
+        return -1;
+    return (int64_t)(intptr_t)model;
+}
+
+int64_t g3d_model_load_obj(const char *filename) {
+    
+    G3DModel *model = g3d_obj_load(filename);
+    return model ? (int64_t)(intptr_t)model : -1;
+}
+int64_t g3d_model_load_fbx(const char *filename) {
+    
+    G3DModel *model = g3d_fbx_load(filename);
+    return model ? (int64_t)(intptr_t)model : -1;
+}
+
+int64_t g3d_model_mesh(G3DModel *model) {
+    if (!model || model->mesh_count == 0)
+        return -1;
+    return (int64_t)(intptr_t)&model->meshes[0];
+}
+
+int64_t g3d_model_texture(G3DModel *model) {
+    if (!model || !model->albedo_texture)
+        return -1;
+    return (int64_t)(intptr_t)model->albedo_texture;
+}
+
+
+int64_t g3d_model_submesh_count(G3DModel *model) {
+    return model ? (int64_t)model->mesh_count : 0;
+}
+
+/* Build a simplified LOD copy of a submesh; returns a mesh handle usable in
+   g3d_instances_create (for a distance LOD level). grid: cells along the longest
+   axis (e.g. 10 aggressive .. 24 mild). */
+int64_t g3d_model_submesh_lod(G3DModel *model, int i, int grid) {
+    if (!model || i < 0 || i >= (int)model->mesh_count) return -1;
+    G3DMesh *lod = g3d_mesh_simplify(&model->meshes[i], grid);
+    return lod ? (int64_t)(intptr_t)lod : -1;
+}
+
+/* ---- Skeletal animation ---- */
+int64_t g3d_model_anim_count(G3DModel *model) {
+    return (int64_t)g3d_model_animation_count(model);
+}
+
+float g3d_model_anim_duration(G3DModel *model, int anim) {
+    float d = g3d_model_animation_duration(model, anim);
+    return d;
+}
+
+
+int64_t g3d_model_lock_root(G3DModel *model, int64_t enable) {
+    g3d_model_set_lock_root(model, (int)enable);
+    return 1;
+}
+
+/* ---- Collision ---- */
+int64_t g3d_entity_set_collider(int64_t entity_id, int64_t enabled) {
+    G3DEntity *e = g3d_entity_impl_get((int)entity_id);
+    if (e) e->collider = (int)enabled ? 1 : 0;
+    return 1;
+}
+
+int64_t g3d_collide_move(float x, float y, float z, float radius, float height, float dx, float dz) {
+    return g3d_collide_move_character(x, y, z, radius, height, dx, dz);
+}
+
+float g3d_collide_x(void) {
+    float v = g3d_collide_result_x();
+    return v;
+}
+
+float g3d_collide_z(void) {
+    float v = g3d_collide_result_z();
+    return v;
+}
+
+
+int64_t g3d_raycast(float ox, float oy, float oz, float dx, float dy, float dz, float maxd, void *hit_entity, void *hit_distance) {
+    float v = g3d_collide_raycast(ox, oy, oz, dx, dy, dz, maxd);
+    return (int64_t) * (int32_t *)&v;
+}
+
+float g3d_ray_hit_x(void) {
+    float v = g3d_collide_hit_x();
+    return v;
+}
+float g3d_ray_hit_y(void) {
+    float v = g3d_collide_hit_y();
+    return v;
+}
+float g3d_ray_hit_z(void) {
+    float v = g3d_collide_hit_z();
+    return v;
+}
+int64_t g3d_ray_entity(void) {
+    return (int64_t)g3d_collide_hit_entity();
+}
+
+/* Full model height (max Y extent across all submeshes), as a float */
+float g3d_model_height(G3DModel *model) {
+    float h = 0.0f;
+    if (model && model->mesh_count > 0) {
+        float ymin = model->meshes[0].aabb_min[1];
+        float ymax = model->meshes[0].aabb_max[1];
+        for (uint32_t i = 1; i < model->mesh_count; i++) {
+            if (model->meshes[i].aabb_min[1] < ymin) ymin = model->meshes[i].aabb_min[1];
+            if (model->meshes[i].aabb_max[1] > ymax) ymax = model->meshes[i].aabb_max[1];
+        }
+        h = ymax - ymin;
+    }
+    return h;
+}
+
+/* Largest overall extent (max of width/height/depth) across ALL submeshes.
+   Use it to frame a whole model with a free camera regardless of its scale. */
+float g3d_model_size(G3DModel *model) {
+    float s = 0.0f;
+    if (model && model->mesh_count > 0) {
+        float mn[3], mx[3];
+        for (int k = 0; k < 3; k++) { mn[k] = model->meshes[0].aabb_min[k]; mx[k] = model->meshes[0].aabb_max[k]; }
+        for (uint32_t i = 1; i < model->mesh_count; i++)
+            for (int k = 0; k < 3; k++) {
+                if (model->meshes[i].aabb_min[k] < mn[k]) mn[k] = model->meshes[i].aabb_min[k];
+                if (model->meshes[i].aabb_max[k] > mx[k]) mx[k] = model->meshes[i].aabb_max[k];
+            }
+        float ex = mx[0] - mn[0], ey = mx[1] - mn[1], ez = mx[2] - mn[2];
+        s = ex; if (ey > s) s = ey; if (ez > s) s = ez;
+    }
+    return s;
+}
+
+int64_t g3d_model_submesh(G3DModel *model, int i) {
+    if (!model || i < 0 || i >= (int)model->mesh_count)
+        return -1;
+    return (int64_t)(intptr_t)&model->meshes[i];
+}
+
+int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type) {
+    /* (model, submesh, type 1=normal/2=metallic/3=roughness) -> texture handle or -1 */
+    int i = (int)submesh_index, type = (int)map_type;
+    if (!model || i < 0 || i >= (int)model->mesh_count) return -1;
+    void **arr = (type == 1) ? model->mesh_normal : (type == 2) ? model->mesh_metallic :
+                 (type == 3) ? model->mesh_roughness : NULL;
+    if (!arr || !arr[i]) return -1;
+    return (int64_t)(intptr_t)arr[i];
+}
+
+int64_t g3d_model_submesh_texture(G3DModel *model, int i) {
+    if (!model || i < 0 || i >= (int)model->mesh_count || !model->mesh_textures ||
+        !model->mesh_textures[i])
+        return -1;
+    return (int64_t)(intptr_t)model->mesh_textures[i];
+}
+
+/* 1 if submesh i is a TR water room (set by the Tomb Raider loader), else 0. */
+int64_t g3d_model_submesh_is_water(G3DModel *model, int i) {
+    if (!model || i < 0 || i >= (int)model->mesh_count || !model->submesh_water) return 0;
+    return (int64_t)model->submesh_water[i];
+}
+
+/* Case-insensitive substring (so "hand_r" finds "mixamorig:RightHand"). */
+static int g3d_str_has_ci(const char *hay, const char *needle) {
+    if (!hay || !needle) return 0;
+    size_t nl = strlen(needle);
+    if (nl == 0) return 0;
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+/* Find a skeleton node (bone) by name (case-insensitive substring). -1 if none.
+   For attaching weapons/props to a bone: find it once, then read its world
+   position each frame (after g3d_model_animate) with G3D_MODEL_NODE_X/Y/Z. */
+int64_t g3d_model_node_find_ci(G3DModel *m, const char *name) {
+    int r = -1;
+    if (m && m->node_name && name) {
+        for (int i = 0; i < m->node_count; i++)
+            if (g3d_str_has_ci(m->node_name[i], name)) { r = i; break; }
+    }
+    return (int64_t)r;
+}
+
+/* Bone position in MODEL space (its animated global translation + skin offset),
+   updated by the last g3d_model_animate. World = char_pos + Ry(scale*this). */
+static float g3d_node_axis(void *mp, int node, int comp) {
+    G3DModel *m = (G3DModel *)mp;
+    if (!m || !m->node_global || node < 0 || node >= m->node_count) return 0.0f;
+    return m->node_global[node].m[12 + comp] + m->skin_offset[comp];
+}
+float g3d_model_node_x(int64_t model, int64_t node) {
+    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 0);
+    return v;
+}
+float g3d_model_node_y(int64_t model, int64_t node) {
+    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 1);
+    return v;
+}
+float g3d_model_node_z(int64_t model, int64_t node) {
+    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 2);
+    return v;
+}
+
+/* Per-submesh AABB in model space (centre + half-extents), for fracture chunks:
+   each chunk = one submesh -> its own rigid body sized/placed from these. */
+static float g3d_submesh_aabb(void *mp, int i, int comp, int half) {
+    G3DModel *m = (G3DModel *)mp;
+    if (!m || i < 0 || i >= (int)m->mesh_count) return 0.0f;
+    float lo = m->meshes[i].aabb_min[comp], hi = m->meshes[i].aabb_max[comp];
+    return half ? (hi - lo) * 0.5f : (hi + lo) * 0.5f;
+}
+/* Expose a submesh's CPU vertex positions (+ triangle indices) so the physics
+   backend can build convex hulls and static mesh colliders. Returns the vertex
+   count (0 on failure); *pos -> first position, *stride_floats = floats between
+   consecutive vertices. Declared in libmod_3d_physics.h and used by the Jolt
+   backend. */
+/* Cuantas submallas tiene un modelo. Lo pide la fisica para montar la colision
+   del modelo ENTERO (una silla son asiento, patas y respaldo). */
+int g3d_physics_submesh_count(void *mp) {
+    G3DModel *m = (G3DModel *)mp;
+    return m ? (int)m->mesh_count : 0;
+}
+
+/* 1 si la submalla es una pieza animada (puerta, roca que se rompe, mazo...). */
+int g3d_physics_submesh_animated(void *mp, int i) {
+    G3DModel *m = (G3DModel *)mp;
+    if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
+    return m->meshes[i].anim_node >= 0;
+}
+
+int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_floats,
+                             const unsigned int **indices, int *icount) {
+    G3DModel *m = (G3DModel *)mp;
+    if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
+    G3DMesh *mesh = &m->meshes[i];
+    if (!mesh->vertices || mesh->vertex_count == 0) return 0;
+    if (m->mesh_outline && m->mesh_outline[i] == 2) return 0;        /* agua: no hace de suelo ni de pared */
+    if (mesh->anim_node >= 0) {
+        /* pieza animada: sus vertices estan en el espacio LOCAL del nodo; la colision (estatica) usa su pose de
+           reposo ya colocada. Sin esa copia no colisiona (antes se apilaba, invisible, en el origen del modelo). */
+        if (!mesh->phys_pos) return 0;
+        if (pos)           *pos = mesh->phys_pos;
+        if (stride_floats) *stride_floats = 3;
+        if (indices)       *indices = mesh->indices;
+        if (icount)        *icount = (int)mesh->index_count;
+        return (int)mesh->vertex_count;
+    }
+    if (pos)           *pos = mesh->vertices[0].position;
+    if (stride_floats) *stride_floats = (int)(sizeof(G3DVertex) / sizeof(float));
+    if (indices)       *indices = mesh->indices;
+    if (icount)        *icount = (int)mesh->index_count;
+    return (int)mesh->vertex_count;
+}
+
+float g3d_model_submesh_cx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 0, 0); return v; }
+float g3d_model_submesh_cy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 1, 0); return v; }
+float g3d_model_submesh_cz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 2, 0); return v; }
+float g3d_model_submesh_hx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 0, 1); return v; }
+float g3d_model_submesh_hy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 1, 1); return v; }
+float g3d_model_submesh_hz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 2, 1); return v; }
+
+
+/* Merge ALL of a model's submeshes into one mesh (positions scaled by s), then
+   decimate it -> a single low-poly mesh for the far-LOD of detailed multi-part
+   models (e.g. a 61-submesh ship: 61 draws -> 1 far away). One texture only
+   (the model albedo); fine at distance. Returns NULL if not worth it. */
+static G3DMesh *build_model_merged_lod(G3DModel *model, float s) {
+    if (!model || model->mesh_count < 4) return NULL;
+    uint32_t tv = 0, ti = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++) { tv += model->meshes[i].vertex_count; ti += model->meshes[i].index_count; }
+    if (tv < 48 || ti < 3) return NULL;
+    /* Skip environment-scale models (whole maps): merging them would (a) alloc a
+       giant temporary buffer and (b) collapse the ENTIRE map to one blob whenever
+       the camera is far from the model origin -- which is always, inside a map.
+       Such models keep per-submesh culling + per-mesh LOD instead. */
+    if (tv > 1000000u || model->mesh_count > 512) return NULL;
+    G3DVertex *verts = (G3DVertex *)malloc((size_t)tv * sizeof(G3DVertex));
+    uint32_t *idx = (uint32_t *)malloc((size_t)ti * sizeof(uint32_t));
+    if (!verts || !idx) { free(verts); free(idx); return NULL; }
+    uint32_t vo = 0, io = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        G3DMesh *sm = &model->meshes[i];
+        for (uint32_t v = 0; v < sm->vertex_count; v++) {
+            verts[vo + v] = sm->vertices[v];
+            verts[vo + v].position[0] *= s; verts[vo + v].position[1] *= s; verts[vo + v].position[2] *= s;
+        }
+        for (uint32_t k = 0; k < sm->index_count; k++) idx[io + k] = sm->indices[k] + vo;
+        vo += sm->vertex_count; io += sm->index_count;
+    }
+    G3DMesh *merged = g3d_mesh_create("merged", verts, tv, idx, ti);
+    free(verts); free(idx);
+    if (!merged) return NULL;
+    G3DMesh *lod = g3d_mesh_simplify(merged, 16);   /* decimate the whole thing */
+    g3d_mesh_free(merged);
+    return lod;
+}
+
+/* Spawn a whole model (all submeshes) under one empty root entity; returns the
+   root id. Move/rotate/scale the root to move the entire model. */
+int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
+                    float height, float roty) {
+    G3DModel *model = (G3DModel *)model_ptr;
+    if (!model || model->mesh_count == 0) return -1;
+
+    /* uniform scale so the model stands `height` tall (height<=0 keeps 1:1) */
+    float s = 1.0f;
+    if (height > 0.0f) {
+        float ymin = model->meshes[0].aabb_min[1], ymax = model->meshes[0].aabb_max[1];
+        for (uint32_t i = 1; i < model->mesh_count; i++) {
+            if (model->meshes[i].aabb_min[1] < ymin) ymin = model->meshes[i].aabb_min[1];
+            if (model->meshes[i].aabb_max[1] > ymax) ymax = model->meshes[i].aabb_max[1];
+        }
+        float mh = ymax - ymin;
+        if (mh > 1e-6f) s = height / mh;
+    }
+
+    int root = g3d_entity_impl_spawn(scene_id, 0, x, y, z);   /* empty root (no mesh -> not drawn) */
+    if (root < 0) return -1;
+    g3d_entity_impl_set_rotation(root, 0.0f, roty, 0.0f);
+
+    /* Submeshes that share the same maps share ONE material. Spatial chunking
+       splits a submesh into many chunks that all keep the source's textures, so
+       a material each would burn through the pool (a 158-unit map chunked at 1
+       unit made 9073 submeshes and hit "Max materials reached" 4984 times -
+       every one of those rendered untextured). Reusing also cuts state changes. */
+    void **key_alb = (void **)calloc(model->mesh_count, sizeof(void *));
+    void **key_nrm = (void **)calloc(model->mesh_count, sizeof(void *));
+    void **key_met = (void **)calloc(model->mesh_count, sizeof(void *));
+    void **key_rgh = (void **)calloc(model->mesh_count, sizeof(void *));
+    int *key_mat = (int *)calloc(model->mesh_count, sizeof(int));
+    unsigned char *key_out = (unsigned char *)calloc(model->mesh_count, 1);
+    float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* material pulido del glTF (G3DMesh.gloss) */
+    int key_count = 0;
+
+    for (uint32_t j = 0; j < model->mesh_count; j++) {
+        void *alb = model->mesh_textures ? model->mesh_textures[j] : NULL;
+        void *nrm = model->mesh_normal ? model->mesh_normal[j] : NULL;
+        void *met = model->mesh_metallic ? model->mesh_metallic[j] : NULL;
+        void *rgh = model->mesh_roughness ? model->mesh_roughness[j] : NULL;
+        /* La cascara de contorno no lleva texturas, igual que otros materiales
+           planos, asi que entra en la clave: si no, se fusionarian y el contorno
+           acabaria aplicandose a piezas que no lo son (o al reves). */
+        unsigned char outl = (model->mesh_outline && model->mesh_outline[j] == 1) ? 1 : 0;   /* 2 = agua (sin colision), no es contorno */
+        const float *gl = model->meshes[j].gloss;
+
+        int mat = -1;
+        if (key_mat) {
+            for (int k = 0; k < key_count; k++) {
+                if (key_alb[k] == alb && key_nrm[k] == nrm &&
+                    key_met[k] == met && key_rgh[k] == rgh &&
+                    (!key_out || key_out[k] == outl) &&
+                    (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1]))) {
+                    mat = key_mat[k];
+                    break;
+                }
+            }
+        }
+        if (mat < 0) {
+            mat = g3d_material_impl_create();
+            G3DMaterial *m = g3d_material_impl_get(mat);
+            if (m) {
+                m->from_spawn = 1;
+                m->albedo_texture = alb;
+                m->albedo_texture_id = alb ? 0 : -1;
+                /* Static map/prop geometry is matte: a glossy default (0.5) puts a
+                   grazing specular sheen on flat ground toward the horizon that reads
+                   as a bright "seam". High roughness keeps it flat and even. */
+                m->roughness = 0.9f;
+                m->metallic  = 0.0f;
+                if (gl[0] > 0.0f) { m->roughness = gl[0]; m->metallic = gl[1]; }   /* hielo, cristal, acero pulido: brillan (y reflejan con rayos) */
+                m->outline   = outl;
+                if (nrm) g3d_material_impl_set_map(mat, 1, nrm);
+                if (met) g3d_material_impl_set_map(mat, 2, met);
+                if (rgh) g3d_material_impl_set_map(mat, 3, rgh);
+            }
+            if (key_mat && mat >= 0) {
+                key_alb[key_count] = alb; key_nrm[key_count] = nrm;
+                key_met[key_count] = met; key_rgh[key_count] = rgh;
+                key_mat[key_count] = mat;
+                if (key_out) key_out[key_count] = outl;
+                if (key_gl) { key_gl[key_count*2] = gl[0]; key_gl[key_count*2+1] = gl[1]; }
+                key_count++;
+            }
+        }
+        int ent = g3d_entity_impl_spawn(scene_id, 0, 0.0f, 0.0f, 0.0f);
+        if (ent < 0) continue;
+        G3DEntity *e = g3d_entity_impl_get(ent);
+        if (e) {
+            e->mesh = &model->meshes[j];
+            /* Node-animated submesh: keep a back-pointer so the renderer can
+               apply model->node_global[anim_node] every frame. */
+            e->anim_model = (model->meshes[j].anim_node >= 0) ? (void *)model : NULL;
+        }
+        g3d_entity_impl_set_material(ent, mat);
+        g3d_entity_impl_set_scale(ent, s, s, s);
+        g3d_entity_impl_set_parent(ent, root);               /* child of the root -> moves with it */
+    }
+    if (model->mesh_count > (uint32_t)key_count)
+        printf("G3D: model spawn: %u submeshes sharing %d materials\n",
+               model->mesh_count, key_count);
+    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl);
+
+    /* Far-LOD: one merged, decimated mesh drawn (with the model albedo) instead
+       of all the submesh children when the model is beyond g3d_set_lod distance. */
+    G3DMesh *mlod = (model->spawn_lod && model->spawn_lod_s == s) ? model->spawn_lod : NULL;
+    int lod_nuevo = 0;
+    if (!mlod) {
+        mlod = build_model_merged_lod(model, s);
+        lod_nuevo = 1;
+    }
+    if (mlod) {
+        G3DEntity *re = g3d_entity_impl_get(root);
+        if (re) {
+            re->lod_mesh = mlod;
+            int lmat = g3d_material_impl_create();
+            G3DMaterial *lm = g3d_material_impl_get(lmat);
+            if (lm) {
+                lm->from_spawn = 1;
+                /* The merged mesh mixes many UV spaces, so a single texture can't
+                   map right -> flat-shade it with the AVERAGE colour of the model's
+                   main texture (clean coloured low-poly instead of white). */
+                lm->albedo_texture = NULL;
+                lm->albedo_texture_id = -1;
+                unsigned long long r = 0, g = 0, b = 0, n = 0;
+                if (!lod_nuevo) { lm->color[0] = model->spawn_lod_rgb[0]; lm->color[1] = model->spawn_lod_rgb[1]; lm->color[2] = model->spawn_lod_rgb[2]; lm->color[3] = 1.0f; }
+                else if (model->mesh_textures) {
+                    for (uint32_t i = 0; i < model->mesh_count; i++) {
+                        G3DTexture *t = (G3DTexture *)model->mesh_textures[i];
+                        if (!t || !t->data || t->data_size < 4) continue;
+                        int ch = (t->channels >= 3) ? (int)t->channels : 4;
+                        size_t step = (size_t)ch * 16;   /* sparse sample: fast + representative */
+                        for (size_t p = 0; p + 2 < t->data_size; p += step) { r += t->data[p]; g += t->data[p+1]; b += t->data[p+2]; n++; }
+                    }
+                }
+                if (n) { lm->color[0] = (float)r/n/255.0f; lm->color[1] = (float)g/n/255.0f; lm->color[2] = (float)b/n/255.0f; lm->color[3] = 1.0f; }
+                if (lod_nuevo && !model->spawn_lod) {   /* se guarda para las siguientes copias */
+                    model->spawn_lod = mlod; model->spawn_lod_s = s;
+                    model->spawn_lod_rgb[0] = lm->color[0]; model->spawn_lod_rgb[1] = lm->color[1]; model->spawn_lod_rgb[2] = lm->color[2];
+                }
+            }
+            re->lod_material = lmat;
+        }
+    }
+    /* fuegos marcados en el modelo (empties "Antorcha_fuego_N", "hoguera"...): llama + luz, se van con la raiz */
+    for (int i = 0; i < model->fire_n; i++) {
+        const float *p = model->fire_pts + i * 4;
+        g3d_fire_add_owned(p[0] * s, p[1] * s, p[2] * s, p[3] * s, root);
+    }
+    return root;
+}
+
+/* G3D_SCREEN_CREATE(scene, x, y, z, rx, rz, hh, file, graph): a flat screen showing a BennuGD2 graph (e.g. VIDEO_GRAPH), unlit.
+   Centre (x,y,z); (rx,rz) = half-width vector pointing to the right of the picture as seen by the viewer; hh = half height.
+   The graph's own GL texture is used, so the picture keeps updating by itself. Returns the entity, or -1. */
+
+
+int64_t g3d_model_load_md3(const char *filename) {
+    
+    return -1;
+}
+
+/* Material wrappers */
+int64_t g3d_material_create(void) {
+    
+    return g3d_material_impl_create();
+}
+
+int64_t g3d_material_set_color(int material_id, float r, float g, float b, float a) {
+    return g3d_material_impl_set_color(material_id, r, g, b, a);
+}
+
+int64_t g3d_material_set_metallic(int material_id, float value) {
+    return g3d_material_impl_set_metallic(material_id, value);
+}
+
+int64_t g3d_material_set_roughness(int material_id, float value) {
+    return g3d_material_impl_set_roughness(material_id, value);
+}
+
+/* OBSOLETAS: una API de fisica antigua que quedo como stubs (no hacen nada). La
+   fisica de verdad es G3D_RIGIDBODY_*: crear -> G3D_RIGIDBODY_CREATE[_SPHERE/...],
+   velocidad -> G3D_RIGIDBODY_SET_VELOCITY, avanzar el mundo -> G3D_RIGIDBODY_STEP.
+   Se mantienen exportadas para no romper programas viejos que las nombren, pero no
+   deberian usarse. (Borrado real: cuando se cierre la fusion con BennuGD2.) */
+int64_t g3d_physics_body_create(int64_t entity_id, int64_t shape, float mass, float radius) { return -1; }
+int64_t g3d_physics_body_set_velocity(int64_t body_id, float vx, float vy, float vz) { return 1; }
+int64_t g3d_physics_step(float delta_time) { return 1; }
+
+/* Pantalla 3D: un rectangulo vertical (rx, rz = medio ancho en planta, hh = media altura) en x,y,z que muestra una
+   textura GL ajena (en BennuGD2, la de un GRAPH: lo que se dibuje en el grafico se ve en el mundo). Devuelve la entidad. */
+int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, float rz, float hh,
+                          unsigned int gl_texture, int tex_w, int tex_h) {
+    enum { MAX_SCREENS = 64 };
+    static G3DTexture screen_tex[G3D_MAX_MATERIALS];
+    static struct { float rx, rz, hh; G3DMesh *mesh; } shape[MAX_SCREENS];   /* meshes are kept and reused: scenes are rebuilt */
+    static int shapes = 0;
+    float len = sqrtf(rx * rx + rz * rz);
+    if (!gl_texture || len <= 0.0f || hh <= 0.0f) return -1;
+    G3DMesh *mesh = NULL;
+    for (int i = 0; i < shapes; i++)
+        if (shape[i].rx == rx && shape[i].rz == rz && shape[i].hh == hh) { mesh = shape[i].mesh; break; }
+    if (!mesh) {
+        if (shapes >= MAX_SCREENS) return -1;
+        float nx = -rz / len, nz = rx / len;                     /* right x up */
+        G3DVertex v[4] = {
+            { { -rx,  hh, -rz }, { nx, 0.0f, nz }, { 0.0f, 0.0f } },
+            { { -rx, -hh, -rz }, { nx, 0.0f, nz }, { 0.0f, 1.0f } },
+            { {  rx, -hh,  rz }, { nx, 0.0f, nz }, { 1.0f, 1.0f } },
+            { {  rx,  hh,  rz }, { nx, 0.0f, nz }, { 1.0f, 0.0f } } };
+        uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+        mesh = g3d_mesh_create("screen", v, 4, idx, 6);
+        if (!mesh) return -1;
+        g3d_mesh_upload_gpu(mesh);
+        shape[shapes].rx = rx; shape[shapes].rz = rz; shape[shapes].hh = hh; shape[shapes].mesh = mesh; shapes++;
+    }
+    int mat = g3d_material_impl_create();
+    G3DMaterial *m = g3d_material_impl_get(mat);
+    if (!m) return -1;
+    int ent = g3d_entity_impl_spawn(scene_id, 0, x, y, z);
+    G3DEntity *e = g3d_entity_impl_get(ent);
+    if (!e) { g3d_material_impl_destroy(mat); return -1; }
+    G3DTexture *t = &screen_tex[m->id];
+    t->gl_handle = (uint32_t)gl_texture;
+    t->width = (uint32_t)tex_w; t->height = (uint32_t)tex_h; t->channels = 4; t->gpu_uploaded = 1;
+    m->from_spawn = 1; m->screen = 1; m->roughness = 1.0f;
+    m->albedo_texture = t; m->albedo_texture_id = 0;
+    e->mesh = mesh;
+    g3d_entity_impl_set_material(ent, mat);
+    return ent;
+}
+
+/* Renderer wrappers */
+
+
+int64_t g3d_set_clear_color(float r, float g, float b, float a) {
+    g3d_renderer_set_clear_color(r, g, b, a);
+    return 1;
+}
+
+int64_t g3d_set_ambient_light(float r, float g, float b, float intensity) {
+    g3d_renderer_set_ambient_light(vec3_make(r, g, b), intensity);
+    return 1;
+}
+int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float end) {
+    g3d_renderer_set_fog(enabled, vec3_make(r, g, b), start, end);
+    return 1;
+}
+
+/* Sky / skybox */
+
+
+/* Relative mouse (FPS mouse-look): clean deltas, locked/hidden cursor, no edge
+   stop. Call g3d_mouse_capture(1) once, then g3d_mouse_update() each frame and
+   read g3d_mouse_dx()/g3d_mouse_dy(). */
+static int g_mouse_dx = 0;
+static int g_mouse_dy = 0;
+
+int64_t g3d_mouse_capture(int enable) {
+    SDL_SetRelativeMouseMode(enable ? SDL_TRUE : SDL_FALSE);
+    SDL_GetRelativeMouseState(NULL, NULL);  /* flush pending delta */
+    g_mouse_dx = 0;
+    g_mouse_dy = 0;
+    return 1;
+}
+
+int64_t g3d_mouse_update(void) {
+    SDL_GetRelativeMouseState(&g_mouse_dx, &g_mouse_dy);
+    return 1;
+}
+
+int64_t g3d_mouse_dx(void) {
+    return (int64_t)g_mouse_dx;
+}
+
+int64_t g3d_mouse_dy(void) {
+    return (int64_t)g_mouse_dy;
+}
+/* G3D_SET_AUTO_RELIEF(fuerza): relieve automatico (normal map sacado de la textura de color) para los
+   modelos que se carguen DESPUES. 1.0 = por defecto, 0 = sin relieve, 2.0 = el doble de marcado. */
+int64_t g3d_set_auto_relief(float strength) {
+    g3d_texture_auto_normal_set(strength);
+    return 1;
+}
+int64_t g3d_set_wireframe_mode(int enabled) {
+    g3d_renderer_set_wireframe_mode(enabled);
+    return 1;
+}
+
+int64_t g3d_set_shadows(int enabled) {
+    g3d_renderer_set_shadows(enabled);
+    return 1;
+}
+
+int64_t g3d_set_shadow_resolution(int64_t resolution) {
+    g3d_renderer_set_shadow_resolution((uint32_t)resolution);
+    return 1;
+}
+
+/* HDR post pipeline */
+int64_t g3d_set_hdr(int64_t enabled) {
+    g3d_renderer_set_hdr((int)enabled);
+    return 1;
+}
+/* Image based lighting: real reflections/ambient captured from the sky.
+   intensity scales it (1.0 = the sky's own radiance). */
+int64_t g3d_set_ibl(int64_t enable, float intensity) {
+    g3d_ibl_set_enabled((int)enable);
+    g3d_ibl_set_intensity(intensity);
+    return 1;
+}
+/* Occlusion culling: skip geometry fully hidden behind other geometry. */
+int64_t g3d_set_occlusion(int64_t enable) {
+    g3d_occlusion_set_enabled((int)enable);
+    return 1;
+}
+/* SMAA 1x anti-aliasing (also the prerequisite for a spatial upscaler). */
+int64_t g3d_set_smaa(int64_t enable) {
+    g3d_smaa_set_enabled((int)enable);
+    return 1;
+}
+/* FSR 1 upscaling: render at `scale` of the display and upscale back.
+   scale 1.0 = native (nothing to upscale). 0.667 = "quality" 1080p<-720p. */
+int64_t g3d_set_fsr(int on, float scale, float sharp) {
+    g3d_fsr_set_enabled(on);
+    g3d_fsr_set_sharpness(sharp);
+    g3d_renderer_set_render_scale(on ? scale : 1.0f);
+    return 1;
+}
+
+/* Same, but say the render resolution in pixels instead of a fraction: you
+   think "render at 720p and upscale to whatever the window is", not "0.5".
+   Survives a set_mode change, which a fixed fraction wouldn't. The height
+   drives it (the aspect ratio comes from the display). */
+/* g3d_set_output(ancho, alto, hz): salida de video de la consola (PS5 con Vulkan). Solo vale ANTES del primer set_mode:
+   lo leen libbggfx (escala del juego) y el backend Vulkan (modo de pantalla) al abrir el video. En PC no hace nada. */
+int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh) {
+#ifdef __PROSPERO__
+    char v[32];
+    if (width > 0 && height > 0) { snprintf(v, sizeof v, "%dx%d", (int)width, (int)height); setenv("G3D_PS5_RES", v, 1); }
+    if (refresh > 0) { snprintf(v, sizeof v, "%d", (int)refresh); setenv("G3D_PS5_HZ", v, 1); }
+    return 1;
+#else
+    return 0;
+#endif
+}
+int64_t g3d_set_fsr_height(int on, int render_h, float sharp) {
+    uint32_t dw = 0, dh = 0;
+    g3d_renderer_get_display_size(&dw, &dh);
+    g3d_fsr_set_enabled(on);
+    g3d_fsr_set_sharpness(sharp);
+    if (!on || render_h <= 0 || dh == 0) {
+        g3d_renderer_set_render_scale(1.0f);
+        return 1;
+    }
+    float scale = (float)render_h / (float)dh;
+    if (scale > 1.0f) scale = 1.0f;   /* never render above the display */
+    g3d_renderer_set_render_scale(scale);
+    return 1;
+}
+/* Actual internal render size, so a demo can show what is really happening
+   instead of what it asked for. */
+int64_t g3d_render_width(void) {
+    uint32_t w = 0, h = 0;
+    g3d_renderer_get_render_size(&w, &h);
+    return (int64_t)w;
+}
+int64_t g3d_render_height(void) {
+    uint32_t w = 0, h = 0;
+    g3d_renderer_get_render_size(&w, &h);
+    return (int64_t)h;
+}
+/* Force a re-capture (day/night cycles, a sun that moves at runtime). */
+int64_t g3d_ibl_refresh(void) {
+    g3d_ibl_invalidate();
+    return 1;
+}
+int64_t g3d_set_exposure(float exposure) {
+    g3d_renderer_set_exposure(exposure);
+    return 1;
+}
+int64_t g3d_set_bloom(int64_t enabled, float amount, float threshold) {
+    g3d_renderer_set_bloom((int)enabled, amount, threshold);
+    return 1;
+}
+/* Trazado de rayos (Vulkan con ray_query): G3D_SET_RAYTRACING(1/0) devuelve si queda encendido (0 si no hay soporte). */
+extern int g3d_rt_available(void); extern int g3d_rt_enabled(void); extern void g3d_rt_set(int on);
+int64_t g3d_set_raytracing(int64_t enabled) { g3d_rt_set((int)enabled); return g3d_rt_enabled(); }
+/* G3D_SET_AUTO_LIGHTS(fuerza): las luces que salen solas de las piezas que brillan (bombillas de farola...); 0 = apagadas */
+extern void g3d_auto_lights_set(float k);
+int64_t g3d_set_auto_lights(float k) { g3d_auto_lights_set(k); return 1; }
+int64_t g3d_raytracing_available(void) { return g3d_rt_available(); }
+int64_t g3d_set_tonemap(int64_t mode) {
+    g3d_renderer_set_tonemap((int)mode);
+    return 1;
+}
+int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
+    g3d_renderer_set_ssao((int)enabled, radius, strength);
+    return 1;
+}
+
+int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength) {
+    g3d_renderer_set_underwater((int)on, r, g,
+                                b, strength);
+    return 1;
+}
+
+/* Beach surf + swash, from a script. Exported mainly so a running game can be
+   tuned -- and diagnosed -- without rebuilding the engine: setting `amount` to 0
+   turns the whole shore-wave path off in one line, which is the quickest way to
+   tell whether a shoreline artefact comes from it or from somewhere else. */
+int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup) {
+    g3d_water_render_set_surf(amount, wavelength,
+                              speed, runup);
+    return 1;
+}
+int64_t g3d_water_set_surf_wave(float height, float direction_deg) {
+    g3d_water_render_set_surf_wave(height, direction_deg);
+    return 1;
+}
+/* Espuma y salpicaduras. Existian los ajustes pero no habia por donde tocarlos:
+   el deslizador de espuma del editor iba al sistema viejo de flujo, no al agua
+   nueva, asi que el unico valor posible era el que trae por defecto. */
+int64_t g3d_water_set_foam(float foam, float refraction) {
+    g3d_water_render_set_detail(foam, refraction);
+    return 1;
+}
+int64_t g3d_water_set_splash(float amount, float speed) {
+    g3d_water_splash_set_amount(amount);
+    g3d_water_splash_set_threshold(speed);
+    return 1;
+}
+/* La simulacion del agua tenia ajustes que NINGUN script podia tocar: existian
+   en C pero no estaban exportados. El editor los usaba (asienta 60 s al colocar
+   agua, y pone la evaporacion a 0) y el juego no, asi que lo que se componia no
+   era lo que luego se jugaba -- un rio alimentado por un manantial salia seco
+   porque en el juego empezaba de cero y tardaba minutos en bajar. */
+/* Vegetacion sembrada. Una linea carga el fichero entero y monta los grupos de
+   instancias: emitir miles de llamadas de colocacion en el codigo generado
+   haria un main.prg inmanejable. */
+/* Contadores del renderer. Existian en C pero ningun script podia leerlos, asi
+   que para saber por que un juego va lento habia que mirar la consola del
+   editor -- y el motor los imprimia en CADA frame, que ademas cuesta. */
+int64_t g3d_draw_calls(void) {
+    return (int64_t)g3d_renderer_get_draw_calls();
+}
+int64_t g3d_triangles(void) {
+    return (int64_t)g3d_renderer_get_triangle_count();
+}
+int64_t g3d_culled(void) {
+    return (int64_t)g3d_renderer_get_culled_entities();
+}
+
+
+/* Manantiales. Existian en el editor pero NO se emitian al juego: un rio nacido
+   de un manantial se veia al componer y desaparecia al jugar. */
+
+int64_t g3d_watersim_set_viscosity(float scale) {
+    g3d_waterfield_set_viscosity(scale);
+    return 1;
+}
+
+
+int64_t g3d_water_set_caustics(float strength) {
+    g3d_water_render_set_caustics(strength);
+    return 1;
+}
+int64_t g3d_water_set_underwater_look(float visibility, float shafts) {
+    g3d_water_render_set_underwater(visibility, shafts);
+    return 1;
+}
+
+/* Fire */
+
+
+/* Clima: nieve y lluvia (ver libmod_3d_weather.h). */
+float g3d_weather_puddle(float x, float z) { float v = g3d_weather_puddle_at(x, z); return v; }
+int64_t g3d_weather_wetness(float wet, float puddles, float rain) { g3d_weather_set_wetness(wet, puddles, rain); return 1; }
+/* 0..1: cuanto esta a cubierto (techo, tunel, puente) el punto (x, y, z) / la camara. Solo se sabe mientras llueve, nieva o esta mojado. */
+
+
+int64_t g3d_weather_wind(float wx, float wz) { g3d_weather_set_wind(wx, wz); return 1; }
+int64_t g3d_weather_style(float size_mul, float speed_mul, float r, float g, float b, float area) {
+    g3d_weather_set_style(size_mul, speed_mul, r, g, b, area);
+    return 1;
+}
+
+
+/* ---- Sprites 2D dentro del mundo 3D (personajes estilo HD-2D) -------------
+   El sprite se dibuja solo (pase opaco con recorte alfa); lo que hace el
+   proceso de BennuGD2 es lo de siempre: poner x/y/z, angle, size, alpha y
+   sobre todo file/graph, que son los que eligen el fotograma. */
+
+
+int64_t g3d_sprite_set_ppu(int64_t id, float ppu) {
+    g3d_sprite_set_pixels_per_unit((int)id, ppu);
+    return 1;
+}
+
+
+/* Recorte a mano dentro del grafico, para hojas irregulares (el editor saca
+   estas medidas al detectar los fotogramas). */
+
+/* Postura que toca dibujar (0 = de frente a la camara). El angulo va en
+   milesimas de grado, como el local 'angle'. */
+int64_t g3d_sprite_dir(int64_t sprite_id, float angle_rad, int64_t ndirs) {
+    return g3d_sprite_direction((int)sprite_id, angle_rad, (int)ndirs,
+                                g3d_renderer_get_camera());
+}
+
+/* Water */
+
+
+/* Positioned water pool (a "fluid zone"): a localized animated surface at (cx,cz),
+   size_x*size_z wide, its surface at `level`, `depth` deep. For TR water rooms.
+   Several can coexist (unlike the single global g3d_water_create). */
+
+
+/* Estilo de TODAS las zonas de fluido: olas (amp,len,speed), color profundo (rgb)
+   y de orilla (rgb), y opacidad (0=transparente..1=opaco). Sin textura. */
+
+
+/* Zona de fluido desde un fichero de malla (agua que sigue la orilla del terreno). */
+
+/* Material de TODAS las zonas de fluido: 0 = agua, 1 = lava (brillante, espesa, opaca, sin reflejo). */
+int64_t g3d_fluid_kind(int64_t kind) {
+    g3d_fluid_set_kind((int)kind);
+    return 1;
+}
+int64_t g3d_fluid_style(float amp, float len, float speed, float dr, float dg, float db, float sr, float sg, float sb, float opacity) {
+    g3d_fluid_set_style(amp, len, speed,
+                        dr, dg, db,
+                        sr, sg, sb,
+                        0, opacity);
+    return 1;
+}
+
+
+/* Mirror */
+
+
+int64_t g3d_mirror_set_distance(float dist) {
+    g3d_mirror_set_max_distance(dist);
+    return 1;
+}
+
+/* Instancing */
+
+
+int64_t g3d_set_lod(float d) {
+    g3d_instances_set_lod_distance(d);
+    return 1;
+}
+int64_t g3d_set_culling(int64_t enabled) {
+    g3d_renderer_set_frustum_culling((int)enabled);
+    return 1;
+}
+int64_t g3d_set_backface_cull(int64_t enabled) {
+    g3d_renderer_set_backface_cull((int)enabled);
+    return 1;
+}
+/* Floating origin: shift the whole world by (-dx,-dy,-dz) so coordinates stay
+   small far from the origin (float precision). The game calls this when the
+   camera drifts past a threshold, then offsets its own camera + bookkeeping. */
+int64_t g3d_world_rebase(float dx, float dy, float dz) {
+    g3d_entity_impl_rebase(dx, dy, dz);
+    return 1;
+}
+
+/* ---- world streaming (tile ring manager) ---- */
+
+
+/* ---- procedural world generation ---- */
+
+
+/* Prefabs */
+
+
+/* Mouse -> world picking */
+
+
+/* Terrain texture painting */
+
+
+/* Cloth */
+
+
+/* Donde esta un punto de la cuerda. Se devuelve un eje por llamada, que es como
+   se leen las cosas desde BennuGD2 sin punteros. */
+float g3d_rope_x(int64_t rope, int64_t punto) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)rope, (int)punto, &x, &y, &z);
+    return x;
+}
+float g3d_rope_y(int64_t rope, int64_t punto) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)rope, (int)punto, &x, &y, &z);
+    return y;
+}
+float g3d_rope_z(int64_t rope, int64_t punto) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)rope, (int)punto, &x, &y, &z);
+    return z;
+}
+
+
+/* Flow (waterfalls / rivers) */
+
+
+/* Particles */
+
+
+/* Lighting wrappers */
+/* g3d_light_create(tipo) -- sin color.
+   El color de una luz llevada por un PROCESS sale de color_r/g/b, que el hook
+   vuelca cada frame: los tres flotantes de la version larga los pisaba el
+   propio hook en el primer frame, asi que eran ruido en el codigo generado.
+   La firma de cuatro sigue existiendo para quien la use. */
+int64_t g3d_light_create_type(int64_t type) {
+    
+    /* Blanco de partida: si el proceso no toca color_r/g/b, BennuGD ya los deja
+       en 255 y el hook envia blanco de todos modos. */
+    return g3d_light_impl_create((int)type, 1.0f, 1.0f, 1.0f);
+}
+
+int64_t g3d_light_create(int type, float r, float g, float b) {
+    
+    return g3d_light_impl_create(type, r, g, b);
+}
+
+int64_t g3d_light_set_position(int light_id, float x, float y, float z) {
+    return g3d_light_impl_set_position(light_id, x, y, z);
+}
+
+int64_t g3d_light_set_direction(int light_id, float dx, float dy, float dz) {
+    return g3d_light_impl_set_direction(light_id, dx, dy, dz);
+}
+
+int64_t g3d_light_set_intensity(int light_id, float intensity) {
+    return g3d_light_impl_set_intensity(light_id, intensity);
+}
+
+int64_t g3d_light_set_color(int light_id, float r, float g, float b) {
+    return g3d_light_impl_set_color(light_id, r, g, b);
+}
+
+/* ----------------------------------------------------------------------------
+   DAY / NIGHT CYCLE
+
+   g3d_set_sun(t): t in [0,1) is the time of day. Drives the scene's main
+   directional light (direction + color + intensity), the ambient light and the
+   sky (clear) colour through sunrise -> noon -> sunset -> night. Encapsulated in
+   C so a script only has to advance t.
+   ---------------------------------------------------------------------------- */
+
+static float g3d_clampf(float v, float a, float b) {
+    return v < a ? a : (v > b ? b : v);
+}
+static float g3d_lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+int64_t g3d_set_sun(float t) {
+    float a = t * 6.2831853f; /* full circle */
+    float ca = cosf(a);
+    float sa = sinf(a); /* sun elevation: >0 day, <0 night */
+
+    /* Light travel direction (from sun toward ground), with a constant Z tilt
+       so shadows have some depth. */
+    float dx = -ca, dy = -sa, dz = 0.35f;
+    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-6f) len = 1.0f;
+    dx /= len; dy /= len; dz /= len;
+
+    float day = g3d_clampf(sa, 0.0f, 1.0f);            /* 0 night .. 1 noon */
+    float warmth = 1.0f - g3d_clampf(sa / 0.30f, 0.0f, 1.0f); /* 1 near horizon */
+
+    /* Sun colour: warm orange near the horizon, near-white at noon */
+    float lr = 1.0f;
+    float lg = g3d_lerpf(0.97f, 0.45f, warmth);
+    float lb = g3d_lerpf(0.92f, 0.22f, warmth);
+    float intensity = day * 1.6f;
+
+    /* Ambient: dim blue at night, bright at midday */
+    float ar = g3d_lerpf(0.05f, 0.40f, day);
+    float ag = g3d_lerpf(0.06f, 0.42f, day);
+    float ab = g3d_lerpf(0.12f, 0.46f, day);
+
+    /* Sky: dark blue night -> light blue day, with warm horizon at dawn/dusk */
+    float skr = g3d_lerpf(0.02f, 0.45f, day);
+    float skg = g3d_lerpf(0.03f, 0.65f, day);
+    float skb = g3d_lerpf(0.07f, 0.95f, day);
+    float wf = warmth * g3d_clampf(sa * 3.0f, 0.0f, 1.0f);
+    skr = g3d_lerpf(skr, 0.85f, wf);
+    skg = g3d_lerpf(skg, 0.50f, wf);
+    skb = g3d_lerpf(skb, 0.32f, wf);
+
+    /* Apply to the active scene's main directional light */
+    int lc = 0;
+    int *lids = g3d_scene_impl_get_lights(&lc);
+    for (int i = 0; i < lc; i++) {
+        G3DLight *l = g3d_light_impl_get(lids[i]);
+        if (l && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) {
+            g3d_light_impl_set_direction(lids[i], dx, dy, dz);
+            g3d_light_impl_set_color(lids[i], lr, lg, lb);
+            g3d_light_impl_set_intensity(lids[i], intensity);
+            break;
+        }
+    }
+    g3d_renderer_set_ambient_light(vec3_make(ar, ag, ab), 1.0f);
+    g3d_renderer_set_clear_color(skr, skg, skb, 1.0f);
+    return 1;
+}
+
+int64_t g3d_light_set_range(int light_id, float range) {
+    return g3d_light_impl_set_range(light_id, range);
+}
+
+int64_t g3d_light_set_cone(int light_id, float angle) {
+    return g3d_light_impl_set_cone(light_id, angle);
+}
+
+int64_t g3d_light_enable_shadow(int light_id, int enabled) {
+    return g3d_light_impl_enable_shadow(light_id, enabled);
+}
+
+int64_t g3d_light_set_shadow_quality(int light_id, int resolution) {
+    /* La resolucion por-luz que guardaba esto NO la mira la pasada de sombra
+       direccional (usa la del renderer). Era un mando muerto: subias la calidad y
+       no cambiaba nada. Ahora ademas ajusta la del renderer, que es la que manda.
+       Para el caso normal (una luz de sol) hace lo que uno espera.
+       [equivale a G3D_SET_SHADOW_RESOLUTION] */
+    g3d_light_impl_set_shadow_quality(light_id, resolution);   /* se conserva por compatibilidad */
+    g3d_renderer_set_shadow_resolution((uint32_t)resolution);
+    return 1;
+}
+
+/* OBSOLETA: no hacia nada (stub). La proyeccion de la camara se controla con
+   G3D_CAMERA_SET_FOV. Se mantiene para no romper programas que la llamen. */
+int64_t g3d_camera_set_projection(int64_t camera_id, int64_t projection_type) { return 1; }
+int64_t g3d_camera_set_fov(int64_t camera_id, float fov) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam)
+        return 0;
+    g3d_camera_set_perspective(cam, fov, 16.0f / 9.0f, 0.1f, 1000.0f);
+    return 1;
+}
+
+/* ---- physics: collision + character controller ---- */
+
+
+/* La colision del modelo entero: exacta (fija) o su envolvente (se mueve).
+   Ambas son solo-Jolt (implementadas en libmod_3d_jolt.cpp); con USE_JOLT
+   apagado (hoy PS5, mientras se porta Jolt por separado) no hay a que
+   llamar, asi que degradan a "no se pudo" en vez de dejar sin definir. */
+/* ---- Deshacer una escena para montar otra ----
+   Estas cuatro existian en C pero no estaban en la lista de BennuGD2, asi que un
+   juego que cambia de mapa no podia soltar la vegetacion, las zonas pintadas, los
+   manantiales ni los personajes de la anterior: se quedaban puestos encima de la
+   nueva. */
+
+
+/* ---- raycast vehicle ---- */
+
+
+/* ---- rigid bodies ---- */
+
+
+/* ---- Carreteras (libmod_3d_road.c): solo por donde se puede circular ---- */
+
+

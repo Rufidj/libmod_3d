@@ -280,6 +280,9 @@ uint32_t g3d_renderer_get_culled_entities(void);
 void g3d_renderer_draw_bounding_box(Vec3 min, Vec3 max, Vec3 color);
 void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color);
 
+/* Bandera del anfitrion: si vale 1 al dibujar, el motor borra la pantalla y la pone a 0. */
+void g3d_renderer_set_deferred_clear_flag(int *flag);
+
 #ifdef __cplusplus
 }
 #endif

@@ -18,6 +18,13 @@
 DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     /* 3D */
     { "C_3D",                   TYPE_QWORD, C_3D},
+#ifdef __BGD3__
+    /* Plataformas que el motor soporta y BennuGD3 aun no define (mismos valores que BennuGD2), para que los
+       juegos que comparan os_id con ellas compilen igual en los dos. */
+    { "OS_PS5",                 TYPE_QWORD, 1006},
+    { "OS_WEB",                 TYPE_QWORD, 1007},
+    { "OS_VITA",                TYPE_QWORD, 1008},
+#endif
 
     /* Light types */
     {"G3D_LIGHT_DIRECTIONAL",   TYPE_INT,   0},
@@ -233,6 +240,7 @@ int64_t g3d_mouse_update_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mouse_dx_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mouse_dy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_wireframe_mode_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_auto_relief_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_shadows_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_shadow_resolution_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_hdr_bgd(INSTANCE *my, int64_t *params);
@@ -982,6 +990,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_MAP", "III", TYPE_INT, g3d_material_set_map_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
+    FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),
     FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),
     FUNC("G3D_RAYTRACING_AVAILABLE", "", TYPE_INT, g3d_raytracing_available_bgd),
     FUNC("G3D_SET_AUTO_LIGHTS", "F", TYPE_INT, g3d_set_auto_lights_bgd),
