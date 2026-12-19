@@ -2438,3 +2438,13 @@ int64_t g3d_set_taa_bgd(INSTANCE *my, int64_t *params) { g3d_taa_set_enabled((in
 int64_t g3d_taa_blend_bgd(INSTANCE *my, int64_t *params) { g3d_taa_set_blend(*(float *)&params[0]); return 0; }
 int64_t g3d_taa_reset_bgd(INSTANCE *my, int64_t *params) { g3d_taa_reset(); g3d_fsr3_reset(); return 0; }
 int64_t g3d_set_fsr3_bgd(INSTANCE *my, int64_t *params) { return g3d_set_fsr3((int)params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params) { return g3d_set_auto_exposure(params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params) { return g3d_set_exposure_range(*(float *)&params[0], *(float *)&params[1]); }
+int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params) { return g3d_set_grading(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params) { return g3d_set_lens(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params) {
+    const char *path = (const char *)string_get(params[0]);
+    int64_t r = g3d_set_lut(path, *(float *)&params[1]);
+    string_discard(params[0]);
+    return r;
+}

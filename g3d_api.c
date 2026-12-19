@@ -39,6 +39,7 @@
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
 #include "libmod_3d_fsr3.h"
+#include "libmod_3d_post.h"
 #include "libmod_3d_trlevel.h"
 #include "libmod_3d_physics.h"
 #include "libmod_3d_anim.h"
@@ -1193,6 +1194,12 @@ int64_t g3d_set_tonemap(int64_t mode) {
     g3d_renderer_set_tonemap((int)mode);
     return 1;
 }
+/* Posproceso de camara (libmod_3d_post.c) */
+int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed) { g3d_post_set_auto_exposure((int)on, comp_ev, speed); return 1; }
+int64_t g3d_set_exposure_range(float min_ev, float max_ev) { g3d_post_set_exposure_range(min_ev, max_ev); return 1; }
+int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation) { g3d_post_set_grading(temperature, tint, contrast, saturation); return 1; }
+int64_t g3d_set_lens(float vignette, float grain, float chromatic) { g3d_post_set_lens(vignette, grain, chromatic); return 1; }
+int64_t g3d_set_lut(const char *path, float strength) { return g3d_post_set_lut(path, strength); }
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
     g3d_renderer_set_ssao((int)enabled, radius, strength);
     return 1;

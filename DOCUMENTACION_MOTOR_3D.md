@@ -407,7 +407,12 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_SET_WIREFRAME_MODE` | `I`→I | Modo alambre on/off. |
 | `G3D_SET_SHADOWS` | `I`→I | Sombras globales on/off. |
 | `G3D_SET_HDR` | `I`→I | Render HDR on/off. |
-| `G3D_SET_TONEMAP` | `I`→I | Tonemapping on/off. |
+| `G3D_SET_TONEMAP` | `I`→I | Curva de tonos: 0 = recorte (por omisión), 1 = ACES, 2 = AgX (luces que se desaturan con naturalidad, como Blender), 3 = Khronos PBR Neutral (respeta los colores de las texturas y solo comprime las luces). |
+| `G3D_SET_AUTO_EXPOSURE` | (on I, compensación F, velocidad F)→I | Exposición automática, como el ojo o una cámara: mide la luz (con más peso en el centro) y se adapta poco a poco; a la luz se adapta el doble de rápido que a la oscuridad. `compensación` en pasos (+1 = el doble de claro); `velocidad` en 1/s (0 = 1.5). Con ella encendida, `G3D_SET_EXPOSURE` queda compensada: para aclarar u oscurecer se usa `compensación`. |
+| `G3D_SET_EXPOSURE_RANGE` | (mín F, máx F)→I | Cuánto puede corregir la exposición automática, en pasos (por omisión −4..+4). |
+| `G3D_SET_GRADING` | (temperatura F, tinte F, contraste F, saturación F)→I | Gradación de color: temperatura −1..1 (+ = cálido), tinte −1..1 (+ = magenta), contraste y saturación (1 = sin cambio, 0 de saturación = blanco y negro). |
+| `G3D_SET_LENS` | (viñeta F, grano F, aberración F)→I | Efectos de lente, 0..1 cada uno (0 = apagado). La aberración cromática es la más cara (~0,4 ms a 1440p). |
+| `G3D_SET_LUT` | (ruta S, fuerza F)→I | Tabla de color 3D: PNG en tira (N·N × N, el formato de Unity/Unreal; también vertical) o `.cube` (DaVinci Resolve, Photoshop, Premiere...). `fuerza` 0..1 mezcla con la imagen original. Ruta `""` la quita. Devuelve 1 si se cargó. |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |

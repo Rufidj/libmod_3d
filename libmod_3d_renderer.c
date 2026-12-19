@@ -50,6 +50,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_fsr.h"
 #include "libmod_3d_taa.h"
 #include "libmod_3d_fsr3.h"
+#include "libmod_3d_post.h"
 #include "libmod_3d_cloud_glsl.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
@@ -375,6 +376,7 @@ void g3d_renderer_shutdown(void) {
     g_skin_state = -1;
     g3d_taa_shutdown();
     g3d_fsr3_shutdown();
+    g3d_post_shutdown();
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
 }
@@ -1238,16 +1240,54 @@ static const char *hdr_blur_frag =
 static const char *hdr_resolve_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
-    "uniform sampler2D uHDR; uniform sampler2D uBloom; uniform sampler2D uAO;\n"
+    "uniform sampler2D uHDR; uniform sampler2D uBloom; uniform sampler2D uAO; uniform sampler2D uExpTex; uniform sampler2D uLut;\n"
     "uniform float uExposure; uniform float uBloomAmt; uniform int uTonemap; uniform int uUseAO;\n"
     "uniform float uFlipH;\n"   /* Vulkan: en la pantalla gl_FragCoord.y empieza arriba; uFlipH = alto de la pantalla lo devuelve al origen de GL */
+    /* libmod_3d_post.c: uAE = (auto, compensacion, min, max); uGrade = (temperatura, tinte, contraste, saturacion);
+       uLens = (vineta, grano, aberracion, tiempo); uLutP = (N, fuerza) */
+    "uniform vec4 uAE; uniform vec4 uGrade; uniform vec4 uLens; uniform vec2 uLutP; uniform vec2 uOutSize;\n"
+    "const vec3 LW = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
+    /* AgX (Troy Sobotka; ajuste polinomico de la curva base): luz lineal -> imagen ya codificada para pantalla */
+    "vec3 agxc(vec3 x){ vec3 x2 = x*x; vec3 x4 = x2*x2; return 15.5*x4*x2 - 40.14*x4*x + 31.96*x4 - 6.868*x2*x + 0.4298*x2 + 0.1191*x - 0.00232; }\n"
+    "vec3 agx(vec3 v){\n"
+    "  v = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051, 0.0784335999999992, 0.878468636469772, 0.0784336,\n"
+    "           0.0792237451477643, 0.0791661274605434, 0.879142973793104) * v;\n"
+    "  v = (clamp(log2(max(v, vec3(1e-10))), -12.47393, 4.026069) + 12.47393) / 16.499999;\n"
+    "  v = agxc(v);\n"
+    "  v = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438, -0.0980208811401368, 1.15190312990417, -0.0980434501171241,\n"
+    "           -0.0990297440797205, -0.0989611768448433, 1.15107367264116) * v;\n"
+    "  return clamp(v, 0.0, 1.0); }\n"
+    /* Khronos PBR Neutral: deja igual los colores por debajo de 0.76 y comprime solo las luces */
+    "vec3 neutral(vec3 c){ float x = min(c.r, min(c.g, c.b)); c -= x < 0.08 ? x - 6.25*x*x : 0.04;\n"
+    "  float pk = max(c.r, max(c.g, c.b)); if (pk < 0.76) return c;\n"
+    "  float np = 1.0 - 0.0576 / (pk - 0.52); c *= np / pk;\n"
+    "  return mix(c, vec3(np), 1.0 - 1.0 / (0.15 * (pk - np) + 1.0)); }\n"
     "void main(){\n"
     "  float ao = (uUseAO == 1) ? mix(1.0, texture(uAO, vUV).r, 0.75) : 1.0;\n"   /* 75% strength: darken crevices, keep open areas clean */
     "  vec2 fc = gl_FragCoord.xy; if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
     "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb;\n"   /* 1:1, no bilinear softening */
-    "  vec3 c = hdr * uExposure * ao + texture(uBloom, vUV).rgb * uBloomAmt;\n"
-    "  c = (uTonemap == 1) ? aces(c) : min(c, vec3(1.0));\n"
+    "  if (uLens.z > 0.0) { vec2 uv = (fc + 0.5) / vec2(textureSize(uHDR, 0)); vec2 d = (uv - 0.5) * uLens.z * 0.012;\n"
+    "    hdr.r = texture(uHDR, uv + d).r; hdr.b = texture(uHDR, uv - d).b; }\n"
+    "  float ae = 1.0;\n"   /* objetivo: media logaritmica (con peso al centro) de 2^-3.4 en luz lineal, ajustada para que una escena normal no cambie */
+    "  if (uAE.x > 0.5) { float ev = clamp(-3.4 - texelFetch(uExpTex, ivec2(0), 0).r + uAE.y, uAE.z, uAE.w); ae = exp2(ev / 2.2); }\n"
+    "  vec3 c = hdr * uExposure * ao * ae + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
+    "  if (uGrade.x != 0.0 || uGrade.y != 0.0) { vec3 wb = vec3(1.0 + 0.15*uGrade.x, 1.0 - 0.15*uGrade.y, 1.0 - 0.15*uGrade.x); c *= wb / dot(wb, LW); }\n"
+    "  if (uTonemap == 1) c = aces(c);\n"
+    "  else if (uTonemap == 2) c = agx(pow(max(c, vec3(0.0)), vec3(2.2)));\n"
+    "  else if (uTonemap == 3) c = pow(max(neutral(pow(max(c, vec3(0.0)), vec3(2.2))), vec3(0.0)), vec3(1.0/2.2));\n"
+    "  else c = min(c, vec3(1.0));\n"
+    "  if (uGrade.z != 1.0) c = max((c - 0.5) * uGrade.z + 0.5, vec3(0.0));\n"
+    "  if (uGrade.w != 1.0) c = max(mix(vec3(dot(c, LW)), c, uGrade.w), vec3(0.0));\n"
+    "  c = min(c, vec3(1.0));\n"
+    "  if (uLutP.x > 1.5) { float n = uLutP.x; vec3 s = c * (n - 1.0); float z0 = floor(s.b); float z1 = min(z0 + 1.0, n - 1.0);\n"
+    "    float v = (s.g + 0.5) / n;\n"
+    "    vec3 l0 = texture(uLut, vec2((z0 * n + s.r + 0.5) / (n * n), v)).rgb, l1 = texture(uLut, vec2((z1 * n + s.r + 0.5) / (n * n), v)).rgb;\n"
+    "    c = mix(c, mix(l0, l1, s.b - z0), uLutP.y); }\n"
+    "  if (uLens.x > 0.0) { vec2 q = (vUV - 0.5) * vec2(uOutSize.x / uOutSize.y, 1.0); float r = length(q) / length(vec2(uOutSize.x / uOutSize.y, 1.0) * 0.5);\n"
+    "    c *= 1.0 - min(uLens.x, 1.0) * 0.8 * smoothstep(0.3, 1.05, r); }\n"
+    "  if (uLens.y > 0.0) { float h = fract(sin(dot(fc + fract(uLens.w * 7.31) * vec2(113.0, 71.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;\n"
+    "    c = clamp(c + h * uLens.y * 0.12 * (1.0 - 0.6 * dot(c, LW)), 0.0, 1.0); }\n"
     "  F = vec4(c, 1.0); }\n";
 
 static void ensure_hdr_targets(uint32_t w, uint32_t h) {
@@ -1429,6 +1469,8 @@ void g3d_renderer_resolve_hdr(void) {
        the upscaled image is bigger than the output viewport it only reads a
        corner of it and the frame comes out cropped - which reads on screen as
        the image being magnified. */
+    /* exposicion automatica: mide la imagen que va al tonemap (antes de elegir donde escribe, porque usa sus propios destinos) */
+    void *ae_tex = g3d_post_exposure(hdr_src, g_renderer.post_geo, rw, rh, g_renderer.exposure);
     unsigned int fsr_fbo  = fsr3_out ? 0 : g3d_fsr_input_fbo(rw, rh, rvp_w, rvp_h);
     unsigned int smaa_fbo = fsr3_out ? 0 : g3d_smaa_scene_fbo(rw, rh);
     /* Where the tonemap writes: SMAA's input if it's on, else FSR's, else out. */
@@ -1444,6 +1486,7 @@ void g3d_renderer_resolve_hdr(void) {
     }
     G3DShaderProgram *ts = (G3DShaderProgram *)g_renderer.tonemap_shader;
     g3d_shader_use(ts);
+    g3d_post_bind(ts, ae_tex, g_renderer.white_rhi, rvp_w, rvp_h);
     rhi_texture_bind(hdr_src, 0);
     g3d_shader_set_int(ts, "uHDR", 0);
     rhi_texture_bind(rhi_target_color(g_renderer.bloom_rt[bloom_src]), 1);
