@@ -415,6 +415,9 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
 | `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling por hardware on/off. |
 | `G3D_SET_SMAA` | `I`→I | Antialias SMAA on/off. |
+| `G3D_SET_TAA` | `I`→I | Antialias temporal on/off (requiere HDR). Desplaza la cámara una fracción de píxel por fotograma y acumula; quita dientes y parpadeo de detalles finos. Lo que se mueve por su cuenta (entidades, piezas animadas, personajes con piel por GPU) lleva su propio vector de movimiento. Variable de entorno `G3D_TAA=0/1` lo fuerza; `G3D_TAA_VEL=0` quita los vectores por objeto (para comparar). |
+| `G3D_TAA_BLEND` | `F`→I | Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más estable, más = responde antes. |
+| `G3D_TAA_RESET` | (—)→I | Olvida el historial del TAA: llamarlo en cortes de cámara o cambios de escena. |
 | `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, escala_de_render, nitidez)` — reescalado espacial (escala < 1 = renderiza a menos y sube). |
 | `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configura FSR por altura de render. |
 | `G3D_SET_LOD` | `F`→I | Distancia base de LOD. |

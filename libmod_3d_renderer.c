@@ -48,6 +48,7 @@ int rhi_vk_screen_flip_h(void);
 #endif
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
+#include "libmod_3d_taa.h"
 #include "libmod_3d_cloud_glsl.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
@@ -363,6 +364,7 @@ void g3d_renderer_shutdown(void) {
     if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
     g_skin_phong = g_skin_shadow = NULL;
     g_skin_state = -1;
+    g3d_taa_shutdown();
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
 }
@@ -1346,6 +1348,11 @@ void g3d_renderer_resolve_hdr(void) {
         ensure_fs_quad();
     }
     if (!g_renderer.tonemap_shader) return;
+    /* TAA: la imagen acumulada sustituye al HDR del fotograma en el bloom y el tonemap */
+    rhi_texture *hdr_src = rhi_target_color(g_renderer.hdr_rt);
+    {   rhi_texture *t = (rhi_texture *)g3d_taa_resolve(hdr_src, rhi_target_depth(g_renderer.hdr_rt),
+                                                        (int)g_renderer.render_width, (int)g_renderer.render_height);
+        if (t) hdr_src = t; }
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
 
     int bloom_src = 0;
@@ -1355,7 +1362,7 @@ void g3d_renderer_resolve_hdr(void) {
         rhi_target_bind(g_renderer.bloom_rt[0]);
         G3DShaderProgram *bs = (G3DShaderProgram *)g_renderer.bright_shader;
         g3d_shader_use(bs);
-        rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 0);
+        rhi_texture_bind(hdr_src, 0);
         g3d_shader_set_int(bs, "uHDR", 0);
         g3d_shader_set_float(bs, "uThresh", g_renderer.bloom_threshold);
         rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
@@ -1409,7 +1416,7 @@ void g3d_renderer_resolve_hdr(void) {
     }
     G3DShaderProgram *ts = (G3DShaderProgram *)g_renderer.tonemap_shader;
     g3d_shader_use(ts);
-    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 0);
+    rhi_texture_bind(hdr_src, 0);
     g3d_shader_set_int(ts, "uHDR", 0);
     rhi_texture_bind(rhi_target_color(g_renderer.bloom_rt[bloom_src]), 1);
     g3d_shader_set_int(ts, "uBloom", 1);
@@ -2127,6 +2134,9 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 drawmesh = g3d_mesh_lod((G3DMesh *)entity->mesh);
         }
 
+        /* TAA: anota la matriz (y los huesos) de lo opaco, para el vector de movimiento de lo que se mueva */
+        if (!want_transparent && g3d_taa_motion_on())
+            g3d_taa_motion_note(entity_id, drawmesh, draw_matrix, skin_gpu_model((G3DMesh *)drawmesh));
         /* Render the entity's mesh (render_mesh recomputes the normal matrix
            from the model matrix internally) */
         g3d_renderer_render_mesh(drawmesh, material, draw_matrix,
@@ -2345,6 +2355,14 @@ void g3d_renderer_render(void) {
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
     skin_shaders_try();
+    if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: el desplazamiento de este fotograma (sin el, la camara tal cual) */
+        Mat4 tp = g3d_camera_get_projection(g_renderer.active_camera);
+        if (g_renderer.flip_y) { tp.m[1] = -tp.m[1]; tp.m[5] = -tp.m[5]; tp.m[9] = -tp.m[9]; tp.m[13] = -tp.m[13]; }
+        g3d_taa_frame_begin((int)g_renderer.render_width, (int)g_renderer.render_height, g3d_camera_get_view(g_renderer.active_camera), tp);
+        Mat4 rp = g3d_camera_get_projection(g_renderer.active_camera);   /* ya desplazada: la de rasterizar */
+        if (g_renderer.flip_y) { rp.m[1] = -rp.m[1]; rp.m[5] = -rp.m[5]; rp.m[9] = -rp.m[9]; rp.m[13] = -rp.m[13]; }
+        g3d_taa_set_raster_proj(rp);
+    }
     g3d_weather_frame(g_renderer.active_camera);   /* mapa de techos para la lluvia y el suelo mojado */
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
@@ -2479,6 +2497,7 @@ void g3d_renderer_render(void) {
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");
     g3d_renderer_resolve_hdr();       /* HDR + bloom -> host FBO (no-op if HDR off) */
+    g3d_taa_jitter_off();
     G3D_STG("resolve_hdr");
     g3d_renderer_end_frame();
 #ifdef __vita__
