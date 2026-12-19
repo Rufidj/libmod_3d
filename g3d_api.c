@@ -38,6 +38,7 @@
 #include "libmod_3d_occlusion.h"
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
+#include "libmod_3d_fsr3.h"
 #include "libmod_3d_trlevel.h"
 #include "libmod_3d_physics.h"
 #include "libmod_3d_anim.h"
@@ -1112,6 +1113,13 @@ int64_t g3d_set_smaa(int64_t enable) {
 }
 /* FSR 1 upscaling: render at `scale` of the display and upscale back.
    scale 1.0 = native (nothing to upscale). 0.667 = "quality" 1080p<-720p. */
+/* FSR 3.1 (reescalado temporal, sustituye al TAA y a FSR 1): escala de render y nitidez (0 = sin RCAS) */
+int64_t g3d_set_fsr3(int on, float scale, float sharp) {
+    g3d_fsr3_set(on, scale, sharp);
+    if (on) g3d_fsr_set_enabled(0);
+    g3d_renderer_set_render_scale(on ? g3d_fsr3_scale() : 1.0f);
+    return 1;
+}
 int64_t g3d_set_fsr(int on, float scale, float sharp) {
     g3d_fsr_set_enabled(on);
     g3d_fsr_set_sharpness(sharp);

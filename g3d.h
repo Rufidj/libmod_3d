@@ -46,6 +46,7 @@
 #include "libmod_3d_occlusion.h"
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
+#include "libmod_3d_fsr3.h"
 #include "libmod_3d_trlevel.h"
 #include "libmod_3d_physics.h"
 #include "libmod_3d_anim.h"
@@ -184,6 +185,7 @@ int64_t g3d_set_ibl(int64_t enable, float intensity);
 int64_t g3d_set_occlusion(int64_t enable);
 int64_t g3d_set_smaa(int64_t enable);
 int64_t g3d_set_fsr(int on, float scale, float sharp);
+int64_t g3d_set_fsr3(int on, float scale, float sharp);   /* FSR 3.1 temporal: escala 0.5..1, nitidez 0..1 */
 int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh);
 int64_t g3d_set_fsr_height(int on, int render_h, float sharp);
 int64_t g3d_render_width(void);

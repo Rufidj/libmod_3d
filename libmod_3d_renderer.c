@@ -49,6 +49,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_fsr.h"
 #include "libmod_3d_taa.h"
+#include "libmod_3d_fsr3.h"
 #include "libmod_3d_cloud_glsl.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
@@ -365,6 +366,7 @@ void g3d_renderer_shutdown(void) {
     g_skin_phong = g_skin_shadow = NULL;
     g_skin_state = -1;
     g3d_taa_shutdown();
+    g3d_fsr3_shutdown();
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
 }
@@ -1348,11 +1350,36 @@ void g3d_renderer_resolve_hdr(void) {
         ensure_fs_quad();
     }
     if (!g_renderer.tonemap_shader) return;
-    /* TAA: la imagen acumulada sustituye al HDR del fotograma en el bloom y el tonemap */
+    /* Donde acaba la imagen (rvp): la pantalla del anfitrion o, si se dibuja en un GRAPH, todo su tamano */
+    int rw = (int)g_renderer.render_width, rh = (int)g_renderer.render_height;
+    int rvp_x = g_renderer.vp_x, rvp_y = g_renderer.vp_y;
+    int rvp_w = g_renderer.vp_w, rvp_h = g_renderer.vp_h;
+    if (g_renderer.target_fbo != 0) {
+        rvp_x = 0; rvp_y = 0;
+        rvp_w = g_renderer.display_width; rvp_h = g_renderer.display_height;
+    }
+    /* TAA: la imagen acumulada sustituye al HDR del fotograma en el bloom y el tonemap.
+       FSR 3.1: lo mismo, pero ya a la resolucion de salida (y entonces sin SMAA ni FSR 1) */
     rhi_texture *hdr_src = rhi_target_color(g_renderer.hdr_rt);
-    {   rhi_texture *t = (rhi_texture *)g3d_taa_resolve(hdr_src, rhi_target_depth(g_renderer.hdr_rt),
-                                                        (int)g_renderer.render_width, (int)g_renderer.render_height);
-        if (t) hdr_src = t; }
+    int fsr3_out = 0;
+    if (g3d_fsr3_enabled() && g_renderer.active_camera) {
+        rhi_texture *depth = rhi_target_depth(g_renderer.hdr_rt);
+        rhi_texture *mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
+        if (mv) {
+            static unsigned int t_prev = 0;
+            unsigned int now = SDL_GetTicks();
+            float dt = t_prev ? (float)(now - t_prev) / 1000.0f : 1.0f / 60.0f;
+            t_prev = now;
+            float jx, jy; g3d_taa_jitter_pixels(&jx, &jy);
+            if (g_renderer.flip_y) jy = -jy;                  /* desplazamiento del contenido en la textura, como FSR lo espera */
+            Mat4 pr = g3d_camera_get_projection(g_renderer.active_camera);
+            rhi_texture *t = (rhi_texture *)g3d_fsr3_dispatch(hdr_src, depth, mv, rw, rh, rvp_w, rvp_h, pr, jx, jy, dt, g3d_taa_take_reset());
+            if (t) { hdr_src = t; fsr3_out = 1; }
+        }
+    } else {
+        rhi_texture *t = (rhi_texture *)g3d_taa_resolve(hdr_src, rhi_target_depth(g_renderer.hdr_rt), rw, rh);
+        if (t) hdr_src = t;
+    }
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
 
     int bloom_src = 0;
@@ -1389,20 +1416,13 @@ void g3d_renderer_resolve_hdr(void) {
        rvp = where the final image lands. smaa/fsr chain their intermediates at
        render res, so each stage writes to the next one's buffer and whoever is
        last writes to the real target. */
-    int rw = (int)g_renderer.render_width, rh = (int)g_renderer.render_height;
-    int rvp_x = g_renderer.vp_x, rvp_y = g_renderer.vp_y;
-    int rvp_w = g_renderer.vp_w, rvp_h = g_renderer.vp_h;
-    if (g_renderer.target_fbo != 0) {
-        rvp_x = 0; rvp_y = 0;
-        rvp_w = g_renderer.display_width; rvp_h = g_renderer.display_height;
-    }
     /* FSR must upscale to the size of the viewport it will actually write into,
        not to the logical display size. RCAS is a 1:1 pass (texelFetch), so if
        the upscaled image is bigger than the output viewport it only reads a
        corner of it and the frame comes out cropped - which reads on screen as
        the image being magnified. */
-    unsigned int fsr_fbo  = g3d_fsr_input_fbo(rw, rh, rvp_w, rvp_h);
-    unsigned int smaa_fbo = g3d_smaa_scene_fbo(rw, rh);
+    unsigned int fsr_fbo  = fsr3_out ? 0 : g3d_fsr_input_fbo(rw, rh, rvp_w, rvp_h);
+    unsigned int smaa_fbo = fsr3_out ? 0 : g3d_smaa_scene_fbo(rw, rh);
     /* Where the tonemap writes: SMAA's input if it's on, else FSR's, else out. */
     if (smaa_fbo) {
         rhi_gl_target_bind_raw((uint32_t)(smaa_fbo));
@@ -2355,6 +2375,11 @@ void g3d_renderer_render(void) {
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
     skin_shaders_try();
+    {   /* FSR 3.1: renderiza a su escala y el TAA solo pone el desplazamiento (con mas fases) y los vectores */
+        int f3 = g3d_fsr3_enabled() && g_renderer.hdr_active && g_renderer.active_camera;
+        if (f3 && fabsf(g_renderer.render_scale - g3d_fsr3_scale()) > 1e-4f) g3d_renderer_set_render_scale(g3d_fsr3_scale());
+        g3d_taa_set_external(f3, f3 ? g3d_fsr3_jitter_phases((int)g_renderer.render_width, (int)g_renderer.display_width) : 0);
+    }
     if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: el desplazamiento de este fotograma (sin el, la camara tal cual) */
         Mat4 tp = g3d_camera_get_projection(g_renderer.active_camera);
         if (g_renderer.flip_y) { tp.m[1] = -tp.m[1]; tp.m[5] = -tp.m[5]; tp.m[9] = -tp.m[9]; tp.m[13] = -tp.m[13]; }

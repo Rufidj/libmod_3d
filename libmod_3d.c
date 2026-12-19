@@ -2436,4 +2436,5 @@ int64_t g3d_animator_ik_off_bgd(INSTANCE *my, int64_t *params) {
 #include "libmod_3d_taa.h"
 int64_t g3d_set_taa_bgd(INSTANCE *my, int64_t *params) { g3d_taa_set_enabled((int)params[0]); return 0; }
 int64_t g3d_taa_blend_bgd(INSTANCE *my, int64_t *params) { g3d_taa_set_blend(*(float *)&params[0]); return 0; }
-int64_t g3d_taa_reset_bgd(INSTANCE *my, int64_t *params) { g3d_taa_reset(); return 0; }
+int64_t g3d_taa_reset_bgd(INSTANCE *my, int64_t *params) { g3d_taa_reset(); g3d_fsr3_reset(); return 0; }
+int64_t g3d_set_fsr3_bgd(INSTANCE *my, int64_t *params) { return g3d_set_fsr3((int)params[0], *(float *)&params[1], *(float *)&params[2]); }

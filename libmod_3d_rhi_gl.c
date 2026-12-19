@@ -187,6 +187,12 @@ static GLenum gl_compressed(rhi_format f) {
 #ifndef GL_R32F
 #define GL_R32F 0x822E
 #endif
+#ifndef GL_R32UI
+#define GL_R32UI 0x8236
+#endif
+#ifndef GL_RED_INTEGER
+#define GL_RED_INTEGER 0x8D94
+#endif
 #ifndef GL_RG16F
 #define GL_RG16F 0x822F
 #endif
@@ -202,6 +208,7 @@ static int gl_data_format(rhi_format f, GLenum *in, GLenum *ex) {
         case RHI_FMT_RGB16F:  *in = GL_RGB16F;  *ex = GL_RGB;  return 1;
         case RHI_FMT_RGBA16F: *in = GL_RGBA16F; *ex = GL_RGBA; return 1;
         case RHI_FMT_RGBA32F: *in = GL_RGBA32F; *ex = GL_RGBA; return 1;
+        case RHI_FMT_R32UI:   *in = GL_R32UI;   *ex = GL_RED_INTEGER; return 1;
         case RHI_FMT_D32F:    *in = GL_DEPTH_COMPONENT; *ex = GL_DEPTH_COMPONENT; return 1;
         default: return 0;
     }
@@ -234,13 +241,14 @@ static rhi_texture *gl_texture_create(const rhi_texture_desc *d) {
            textura incompleta no solo muestrea raro: glGetTexImage devuelve basura, que parece un compute roto. */
         uint32_t lv = d->mip_levels ? d->mip_levels : 1;
         uint32_t w = d->width, h = d->height;
+        GLenum ty = d->format == RHI_FMT_R32UI ? GL_UNSIGNED_INT : GL_FLOAT;
         for (uint32_t l = 0; l < lv; l++) {
             if (d->cube) {
-                for (int f = 0; f < 6; f++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, 0, ex, GL_FLOAT, NULL);
+                for (int f = 0; f < 6; f++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, 0, ex, ty, NULL);
             } else if (d->layers > 1) {
-                glTexImage3D(GL_TEXTURE_2D_ARRAY, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, (GLsizei)d->layers, 0, ex, GL_FLOAT, NULL);
+                glTexImage3D(GL_TEXTURE_2D_ARRAY, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, (GLsizei)d->layers, 0, ex, ty, NULL);
             } else {
-                glTexImage2D(GL_TEXTURE_2D, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, 0, ex, GL_FLOAT, NULL);
+                glTexImage2D(GL_TEXTURE_2D, (GLint)l, (GLint)in, (GLsizei)w, (GLsizei)h, 0, ex, ty, NULL);
             }
             w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
         }
@@ -256,6 +264,7 @@ static void gl_texture_update(rhi_texture *t, uint32_t level, uint32_t layer, ui
     GLenum in, ex;
     GLenum ty = GL_FLOAT;
     if (!gl_data_format(t->format, &in, &ex)) { ex = GL_RGBA; ty = GL_UNSIGNED_BYTE; }
+    else if (t->format == RHI_FMT_R32UI) ty = GL_UNSIGNED_INT;
     glBindTexture(t->target, t->id);
     if (t->target == GL_TEXTURE_CUBE_MAP) glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer, (GLint)level, (GLint)x, (GLint)y, (GLsizei)w, (GLsizei)h, ex, ty, data);
     else if (t->target == GL_TEXTURE_2D_ARRAY) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)w, (GLsizei)h, 1, ex, ty, data);

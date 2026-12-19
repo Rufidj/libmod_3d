@@ -272,6 +272,7 @@ int64_t g3d_set_fsr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_taa_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_taa_blend_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_taa_reset_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_fsr3_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_output_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_render_width_bgd(INSTANCE *my, int64_t *params);
@@ -822,6 +823,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_TAA", "I", TYPE_INT, g3d_set_taa_bgd),
     FUNC("G3D_TAA_BLEND", "F", TYPE_INT, g3d_taa_blend_bgd),
     FUNC("G3D_TAA_RESET", "", TYPE_INT, g3d_taa_reset_bgd),
+    FUNC("G3D_SET_FSR3", "IFF", TYPE_INT, g3d_set_fsr3_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),
     FUNC("G3D_SET_OUTPUT", "III", TYPE_INT, g3d_set_output_bgd),
     FUNC("G3D_RENDER_WIDTH", "", TYPE_INT, g3d_render_width_bgd),

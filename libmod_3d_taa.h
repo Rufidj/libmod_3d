@@ -37,6 +37,12 @@ int   g3d_taa_motion_on(void);
 void  g3d_taa_motion_note(int entity_id, void *mesh, Mat4 model, void *skin_model);
 /* Resuelve: color HDR y profundidad de este fotograma -> textura (rhi_texture*) con la imagen acumulada, o NULL */
 void *g3d_taa_resolve(void *hdr_color, void *depth, int w, int h);
+/* Resolve externo (FSR 3): el TAA solo pone el desplazamiento (con `phases` posiciones) y los vectores; no resuelve */
+void  g3d_taa_set_external(int on, int phases);
+void  g3d_taa_jitter_pixels(float *x, float *y);                               /* desplazamiento de este fotograma, en pixeles */
+int   g3d_taa_take_reset(void);                                                 /* 1 = el historial no vale (y se da por atendido) */
+/* Vectores de movimiento de pantalla completa (RG16F, uv_anterior - uv) de este fotograma, o NULL */
+void *g3d_taa_motion_vectors(void *depth, int w, int h);
 void  g3d_taa_shutdown(void);
 
 #ifdef __cplusplus
