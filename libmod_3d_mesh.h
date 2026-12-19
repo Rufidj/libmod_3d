@@ -101,6 +101,14 @@ typedef struct {
     float *bind_nrm;            /* vertex_count*3 — raw bind normals */
     uint16_t *vjoints;          /* vertex_count*4 — joint indices (skin-relative) */
     float *vweights;            /* vertex_count*4 — joint weights */
+    /* Skinning por GPU (libmod_3d_anim.c / renderer): la malla se sube UNA vez en su pose de reposo con huesos y pesos
+       (skin_vb, 64 bytes por vertice) y el shader la deforma con las matrices del modelo; la CPU ya no mueve vertices.
+       skin_model = el modelo cuyas matrices la mueven; skin_gpu = 1 si su ultima pose se hizo asi (0 = vertices de CPU). */
+    void *skin_model;
+    int skin_gpu;
+    rhi_buffer *skin_vb;
+    rhi_geometry *skin_geo, *skin_geo_pos;
+    float *skin_jrad;           /* por hueso: radio de los vertices que mueve (caja de recorte sin tocar vertices) */
 
     /* Node animation (non-skinned TRS). >=0 means this submesh is one animated
        glTF node kept in LOCAL space: the renderer multiplies the entity matrix
@@ -212,6 +220,15 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh);
 
 /* Re-upload vertex data to an already-uploaded mesh (after CPU edits) */
 void g3d_mesh_update_gpu(G3DMesh *mesh);
+/* Skinning por GPU: geometria de la malla en reposo con huesos y pesos (atributos 0,1,2,7,8; solo_pos = sin normal ni uv,
+   para sombras). NULL si la malla no tiene piel o no se pudo crear. */
+rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos);
+/* Maximo de huesos que deforma el shader (un modelo con mas sigue moviendose en la CPU) */
+#if defined(__PROSPERO__) || defined(G3D_PS5_SHADERS)
+#define G3D_SKIN_MAX_BONES 60
+#else
+#define G3D_SKIN_MAX_BONES 128
+#endif
 void g3d_mesh_update_indices_gpu(G3DMesh *mesh);   /* re-upload the EBO (for terrain holes) */
 
 /* Build a lower-poly copy of a mesh (vertex clustering). grid = cells along the

@@ -160,6 +160,27 @@ int64_t g3d_model_anim_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_anim_duration_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_blend_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_destroy_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_set_entity_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_find_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_play_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_speed_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_blend_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_mask_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_weight_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_update_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_time_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_finished_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_current_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_root_motion_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_root_dx_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_root_dy_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_root_dz_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_ik_off_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_rest_pose_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_pose_begin_bgd(INSTANCE *my, int64_t *params);
@@ -602,6 +623,27 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MODEL_ANIM_DURATION", "II", TYPE_FLOAT, g3d_model_anim_duration_bgd),
     FUNC("G3D_MODEL_ANIMATE", "IIFI", TYPE_INT, g3d_model_animate_bgd),
     FUNC("G3D_MODEL_ANIMATE_BLEND", "IIFIFFI", TYPE_INT, g3d_model_animate_blend_bgd),
+    FUNC("G3D_ANIMATOR_CREATE", "I", TYPE_INT, g3d_animator_create_bgd),
+    FUNC("G3D_ANIMATOR_DESTROY", "I", TYPE_INT, g3d_animator_destroy_bgd),
+    FUNC("G3D_ANIMATOR_SET_ENTITY", "II", TYPE_INT, g3d_animator_set_entity_bgd),
+    FUNC("G3D_ANIMATOR_FIND", "IS", TYPE_INT, g3d_animator_find_bgd),
+    FUNC("G3D_ANIMATOR_PLAY", "IIIFI", TYPE_INT, g3d_animator_play_bgd),
+    FUNC("G3D_ANIMATOR_SPEED", "IIF", TYPE_INT, g3d_animator_speed_bgd),
+    FUNC("G3D_ANIMATOR_BLEND", "IIIF", TYPE_INT, g3d_animator_blend_bgd),
+    FUNC("G3D_ANIMATOR_MASK", "III", TYPE_INT, g3d_animator_mask_bgd),
+    FUNC("G3D_ANIMATOR_WEIGHT", "IIFF", TYPE_INT, g3d_animator_weight_bgd),
+    FUNC("G3D_ANIMATOR_UPDATE", "IF", TYPE_INT, g3d_animator_update_bgd),
+    FUNC("G3D_ANIMATOR_TIME", "II", TYPE_FLOAT, g3d_animator_time_bgd),
+    FUNC("G3D_ANIMATOR_FINISHED", "II", TYPE_INT, g3d_animator_finished_bgd),
+    FUNC("G3D_ANIMATOR_CURRENT", "II", TYPE_INT, g3d_animator_current_bgd),
+    FUNC("G3D_ANIMATOR_ROOT_MOTION", "II", TYPE_INT, g3d_animator_root_motion_bgd),
+    FUNC("G3D_ANIMATOR_ROOT_DX", "I", TYPE_FLOAT, g3d_animator_root_dx_bgd),
+    FUNC("G3D_ANIMATOR_ROOT_DY", "I", TYPE_FLOAT, g3d_animator_root_dy_bgd),
+    FUNC("G3D_ANIMATOR_ROOT_DZ", "I", TYPE_FLOAT, g3d_animator_root_dz_bgd),
+    FUNC("G3D_ANIMATOR_IK", "IIIFFFF", TYPE_INT, g3d_animator_ik_bgd),
+    FUNC("G3D_ANIMATOR_IK_POLE", "IIFFF", TYPE_INT, g3d_animator_ik_pole_bgd),
+    FUNC("G3D_ANIMATOR_LOOK_AT", "IIIFFFFF", TYPE_INT, g3d_animator_look_at_bgd),
+    FUNC("G3D_ANIMATOR_IK_OFF", "II", TYPE_INT, g3d_animator_ik_off_bgd),
     FUNC("G3D_MODEL_ANIMATE_ALL", "IFI", TYPE_INT, g3d_model_animate_all_bgd),
     FUNC("G3D_MODEL_REST_POSE", "I", TYPE_INT, g3d_model_rest_pose_bgd),
     FUNC("G3D_MODEL_POSE_BEGIN", "I", TYPE_INT, g3d_model_pose_begin_bgd),

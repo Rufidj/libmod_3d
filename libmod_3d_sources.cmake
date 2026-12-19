@@ -39,6 +39,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_smaa.c
     libmod_3d_fsr.c
     libmod_3d_anim.c
+    libmod_3d_animator.c
     libmod_3d_collide.c
     libmod_3d_physics.c
     libmod_3d_road.c

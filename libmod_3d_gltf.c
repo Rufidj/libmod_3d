@@ -958,9 +958,11 @@ static int build_skeleton(cgltf_data *data, G3DModel *model) {
     model->node_cur_r = (Quat *)malloc(nc * sizeof(Quat));
     model->node_cur_s = (Vec3 *)malloc(nc * sizeof(Vec3));
     model->node_global = (Mat4 *)malloc(nc * sizeof(Mat4));
+    model->node_name = (char **)calloc((size_t)nc, sizeof(char *));   /* para G3D_MODEL_NODE_FIND (armas en la mano, IK) */
 
     for (int i = 0; i < nc; i++) {
         cgltf_node *nd = &data->nodes[i];
+        if (model->node_name && nd->name) model->node_name[i] = strdup(nd->name);
         model->node_parent[i] = nd->parent ? (int)(nd->parent - data->nodes) : -1;
         Vec3 t, s; Quat r;
         if (nd->has_matrix) {
@@ -1507,6 +1509,7 @@ void g3d_gltf_free(G3DModel *model) {
     free(model->node_base_t); free(model->node_base_r); free(model->node_base_s);
     free(model->node_cur_t); free(model->node_cur_r); free(model->node_cur_s);
     free(model->node_global);
+    if (model->node_name) { for (int i = 0; i < model->node_count; i++) free(model->node_name[i]); free(model->node_name); }
     free(model->joint_node); free(model->inverse_bind); free(model->joint_matrix);
     if (model->meshes)
         g3d_mesh_free(model->meshes);

@@ -2357,3 +2357,77 @@ void __bgdexport( libmod_3d, module_finalize )() {
 #ifndef G3D_NATIVE
 #include "libmod_3d_exports.h"
 #endif
+
+/* ---- Animador (libmod_3d_animator.c) ---- */
+#include "libmod_3d_animator.h"
+#define F(i) (*(float *)&params[i])
+int64_t g3d_animator_create_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_animator_create((G3DModel *)(intptr_t)params[0]);
+}
+int64_t g3d_animator_destroy_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_destroy((int)params[0]), 0);
+}
+int64_t g3d_animator_set_entity_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_set_entity((int)params[0], (int)params[1]), 0);
+}
+int64_t g3d_animator_find_bgd(INSTANCE *my, int64_t *params) {
+    int64_t r = g3d_animator_find((int)params[0], string_get(params[1]));
+    string_discard(params[1]);
+    return r;
+}
+int64_t g3d_animator_play_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_play((int)params[0], (int)params[1], (int)params[2], F(3), (int)params[4]), 0);
+}
+int64_t g3d_animator_speed_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_set_speed((int)params[0], (int)params[1], F(2)), 0);
+}
+int64_t g3d_animator_blend_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_blend((int)params[0], (int)params[1], (int)params[2], F(3)), 0);
+}
+int64_t g3d_animator_mask_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_mask((int)params[0], (int)params[1], (int)params[2]), 0);
+}
+int64_t g3d_animator_weight_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_weight((int)params[0], (int)params[1], F(2), F(3)), 0);
+}
+int64_t g3d_animator_update_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_update((int)params[0], F(1)), 0);
+}
+int64_t g3d_animator_time_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_time((int)params[0], (int)params[1]);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_finished_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_animator_finished((int)params[0], (int)params[1]);
+}
+int64_t g3d_animator_current_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_animator_current((int)params[0], (int)params[1]);
+}
+int64_t g3d_animator_root_motion_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_root_motion((int)params[0], (int)params[1]), 0);
+}
+int64_t g3d_animator_root_dx_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_root_delta((int)params[0], 0);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_root_dy_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_root_delta((int)params[0], 1);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_root_dz_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_root_delta((int)params[0], 2);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_ik((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6)), 0);
+}
+int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_ik_pole((int)params[0], (int)params[1], F(2), F(3), F(4)), 0);
+}
+int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_look_at((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6), F(7) * 3.14159265f / 180000.0f), 0);
+}
+int64_t g3d_animator_ik_off_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_ik_off((int)params[0], (int)params[1]), 0);
+}
+#undef F

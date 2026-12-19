@@ -92,6 +92,7 @@ void g3d_shader_image_barrier(void);
 
 /* Load built-in shader (by type) */
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type);
+G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type);   /* PHONG o SHADOW con skinning por GPU */
 G3DShaderProgram *g3d_shader_load_phong_rt(int refl);   /* PBR con sombra del sol por rayos (Vulkan + ray_query); refl: y reflejos */
 char *g3d_shader_rt_refl_pass_frag(void);               /* fragmento del pase de reflejos del suelo mojado (free) */
 

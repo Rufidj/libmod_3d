@@ -214,6 +214,40 @@ void g3d_mesh_update_gpu(G3DMesh *mesh) {
 #endif
 }
 
+#ifndef VITA
+/* Skinning por GPU: la malla en su pose de reposo con huesos y pesos, intercalados en un solo buffer de 64 bytes por vertice
+   (posicion, normal, uv, huesos, pesos -> atributos 0, 1, 2, 7, 8; los mismos que las instancias con piel). Se crea la
+   primera vez que hace falta; skin_geo_pos es la misma sin normal ni uv, para las pasadas de sombra. NULL = no se puede. */
+static const rhi_vertex_layout LAY_SKIN_MESH = { 64, 5, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 },
+    { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+static const rhi_vertex_layout LAY_SKIN_MESH_POS = { 64, 3, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos) {
+    if (!m || !m->skinned || !m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights || !m->vertex_count) return NULL;
+    if (!m->skin_vb) {
+        if (!m->gpu_uploaded && !g3d_mesh_upload_gpu(m)) return NULL;   /* el buffer de indices es el de la malla */
+        if (!m->rhi_ib) return NULL;
+        uint32_t vc = m->vertex_count;
+        float *buf = (float *)malloc((size_t)vc * 16 * sizeof(float));
+        if (!buf) return NULL;
+        for (uint32_t v = 0; v < vc; v++) {
+            float *o = &buf[v * 16];
+            o[0] = m->bind_pos[v * 3 + 0]; o[1] = m->bind_pos[v * 3 + 1]; o[2] = m->bind_pos[v * 3 + 2];
+            o[3] = m->bind_nrm[v * 3 + 0]; o[4] = m->bind_nrm[v * 3 + 1]; o[5] = m->bind_nrm[v * 3 + 2];
+            o[6] = m->vertices[v].texcoord[0]; o[7] = m->vertices[v].texcoord[1];
+            for (int k = 0; k < 4; k++) { o[8 + k] = (float)m->vjoints[v * 4 + k]; o[12 + k] = m->vweights[v * 4 + k]; }
+        }
+        m->skin_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)vc * 16 * sizeof(float), buf);
+        free(buf);
+        if (!m->skin_vb) return NULL;
+        m->skin_geo = rhi_geometry_create(&LAY_SKIN_MESH, m->skin_vb, m->rhi_ib, RHI_INDEX_U32);
+        m->skin_geo_pos = rhi_geometry_create(&LAY_SKIN_MESH_POS, m->skin_vb, m->rhi_ib, RHI_INDEX_U32);
+    }
+    return solo_pos ? m->skin_geo_pos : m->skin_geo;
+}
+#endif
+
 void g3d_mesh_update_indices_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->indices)
         return;
@@ -344,7 +378,12 @@ void g3d_mesh_free(G3DMesh *mesh) {
     rhi_buffer_destroy(mesh->rhi_vb);
     rhi_buffer_destroy(mesh->rhi_ib);
     mesh->rhi_geo = NULL; mesh->rhi_vb = mesh->rhi_ib = NULL; mesh->vao = mesh->vbo = mesh->ebo = 0;
+    rhi_geometry_destroy(mesh->skin_geo);
+    rhi_geometry_destroy(mesh->skin_geo_pos);
+    rhi_buffer_destroy(mesh->skin_vb);
+    mesh->skin_geo = mesh->skin_geo_pos = NULL; mesh->skin_vb = NULL;
 #endif
+    free(mesh->skin_jrad);
 
     if (mesh->vertices)
         free(mesh->vertices);
@@ -445,6 +484,7 @@ void g3d_model_calculate_bounds(G3DModel *model) {
 void g3d_model_free(G3DModel *model) {
     if (!model)
         return;
+    {   extern void g3d_animator_destroy_model(G3DModel *m); g3d_animator_destroy_model(model); }
 
     for (uint32_t i = 0; i < model->mesh_count; i++) {
         g3d_mesh_free(&model->meshes[i]);

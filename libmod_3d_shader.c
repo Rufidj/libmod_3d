@@ -7,6 +7,7 @@
 #include "libmod_3d_shader.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
+#include "libmod_3d_mesh.h"   /* G3D_SKIN_MAX_BONES */
 #include <stdio.h>
 #include <SDL.h>
 #include <stdlib.h>
@@ -1107,6 +1108,64 @@ char *g3d_shader_rt_refl_pass_frag(void) {
     if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
     return f;
 }
+/* Skinning por GPU de las entidades: los mismos shaders con la malla en reposo deformada por los huesos del modelo
+   (atributos 7 = huesos, 8 = pesos; uBones = model->joint_matrix; uSkinOffset = el recentrado del modelo). El fragmento es
+   el de siempre: la variante solo cambia de donde sale la posicion y la normal. */
+#define G3D_SKIN_STR_(x) #x
+#define G3D_SKIN_STR(x) G3D_SKIN_STR_(x)
+#define G3D_SKIN_GLSL \
+    "layout(location = 7) in vec4 joints;\n" \
+    "layout(location = 8) in vec4 weights;\n" \
+    "uniform mat4 uBones[" G3D_SKIN_STR(G3D_SKIN_MAX_BONES) "];\n" \
+    "uniform vec3 uSkinOffset;\n" \
+    "uniform int uBoneCount;\n" \
+    "mat4 skinMatrix() {\n" \
+    "    float ws = weights.x + weights.y + weights.z + weights.w;\n" \
+    "    if (ws < 1e-5) return mat4(1.0);\n" \
+    "    ivec4 ji = clamp(ivec4(joints + 0.5), ivec4(0), ivec4(uBoneCount - 1));\n" \
+    "    return (weights.x * uBones[ji.x] + weights.y * uBones[ji.y] + weights.z * uBones[ji.z] + weights.w * uBones[ji.w]) / ws;\n" \
+    "}\n"
+static const char *g3d_shader_phong_skin_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    "layout(location = 1) in vec3 normal;\n"
+    "layout(location = 2) in vec2 texcoord;\n"
+    G3D_SKIN_GLSL
+    "uniform mat4 uModel;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform mat3 uNormalMatrix;\n"
+    "out VS_OUT {\n"
+    "    vec3 position;\n"
+    "    vec3 normal;\n"
+    "    vec2 texcoord;\n"
+    "} vs_out;\n"
+    "void main() {\n"
+    "    mat4 sm = skinMatrix();\n"
+    "    vec4 wp = uModel * vec4((sm * vec4(position, 1.0)).xyz + uSkinOffset, 1.0);\n"
+    "    gl_Position = uProjection * uView * wp;\n"
+    "    vs_out.position = wp.xyz;\n"
+    "    vs_out.normal = normalize(uNormalMatrix * (mat3(sm) * normal));\n"
+    "    vs_out.texcoord = texcoord;\n"
+    "}\n";
+static const char *g3d_shader_shadow_skin_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    G3D_SKIN_GLSL
+    "uniform mat4 uLightSpaceMatrix;\n"
+    "uniform mat4 uModel;\n"
+    "void main() {\n"
+    "    vec3 p = (skinMatrix() * vec4(position, 1.0)).xyz + uSkinOffset;\n"
+    "    gl_Position = uLightSpaceMatrix * uModel * vec4(p, 1.0);\n"
+    "}\n";
+G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type) {
+    switch (type) {
+    case G3D_SHADER_PHONG:  return g3d_shader_create(g3d_shader_phong_skin_vert, g3d_shader_phong_frag_gl33);
+    case G3D_SHADER_SHADOW: return g3d_shader_create(g3d_shader_shadow_skin_vert, g3d_shader_shadow_frag_gl33);
+    default: return NULL;
+    }
+}
+
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type) {
     switch (type) {
     case G3D_SHADER_PHONG:

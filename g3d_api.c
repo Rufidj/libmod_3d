@@ -665,8 +665,10 @@ static int g3d_str_has_ci(const char *hay, const char *needle) {
 int64_t g3d_model_node_find_ci(G3DModel *m, const char *name) {
     int r = -1;
     if (m && m->node_name && name) {
-        for (int i = 0; i < m->node_count; i++)
-            if (g3d_str_has_ci(m->node_name[i], name)) { r = i; break; }
+        r = g3d_model_node_find(m, name);           /* exacto primero (tambien tras "mixamorig:"), luego por parte */
+        if (r < 0)
+            for (int i = 0; i < m->node_count; i++)
+                if (g3d_str_has_ci(m->node_name[i], name)) { r = i; break; }
     }
     return (int64_t)r;
 }

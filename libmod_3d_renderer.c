@@ -80,6 +80,38 @@ int rhi_vk_screen_flip_h(void);
  */
 
 static G3DRenderer g_renderer = {0};
+/* Skinning por GPU (libmod_3d_anim.c): PBR y sombras con la malla deformada por los huesos. Se crean en el primer fotograma
+   (con el dispositivo ya listo); hasta entonces, o si no se pueden crear, las mallas con piel se mueven en la CPU. */
+static G3DShaderProgram *g_skin_phong, *g_skin_shadow;
+static int g_skin_state = -1;      /* -1 sin probar, 0 no hay, 1 listos */
+int g3d_renderer_gpu_skin_ok(void) { return g_skin_state == 1; }
+static void skin_shaders_try(void) {
+    if (g_skin_state >= 0) return;
+#if defined(VITA) || defined(__vita__)
+    g_skin_state = 0;
+#else
+    g_skin_phong = g3d_shader_load_skinned(G3D_SHADER_PHONG);
+    g_skin_shadow = g3d_shader_load_skinned(G3D_SHADER_SHADOW);
+    g_skin_state = (g_skin_phong && g_skin_shadow) ? 1 : 0;
+    if (!g_skin_state) {
+        if (g_skin_phong) g3d_shader_free(g_skin_phong);
+        if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
+        g_skin_phong = g_skin_shadow = NULL;
+        fprintf(stderr, "G3D: sin shaders de skinning por GPU: las mallas con piel se mueven en la CPU\n");
+    } else printf("G3D: skinning por GPU listo (hasta %d huesos)\n", G3D_SKIN_MAX_BONES);
+#endif
+}
+/* La malla se dibuja deformada en la GPU: devuelve su modelo (huesos) o NULL */
+static G3DModel *skin_gpu_model(const G3DMesh *m) {
+    if (!m || !m->skin_gpu || !m->skin_model || g_skin_state != 1 || g_renderer_phong_rt) return NULL;
+    return (G3DModel *)m->skin_model;
+}
+static void skin_set_bones(G3DShaderProgram *sh, const G3DModel *mo) {
+    int n = mo->joint_count < G3D_SKIN_MAX_BONES ? mo->joint_count : G3D_SKIN_MAX_BONES;
+    g3d_shader_set_mat4_array(sh, "uBones", mo->joint_matrix, n);
+    g3d_shader_set_int(sh, "uBoneCount", n);
+    g3d_shader_set_vec3(sh, "uSkinOffset", vec3_make(mo->skin_offset[0], mo->skin_offset[1], mo->skin_offset[2]));
+}
 #ifdef __vita__
 static G3DShaderProgram *g_vita_recorte = NULL;   /* texturas con huecos, ver libmod_3d_shader.c */
 static G3DShaderProgram *g_vita_faro[2];           /* con faros: [0] normal, [1] con huecos */
@@ -327,6 +359,10 @@ void g3d_renderer_shutdown(void) {
     if (g_renderer.shadow_shader) {
         g3d_shader_free((G3DShaderProgram *)g_renderer.shadow_shader);
     }
+    if (g_skin_phong) g3d_shader_free(g_skin_phong);
+    if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
+    g_skin_phong = g_skin_shadow = NULL;
+    g_skin_state = -1;
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
 }
@@ -815,6 +851,17 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
 #if defined(__vita__) || defined(__PROSPERO__)
         if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* fuera de la ventana de sombra: ni se manda */
 #endif
+        G3DModel *smo = skin_gpu_model(m);
+        rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
+        if (sg) {   /* con piel en la GPU: su shader, y luego se vuelve al normal */
+            g3d_shader_use(g_skin_shadow);
+            g3d_shader_set_mat4(g_skin_shadow, "uLightSpaceMatrix", lsm);
+            g3d_shader_set_mat4(g_skin_shadow, "uModel", world);
+            skin_set_bones(g_skin_shadow, smo);
+            rhi_draw_indexed(sg, RHI_TOPO_TRIANGLES, m->index_count, 0);
+            g3d_shader_use(sh);
+            continue;
+        }
         g3d_shader_set_mat4(sh, "uModel", world);
         rhi_draw_indexed(m->rhi_geo, RHI_TOPO_TRIANGLES, m->index_count, 0);
     }
@@ -996,6 +1043,17 @@ void g3d_renderer_spot_shadow_pass(void) {
                 if (zf + mr < 0.0f || fabsf(pv.x) > zf * tf + margen || fabsf(pv.y) > zf * tf + margen) continue;
             }
 #endif
+            G3DModel *smo = skin_gpu_model(m);
+            rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
+            if (sg) {
+                g3d_shader_use(g_skin_shadow);
+                g3d_shader_set_mat4(g_skin_shadow, "uLightSpaceMatrix", g_renderer.spot_light_space_matrix[c]);
+                g3d_shader_set_mat4(g_skin_shadow, "uModel", world);
+                skin_set_bones(g_skin_shadow, smo);
+                rhi_draw_indexed(sg, RHI_TOPO_TRIANGLES, m->index_count, 0);
+                g3d_shader_use(sh);
+                continue;
+            }
             g3d_shader_set_mat4(sh, "uModel", world);
             rhi_draw_indexed(m->rhi_geo, RHI_TOPO_TRIANGLES, m->index_count, 0);
         }
@@ -2065,7 +2123,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             float dist = sqrtf(ex*ex + ey*ey + ez*ez) - rad;
             /* Las mallas GRANDES (un trozo de circuito o de mapa) no se simplifican nunca: la version de baja poligonizacion
                (rejilla de 12 celdas) las deja hechas cascos de triangulos enormes y, para lo que mide, el ahorro es poco. */
-            if (dist > lodd && rad <= lodd * 0.25f && !em->sector)
+            if (dist > lodd && rad <= lodd * 0.25f && !em->sector && !em->skin_gpu)
                 drawmesh = g3d_mesh_lod((G3DMesh *)entity->mesh);
         }
 
@@ -2286,6 +2344,7 @@ void g3d_renderer_render(void) {
 #else
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
+    skin_shaders_try();
     g3d_weather_frame(g_renderer.active_camera);   /* mapa de techos para la lluvia y el suelo mojado */
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
@@ -2558,6 +2617,16 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     }
 #endif
 
+    G3DModel *skin_mo = skin_gpu_model(g3d_mesh);
+    rhi_geometry *draw_geo = g3d_mesh->rhi_geo;
+#ifndef VITA
+    if (skin_mo) {
+        rhi_geometry *sg = g3d_mesh_skin_geometry(g3d_mesh, 0);
+        if (sg) { shader = g_skin_phong; draw_geo = sg; }
+        else skin_mo = NULL;
+    }
+#endif
+
     if (!shader)
         return;
 
@@ -2591,6 +2660,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     g3d_shader_set_mat4(shader, "uModel", model_matrix);
     g3d_shader_set_mat4(shader, "uView", view);
     g3d_shader_set_mat4(shader, "uProjection", proj);
+    if (skin_mo) skin_set_bones(shader, skin_mo);
 
     /* Normal matrix (inverse transpose of model matrix) */
     Mat4 normal_mat = mat4_inverse(mat4_transpose(model_matrix));
@@ -2912,7 +2982,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     /* Bind and render mesh */
     int screen = g3d_material && g3d_material->screen;
     if (screen) { rhi_set_depth_bias(-1.0f, -8.0f); }   /* wins over the panel behind at any distance */
-    rhi_draw_indexed(g3d_mesh->rhi_geo, RHI_TOPO_TRIANGLES, g3d_mesh->index_count, 0);
+    rhi_draw_indexed(draw_geo, RHI_TOPO_TRIANGLES, g3d_mesh->index_count, 0);
     if (screen) { rhi_set_depth_bias(0.0f, 0.0f); }
     rhi_geometry_unbind();
 

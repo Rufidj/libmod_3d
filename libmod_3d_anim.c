@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <ctype.h>
 
 int g3d_model_animation_count(G3DModel *model) {
     return model ? model->animation_count : 0;
@@ -49,8 +50,23 @@ const char *g3d_model_node_name(G3DModel *model, int i) {
 /* Find a node/bone by case-insensitive substring of its name (-1 if none).
    Same match as the BennuGD2 G3D_MODEL_NODE_FIND, exposed for the editor's
    live preview (weapon-in-hand) so it doesn't need the bgd layer. */
+/* Nombre exacto sin mayusculas, tambien tras un prefijo "algo:" ("mixamorig:Head" vale para "head") */
+static int node_name_exact(const char *a, const char *name) {
+    const char *c = strrchr(a, ':');
+    const char *v[2] = { a, c ? c + 1 : NULL };
+    for (int k = 0; k < 2; k++) {
+        const char *s = v[k], *q = name;
+        if (!s) continue;
+        while (*s && *q && tolower((unsigned char)*s) == tolower((unsigned char)*q)) { s++; q++; }
+        if (!*s && !*q) return 1;
+    }
+    return 0;
+}
 int g3d_model_node_find(G3DModel *model, const char *name) {
     if (!model || !model->node_name || !name) return -1;
+    /* primero el nombre exacto: "Head" no debe dar "HeadTop_End" ni "RightHand" el pulgar "RightHandThumb4" */
+    for (int i = 0; i < model->node_count; i++)
+        if (model->node_name[i] && node_name_exact(model->node_name[i], name)) return i;
     for (int i = 0; i < model->node_count; i++) {
         const char *a = model->node_name[i];
         if (!a) continue;
@@ -377,6 +393,88 @@ static int vita_saltar_piel(const G3DModel *model) {
     return r;
 }
 #endif
+/* ---- Skinning por GPU (por defecto en PC y consolas con Vulkan/GL; no en la Vita) ----
+   La malla se sube una vez en su pose de reposo y el shader la deforma con model->joint_matrix: animar cuesta solo calcular
+   los huesos. Se queda en la CPU si: G3D_GPU_SKIN=0, el modelo tiene mas de G3D_SKIN_MAX_BONES huesos, el renderer no tiene
+   los shaders, o el trazado de rayos esta encendido (su BLAS se reajusta con los vertices de la CPU). */
+extern int g3d_renderer_gpu_skin_ok(void);
+extern int g3d_rt_enabled(void);
+static int skin_gpu_ok(const G3DModel *model) {
+#if defined(VITA) || defined(__vita__)
+    (void)model;
+    return 0;
+#else
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("G3D_GPU_SKIN"); env = e ? atoi(e) != 0 : 1; }
+    if (!env || model->joint_count <= 0 || model->joint_count > G3D_SKIN_MAX_BONES) return 0;
+    if (g3d_rt_enabled()) return 0;
+    return g3d_renderer_gpu_skin_ok();
+#endif
+}
+
+/* Caja de la malla sin tocar vertices: cada hueso arrastra sus vertices a una distancia fija de su origen (la de la pose de
+   reposo, escalada por el hueso), asi que basta con los origenes de los huesos de este fotograma, cada uno con su radio. */
+static void skin_gpu_bounds(G3DMesh *mesh, const G3DModel *model) {
+    int jc = model->joint_count;
+    if (!mesh->skin_jrad) {
+        mesh->skin_jrad = (float *)malloc((size_t)jc * sizeof(float));
+        if (!mesh->skin_jrad) return;
+        Vec3 *jb = (Vec3 *)malloc((size_t)jc * sizeof(Vec3));   /* origen de cada hueso en la pose de reposo */
+        if (!jb) { free(mesh->skin_jrad); mesh->skin_jrad = NULL; return; }
+        for (int j = 0; j < jc; j++) {
+            Mat4 b = mat4_inverse(model->inverse_bind[j]);
+            jb[j] = vec3_make(b.m[12], b.m[13], b.m[14]);
+            mesh->skin_jrad[j] = -1.0f;                            /* -1 = no mueve ningun vertice de esta malla */
+        }
+        for (uint32_t v = 0; v < mesh->vertex_count; v++) {
+            const float *p = &mesh->bind_pos[v * 3];
+            for (int k = 0; k < 4; k++) {
+                int j = mesh->vjoints[v * 4 + k];
+                if (j >= jc || mesh->vweights[v * 4 + k] <= 0.0f) continue;
+                float dx = p[0] - jb[j].x, dy = p[1] - jb[j].y, dz = p[2] - jb[j].z;
+                float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                if (d > mesh->skin_jrad[j]) mesh->skin_jrad[j] = d;
+            }
+        }
+        free(jb);
+    }
+    float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+    for (int j = 0; j < jc; j++) {
+        float r = mesh->skin_jrad[j];
+        if (r < 0.0f) continue;
+        const float *m = model->joint_matrix[j].m;
+        float s0 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2], s1 = m[4] * m[4] + m[5] * m[5] + m[6] * m[6], s2 = m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
+        float s = s0 > s1 ? s0 : s1; if (s2 > s) s = s2;
+        r = r * sqrtf(s) * 1.05f + 0.01f;
+        /* origen del hueso en este fotograma = la matriz de piel aplicada a su origen en reposo; es la traslacion del nodo */
+        const float *g = model->node_global[model->joint_node[j]].m;
+        float c[3] = { g[12] + model->skin_offset[0], g[13] + model->skin_offset[1], g[14] + model->skin_offset[2] };
+        for (int a = 0; a < 3; a++) {
+            if (c[a] - r < mn[a]) mn[a] = c[a] - r;
+            if (c[a] + r > mx[a]) mx[a] = c[a] + r;
+        }
+    }
+    if (mn[0] > mx[0]) return;                                     /* ningun hueso con vertices: se queda la caja que tenia */
+    for (int a = 0; a < 3; a++) { mesh->aabb_min[a] = mn[a]; mesh->aabb_max[a] = mx[a]; }
+}
+
+/* Mueve las mallas con piel del modelo: en la GPU (solo la caja) o en la CPU */
+static void skin_meshes(G3DModel *model) {
+    int gpu = skin_gpu_ok(model);
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        G3DMesh *mesh = &model->meshes[i];
+        if (!mesh->skinned || !mesh->bind_pos || !mesh->vjoints) continue;
+        mesh->skin_model = model;
+        if (gpu && mesh->bind_nrm && mesh->vweights) {
+            mesh->skin_gpu = 1;
+            skin_gpu_bounds(mesh, model);
+            continue;
+        }
+        mesh->skin_gpu = 0;
+        skin_mesh(mesh, model->joint_matrix, model->joint_count, model->skin_offset);
+    }
+}
+
 static void apply_pose(G3DModel *model) {
     char *done = (char *)calloc(model->node_count, 1);
     if (!done)
@@ -396,12 +494,7 @@ static void apply_pose(G3DModel *model) {
 #ifdef __vita__
     if (vita_saltar_piel(model)) return;
 #endif
-
-    for (uint32_t i = 0; i < model->mesh_count; i++) {
-        G3DMesh *mesh = &model->meshes[i];
-        if (mesh->skinned && mesh->bind_pos && mesh->vjoints)
-            skin_mesh(mesh, model->joint_matrix, model->joint_count, model->skin_offset);
-    }
+    skin_meshes(model);
 }
 
 void g3d_model_set_gpu_skin(G3DModel *model, int enable) {
@@ -530,13 +623,8 @@ void g3d_model_animate_all(G3DModel *model, float time, int loop) {
 #ifdef __vita__
             && !vita_saltar_piel(model)
 #endif
-        ) {
-            for (uint32_t i = 0; i < model->mesh_count; i++) {
-                G3DMesh *mesh = &model->meshes[i];
-                if (mesh->skinned && mesh->bind_pos && mesh->vjoints)
-                    skin_mesh(mesh, model->joint_matrix, model->joint_count, model->skin_offset);
-            }
-        }
+        )
+            skin_meshes(model);
     }
 }
 
@@ -615,4 +703,36 @@ void g3d_model_animate_blend(G3DModel *model, int a0, float t0,
         model->node_cur_t[model->root_node] = model->node_base_t[model->root_node];
 
     apply_pose(model);
+}
+
+/* ---- Piezas para el animador (libmod_3d_animator.c) ---- */
+/* La pose de una animacion en un instante, sobre la pose base (los nodos que no toca la animacion quedan en reposo). */
+void g3d_anim_sample(G3DModel *model, int anim, float time, int loop, Vec3 *T, Quat *R, Vec3 *S) {
+    if (model_animable(model)) sample_pose(model, anim, time, loop, T, R, S);
+}
+/* Posicion local del nodo en la animacion (solo su canal de traslacion; la base si no lo tiene). Para el root motion. */
+Vec3 g3d_anim_node_translation(G3DModel *model, int anim, int node, float time) {
+    Vec3 r = (node >= 0 && node < model->node_count) ? model->node_base_t[node] : vec3_make(0, 0, 0);
+    if (anim < 0 || anim >= model->animation_count) return r;
+    G3DAnimation *A = &model->animations[anim];
+    for (int c = 0; c < A->channel_count; c++) {
+        G3DAnimChannel *ch = &A->channels[c];
+        if (ch->node != node || ch->path != 0) continue;
+        float v[4];
+        sample_channel(ch, time, v);
+        return vec3_make(v[0], v[1], v[2]);
+    }
+    return r;
+}
+/* node_global a partir de la pose de trabajo (node_cur_*), sin tocar la piel: para resolver IK antes de cerrar la pose. */
+void g3d_anim_globals(G3DModel *model) {
+    if (!model_animable(model)) return;
+    char *done = (char *)calloc(model->node_count, 1);
+    if (!done) return;
+    for (int n = 0; n < model->node_count; n++) node_world(model, n, done);
+    free(done);
+}
+/* Cierra la pose de trabajo: transformaciones, matrices de los huesos y piel (CPU o GPU). */
+void g3d_anim_finish(G3DModel *model) {
+    if (model_animable(model)) apply_pose(model);
 }
