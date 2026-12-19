@@ -108,6 +108,14 @@ static G3DModel *skin_gpu_model(const G3DMesh *m) {
     if (!m || !m->skin_gpu || !m->skin_model || g_skin_state != 1 || g_renderer_phong_rt) return NULL;
     return (G3DModel *)m->skin_model;
 }
+/* Para los vectores de movimiento: el modelo con piel aunque se deforme en la CPU (con trazado de rayos), porque la pasada
+   de velocidad deforma en la GPU la malla en reposo con las mismas matrices y da la misma posicion */
+static G3DModel *skin_motion_model(const G3DMesh *m) {
+    if (!m || !m->skinned || !m->skin_model || !m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights) return NULL;
+    const G3DModel *mo = (const G3DModel *)m->skin_model;
+    if (mo->joint_count <= 0 || mo->joint_count > G3D_SKIN_MAX_BONES) return NULL;   /* mas huesos de los que caben: sin vector propio */
+    return (G3DModel *)m->skin_model;
+}
 static void skin_set_bones(G3DShaderProgram *sh, const G3DModel *mo) {
     int n = mo->joint_count < G3D_SKIN_MAX_BONES ? mo->joint_count : G3D_SKIN_MAX_BONES;
     g3d_shader_set_mat4_array(sh, "uBones", mo->joint_matrix, n);
@@ -2156,7 +2164,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
 
         /* TAA: anota la matriz (y los huesos) de lo opaco, para el vector de movimiento de lo que se mueva */
         if (!want_transparent && g3d_taa_motion_on())
-            g3d_taa_motion_note(entity_id, drawmesh, draw_matrix, skin_gpu_model((G3DMesh *)drawmesh));
+            g3d_taa_motion_note(entity_id, drawmesh, draw_matrix, skin_motion_model((G3DMesh *)drawmesh));
         /* Render the entity's mesh (render_mesh recomputes the normal matrix
            from the model matrix internally) */
         g3d_renderer_render_mesh(drawmesh, material, draw_matrix,

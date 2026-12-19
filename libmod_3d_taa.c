@@ -252,7 +252,7 @@ static int motion_pass(int w, int h) {
         G3DMesh *m = it->mesh;
         rhi_geometry *geo = NULL;
         G3DShaderProgram *sh = g_taa.vel_sh;
-        if (it->skin && it->bones_prev && g_taa.vel_skin_sh && m->skin_gpu) {
+        if (it->skin && it->bones_prev && g_taa.vel_skin_sh) {   /* tambien si se deforma en la CPU: misma pose */
             geo = g3d_mesh_skin_geometry(m, 1);
             if (geo) sh = g_taa.vel_skin_sh;
         }
