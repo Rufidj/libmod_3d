@@ -7,6 +7,7 @@
 #include "libmod_3d_shader.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
+#include "libmod_3d_cluster.h"   /* G3D_CLUSTER_GLSL */
 #include "libmod_3d_mesh.h"   /* G3D_SKIN_MAX_BONES */
 #include <stdio.h>
 #include <SDL.h>
@@ -263,6 +264,7 @@ uniform sampler2D uAlbedoTexture;
 uniform sampler2D uNormalMap; uniform int uHasNormalMap;
 uniform sampler2D uMetalMap;  uniform int uHasMetalMap;
 uniform sampler2D uRoughMap;  uniform int uHasRoughMap;
+uniform sampler2D uHeightMap; uniform int uHasHeightMap; uniform float uParallax;   // relieve por paralaje (POM): blanco = alto; uParallax = profundidad en UV
 uniform sampler2D uShadowMap;
 
 uniform vec3 uAlbedoColor;
@@ -351,9 +353,10 @@ uniform float uPLInt[MAX_PL];
 uniform float uPLRange[MAX_PL];
 uniform float uPLCosIn[MAX_PL];   // cos(inner cone half-angle)
 uniform float uPLCosOut[MAX_PL];  // cos(outer cone half-angle)
-
+uniform int uClustered;           // 1 = las luces vienen de la rejilla de clusters (libmod_3d_cluster.c), no de uPL
+)glsl" G3D_CLUSTER_GLSL R"glsl(
 // Dynamic shadow maps for up to 4 spot/point lights (torches). Each shadows the point
-// light in uPL slot uCasterSlot[k].
+// light in uPL slot uCasterSlot[k] (con clusters: su indice en la rejilla).
 )glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n"
 #ifdef G3D_SPOT_ARRAY
 "#define SPOT_ARRAY 1\n"
@@ -526,9 +529,68 @@ void main() {
     if (uClipEnable == 1 &&
         dot(fs_in.position, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
 
+    // ---- relieve por paralaje (POM): se busca donde corta el rayo de vista al mapa de alturas y todo se lee alli ----
+    vec2 uvp = fs_in.texcoord;
+    float pomShadow = 1.0;
+    vec3 pomN = vec3(0.0);   // normal en espacio tangente sacada del mapa de alturas (si no hay mapa de normales)
+    if (uHasHeightMap == 1 && uParallax > 0.0) {
+        vec3 gN = normalize(fs_in.normal);
+        bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
+        if (!ff) gN = -gN;
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
+        vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
+        vec3 dp2p = cross(dp2, gN), dp1p = cross(gN, dp1);
+        vec3 T = normalize(dp2p * du1.x + dp1p * du2.x);
+        vec3 B = normalize(dp2p * du1.y + dp1p * du2.y);
+        vec3 Vw = normalize(uCameraPosition - fs_in.position);
+        vec3 Vt = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, gN));
+        // a lo lejos (mip alto) el relieve no se aprecia: se desvanece entre el mip 1 y el 3,5 y deja de calcularse
+        vec2 hsz = vec2(textureSize(uHeightMap, 0));
+        float lod = log2(max(max(length(du1 * hsz), length(du2 * hsz)), 1e-6));
+        float pomK = 1.0 - smoothstep(1.0, 3.5, lod);
+        float pdepth = uParallax * pomK;
+        if (Vt.z > 0.0 && pomK > 0.0) {
+            float layers = mix(32.0, 8.0, clamp(Vt.z, 0.0, 1.0)) * mix(0.5, 1.0, pomK);
+            float dl = 1.0 / layers;
+            vec2 dUV = Vt.xy / max(Vt.z, 0.08) * pdepth * dl;
+            float cur = 0.0;
+            vec2 cuv = fs_in.texcoord;
+            float d = 1.0 - textureGrad(uHeightMap, cuv, du1, du2).r;
+            for (int i = 0; i < 32; i++) {
+                if (cur >= d || float(i) >= layers) break;
+                cuv -= dUV; cur += dl;
+                d = 1.0 - textureGrad(uHeightMap, cuv, du1, du2).r;
+            }
+            vec2 puv = cuv + dUV;   // refinamiento entre la ultima capa por encima y la primera por debajo
+            float after = d - cur, before = (1.0 - textureGrad(uHeightMap, puv, du1, du2).r) - (cur - dl);
+            float w = after / min(after - before, -1e-5);
+            uvp = mix(cuv, puv, clamp(w, 0.0, 1.0));
+            // autosombra del sol dentro del relieve
+            vec3 Lw = normalize(-uLightDirection);
+            vec3 Lt = vec3(dot(Lw, T), dot(Lw, B), dot(Lw, gN));
+            if (Lt.z > 0.0 && uLightIntensity > 0.0) {
+                float d0 = 1.0 - textureGrad(uHeightMap, uvp, du1, du2).r, occ = 0.0;
+                vec2 sUV = Lt.xy / max(Lt.z, 0.08) * pdepth;
+                for (int i = 1; i <= 8; i++) {
+                    float t = float(i) / 8.0 * d0;
+                    float ds = 1.0 - textureGrad(uHeightMap, uvp + sUV * t, du1, du2).r;
+                    occ = max(occ, (d0 - t - ds) * (1.0 - float(i) / 9.0));
+                }
+                pomShadow = 1.0 - clamp(occ * 6.0, 0.0, 1.0);
+            }
+            if (uHasNormalMap == 0) {   // sin mapa de normales: la del propio relieve
+                vec2 ts = 1.0 / vec2(textureSize(uHeightMap, 0));
+                float hl = textureGrad(uHeightMap, uvp - vec2(ts.x, 0.0), du1, du2).r, hr = textureGrad(uHeightMap, uvp + vec2(ts.x, 0.0), du1, du2).r;
+                float hd = textureGrad(uHeightMap, uvp - vec2(0.0, ts.y), du1, du2).r, hu = textureGrad(uHeightMap, uvp + vec2(0.0, ts.y), du1, du2).r;
+                float k = pdepth / max(ts.x, ts.y) * 0.5;
+                pomN = normalize(vec3((hl - hr) * k, (hd - hu) * k, 1.0));
+            }
+        }
+    }
+
     // Alpha cutout (foliage / cards): drop near-transparent texels. Opaque
     // textures (alpha=1, and the 1x1 white default) are unaffected.
-    vec4 texel = texture(uAlbedoTexture, fs_in.texcoord);
+    vec4 texel = texture(uAlbedoTexture, uvp);
     if (texel.a < 0.5 && uScreen == 0) discard;   // a screen is always solid (black until its video gives a picture)
 
     // Albedo = texture * tint color (a white default texture is bound when the
@@ -618,7 +680,7 @@ void main() {
     // Tangent-space normal map WITHOUT precomputed tangents: build the TBN from the
     // screen-space derivatives of position and UV (Schuler's cotangent frame).
     if (uHasNormalMap == 1) {
-        vec3 nT = texture(uNormalMap, fs_in.texcoord).xyz * 2.0 - 1.0;
+        vec3 nT = texture(uNormalMap, uvp).xyz * 2.0 - 1.0;
         vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
         vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
@@ -626,6 +688,13 @@ void main() {
         vec3 B = dp2p * du1.y + dp1p * du2.y;
         float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
         normal = normalize(mat3(T * invmax, B * invmax, normal) * nT);
+    }
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uHasNormalMap == 0) {   // relieve sin mapa de normales: la normal sale de las alturas
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);   // derivadas fuera de lo que cambia por pixel
+        vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
+        vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
+        vec3 T = normalize(dp2p * du1.x + dp1p * du2.x), B = normalize(dp2p * du1.y + dp1p * du2.y);
+        if (pomN.z > 0.0) normal = normalize(mat3(T, B, normal) * pomN);
     }
 
     // ---- wet surfaces and puddles (flat, upward facing; puddles only on ground meshes) ----
@@ -655,8 +724,8 @@ void main() {
     vec3 V = viewDir;
     float rough = clamp(uRoughness, 0.045, 1.0);
     float metal = clamp(uMetallic, 0.0, 1.0);
-    if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, fs_in.texcoord).r, 0.045, 1.0);
-    if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, fs_in.texcoord).r, 0.0, 1.0);
+    if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, uvp).r, 0.045, 1.0);
+    if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, uvp).r, 0.0, 1.0);
     rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
     rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
     vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
@@ -668,7 +737,7 @@ void main() {
     vec3 Lo = vec3(0.0);
     {
         vec3 L = normalize(-uLightDirection);
-        vec3 radiance = uLightColor * uLightIntensity * shadowFactor * cloudShadow(fs_in.position);
+        vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
         Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
     }
     // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
@@ -697,6 +766,38 @@ void main() {
 #endif
 
     // Direct: point / spot lights
+    if (uClustered == 1) {   // solo las de la celda de este pixel
+        vec4 hc = clFetch(clCell(fs_in.position));
+        int o0 = int(hc.x), nc = int(hc.y);
+        for (int j = 0; j < nc; j++) {
+            int li = clIndex(o0 + j);
+            vec4 la = clLight(li, 0), lb = clLight(li, 1);
+            vec3 toL = la.xyz - fs_in.position;
+            float d2 = dot(toL, toL);
+            if (d2 >= la.w * la.w) continue;
+            float dist = sqrt(d2);
+            vec3 L = toL / max(dist, 0.0001);
+            float att = 1.0 - dist / max(la.w, 0.0001); att *= att;
+            float spotF = 1.0;
+            if (lb.w > -1.5) {
+                vec4 lc = clLight(li, 2);
+                spotF = clamp((dot(normalize(lc.xyz), -L) - lc.w) / max(lb.w - lc.w, 0.0001), 0.0, 1.0);
+                if (spotF <= 0.0) continue;
+            }
+            if (uNumShadowCasters > 0) {   // los focos con sombra (como mucho MAX_SC)
+#ifdef SPOT_ARRAY
+                if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
+                    for (int k = 0; k < MAX_SC; k++)
+                        if (k < uNumShadowCasters && uCasterSlot[k] == li) spotF *= 1.0 - calcCasterShadow(k, uSpotLightSpaceMatrix[k]);
+                }
+#else
+                for (int k = 0; k < MAX_SC; k++)
+                    if (k < uNumShadowCasters && uCasterSlot[k] == li) spotF *= casterMul[k];
+#endif
+            }
+            Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, lb.rgb * att * spotF);
+        }
+    } else
     for (int i = 0; i < uNumPL; i++) {
         vec3 toL = uPLPos[i] - fs_in.position;
         float dist = length(toL);

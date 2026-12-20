@@ -198,6 +198,12 @@ void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* world-space volumetric low clouds */
+void g3d_renderer_volfog_pass(void);                    /* niebla volumetrica (haces de luz) */
+/* Niebla volumetrica: densidad (extincion por metro bajo `height`), altura de la capa, caida por metro por encima (0 = uniforme),
+   anisotropia (0 = igual en todas direcciones, 0.6 = brilla mirando hacia la luz). */
+void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
+void g3d_renderer_set_volumetric_fog_distance(float dist);   /* hasta donde se recorre el rayo en el cielo (120 m) */
+void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* cuanto dispersa cada fuente (1, 1, 1) */
 void g3d_renderer_rt_refl_pass(void);                    /* reflejos por rayos del suelo mojado (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 

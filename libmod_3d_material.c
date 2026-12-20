@@ -135,7 +135,15 @@ int g3d_material_impl_set_map(int material_id, int type, void *texture) {
     if (type == 1) mat->normal_texture = texture;
     else if (type == 2) mat->metallic_texture = texture;
     else if (type == 3) mat->roughness_texture = texture;
+    else if (type == 4) { mat->height_texture = texture; if (texture && mat->parallax <= 0.0f) mat->parallax = 0.04f; }
     else return 0;
+    return 1;
+}
+
+int g3d_material_impl_set_parallax(int material_id, float depth) {
+    G3DMaterial *mat = g3d_material_impl_get(material_id);
+    if (!mat) return 0;
+    mat->parallax = depth > 0.0f ? depth : 0.0f;
     return 1;
 }
 

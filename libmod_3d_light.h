@@ -19,6 +19,9 @@ extern "C" {
 #define G3D_LIGHT_TYPE_POINT 1
 #define G3D_LIGHT_TYPE_SPOT 2
 
+/* luces del juego como mucho (las puntuales se reparten por clusters: cada pixel solo recorre las que le llegan) */
+#define G3D_LIGHT_CAP 1024
+
 typedef struct {
     int id;
     int type;

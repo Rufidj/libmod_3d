@@ -26,4 +26,16 @@ void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposu
 void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out_w, int out_h);
 void g3d_post_shutdown(void);
 
+/* Profundidad de campo: foco en metros (<= 0: automatico, lo que hay en el centro de la imagen), apertura (cuanto se
+   desenfoca lo que no esta a esa distancia; 0 = nada), desenfoque maximo en pixeles a 1080p (por omision 12) */
+void g3d_post_set_dof(int on, float focus_dist, float aperture, float max_blur);
+/* Motion blur: fuerza = fraccion del movimiento de un fotograma a 60 fps (0.5 = obturador de 180 grados, el del cine);
+   no depende de los fps reales. Usa los vectores de movimiento por objeto del TAA (aunque el TAA este apagado). */
+void g3d_post_set_motion_blur(int on, float strength);
+int  g3d_post_motion_blur_on(void);
+/* Para el renderer: una vez por fotograma al empezar el posproceso; y DOF + motion blur sobre la imagen HDR
+   (devuelve la textura resultante, o la de entrada si no hay nada que hacer) */
+void g3d_post_frame(void);
+void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, int w, int h, float proj_m10, float proj_m14, int persp);
+
 #endif

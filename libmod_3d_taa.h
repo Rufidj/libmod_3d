@@ -39,6 +39,8 @@ void  g3d_taa_motion_note(int entity_id, void *mesh, Mat4 model, void *skin_mode
 void *g3d_taa_resolve(void *hdr_color, void *depth, int w, int h);
 /* Resolve externo (FSR 3): el TAA solo pone el desplazamiento (con `phases` posiciones) y los vectores; no resuelve */
 void  g3d_taa_set_external(int on, int phases);
+/* Vectores sin TAA (motion blur): el TAA sigue las matrices y anota los objetos, sin desplazar la camara */
+void  g3d_taa_set_need_motion(int on);
 void  g3d_taa_jitter_pixels(float *x, float *y);                               /* desplazamiento de este fotograma, en pixeles */
 int   g3d_taa_take_reset(void);                                                 /* 1 = el historial no vale (y se da por atendido) */
 /* Vectores de movimiento de pantalla completa (RG16F, uv_anterior - uv) de este fotograma, o NULL */

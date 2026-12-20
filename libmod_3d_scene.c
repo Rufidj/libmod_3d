@@ -33,7 +33,7 @@ int g3d_scene_impl_create(const char *name) {
     scene->name[63] = '\0';
 
     scene->entity_ids = (int *)calloc(4096, sizeof(int));
-    scene->light_ids = (int *)calloc(32, sizeof(int));
+    scene->light_ids = (int *)calloc(G3D_LIGHT_CAP, sizeof(int));
 
     if (!scene->entity_ids || !scene->light_ids) {
         free(scene->entity_ids);
@@ -45,7 +45,7 @@ int g3d_scene_impl_create(const char *name) {
     /* Initialize IDs to -1 (invalid) */
     for (uint32_t i = 0; i < 4096; i++)
         scene->entity_ids[i] = -1;
-    for (uint32_t i = 0; i < 32; i++)
+    for (uint32_t i = 0; i < G3D_LIGHT_CAP; i++)
         scene->light_ids[i] = -1;
 
     printf("G3D: Scene created: %s (id=%d)\n", name, scene_id);
@@ -133,7 +133,7 @@ int g3d_scene_impl_add_light(int scene_id, int light_id) {
 
     G3DScene *scene = &g_scenes[scene_id];
 
-    if (scene->light_count >= 32)
+    if (scene->light_count >= G3D_LIGHT_CAP)
         return 0;
 
     scene->light_ids[scene->light_count++] = light_id;

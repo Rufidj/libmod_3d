@@ -1075,6 +1075,11 @@ G3DModel *g3d_gltf_load(const char *filepath) {
     Uint32 t0 = SDL_GetTicks();
     G3DModel *m = g3d_gltf_load_impl_timed(filepath);
     printf("G3D: TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
+    /* Luces automaticas solo del escenario: un modelo con esqueleto (personaje, kart) brilla pero no alumbra. Sus LEDs, ojos o
+       pantallas daban una docena de luces fuertes pegadas al suelo que viajaban con el. Los escenarios con animaciones de nodos
+       (molinos, puertas) conservan sus farolas. auto_n = -1 es "ya calculado, ninguna". */
+    if (m && m->joint_count > 0)
+        for (uint32_t i = 0; i < m->mesh_count; i++) { m->meshes[i].auto_n = -1; m->meshes[i].auto_l = NULL; }
     /* Only static props are shared: an animated model keeps per-model playback
        state, so two instances would fight over it. Those load fresh each time. */
     if (m && m->animation_count == 0 && m->joint_count == 0 && g_gltf_shared_count < GLTF_SHARED_MAX) {

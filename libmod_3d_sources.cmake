@@ -43,6 +43,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_taa.c
     libmod_3d_fsr3.c
     libmod_3d_post.c
+    libmod_3d_cluster.c
     libmod_3d_collide.c
     libmod_3d_physics.c
     libmod_3d_road.c

@@ -12,7 +12,7 @@
 #include <string.h>
 #include <math.h>
 
-static G3DLight g_lights[32];
+static G3DLight g_lights[G3D_LIGHT_CAP];
 static int g_light_count = 0;
 
 int g3d_light_impl_create(int type, float r, float g, float b) {
@@ -23,7 +23,7 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
     for (int i = 0; i < g_light_count; i++)
         if (!g_lights[i].active) { light_id = i; break; }
     if (light_id < 0) {
-        if (g_light_count >= 32) {
+        if (g_light_count >= G3D_LIGHT_CAP) {
             fprintf(stderr, "G3D: Max lights reached\n");
             return -1;
         }
@@ -177,7 +177,7 @@ int g3d_light_impl_set_shadow_quality(int light_id, int resolution) {
 }
 
 int *g3d_light_impl_get_all(int *count) {
-    static int light_ids[32];
+    static int light_ids[G3D_LIGHT_CAP];
     int idx = 0;
 
     for (int i = 0; i < g_light_count; i++) {

@@ -38,7 +38,7 @@ Plataforma principal: **PC (Linux/Windows/macOS), OpenGL 3.3+/4.0**. Hay ganchos
 previstos para VITA/Android con degradación (renderer alternativo aún no incluido).
 
 Estado global en `g_3d_engine` (ver [`libmod_3d.h`](libmod_3d.h)): límites fijos de
-4096 entidades, 16 escenas, 16 cámaras, 32 luces, 256 materiales, 512 modelos, 1024 texturas.
+4096 entidades, 16 escenas, 16 cámaras, 1024 luces, 256 materiales, 512 modelos, 1024 texturas.
 
 ---
 
@@ -375,7 +375,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_METALLIC` | `IF`→I | Factor metálico 0..1. |
 | `G3D_MATERIAL_SET_ROUGHNESS` | `IF`→I | Rugosidad 0..1. |
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Asigna textura a un *slot* `(material, slot, texture)`. |
-| `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness. |
+| `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con profundidad 0.04 si no se había fijado). |
+| `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |
 
 ### 6.7 Luces
 
@@ -391,6 +392,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_LIGHT_ENABLE_SHADOW` | `II`→I | Activa sombras para esa luz. |
 | `G3D_LIGHT_SET_SHADOW_QUALITY` | `II`→I | Resolución del shadow map (1024/2048/4096). |
 | `G3D_SET_SUN` | `F`→I | Ajusta el sol (elevación/parámetro global de luz solar). |
+
+Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en una rejilla de celdas (16×9 en pantalla × 24 cortes de profundidad, *clustered lighting*): cada píxel solo evalúa las luces que le tocan, sin el antiguo límite de 16 luces por objeto. Medido a 1080p con 1000 luces pequeñas: GL 409→750 fps. `G3D_CLUSTERS=0` (variable de entorno) vuelve al método antiguo; `G3D_CLUSTERS_DEBUG=1` imprime estadísticas.
 
 ### 6.8 Entorno y configuración de render
 
@@ -413,6 +416,11 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_SET_GRADING` | (temperatura F, tinte F, contraste F, saturación F)→I | Gradación de color: temperatura −1..1 (+ = cálido), tinte −1..1 (+ = magenta), contraste y saturación (1 = sin cambio, 0 de saturación = blanco y negro). |
 | `G3D_SET_LENS` | (viñeta F, grano F, aberración F)→I | Efectos de lente, 0..1 cada uno (0 = apagado). La aberración cromática es la más cara (~0,4 ms a 1440p). |
 | `G3D_SET_LUT` | (ruta S, fuerza F)→I | Tabla de color 3D: PNG en tira (N·N × N, el formato de Unity/Unreal; también vertical) o `.cube` (DaVinci Resolve, Photoshop, Premiere...). `fuerza` 0..1 mezcla con la imagen original. Ruta `""` la quita. Devuelve 1 si se cargó. |
+| `G3D_SET_DOF` | (on I, foco F, apertura F, desenfoque máx F)→I | Profundidad de campo con bokeh: `foco` en metros (≤ 0 = automático: enfoca lo más cercano del centro de la imagen y se adapta en ~¼ s), `apertura` = cuánto se desenfoca lo que no está a esa distancia (1 = suave, 2 = fuerte), `desenfoque máx` en píxeles a 1080p (por omisión 12). Primer plano y fondo se desenfocan por separado, sin bordes duros. ~0,2 ms a 1440p. |
+| `G3D_SET_MOTION_BLUR` | (on I, fuerza F)→I | Desenfoque de movimiento de cámara y de cada objeto (personajes animados incluidos, con su propio vector). `fuerza` = parte del movimiento de un fotograma a 60 fps (0.5 = obturador de 180°, el del cine); no depende de los fps reales. Funciona con o sin TAA/FSR3. ~0,3 ms a 1440p. |
+| `G3D_SET_VOLUMETRIC_FOG` | (on I, densidad F, altura F, caída F, anisotropía F)→I | Niebla volumétrica con haces de luz: el sol (con sus sombras), las luces de punto/foco y el ambiente iluminan la niebla. `densidad` por metro (0.005–0.03), la niebla se va aclarando por encima de `altura` según `caída` (0 = uniforme), `anisotropía` −1..1 (0.6 = brilla mirando hacia la luz). Media resolución con acumulación temporal. ~1 ms a 1080p. |
+| `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Distancia máxima que recorre la niebla (por omisión 120 m). |
+| `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sol F, luces F, ambiente F)→I | Multiplicadores de cuánto aporta cada fuente a la niebla (por omisión 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |

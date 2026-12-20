@@ -122,6 +122,7 @@ int64_t g3d_primitive_mountain(int grid, float world_size, float peak, float til
 int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *texture);
 int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled);
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture);
+int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relieve (POM) del mapa de alturas (tipo 4): profundidad en UV */
 int64_t g3d_texture_load(const char *filename);
 int64_t g3d_load_tr(const char *filename);
 int64_t g3d_model_load_gltf(const char *filename);
@@ -202,6 +203,11 @@ int64_t g3d_set_exposure_range(float min_ev, float max_ev);
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation);
 int64_t g3d_set_lens(float vignette, float grain, float chromatic);
 int64_t g3d_set_lut(const char *path, float strength);
+int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
+int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = obturador de 180 grados */
+int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* haces de luz: sol con sombra y luces puntuales */
+int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* hasta donde llega en el cielo (120 m) */
+int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* cuanto dispersa cada fuente (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
 int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);

@@ -38,6 +38,8 @@ typedef struct {
     void *normal_texture;      /* tangent-space normal map (G3DTexture*) */
     void *metallic_texture;    /* metallic map (uses .r) */
     void *roughness_texture;   /* roughness map (uses .r) */
+    void *height_texture;      /* mapa de alturas para el relieve por paralaje (POM), .r: blanco = alto */
+    float parallax;            /* profundidad del relieve en unidades de UV (0 = sin relieve) */
     void *wall_texture;   /* triplanar wall/rock texture for slopes & cave walls (G3DTexture*) */
 
     int triplanar;   /* 1 = voxel terrain: grass on flats, rock on slopes/walls */
@@ -57,6 +59,7 @@ typedef struct {
 int g3d_material_impl_create(void);
 int g3d_material_impl_destroy(int material_id);
 G3DMaterial *g3d_material_impl_get(int material_id);
+int g3d_material_impl_set_parallax(int material_id, float depth);   /* profundidad del relieve (POM) en UV */
 
 /* Material properties */
 int g3d_material_impl_set_color(int material_id, float r, float g, float b, float a);

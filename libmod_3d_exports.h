@@ -278,6 +278,11 @@ int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_output_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_render_width_bgd(INSTANCE *my, int64_t *params);
@@ -572,6 +577,7 @@ int64_t g3d_rigidbody_render_z_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_mesh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
 
@@ -834,6 +840,11 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_GRADING", "FFFF", TYPE_INT, g3d_set_grading_bgd),
     FUNC("G3D_SET_LENS", "FFF", TYPE_INT, g3d_set_lens_bgd),
     FUNC("G3D_SET_LUT", "SF", TYPE_INT, g3d_set_lut_bgd),
+    FUNC("G3D_SET_DOF", "IFFF", TYPE_INT, g3d_set_dof_bgd),
+    FUNC("G3D_SET_MOTION_BLUR", "IF", TYPE_INT, g3d_set_motion_blur_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_FOG", "IFFFF", TYPE_INT, g3d_set_volumetric_fog_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_FOG_DISTANCE", "F", TYPE_INT, g3d_set_volumetric_fog_distance_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_FOG_LIGHT", "FFF", TYPE_INT, g3d_set_volumetric_fog_light_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),
     FUNC("G3D_SET_OUTPUT", "III", TYPE_INT, g3d_set_output_bgd),
     FUNC("G3D_RENDER_WIDTH", "", TYPE_INT, g3d_render_width_bgd),
@@ -1048,6 +1059,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ENTITY_SET_BLEND", "II", TYPE_INT, g3d_entity_set_blend_bgd),
     FUNC("G3D_MATERIAL_SET_TEXTURE", "III", TYPE_INT, g3d_material_set_texture_bgd),
     FUNC("G3D_MATERIAL_SET_MAP", "III", TYPE_INT, g3d_material_set_map_bgd),
+    FUNC("G3D_MATERIAL_SET_PARALLAX", "IF", TYPE_INT, g3d_material_set_parallax_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
     FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),

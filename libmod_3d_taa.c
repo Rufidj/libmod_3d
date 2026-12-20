@@ -38,6 +38,8 @@ static struct {
     rhi_target *vel;
     int failed, vel_failed;
     int ext, phases;               /* ext: otro resolve (FSR 3) usa el desplazamiento y los vectores; fases de la secuencia */
+    int need_mv;                   /* alguien mas (motion blur) quiere los vectores aunque no haya TAA: matrices y notas sin desplazar */
+    unsigned int vel_frame;        /* fotograma cuya textura de velocidad ya esta dibujada */
     rhi_target *mv; G3DShaderProgram *mv_sh;
 } g_taa = { 0, 1, 0.1f };
 
@@ -51,6 +53,10 @@ void g3d_taa_set_external(int on, int phases) {
     if ((on ? 1 : 0) != g_taa.ext) g_taa.reset = 1;
     g_taa.ext = on ? 1 : 0;
     g_taa.phases = phases > 0 ? phases : 8;
+}
+void g3d_taa_set_need_motion(int on) {
+    if (on && !g_taa.need_mv) g_taa.have_prev = 0;
+    g_taa.need_mv = on ? 1 : 0;
 }
 void g3d_taa_jitter_pixels(float *x, float *y) { if (x) *x = g_taa.jpx; if (y) *y = g_taa.jpy; }
 int g3d_taa_take_reset(void) { int r = g_taa.reset || !g_taa.have_prev; g_taa.reset = 0; return r; }
@@ -70,7 +76,7 @@ static float halton(unsigned int i, unsigned int b) {
 }
 
 void g3d_taa_frame_begin(int w, int h, Mat4 view, Mat4 proj) {
-    if (!jitter_wanted() || w <= 0 || h <= 0) { g_taa.jitter_on = 0; return; }
+    if ((!jitter_wanted() && !g_taa.need_mv) || w <= 0 || h <= 0) { g_taa.jitter_on = 0; return; }
     if (w != g_taa.w || h != g_taa.h) g_taa.reset = 1;
     g_taa.frame++;
     /* 8 posiciones: buen reparto, ciclo corto. Al reescalar hacen falta mas (FSR: 8 x escala^2) para cubrir los pixeles de salida */
@@ -78,6 +84,7 @@ void g3d_taa_frame_begin(int w, int h, Mat4 view, Mat4 proj) {
     unsigned int k = (g_taa.frame % nf) + 1;
     g_taa.jpx = halton(k, 2) - 0.5f;
     g_taa.jpy = halton(k, 3) - 0.5f;
+    if (!jitter_wanted()) g_taa.jpx = g_taa.jpy = 0.0f;   /* solo vectores: la camara tal cual */
     g_taa.jx = 2.0f * g_taa.jpx / (float)w;
     g_taa.jy = 2.0f * g_taa.jpy / (float)h;
     g_taa.prev_vp = g_taa.cur_vp;
@@ -235,6 +242,7 @@ static int vel_init(void) {
 /* Dibuja lo que se movio en la textura de velocidad; 0 = no hay nada (el resolve no la mira) */
 static int motion_pass(int w, int h) {
     if (g_items_frame != g_taa.frame || g_items_n == 0 || !g_taa.have_prev || !vel_init()) return 0;
+    if (g_taa.vel_frame == g_taa.frame && g_taa.vel && w == g_taa.w && h == g_taa.h) return 1;   /* ya dibujada (TAA y motion blur a la vez) */
     if (g_taa.vel && (w != g_taa.w || h != g_taa.h)) { rhi_target_destroy(g_taa.vel); g_taa.vel = NULL; }
     if (!g_taa.vel) {
         rhi_target_desc td = { 0 };
@@ -277,6 +285,7 @@ static int motion_pass(int w, int h) {
         rhi_draw_indexed(geo, RHI_TOPO_TRIANGLES, m->index_count, 0);
     }
     rhi_geometry_unbind();
+    g_taa.vel_frame = g_taa.frame;
     return 1;
 }
 
@@ -400,7 +409,7 @@ static const char *mv_frag =
 
 void *g3d_taa_motion_vectors(void *depth, int w, int h) {
     g_taa.jitter_on = 0;
-    if (!g_taa.ext || !depth || w <= 0 || h <= 0) { g_taa.have_prev = 0; return NULL; }
+    if ((!g_taa.ext && !g_taa.need_mv) || !depth || w <= 0 || h <= 0) { if (!g3d_taa_enabled()) g_taa.have_prev = 0; return NULL; }
     if (!taa_init()) return NULL;
     if (!g_taa.mv_sh) { g_taa.mv_sh = g3d_shader_create(taa_vert, mv_frag); if (!g_taa.mv_sh) { g_taa.failed = 1; return NULL; } }
     if (!g_taa.mv || w != g_taa.w || h != g_taa.h) {
@@ -433,7 +442,7 @@ void *g3d_taa_motion_vectors(void *depth, int w, int h) {
 void *g3d_taa_resolve(void *hdr_color, void *depth, int w, int h) {
     g_taa.jitter_on = 0;
     if (g_taa.ext) return NULL;                 /* resuelve otro (FSR 3) */
-    if (!g3d_taa_enabled() || !hdr_color || !depth || w <= 0 || h <= 0) { g_taa.have_prev = 0; return NULL; }
+    if (!g3d_taa_enabled() || !hdr_color || !depth || w <= 0 || h <= 0) { if (!g_taa.need_mv) g_taa.have_prev = 0; return NULL; }
     if (!taa_init()) return NULL;
     ensure_history(w, h);
     if (!g_taa.hist[0] || !g_taa.hist[1]) return NULL;

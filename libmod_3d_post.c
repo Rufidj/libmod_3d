@@ -194,16 +194,26 @@ static int ae_init(void) {
     return 1;
 }
 
-void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure) {
+/* Una vez por fotograma, antes de todo el posproceso: el tiempo transcurrido (con el contador de alta resolucion: a
+   300 fps los milisegundos enteros harian temblar el motion blur) */
+static float post_dt = 1.0f / 60.0f;
+void g3d_post_frame(void) {
 #ifndef VITA
-    unsigned int now = SDL_GetTicks();
+    static Uint64 prev = 0;
+    Uint64 now = SDL_GetPerformanceCounter();
+    float dt = prev ? (float)((double)(now - prev) / (double)SDL_GetPerformanceFrequency()) : 1.0f / 60.0f;
+    prev = now;
 #else
-    unsigned int now = P.t_prev + 16;
+    float dt = 1.0f / 60.0f;
 #endif
-    float dt = P.t_prev ? (float)(now - P.t_prev) / 1000.0f : 1.0f / 60.0f;
     if (dt > 0.25f) dt = 0.25f;
-    P.t_prev = now;
+    if (dt < 1e-4f) dt = 1e-4f;
+    post_dt = dt;
     P.time += dt;
+}
+
+void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure) {
+    float dt = post_dt;
     if (!P.ae_on || !hdr_tex || !geo || w <= 0 || h <= 0 || !ae_init()) return NULL;
     rhi_geometry *g = (rhi_geometry *)geo;
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
@@ -255,7 +265,246 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
     g3d_shader_set_vec2(ts, "uOutSize", (float)(out_w > 0 ? out_w : 1), (float)(out_h > 0 ? out_h : 1));
 }
 
+/* ---- Profundidad de campo y motion blur ---------------------------------------------------------------------- */
+static struct {
+    int dof_on; float focus, aperture, max_blur;
+    int mb_on; float mb_strength;
+    rhi_target *half[2], *full[2], *tile[2], *focus_rt[2];
+    int hw, hh, fw, fh, tw, th, fcur, fhave;
+    G3DShaderProgram *pre_sh, *bokeh_sh, *tent_sh, *comb_sh, *af_sh, *tmax_sh, *nmax_sh, *mb_sh;
+    int failed;
+} D = { 0, 0.0f, 1.0f, 12.0f, 0, 0.5f };
+
+void g3d_post_set_dof(int on, float focus_dist, float aperture, float max_blur) {
+    if (on && !D.dof_on) D.fhave = 0;
+    D.dof_on = on ? 1 : 0;
+    D.focus = focus_dist;                               /* <= 0: enfoque automatico (lo que hay en el centro) */
+    D.aperture = aperture > 0.0f ? aperture : 0.0f;
+    D.max_blur = max_blur > 0.0f ? max_blur : 12.0f;
+}
+void g3d_post_set_motion_blur(int on, float strength) {
+    D.mb_on = on ? 1 : 0;
+    D.mb_strength = strength > 0.0f ? strength : 0.0f;
+}
+int g3d_post_motion_blur_on(void) { return D.mb_on && D.mb_strength > 0.0f && !D.failed; }
+
+#define POST_Z \
+    "uniform sampler2D uDepth; uniform vec3 uZ;\n" \
+    "float lin(vec2 uv){ float d = texture(uDepth, uv).r; return uZ.z > 0.5 ? uZ.y / (d * 2.0 - 1.0 + uZ.x) : d * 100.0; }\n"
+#define POST_COC \
+    "uniform vec4 uDof; uniform sampler2D uFocus;\n"      /* foco (<=0 automatico), apertura, radio maximo (px de media res) */ \
+    "float coc(vec2 uv){ float f = uDof.x > 0.0 ? uDof.x : texelFetch(uFocus, ivec2(0), 0).r;\n" \
+    "  return clamp((1.0 - f / max(lin(uv), 1e-3)) * uDof.y, -1.0, 1.0) * uDof.z; }\n"
+
+/* enfoque automatico: la distancia del centro, adaptada en el tiempo */
+static const char *af_frag =
+    "#version 330 core\n"
+    "out vec4 F; uniform sampler2D uPrev; uniform vec2 uK;\n" POST_Z
+    "void main(){ float z = lin(vec2(0.5));\n"   /* lo mas cercano del punto central, como el enfoque de una camara */
+    "  z = min(z, min(min(lin(vec2(0.49, 0.5)), lin(vec2(0.51, 0.5))), min(lin(vec2(0.5, 0.49)), lin(vec2(0.5, 0.51)))));\n"
+    "  float p = texelFetch(uPrev, ivec2(0), 0).r; F = vec4(uK.y > 0.5 ? z : mix(p, z, uK.x), 0.0, 0.0, 1.0); }\n";
+/* media resolucion: color (pesado contra destellos) + el desenfoque mas fuerte de los 4 pixeles */
+static const char *pre_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform vec2 uTexel;\n" POST_Z POST_COC
+    "void main(){ vec3 c = vec3(0.0); float ws = 0.0, cmin = 1e9, cmax = -1e9;\n"
+    "  for (int i = 0; i < 4; i++) { vec2 uv = vUV + uTexel * (vec2(float(i & 1), float(i >> 1)) - 0.5);\n"
+    "    vec3 s = texture(uSrc, uv).rgb; float w = 1.0 / (1.0 + max(s.r, max(s.g, s.b))); c += s * w; ws += w;\n"
+    "    float k = coc(uv); cmin = min(cmin, k); cmax = max(cmax, k); }\n"
+    "  F = vec4(c / ws, cmax >= -cmin ? cmax : cmin); }\n";
+/* bokeh: disco de Vogel; fondo (solo lo que esta detras y su desenfoque llega) y primer plano por separado */
+static const char *bokeh_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uMaxR;\n"
+    "float W(float c, float r){ return clamp((c - r + 2.0) / 2.0, 0.0, 1.0); }\n"
+    "void main(){ float c0 = texture(uSrc, vUV).a; vec3 bg = vec3(0.0), fg = vec3(0.0); float bw = 0.0, fw = 0.0;\n"
+    "  for (int i = 0; i < 36; i++) { float r = sqrt((float(i) + 0.5) / 36.0) * uMaxR; float a = float(i) * 2.39996323;\n"
+    "    vec2 o = r * vec2(cos(a), sin(a)); vec4 s = texture(uSrc, vUV + o * uTexel);\n"
+    "    float b = W(max(0.0, min(s.a, c0)), r); bg += s.rgb * b; bw += b;\n"
+    "    float f = W(-s.a, r); fg += s.rgb * f; fw += f; }\n"
+    "  bg /= max(bw, 1e-4); fg /= max(fw, 1e-4); float a = clamp(fw * 3.14159265 / 36.0, 0.0, 1.0);\n"
+    "  F = vec4(mix(bg, fg, a), a); }\n";
+static const char *tent_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform vec2 uTexel;\n"
+    "void main(){ vec2 o = uTexel * 0.5; F = 0.25 * (texture(uSrc, vUV + vec2(-o.x, -o.y)) + texture(uSrc, vUV + vec2(o.x, -o.y)) + texture(uSrc, vUV + vec2(-o.x, o.y)) + texture(uSrc, vUV + o)); }\n";
+static const char *comb_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform sampler2D uDofTex;\n" POST_Z POST_COC
+    "void main(){ vec3 c = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0).rgb; vec4 d = texture(uDofTex, vUV);\n"
+    "  float s = smoothstep(0.1, 1.0, abs(coc(vUV)));\n"
+    "  F = vec4(mix(c, d.rgb, s + d.a - s * d.a), 1.0); }\n";
+/* motion blur (McGuire et al. 2012): velocidad maxima por baldosa y por vecindad, y recogida con pesos de profundidad */
+#define MB_VEL \
+    "uniform sampler2D uMV; uniform vec2 uOut; uniform float uScale; uniform float uMaxR;\n" \
+    "vec2 vel(vec2 uv){ vec2 v = texture(uMV, uv).rg * uOut * uScale; float l = length(v); return l > uMaxR ? v * (uMaxR / l) : v; }\n"
+static const char *tmax_frag =
+    "#version 330 core\n"
+    "out vec4 F; uniform int uTS;\n" MB_VEL
+    "void main(){ vec2 b = floor(gl_FragCoord.xy) * float(uTS); vec2 m = vec2(0.0); float ml = 0.0;\n"
+    "  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) { if (x >= uTS || y >= uTS) continue;\n"
+    "    vec2 v = vel((b + vec2(float(x), float(y)) + 0.5) / uOut); float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
+    "  F = vec4(m, 0.0, 1.0); }\n";
+static const char *nmax_frag =
+    "#version 330 core\n"
+    "out vec4 F; uniform sampler2D uTile;\n"
+    "void main(){ ivec2 p = ivec2(gl_FragCoord.xy); ivec2 n = textureSize(uTile, 0) - 1; vec2 m = vec2(0.0); float ml = 0.0;\n"
+    "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 v = texelFetch(uTile, clamp(p + ivec2(x, y), ivec2(0), n), 0).rg;\n"
+    "    float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
+    "  F = vec4(m, 0.0, 1.0); }\n";
+static const char *mb_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform sampler2D uNeigh; uniform float uTime;\n" POST_Z MB_VEL
+    "float cone(float d, float l){ return clamp(1.0 - d / l, 0.0, 1.0); }\n"
+    "float cyl(float d, float l){ return 1.0 - smoothstep(0.95 * l, 1.05 * l, d); }\n"
+    "void main(){ vec3 c = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0).rgb;\n"
+    "  vec2 vn = texture(uNeigh, vUV).rg; float ln = length(vn);\n"
+    "  if (ln < 0.5) { F = vec4(c, 1.0); return; }\n"
+    "  vec2 vc = vel(vUV); float lc = max(length(vc), 0.5); float zc = lin(vUV); float S = 0.02 * zc + 0.01;\n"
+    "  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uTime * 61.0, vec2(0.06711056, 0.00583715)))) - 0.5;\n"
+    "  float ws = 1.0 / lc; vec3 acc = c * ws;\n"
+    "  for (int i = 0; i < 16; i++) { float t = mix(-1.0, 1.0, (float(i) + 0.5 * j + 1.0) / 17.0); float d = abs(t) * ln;\n"
+    "    vec2 uy = vUV + vn * t / uOut; float zy = lin(uy); float ly = max(length(vel(uy)), 0.5);\n"
+    "    float f = clamp(1.0 - (zy - zc) / S, 0.0, 1.0), b = clamp(1.0 - (zc - zy) / S, 0.0, 1.0);\n"
+    "    float w = f * cone(d, ly) + b * cone(d, lc) + cyl(d, ly) * cyl(d, lc) * 2.0;\n"
+    "    acc += texture(uSrc, uy).rgb * w; ws += w; }\n"
+    "  F = vec4(acc / ws, 1.0); }\n";
+
+static rhi_target *post_rt(int w, int h, rhi_format f, int linear) {
+    rhi_target_desc td = { 0 };
+    td.width = (uint32_t)w; td.height = (uint32_t)h; td.color_format = f;
+    td.sampler.min_filter = td.sampler.mag_filter = linear ? RHI_FILTER_LINEAR : RHI_FILTER_NEAREST;
+    td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+    return rhi_target_create(&td);
+}
+static int fx_init(void) {
+    if (D.failed) return 0;
+    if (D.pre_sh) return 1;
+    D.pre_sh = g3d_shader_create(ae_vert, pre_frag);   D.bokeh_sh = g3d_shader_create(ae_vert, bokeh_frag);
+    D.tent_sh = g3d_shader_create(ae_vert, tent_frag); D.comb_sh = g3d_shader_create(ae_vert, comb_frag);
+    D.af_sh = g3d_shader_create(ae_vert, af_frag);     D.tmax_sh = g3d_shader_create(ae_vert, tmax_frag);
+    D.nmax_sh = g3d_shader_create(ae_vert, nmax_frag); D.mb_sh = g3d_shader_create(ae_vert, mb_frag);
+    for (int i = 0; i < 2; i++) D.focus_rt[i] = post_rt(1, 1, RHI_FMT_RGBA16F, 0);
+    if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
+        fprintf(stderr, "G3D: profundidad de campo / motion blur no disponibles\n");
+        D.failed = 1; return 0;
+    }
+    return 1;
+}
+static int fx_size(int w, int h) {
+    if (w != D.fw || h != D.fh || !D.full[0]) {
+        for (int i = 0; i < 2; i++) { if (D.full[i]) rhi_target_destroy(D.full[i]); if (D.half[i]) rhi_target_destroy(D.half[i]); if (D.tile[i]) rhi_target_destroy(D.tile[i]); D.full[i] = D.half[i] = D.tile[i] = NULL; }
+        D.fw = w; D.fh = h; D.hw = (w + 1) / 2; D.hh = (h + 1) / 2; D.tw = (w + 15) / 16; D.th = (h + 15) / 16;
+        for (int i = 0; i < 2; i++) {
+            D.full[i] = post_rt(w, h, RHI_FMT_RGBA16F, 1);
+            D.half[i] = post_rt(D.hw, D.hh, RHI_FMT_RGBA16F, 1);
+            D.tile[i] = post_rt(D.tw, D.th, RHI_FMT_RG16F, 0);
+        }
+    }
+    return D.full[0] && D.full[1] && D.half[0] && D.half[1] && D.tile[0] && D.tile[1];
+}
+static void fx_pass(rhi_target *t, int w, int h, G3DShaderProgram *sh) {
+    rhi_target_bind(t); rhi_viewport(0, 0, w, h); g3d_shader_use(sh);
+}
+static void fx_z(G3DShaderProgram *sh, rhi_texture *depth, int unit, const float z[3]) {
+    rhi_texture_bind(depth, unit); g3d_shader_set_int(sh, "uDepth", unit);
+    g3d_shader_set_vec3(sh, "uZ", vec3_make(z[0], z[1], z[2]));
+}
+
+void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, int w, int h, float proj_m10, float proj_m14, int persp) {
+    int dof = D.dof_on && D.aperture > 0.0f, mb = g3d_post_motion_blur_on() && mv_tex;
+    if ((!dof && !mb) || !hdr_tex || !depth_tex || !geo || w <= 0 || h <= 0 || !fx_init() || !fx_size(w, h)) return hdr_tex;
+    rhi_geometry *g = (rhi_geometry *)geo;
+    rhi_texture *src = (rhi_texture *)hdr_tex, *depth = (rhi_texture *)depth_tex;
+    const float z[3] = { proj_m10, proj_m14, persp ? 1.0f : 0.0f };
+    int out = 0;
+    rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
+    float scale_px = (float)h / 1080.0f;                 /* los radios se dan para 1080p */
+
+    if (dof) {
+        rhi_texture *ftex = rhi_target_color(D.focus_rt[D.fcur]);
+        if (D.focus <= 0.0f) {                            /* enfoque automatico, adaptado en ~0.25 s */
+            int dst = D.fcur ^ 1;
+            fx_pass(D.focus_rt[dst], 1, 1, D.af_sh);
+            fx_z(D.af_sh, depth, 0, z);
+            rhi_texture_bind(rhi_target_color(D.focus_rt[D.fcur]), 1); g3d_shader_set_int(D.af_sh, "uPrev", 1);
+            g3d_shader_set_vec2(D.af_sh, "uK", 1.0f - expf(-post_dt * 8.0f), D.fhave ? 0.0f : 1.0f);
+            rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+            D.fcur = dst; D.fhave = 1; ftex = rhi_target_color(D.focus_rt[dst]);
+        }
+        float maxr = D.max_blur * scale_px * 0.5f;        /* en pixeles de media resolucion */
+        if (maxr > 24.0f) maxr = 24.0f;
+        Vec4 dp = vec4_make(D.focus, D.aperture, maxr, 0.0f);
+        fx_pass(D.half[0], D.hw, D.hh, D.pre_sh);
+        rhi_texture_bind(src, 0); g3d_shader_set_int(D.pre_sh, "uSrc", 0);
+        fx_z(D.pre_sh, depth, 1, z);
+        rhi_texture_bind(ftex, 2); g3d_shader_set_int(D.pre_sh, "uFocus", 2);
+        g3d_shader_set_vec4(D.pre_sh, "uDof", dp);
+        g3d_shader_set_vec2(D.pre_sh, "uTexel", 1.0f / (float)w, 1.0f / (float)h);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.half[1], D.hw, D.hh, D.bokeh_sh);
+        rhi_texture_bind(rhi_target_color(D.half[0]), 0); g3d_shader_set_int(D.bokeh_sh, "uSrc", 0);
+        g3d_shader_set_vec2(D.bokeh_sh, "uTexel", 1.0f / (float)D.hw, 1.0f / (float)D.hh);
+        g3d_shader_set_float(D.bokeh_sh, "uMaxR", maxr);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.half[0], D.hw, D.hh, D.tent_sh);
+        rhi_texture_bind(rhi_target_color(D.half[1]), 0); g3d_shader_set_int(D.tent_sh, "uSrc", 0);
+        g3d_shader_set_vec2(D.tent_sh, "uTexel", 1.0f / (float)D.hw, 1.0f / (float)D.hh);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.full[0], w, h, D.comb_sh);
+        rhi_texture_bind(src, 0); g3d_shader_set_int(D.comb_sh, "uSrc", 0);
+        rhi_texture_bind(rhi_target_color(D.half[0]), 1); g3d_shader_set_int(D.comb_sh, "uDofTex", 1);
+        fx_z(D.comb_sh, depth, 2, z);
+        rhi_texture_bind(ftex, 3); g3d_shader_set_int(D.comb_sh, "uFocus", 3);
+        g3d_shader_set_vec4(D.comb_sh, "uDof", dp);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        src = rhi_target_color(D.full[0]); out = 1;
+    }
+    if (mb) {
+        /* el desplazamiento de un fotograma a 60 fps por la fuerza (0.5 = obturador de 180 grados); mitad = radio */
+        float sc = 0.5f * D.mb_strength * (1.0f / 60.0f) / post_dt;
+        float maxr = 32.0f * scale_px;
+        rhi_texture *mv = (rhi_texture *)mv_tex;
+        fx_pass(D.tile[0], D.tw, D.th, D.tmax_sh);
+        rhi_texture_bind(mv, 0); g3d_shader_set_int(D.tmax_sh, "uMV", 0);
+        g3d_shader_set_vec2(D.tmax_sh, "uOut", (float)w, (float)h);
+        g3d_shader_set_float(D.tmax_sh, "uScale", sc); g3d_shader_set_float(D.tmax_sh, "uMaxR", maxr);
+        g3d_shader_set_int(D.tmax_sh, "uTS", 16);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.tile[1], D.tw, D.th, D.nmax_sh);
+        rhi_texture_bind(rhi_target_color(D.tile[0]), 0); g3d_shader_set_int(D.nmax_sh, "uTile", 0);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        rhi_target *dst = out ? D.full[1] : D.full[0];
+        fx_pass(dst, w, h, D.mb_sh);
+        rhi_texture_bind(src, 0); g3d_shader_set_int(D.mb_sh, "uSrc", 0);
+        rhi_texture_bind(rhi_target_color(D.tile[1]), 1); g3d_shader_set_int(D.mb_sh, "uNeigh", 1);
+        fx_z(D.mb_sh, depth, 2, z);
+        rhi_texture_bind(mv, 3); g3d_shader_set_int(D.mb_sh, "uMV", 3);
+        g3d_shader_set_vec2(D.mb_sh, "uOut", (float)w, (float)h);
+        g3d_shader_set_float(D.mb_sh, "uScale", sc); g3d_shader_set_float(D.mb_sh, "uMaxR", maxr);
+        g3d_shader_set_float(D.mb_sh, "uTime", P.time);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        src = rhi_target_color(dst);
+    }
+    rhi_geometry_unbind();
+    return src;
+}
+
+static void fx_shutdown(void) {
+    for (int i = 0; i < 2; i++) {
+        if (D.full[i]) rhi_target_destroy(D.full[i]);
+        if (D.half[i]) rhi_target_destroy(D.half[i]);
+        if (D.tile[i]) rhi_target_destroy(D.tile[i]);
+        if (D.focus_rt[i]) rhi_target_destroy(D.focus_rt[i]);
+        D.full[i] = D.half[i] = D.tile[i] = D.focus_rt[i] = NULL;
+    }
+    G3DShaderProgram **sh[8] = { &D.pre_sh, &D.bokeh_sh, &D.tent_sh, &D.comb_sh, &D.af_sh, &D.tmax_sh, &D.nmax_sh, &D.mb_sh };
+    for (int i = 0; i < 8; i++) { if (*sh[i]) g3d_shader_free(*sh[i]); *sh[i] = NULL; }
+    D.fw = D.fh = 0; D.fhave = 0; D.failed = 0;
+}
+
 void g3d_post_shutdown(void) {
+    fx_shutdown();
     for (int i = 0; i < 4; i++) { if (P.lum[i]) rhi_target_destroy(P.lum[i]); P.lum[i] = NULL; }
     for (int i = 0; i < 2; i++) { if (P.adapt[i]) rhi_target_destroy(P.adapt[i]); P.adapt[i] = NULL; }
     if (P.lum_sh) g3d_shader_free(P.lum_sh);

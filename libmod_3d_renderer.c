@@ -16,6 +16,7 @@
 #endif
 static int g3d_dev_cfg(const char *key, int def);
 static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3d_rt.c): 1 = sombras, 2 = y reflejos */
+static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de sombras del sol */
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
@@ -51,6 +52,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_taa.h"
 #include "libmod_3d_fsr3.h"
 #include "libmod_3d_post.h"
+#include "libmod_3d_cluster.h"
 #include "libmod_3d_cloud_glsl.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
@@ -377,6 +379,7 @@ void g3d_renderer_shutdown(void) {
     g3d_taa_shutdown();
     g3d_fsr3_shutdown();
     g3d_post_shutdown();
+    g3d_cluster_shutdown();
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
 }
@@ -840,7 +843,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
 
     int entity_count = 0;
     int *entities = g3d_scene_impl_get_entities(&entity_count);
-    if (g_renderer_phong_rt) entity_count = 0;    /* con trazado de rayos las entidades dan sombra por rayos: aqui solo instancias y sprites */
+    if (g_renderer_phong_rt && !volfog_wants_shadow()) entity_count = 0;    /* con trazado de rayos las entidades dan sombra por rayos: aqui solo instancias y sprites (la niebla volumetrica si necesita el mapa entero) */
 #ifdef __vita__
     int solo_marcadas = 0;                         /* con alguna entidad marcada (los karts), solo ellas dan sombra */
     for (int i = 0; i < entity_count && !solo_marcadas; i++) {
@@ -1408,11 +1411,13 @@ void g3d_renderer_resolve_hdr(void) {
     }
     /* TAA: la imagen acumulada sustituye al HDR del fotograma en el bloom y el tonemap.
        FSR 3.1: lo mismo, pero ya a la resolucion de salida (y entonces sin SMAA ni FSR 1) */
+    g3d_post_frame();
     rhi_texture *hdr_src = rhi_target_color(g_renderer.hdr_rt);
     int fsr3_out = 0;
+    rhi_texture *mv = NULL;
     if (g3d_fsr3_enabled() && g_renderer.active_camera) {
         rhi_texture *depth = rhi_target_depth(g_renderer.hdr_rt);
-        rhi_texture *mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
+        mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
         if (mv) {
             static unsigned int t_prev = 0;
             unsigned int now = SDL_GetTicks();
@@ -1427,6 +1432,13 @@ void g3d_renderer_resolve_hdr(void) {
     } else {
         rhi_texture *t = (rhi_texture *)g3d_taa_resolve(hdr_src, rhi_target_depth(g_renderer.hdr_rt), rw, rh);
         if (t) hdr_src = t;
+    }
+    if (g_renderer.active_camera) {   /* profundidad de campo y motion blur: en HDR, tras el antialias y antes del bloom */
+        rhi_texture *depth = rhi_target_depth(g_renderer.hdr_rt);
+        if (!mv && g3d_post_motion_blur_on()) mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
+        Mat4 pz = g3d_camera_get_projection(g_renderer.active_camera);
+        hdr_src = (rhi_texture *)g3d_post_dof_mb(hdr_src, depth, mv, g_renderer.post_geo, fsr3_out ? rvp_w : rw, fsr3_out ? rvp_h : rh,
+                                                 pz.m[10], pz.m[14], pz.m[11] != 0.0f);
     }
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
 
@@ -1926,9 +1938,262 @@ static void rt_refl_composite_pending(void) {
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
+/* ---- Niebla volumetrica (dispersion de luz en el aire): haces del sol con su sombra, halos de las luces puntuales ----
+   A media resolucion: cada pixel recorre su rayo hasta lo que tapa (o uFogDist en el cielo) en 32 pasos (mas juntos cerca) con un
+   desplazamiento distinto por pixel y fotograma; acumula la luz dispersada (sol con la sombra en cascada, luces de la rejilla de
+   clusters, ambiente) y la transmitancia. La mezcla (reescalado que respeta los bordes por profundidad) hace dst*T + luz. */
+static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
+void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) {
+    g_vf.on = on ? 1 : 0;
+    g_vf.density = density > 0.0f ? density : 0.0f;
+    g_vf.height = height;
+    g_vf.falloff = falloff > 0.0f ? falloff : 0.0f;
+    g_vf.aniso = aniso < -0.95f ? -0.95f : (aniso > 0.95f ? 0.95f : aniso);
+}
+void g3d_renderer_set_volumetric_fog_distance(float dist) { g_vf.dist = dist > 1.0f ? dist : 1.0f; }
+static int volfog_wants_shadow(void) { return g_vf.on && g_vf.density > 0.0f; }
+static int g_vf_k_set = 0;
+void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) {
+    g_vf.k_sun = sun > 0.0f ? sun : 0.0f; g_vf.k_lights = lights > 0.0f ? lights : 0.0f; g_vf.k_amb = ambient > 0.0f ? ambient : 0.0f; g_vf_k_set = 1;
+}
+static const char *volfog_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uDepth; uniform sampler2D uShadowMap;\n"
+    "uniform mat4 uInvViewProj; uniform vec3 uCamPos; uniform vec2 uFullSize; uniform float uFrame;\n"
+    "uniform vec3 uSunL; uniform vec3 uSunRad; uniform int uCastShadow; uniform mat4 uLightSpaceMatrix; uniform mat4 uLightSpaceMatrix2;\n"
+    "uniform vec3 uAmb; uniform int uHasIBL; uniform samplerCube uIrradiance; uniform float uIBLIntensity;\n"
+    "uniform vec4 uFog;\n"            /* densidad, altura, caida con la altura, anisotropia */
+    "uniform float uFogDist; uniform int uUseCl; uniform vec3 uK;\n"
+    G3D_CLUSTER_GLSL
+    "float sunVis(vec3 p){\n"
+    "  if (uCastShadow == 0) return 1.0;\n"
+    "  vec4 n4 = uLightSpaceMatrix * vec4(p, 1.0); vec3 nc = n4.xyz / n4.w * 0.5 + 0.5;\n"
+    "  float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;\n"
+    "  if (en < 0.97 && nc.z <= 1.0) return nc.z - 0.005 > texture(uShadowMap, vec2(nc.x * (2.0 / 3.0), nc.y)).r ? 0.0 : 1.0;\n"
+    "  vec4 f4 = uLightSpaceMatrix2 * vec4(p, 1.0); vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;\n"
+    "  float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;\n"
+    "  if (ef < 0.97 && fc.z <= 1.0) return fc.z - 0.008 > texture(uShadowMap, vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5)).r ? 0.0 : 1.0;\n"
+    "  return 1.0;\n"
+    "}\n"
+    "float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5); }\n"   /* x4pi: 1 = isotropa */
+    "float dens(vec3 p){ return uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z); }\n"
+    "void main(){\n"
+    "  ivec2 hp = ivec2(vUV * uFullSize * 0.5);\n"        /* por vUV, no gl_FragCoord: el origen vertical cambia entre GL y Vulkan */
+    "  ivec2 fp = hp * 2;\n"                                 /* el pixel de profundidad que representa (el compuesto usa el mismo) */
+    "  fp = min(fp, ivec2(uFullSize) - 1);\n"
+    "  vec2 uv = (vec2(fp) + 0.5) / uFullSize;\n"
+    "  float sd = texelFetch(uDepth, fp, 0).r;\n"
+    "  vec4 nf = uInvViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0); vec3 rd = normalize(nf.xyz / nf.w - uCamPos);\n"
+    "  float maxT = uFogDist;\n"
+    "  if (sd < 1.0) { vec4 ns = uInvViewProj * vec4(uv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0); maxT = min(length(ns.xyz / ns.w - uCamPos), uFogDist); }\n"
+    "  float jit = fract(52.9829189 * fract(dot(vec2(hp) + 0.5, vec2(0.06711056, 0.00583715))) + uFrame * 0.61803399);\n"
+    "  vec3 amb = uAmb;\n"
+    "  if (uHasIBL == 1) amb += (texture(uIrradiance, vec3(0.0, 1.0, 0.0)).rgb + texture(uIrradiance, vec3(0.0, -1.0, 0.0)).rgb) * 0.5 * uIBLIntensity;\n"
+    "  amb *= uK.z;\n"
+    "  float phSun = hg(dot(rd, uSunL), uFog.w) * uK.x;\n"
+    "  const int N = 32;\n"
+    "  float T = 1.0, tPrev = 0.0; vec3 S = vec3(0.0);\n"
+    "  for (int i = 0; i < N; i++) {\n"
+    "    float u = (float(i) + jit) / float(N); float t = maxT * u * u;\n"     /* mas pasos cerca de la camara */
+    "    float dt = t - tPrev; tPrev = t;\n"
+    "    vec3 p = uCamPos + rd * t;\n"
+    "    float s = dens(p);\n"
+    "    if (s < 1e-6) continue;\n"
+    "    vec3 L = amb + uSunRad * phSun * sunVis(p);\n"
+    "    if (uUseCl == 1) {\n"
+    "      vec4 hc = clFetch(clCell(p)); int o0 = int(hc.x), nc = min(int(hc.y), 24);\n"
+    "      for (int j = 0; j < nc; j++) {\n"
+    "        int li = clIndex(o0 + j); vec4 la = clLight(li, 0);\n"
+    "        vec3 toL = la.xyz - p; float d2 = dot(toL, toL);\n"
+    "        if (d2 >= la.w * la.w) continue;\n"
+    "        vec4 lb = clLight(li, 1); float d = sqrt(d2); vec3 Ld = toL / max(d, 1e-4);\n"
+    "        float att = 1.0 - d / la.w; att *= att;\n"
+    "        if (lb.w > -1.5) { vec4 lc = clLight(li, 2); att *= clamp((dot(normalize(lc.xyz), -Ld) - lc.w) / max(lb.w - lc.w, 1e-4), 0.0, 1.0); }\n"
+    "        L += lb.rgb * (att * hg(dot(rd, Ld), uFog.w) * uK.y);\n"
+    "      }\n"
+    "    }\n"
+    "    float tr = exp(-s * dt);\n"
+    "    S += T * L * (1.0 - tr);\n"              /* integral exacta de la luz constante en el tramo (dispersion = extincion) */
+    "    T *= tr;\n"
+    "    if (T < 0.01) break;\n"
+    "  }\n"
+    "  F = vec4(S, T);\n"
+    "}\n";
+/* Sin TAA: acumula la niebla en el tiempo (el ruido del desplazamiento por pixel se promedia). El punto final del rayo se proyecta
+   al fotograma anterior; el historial se recorta al minimo/maximo de los 3x3 vecinos actuales (sin estelas si algo cambia). */
+static const char *volfog_temporal_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uCur; uniform sampler2D uHist; uniform sampler2D uDepth;\n"
+    "uniform mat4 uInvViewProj; uniform mat4 uPrevViewProj; uniform vec3 uCamPos; uniform vec2 uFullSize; uniform vec2 uHalfSize;\n"
+    "uniform float uFogDist; uniform int uValid;\n"
+    "void main(){\n"
+    "  ivec2 hp = min(ivec2(vUV * uHalfSize), ivec2(uHalfSize) - 1);\n"
+    "  vec4 c = texelFetch(uCur, hp, 0);\n"
+    "  if (uValid == 0) { F = c; return; }\n"
+    "  vec4 mn = c, mx = c;\n"
+    "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"
+    "    vec4 q = texelFetch(uCur, clamp(hp + ivec2(x, y), ivec2(0), ivec2(uHalfSize) - 1), 0); mn = min(mn, q); mx = max(mx, q); }\n"
+    "  ivec2 fp = min(hp * 2, ivec2(uFullSize) - 1); vec2 uv = (vec2(fp) + 0.5) / uFullSize;\n"
+    "  float sd = texelFetch(uDepth, fp, 0).r;\n"
+    "  vec4 nf = uInvViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0); vec3 rd = normalize(nf.xyz / nf.w - uCamPos);\n"
+    "  vec3 wp = uCamPos + rd * uFogDist;\n"
+    "  if (sd < 1.0) { vec4 ns = uInvViewProj * vec4(uv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0); wp = ns.xyz / ns.w; }\n"
+    "  vec4 pc = uPrevViewProj * vec4(wp, 1.0);\n"
+    "  if (pc.w <= 1e-5) { F = c; return; }\n"
+    "  vec2 pu = pc.xy / pc.w * 0.5 + 0.5;\n"
+    "  if (any(lessThan(pu, vec2(0.0))) || any(greaterThan(pu, vec2(1.0)))) { F = c; return; }\n"
+    "  vec4 h = clamp(texture(uHist, pu), mn, mx);\n"
+    "  F = mix(c, h, 0.9);\n"
+    "}\n";
+static const char *volfog_comp_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uFogTex; uniform sampler2D uDepth;\n"
+    "uniform vec2 uFullSize; uniform vec2 uHalfSize; uniform vec2 uZ;\n"   /* linealizar: z = uZ.x / (d*2-1 + uZ.y) */
+    "float lin(float d){ return d >= 1.0 ? 1e6 : uZ.x / ((d * 2.0 - 1.0) + uZ.y); }\n"
+    "void main(){\n"
+    "  ivec2 p = min(ivec2(vUV * uFullSize), ivec2(uFullSize) - 1);\n"
+    "  float z0 = lin(texelFetch(uDepth, p, 0).r);\n"
+    "  vec2 hc = (vec2(p) + 0.5) * 0.5 - 0.5; ivec2 b = ivec2(floor(hc)); vec2 f = hc - vec2(b);\n"
+    "  vec4 acc = vec4(0.0); float wsum = 0.0;\n"
+    "  for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {\n"
+    "    ivec2 q = clamp(b + ivec2(x, y), ivec2(0), ivec2(uHalfSize) - 1);\n"
+    "    float zq = lin(texelFetch(uDepth, min(q * 2, ivec2(uFullSize) - 1), 0).r);\n"
+    "    vec2 dd = vec2(float(x), float(y)) - f;\n"
+    "    float w = exp(-dot(dd, dd) * 0.9) * exp(-abs(zq - z0) / max(0.05 * min(z0, 1e4), 0.05) * 2.0);\n"
+    "    acc += texelFetch(uFogTex, q, 0) * w; wsum += w;\n"
+    "  }\n"
+    "  F = wsum > 1e-5 ? acc / wsum : texelFetch(uFogTex, clamp(b, ivec2(0), ivec2(uHalfSize) - 1), 0);\n"
+    "}\n";
+void g3d_renderer_volfog_pass(void) {
+    if (!g_vf.on || g_vf.density <= 0.0f || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    if (!g_vf.sh)  { g_vf.sh = g3d_shader_create(post_vert, volfog_frag); ensure_fs_quad(); }
+    if (!g_vf.csh) g_vf.csh = g3d_shader_create(post_vert, volfog_comp_frag);
+    if (!g_vf.sh || !g_vf.csh) { g_vf.on = 0; return; }
+    uint32_t fw = g_renderer.render_width, fh = g_renderer.render_height;
+    uint32_t hw = (fw + 1) / 2, hh = (fh + 1) / 2;
+    if (!g_vf.rt || g_vf.w != hw || g_vf.h != hh) {
+        if (g_vf.rt) rhi_target_destroy(g_vf.rt);
+        rhi_target_desc td = {0};
+        td.width = hw; td.height = hh; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_NEAREST; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        g_vf.rt = rhi_target_create(&td); g_vf.w = hw; g_vf.h = hh;
+        if (!g_vf.rt) { g_vf.on = 0; return; }
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR;   /* el historial se lee reproyectado: bilineal */
+        for (int i = 0; i < 2; i++) { if (g_vf.hist[i]) rhi_target_destroy(g_vf.hist[i]); g_vf.hist[i] = rhi_target_create(&td); }
+        g_vf.have_prev = 0;
+    }
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 invview = mat4_inverse(view);
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+    Vec3 sunL = vec3_make(0.0f, 1.0f, 0.0f), sunRad = vec3_make(0.0f, 0.0f, 0.0f);
+    {   int lc = 0; int *ids = g3d_scene_impl_get_lights(&lc);
+        for (int i = 0; i < lc && ids; i++) { G3DLight *l = g3d_light_impl_get(ids[i]);
+            if (l && l->active && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) {
+                sunL = vec3_scale(vec3_normalize(l->direction), -1.0f);
+                sunRad = vec3_make(l->color[0] * l->intensity, l->color[1] * l->intensity, l->color[2] * l->intensity);
+                break; } } }
+    G3DShaderProgram *sh = g_vf.sh;
+    rhi_target_bind(g_vf.rt);
+    rhi_viewport(0, 0, (int)hw, (int)hh);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(sh);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh, "uDepth", 0);
+    g3d_shader_set_mat4(sh, "uInvViewProj", invvp);
+    g3d_shader_set_vec3(sh, "uCamPos", cam);
+    g3d_shader_set_vec2(sh, "uFullSize", (float)fw, (float)fh);
+    g3d_shader_set_float(sh, "uFrame", (float)(g_vf.frame++ % 1024u));
+    g3d_shader_set_vec3(sh, "uSunL", sunL);
+    g3d_shader_set_vec3(sh, "uSunRad", sunRad);
+    if (g_renderer.shadow_enabled && g_renderer.shadow_rt) {
+        g3d_renderer_bind_shadow(1); g3d_shader_set_int(sh, "uShadowMap", 1);
+        g3d_shader_set_mat4(sh, "uLightSpaceMatrix", g_renderer.light_space_matrix);
+        g3d_shader_set_mat4(sh, "uLightSpaceMatrix2", g_renderer.light_space_matrix2);
+        g3d_shader_set_int(sh, "uCastShadow", 1);
+    } else {
+        rhi_texture_bind(g_renderer.white_rhi, 1); g3d_shader_set_int(sh, "uShadowMap", 1);
+        g3d_shader_set_int(sh, "uCastShadow", 0);
+    }
+    g3d_shader_set_vec3(sh, "uAmb", vec3_make(g_renderer.ambient_color[0] * g_renderer.ambient_intensity,
+                                              g_renderer.ambient_color[1] * g_renderer.ambient_intensity,
+                                              g_renderer.ambient_color[2] * g_renderer.ambient_intensity));
+    if (g3d_ibl_bind(15, 16, 17)) {
+        g3d_shader_set_int(sh, "uHasIBL", 1); g3d_shader_set_int(sh, "uIrradiance", 15);
+        g3d_shader_set_float(sh, "uIBLIntensity", g3d_ibl_intensity());
+    } else g3d_shader_set_int(sh, "uHasIBL", 0);
+    g3d_shader_set_vec4(sh, "uFog", vec4_make(g_vf.density, g_vf.height, g_vf.falloff, g_vf.aniso));
+    g3d_shader_set_float(sh, "uFogDist", g_vf.dist);
+    if (!g_vf_k_set) { g_vf.k_sun = g_vf.k_lights = g_vf.k_amb = 1.0f; g_vf_k_set = 1; }
+    g3d_shader_set_vec3(sh, "uK", vec3_make(g_vf.k_sun, g_vf.k_lights, g_vf.k_amb));
+    {   Mat4 cv = view;   /* la rejilla vale si es la de esta camara y proyeccion */
+        int cl = g3d_cluster_matches(&cv, &proj) && g3d_cluster_count() > 0;
+        if (cl) g3d_cluster_bind(sh);
+        else { rhi_texture_bind(g_renderer.white_rhi, G3D_CL_UNIT_GRID); rhi_texture_bind(g_renderer.white_rhi, G3D_CL_UNIT_LIGHTS);
+               g3d_shader_set_int(sh, "uClusterTex", G3D_CL_UNIT_GRID); g3d_shader_set_int(sh, "uLightTex", G3D_CL_UNIT_LIGHTS); }
+        g3d_shader_set_int(sh, "uUseCl", cl);
+    }
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+
+    /* sin TAA ni FSR3: acumulacion temporal propia */
+    rhi_target *fog_src = g_vf.rt;
+    Mat4 vp_now = mat4_multiply(proj, view);
+    if (!g3d_taa_enabled() && !g3d_fsr3_enabled() && g_vf.hist[0] && g_vf.hist[1]) {
+        if (!g_vf.tsh) g_vf.tsh = g3d_shader_create(post_vert, volfog_temporal_frag);
+        if (g_vf.tsh) {
+            int dst = g_vf.cur ^ 1;
+            G3DShaderProgram *ts = g_vf.tsh;
+            rhi_target_bind(g_vf.hist[dst]);
+            rhi_viewport(0, 0, (int)hw, (int)hh);
+            g3d_shader_use(ts);
+            rhi_texture_bind(rhi_target_color(g_vf.rt), 0); g3d_shader_set_int(ts, "uCur", 0);
+            rhi_texture_bind(rhi_target_color(g_vf.hist[g_vf.cur]), 1); g3d_shader_set_int(ts, "uHist", 1);
+            rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 2); g3d_shader_set_int(ts, "uDepth", 2);
+            g3d_shader_set_mat4(ts, "uInvViewProj", invvp);
+            g3d_shader_set_mat4(ts, "uPrevViewProj", g_vf.prev_vp);
+            g3d_shader_set_vec3(ts, "uCamPos", cam);
+            g3d_shader_set_vec2(ts, "uFullSize", (float)fw, (float)fh);
+            g3d_shader_set_vec2(ts, "uHalfSize", (float)hw, (float)hh);
+            g3d_shader_set_float(ts, "uFogDist", g_vf.dist);
+            g3d_shader_set_int(ts, "uValid", g_vf.have_prev);
+            rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+            fog_src = g_vf.hist[dst]; g_vf.cur = dst; g_vf.have_prev = 1;
+        }
+    } else g_vf.have_prev = 0;
+    g_vf.prev_vp = vp_now;
+
+    /* mezcla sobre el HDR: dst*T + luz */
+    rhi_target_bind(g_renderer.hdr_rt);
+    rhi_viewport(0, 0, (int)fw, (int)fh);
+    rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);
+    G3DShaderProgram *csh = g_vf.csh;
+    g3d_shader_use(csh);
+    rhi_texture_bind(rhi_target_color(fog_src), 0); g3d_shader_set_int(csh, "uFogTex", 0);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 1); g3d_shader_set_int(csh, "uDepth", 1);
+    g3d_shader_set_vec2(csh, "uFullSize", (float)fw, (float)fh);
+    g3d_shader_set_vec2(csh, "uHalfSize", (float)hw, (float)hh);
+    {   float m10 = proj.m[10], m14 = proj.m[14];
+        if (proj.m[11] != 0.0f) g3d_shader_set_vec2(csh, "uZ", m14, m10);   /* z = m14 / (ndc + m10) */
+        else g3d_shader_set_vec2(csh, "uZ", 1.0f, 1e6f);                  /* ortografica: sin peso de profundidad */
+    }
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_set_blend(RHI_BLEND_NONE);
+    glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_set_depth_test(1);
+}
 #else
 void g3d_renderer_underwater_pass(void) {}
 void g3d_renderer_resolve_hdr(void) {}
+void g3d_renderer_volfog_pass(void) {}
+static int volfog_wants_shadow(void) { return 0; }
+void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) { (void)on; (void)density; (void)height; (void)falloff; (void)aniso; }
+void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
+void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}
 void g3d_renderer_cloud_pass(void) {}
 void g3d_renderer_rt_refl_pass(void) {}
@@ -2430,6 +2695,7 @@ void g3d_renderer_render(void) {
         int f3 = g3d_fsr3_enabled() && g_renderer.hdr_active && g_renderer.active_camera;
         if (f3 && fabsf(g_renderer.render_scale - g3d_fsr3_scale()) > 1e-4f) g3d_renderer_set_render_scale(g3d_fsr3_scale());
         g3d_taa_set_external(f3, f3 ? g3d_fsr3_jitter_phases((int)g_renderer.render_width, (int)g_renderer.display_width) : 0);
+        g3d_taa_set_need_motion(g3d_post_motion_blur_on());   /* el motion blur necesita los vectores aunque no haya TAA */
     }
     if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: el desplazamiento de este fotograma (sin el, la camara tal cual) */
         Mat4 tp = g3d_camera_get_projection(g_renderer.active_camera);
@@ -2446,6 +2712,17 @@ void g3d_renderer_render(void) {
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
     if (g_renderer.active_camera) g3d_frame_lights_build(g_renderer.active_camera->position);   /* faros + luces automaticas */
+    G3D_STG("r_frame_lights");
+#ifndef __vita__
+    if (g_renderer.active_camera) {   /* luces por clusters: la rejilla de la camara principal (la vista y proyeccion de rasterizar) */
+        g3d_camera_update(g_renderer.active_camera);   /* la vista se recalcula aqui si la camara se movio (si no, la del fotograma anterior) */
+        Mat4 cp = g3d_camera_get_projection(g_renderer.active_camera);
+        if (g_renderer.flip_y) { cp.m[1] = -cp.m[1]; cp.m[5] = -cp.m[5]; cp.m[9] = -cp.m[9]; cp.m[13] = -cp.m[13]; }
+        Mat4 cv = g3d_camera_get_view(g_renderer.active_camera);
+        g3d_cluster_build(&cv, &cp);
+        G3D_STG("r_clusters");
+    }
+#endif
     {   /* trazado de rayos (libmod_3d_rt.c): el PBR que toca y la TLAS de este fotograma, antes de cualquier pasada que lo use */
         extern int g3d_rt_enabled(void); extern int g3d_rt_reflections(void); extern void g3d_rt_frame(void); extern void g3d_rt_set(int on);
         int rt = g3d_rt_enabled() ? (g3d_rt_reflections() ? 2 : 1) : 0;   /* 1 = sombras por rayos, 2 = y reflejos */
@@ -2499,6 +2776,8 @@ void g3d_renderer_render(void) {
     G3D_STG("r_rt_refl_pass");
     g3d_renderer_cloud_pass();
     rt_refl_composite_pending();
+    g3d_renderer_volfog_pass();   /* niebla volumetrica: delante de las nubes, antes de lo transparente */
+    G3D_STG("r_volfog_pass");
     G3D_STG("r_cloud_pass");
     /* Semi-transparent entities (alpha blended) AFTER opaque + sky so they aren't
        repainted by the sky where there's no opaque geometry behind them. */
@@ -2823,6 +3102,11 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         else g3d_shader_set_int(shader, "uHasMetalMap", 0);
         if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); g3d_shader_set_sampler2d(shader, "uRoughMap", 10); g3d_shader_set_int(shader, "uHasRoughMap", 1); }
         else g3d_shader_set_int(shader, "uHasRoughMap", 0);
+        G3DTexture *htex = (G3DTexture *)g3d_material->height_texture;   /* relieve por paralaje (unidad 21) */
+        if (htex && htex->gl_handle && g3d_material->parallax > 0.0f) {
+            g3d_texture_bind(htex, 21); g3d_shader_set_sampler2d(shader, "uHeightMap", 21);
+            g3d_shader_set_int(shader, "uHasHeightMap", 1); g3d_shader_set_float(shader, "uParallax", g3d_material->parallax);
+        } else g3d_shader_set_int(shader, "uHasHeightMap", 0);
         glActiveTexture(GL_TEXTURE0);
     } else {
         /* No material: render with white albedo so geometry stays visible */
@@ -2837,6 +3121,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_int(shader, "uHasNormalMap", 0);
         g3d_shader_set_int(shader, "uHasMetalMap", 0);
         g3d_shader_set_int(shader, "uHasRoughMap", 0);
+        g3d_shader_set_int(shader, "uHasHeightMap", 0);
     }
 
     /* Ambient light (applied every frame so it never gets lost) */
@@ -2937,10 +3222,17 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uCloudSpeed", speed);
     }
 
-    /* Extra point / spot lights (up to MAX_PL=16) */
+    /* Extra point / spot lights: con la rejilla de clusters (la vista de este dibujo es la de la camara principal), cada pixel
+       recorre solo las de su celda; si no (espejos, reflejos, otra camara), las 16 que mas alcanzan a la malla (MAX_PL). */
     int pl_lightid[G3D_FRAME_PL];
     int npl_total = 0;
-    {
+    int clustered = g3d_cluster_matches(&view, &proj);
+    g3d_shader_set_int(shader, "uClustered", clustered);
+    if (clustered) {
+        g3d_cluster_bind(shader);
+        g3d_shader_set_int(shader, "uNumPL", 0);
+        glActiveTexture(GL_TEXTURE0);
+    } else {
         int npl = 0;
         int pick[G3D_FRAME_PL];   /* las que alcanzan a esta malla, las mas cerca de la camara primero */
         int npick = g3d_frame_lights_pick(g3d_mesh->aabb_min, g3d_mesh->aabb_max, model_matrix.m, pick, G3D_FRAME_PL);
@@ -3016,9 +3308,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_int(shader, "uSpotShadowEnabled", 1);
         g3d_shader_set_int(shader, "uNumShadowCasters", nsc);
         for (int k = 0; k < nsc; k++) {
-            /* find this caster's slot in the uPL arrays */
+            /* find this caster's slot in the uPL arrays (con clusters, su indice en la rejilla) */
             int slot = -1;
-            for (int p = 0; p < npl_total; p++)
+            if (clustered) slot = g3d_cluster_light_slot(g_renderer.shadow_caster_id[k]);
+            else for (int p = 0; p < npl_total; p++)
                 if (pl_lightid[p] == g_renderer.shadow_caster_id[k]) { slot = p; break; }
             char name[40];
 #ifdef G3D_SPOT_ARRAY

@@ -434,8 +434,11 @@ int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled) {
     return 1;
 }
 
+int64_t g3d_material_set_parallax(int64_t material_id, float depth) {
+    return g3d_material_impl_set_parallax((int)material_id, depth);
+}
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
-    /* (material, type 1=normal/2=metallic/3=roughness, texture handle) */
+    /* (material, type 1=normal/2=metallic/3=roughness/4=alturas (relieve), texture handle) */
     g3d_material_impl_set_map((int)material_id, (int)map_type, (void *)(intptr_t)map_texture);
     return 1;
 }
@@ -1200,6 +1203,12 @@ int64_t g3d_set_exposure_range(float min_ev, float max_ev) { g3d_post_set_exposu
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation) { g3d_post_set_grading(temperature, tint, contrast, saturation); return 1; }
 int64_t g3d_set_lens(float vignette, float grain, float chromatic) { g3d_post_set_lens(vignette, grain, chromatic); return 1; }
 int64_t g3d_set_lut(const char *path, float strength) { return g3d_post_set_lut(path, strength); }
+int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur) { g3d_post_set_dof((int)on, focus_dist, aperture, max_blur); return 1; }
+int64_t g3d_set_motion_blur(int64_t on, float strength) { g3d_post_set_motion_blur((int)on, strength); return 1; }
+int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy) {
+    g3d_renderer_set_volumetric_fog((int)on, density, height, falloff, anisotropy); return 1; }
+int64_t g3d_set_volumetric_fog_distance(float dist) { g3d_renderer_set_volumetric_fog_distance(dist); return 1; }
+int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient) { g3d_renderer_set_volumetric_fog_light(sun, lights, ambient); return 1; }
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
     g3d_renderer_set_ssao((int)enabled, radius, strength);
     return 1;
