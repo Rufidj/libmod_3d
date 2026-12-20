@@ -273,6 +273,8 @@ int64_t g3d_set_taa_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_taa_blend_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_taa_reset_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr3_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_dlss_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_dlss_model_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params);
@@ -835,6 +837,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_TAA_BLEND", "F", TYPE_INT, g3d_taa_blend_bgd),
     FUNC("G3D_TAA_RESET", "", TYPE_INT, g3d_taa_reset_bgd),
     FUNC("G3D_SET_FSR3", "IFF", TYPE_INT, g3d_set_fsr3_bgd),
+    FUNC("G3D_SET_DLSS", "II", TYPE_INT, g3d_set_dlss_bgd),
+    FUNC("G3D_SET_DLSS_MODEL", "I", TYPE_INT, g3d_set_dlss_model_bgd),
     FUNC("G3D_SET_AUTO_EXPOSURE", "IFF", TYPE_INT, g3d_set_auto_exposure_bgd),
     FUNC("G3D_SET_EXPOSURE_RANGE", "FF", TYPE_INT, g3d_set_exposure_range_bgd),
     FUNC("G3D_SET_GRADING", "FFFF", TYPE_INT, g3d_set_grading_bgd),

@@ -142,6 +142,10 @@ endif()
 set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
+include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
+if(TARGET g3d_dlss)
+    add_dependencies(mod_3d g3d_dlss)
+endif()
 
 if(USE_JOLT AND NOT IS_VITA)
     set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)

@@ -42,6 +42,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_animator.c
     libmod_3d_taa.c
     libmod_3d_fsr3.c
+    libmod_3d_dlss.c
     libmod_3d_post.c
     libmod_3d_cluster.c
     libmod_3d_collide.c

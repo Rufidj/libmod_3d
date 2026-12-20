@@ -1124,6 +1124,27 @@ int64_t g3d_set_fsr3(int on, float scale, float sharp) {
     g3d_renderer_set_render_scale(on ? g3d_fsr3_scale() : 1.0f);
     return 1;
 }
+/* DLSS (NVIDIA RTX con Vulkan y el complemento libg3d_dlss): calidad 0 = DLAA, 1 = calidad, 2 = equilibrado, 3 = rendimiento,
+   4 = ultra rendimiento. Donde no hay DLSS se usa FSR 3.1 con una escala parecida. Devuelve 1 = DLSS, 2 = FSR 3.1, 0 = apagado. */
+int64_t g3d_set_dlss(int on, int quality) {
+    static int fsr3_fallback = 0;
+    g3d_dlss_set(on, quality);
+    if (!on) {
+        if (fsr3_fallback) { g3d_fsr3_set(0, 0.0f, 0.0f); fsr3_fallback = 0; g3d_renderer_set_render_scale(1.0f); }
+        else if (!g3d_fsr3_enabled()) g3d_renderer_set_render_scale(1.0f);
+        return 0;
+    }
+    g3d_fsr_set_enabled(0);
+    if (g3d_dlss_available()) {
+        if (fsr3_fallback) { g3d_fsr3_set(0, 0.0f, 0.0f); fsr3_fallback = 0; }
+        g3d_renderer_set_render_scale(g3d_dlss_quality_scale(quality));   /* el renderer la ajusta a la exacta de DLSS */
+        return 1;
+    }
+    g3d_fsr3_set(1, g3d_dlss_quality_scale(quality), 0.2f); fsr3_fallback = 1;
+    g3d_renderer_set_render_scale(g3d_fsr3_scale());
+    return 2;
+}
+int64_t g3d_set_dlss_model(int model) { g3d_dlss_set_model(model); return 1; }
 int64_t g3d_set_fsr(int on, float scale, float sharp) {
     g3d_fsr_set_enabled(on);
     g3d_fsr_set_sharpness(sharp);

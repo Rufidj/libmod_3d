@@ -51,6 +51,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_fsr.h"
 #include "libmod_3d_taa.h"
 #include "libmod_3d_fsr3.h"
+#include "libmod_3d_dlss.h"
 #include "libmod_3d_post.h"
 #include "libmod_3d_cluster.h"
 #include "libmod_3d_cloud_glsl.h"
@@ -378,6 +379,7 @@ void g3d_renderer_shutdown(void) {
     g_skin_state = -1;
     g3d_taa_shutdown();
     g3d_fsr3_shutdown();
+    g3d_dlss_shutdown();
     g3d_post_shutdown();
     g3d_cluster_shutdown();
 
@@ -1415,7 +1417,7 @@ void g3d_renderer_resolve_hdr(void) {
     rhi_texture *hdr_src = rhi_target_color(g_renderer.hdr_rt);
     int fsr3_out = 0;
     rhi_texture *mv = NULL;
-    if (g3d_fsr3_enabled() && g_renderer.active_camera) {
+    if ((g3d_dlss_enabled() || g3d_fsr3_enabled()) && g_renderer.active_camera) {
         rhi_texture *depth = rhi_target_depth(g_renderer.hdr_rt);
         mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
         if (mv) {
@@ -1426,7 +1428,10 @@ void g3d_renderer_resolve_hdr(void) {
             float jx, jy; g3d_taa_jitter_pixels(&jx, &jy);
             if (g_renderer.flip_y) jy = -jy;                  /* desplazamiento del contenido en la textura, como FSR lo espera */
             Mat4 pr = g3d_camera_get_projection(g_renderer.active_camera);
-            rhi_texture *t = (rhi_texture *)g3d_fsr3_dispatch(hdr_src, depth, mv, rw, rh, rvp_w, rvp_h, pr, jx, jy, dt, g3d_taa_take_reset());
+            int rst = g3d_taa_take_reset();
+            rhi_texture *t = NULL;
+            if (g3d_dlss_enabled()) t = (rhi_texture *)g3d_dlss_dispatch(hdr_src, depth, mv, rw, rh, rvp_w, rvp_h, jx, jy, dt, rst);
+            if (!t && g3d_fsr3_enabled()) t = (rhi_texture *)g3d_fsr3_dispatch(hdr_src, depth, mv, rw, rh, rvp_w, rvp_h, pr, jx, jy, dt, rst);
             if (t) { hdr_src = t; fsr3_out = 1; }
         }
     } else {
@@ -2142,7 +2147,7 @@ void g3d_renderer_volfog_pass(void) {
     /* sin TAA ni FSR3: acumulacion temporal propia */
     rhi_target *fog_src = g_vf.rt;
     Mat4 vp_now = mat4_multiply(proj, view);
-    if (!g3d_taa_enabled() && !g3d_fsr3_enabled() && g_vf.hist[0] && g_vf.hist[1]) {
+    if (!g3d_taa_enabled() && !g3d_fsr3_enabled() && !g3d_dlss_enabled() && g_vf.hist[0] && g_vf.hist[1]) {
         if (!g_vf.tsh) g_vf.tsh = g3d_shader_create(post_vert, volfog_temporal_frag);
         if (g_vf.tsh) {
             int dst = g_vf.cur ^ 1;
@@ -2692,8 +2697,10 @@ void g3d_renderer_render(void) {
     G3D_STG("r_begin_frame");
     skin_shaders_try();
     {   /* FSR 3.1: renderiza a su escala y el TAA solo pone el desplazamiento (con mas fases) y los vectores */
-        int f3 = g3d_fsr3_enabled() && g_renderer.hdr_active && g_renderer.active_camera;
-        if (f3 && fabsf(g_renderer.render_scale - g3d_fsr3_scale()) > 1e-4f) g3d_renderer_set_render_scale(g3d_fsr3_scale());
+        int dl = g3d_dlss_enabled();
+        int f3 = (dl || g3d_fsr3_enabled()) && g_renderer.hdr_active && g_renderer.active_camera;
+        float usc = dl ? g3d_dlss_scale((int)g_renderer.display_width, (int)g_renderer.display_height) : g3d_fsr3_scale();
+        if (f3 && fabsf(g_renderer.render_scale - usc) > 1e-4f) g3d_renderer_set_render_scale(usc);
         g3d_taa_set_external(f3, f3 ? g3d_fsr3_jitter_phases((int)g_renderer.render_width, (int)g_renderer.display_width) : 0);
         g3d_taa_set_need_motion(g3d_post_motion_blur_on());   /* el motion blur necesita los vectores aunque no haya TAA */
     }
