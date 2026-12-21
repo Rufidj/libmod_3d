@@ -344,6 +344,9 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH` | `II`→I | Devuelve la submalla `i`. |
 | `G3D_MODEL_SUBMESH_TEXTURE` | `II`→I | Textura de la submalla `i` (−1 si no hay). |
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | Mapa PBR de la submalla `i` por tipo (1 normal, 2 metallic, 3 roughness). |
+| `G3D_MODEL_SET_MATERIAL_MAP` | (modelo I, material S, tipo I, textura I)→I | Asigna un mapa a las submallas de un modelo cargado cuyo material (nombre del glTF) empieza por `material` (sin distinguir mayúsculas; "" = todas): tipo 1 normal, 2 metálico, 3 rugosidad, 4 altura (relieve por paralaje; con `textura` 0 se saca del brillo de su color). Llamar antes de `G3D_MODEL_SPAWN`. Devuelve cuántas submallas cambió. |
+| `G3D_MODEL_SET_MATERIAL_PARALLAX` | (modelo I, material S, profundidad F)→I | Profundidad del relieve de esas submallas (0 = sin relieve). Antes de `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SUBMESH_MATERIAL` | (modelo I, submalla I)→S | Nombre del material de esa submalla. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Fija/consulta el LOD de una submalla. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Centro (x/y/z) de la AABB de la submalla `i`. |
 | `G3D_MODEL_SUBMESH_HX/HY/HZ` | `II`→F | Semiejes (x/y/z) de la AABB de la submalla `i`. |

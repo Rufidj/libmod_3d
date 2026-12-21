@@ -448,6 +448,9 @@ int64_t g3d_flow_set_clip_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_decal_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_decal_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_wetness_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_puddle_bgd(INSTANCE *my, int64_t *params);
@@ -582,6 +585,9 @@ int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params);
 
 DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     // FUNC("G3D_INIT", "II", TYPE_INT, g3d_init_bgd),
@@ -882,6 +888,9 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_FIRE_CLEAR", "", TYPE_INT, g3d_fire_clear_bgd),
     FUNC("G3D_FX_EMIT", "IIFFFFFFFFFFFFFF", TYPE_INT, g3d_fx_emit_bgd),
     FUNC("G3D_FX_CLEAR", "", TYPE_INT, g3d_fx_clear_bgd),
+    FUNC("G3D_DECAL_ADD", "FFFFFFFFFFFF", TYPE_INT, g3d_decal_add_bgd),
+    FUNC("G3D_DECAL_CLEAR", "", TYPE_INT, g3d_decal_clear_bgd),
+    FUNC("G3D_DECAL_COUNT", "", TYPE_INT, g3d_decal_count_bgd),
     FUNC("G3D_WEATHER_SET", "IF", TYPE_INT, g3d_weather_set_bgd),
     FUNC("G3D_WEATHER_PUDDLE", "FF", TYPE_FLOAT, g3d_weather_puddle_bgd),
     FUNC("G3D_WEATHER_WETNESS", "FFF", TYPE_INT, g3d_weather_wetness_bgd),
@@ -1066,6 +1075,9 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_PARALLAX", "IF", TYPE_INT, g3d_material_set_parallax_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
+    FUNC("G3D_MODEL_SET_MATERIAL_MAP", "ISII", TYPE_INT, g3d_model_set_material_map_bgd),
+    FUNC("G3D_MODEL_SET_MATERIAL_PARALLAX", "ISF", TYPE_INT, g3d_model_set_material_parallax_bgd),
+    FUNC("G3D_MODEL_SUBMESH_MATERIAL", "II", TYPE_STRING, g3d_model_submesh_material_bgd),
     FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),
     FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),
     FUNC("G3D_RAYTRACING_AVAILABLE", "", TYPE_INT, g3d_raytracing_available_bgd),

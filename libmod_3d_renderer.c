@@ -89,8 +89,11 @@ static G3DRenderer g_renderer = {0};
 /* Skinning por GPU (libmod_3d_anim.c): PBR y sombras con la malla deformada por los huesos. Se crean en el primer fotograma
    (con el dispositivo ya listo); hasta entonces, o si no se pueden crear, las mallas con piel se mueven en la CPU. */
 static G3DShaderProgram *g_skin_phong, *g_skin_shadow;
+static G3DShaderProgram *g_skin_phong_rt;   /* el PBR con trazado de rayos para las mallas con piel (el modo de g_renderer_phong_rt) */
+static int g_skin_phong_rt_modo;
 static int g_skin_state = -1;      /* -1 sin probar, 0 no hay, 1 listos */
-int g3d_renderer_gpu_skin_ok(void) { return g_skin_state == 1; }
+/* con trazado de rayos hace falta ademas su variante con piel; sin ella las mallas con piel se mueven en la CPU */
+int g3d_renderer_gpu_skin_ok(void) { return g_skin_state == 1 && (!g_renderer_phong_rt || g_skin_phong_rt); }
 static void skin_shaders_try(void) {
     if (g_skin_state >= 0) return;
 #if defined(VITA) || defined(__vita__)
@@ -109,7 +112,7 @@ static void skin_shaders_try(void) {
 }
 /* La malla se dibuja deformada en la GPU: devuelve su modelo (huesos) o NULL */
 static G3DModel *skin_gpu_model(const G3DMesh *m) {
-    if (!m || !m->skin_gpu || !m->skin_model || g_skin_state != 1 || g_renderer_phong_rt) return NULL;
+    if (!m || !m->skin_gpu || !m->skin_model || g_skin_state != 1 || (g_renderer_phong_rt && !g_skin_phong_rt)) return NULL;
     return (G3DModel *)m->skin_model;
 }
 /* Para los vectores de movimiento: el modelo con piel aunque se deforme en la CPU (con trazado de rayos), porque la pasada
@@ -375,7 +378,9 @@ void g3d_renderer_shutdown(void) {
     }
     if (g_skin_phong) g3d_shader_free(g_skin_phong);
     if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
-    g_skin_phong = g_skin_shadow = NULL;
+    if (g_skin_phong_rt) g3d_shader_free(g_skin_phong_rt);
+    g_skin_phong = g_skin_shadow = g_skin_phong_rt = NULL;
+    g_skin_phong_rt_modo = 0;
     g_skin_state = -1;
     g3d_taa_shutdown();
     g3d_fsr3_shutdown();
@@ -683,7 +688,9 @@ void g3d_renderer_begin_frame(void) {
 #ifndef VITA
     /* Refresh the IBL environment before binding our targets (it captures the
        sky into its own FBO). No-op unless the sky changed. */
-    g3d_ibl_update();
+    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_inicio");
+        g3d_ibl_update();
+        g3d_prof_mark_pub("r_bf_ibl"); }
 
     /* HDR on: the scene renders into the internal RGBA16F buffer; end resolves to the host
        FBO. HDR off: render straight into the host FBO (legacy path). */
@@ -719,6 +726,7 @@ void g3d_renderer_begin_frame(void) {
         rhi_set_cull(RHI_CULL_NONE);
     }
 
+    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_destinos"); }
     /* Re-apply our clear color (SDL_gpu may have reset it) and clear */
     rhi_clear(RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, g_renderer.clear_color[0], g_renderer.clear_color[1],
                  g_renderer.clear_color[2], g_renderer.clear_color[3]);
@@ -2639,6 +2647,7 @@ void g3d_prof_mark_pub(const char *name) { (void)name; }
 #else
 #define G3D_STG_MAX 40
 static const char *g_stg_name[G3D_STG_MAX]; static double g_stg_acc[G3D_STG_MAX]; static int g_stg_n = 0;
+static double g_stg_fr[G3D_STG_MAX];   /* lo de este fotograma (G3D_HITCH) */
 static double g_stg_last = 0, g_stg_t0 = 0;
 static double g_stg_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6; }
 static int g_stg_fin = -1;
@@ -2648,14 +2657,29 @@ static int g_stg_fin = -1;
     if (g_stg_frame < 4 && g3d_dev_cfg("glerr", 0)) { GLenum e_ = glGetError(); printf("G3D: STAGE f%d %s glerr=0x%x\n", g_stg_frame, n, (unsigned)e_); } \
     double t_ = g_stg_now(); \
     if (idx_ < 0 && g_stg_n < G3D_STG_MAX) { idx_ = g_stg_n++; g_stg_name[idx_] = n; } \
-    if (idx_ >= 0) g_stg_acc[idx_] += t_ - g_stg_last; g_stg_last = t_; } while (0)
+    if (idx_ >= 0) { g_stg_acc[idx_] += t_ - g_stg_last; g_stg_fr[idx_] += t_ - g_stg_last; } g_stg_last = t_; } while (0)
 void g3d_prof_mark_pub(const char *name) {
     int idx = -1;
     for (int i = 0; i < g_stg_n; i++) if (g_stg_name[i] == name) { idx = i; break; }
     double t = g_stg_now();
     if (idx < 0 && g_stg_n < G3D_STG_MAX) { idx = g_stg_n++; g_stg_name[idx] = name; }
-    if (idx >= 0 && g_stg_last > 0) g_stg_acc[idx] += t - g_stg_last;
+    if (idx >= 0 && g_stg_last > 0) { g_stg_acc[idx] += t - g_stg_last; g_stg_fr[idx] += t - g_stg_last; }
     g_stg_last = t;
+}
+/* G3D_HITCH=<ms>: cada fotograma que pase de ese tiempo se cuenta en stderr con lo que costo cada parte (los tirones que
+   las medias de G3D: PERF esconden). */
+static void g_stg_hitch(void) {
+    static double umbral = -1.0;
+    if (umbral < 0.0) { const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0; }
+    if (umbral > 0.0) {
+        double tot = 0.0; for (int i = 0; i < g_stg_n; i++) tot += g_stg_fr[i];
+        if (tot > umbral) {
+            fprintf(stderr, "G3D-TIRON f%d %.1f ms:", g_stg_frame, tot);
+            for (int i = 0; i < g_stg_n; i++) if (g_stg_fr[i] >= 1.0) fprintf(stderr, " %s=%.1f", g_stg_name[i], g_stg_fr[i]);
+            fprintf(stderr, "\n");
+        }
+    }
+    for (int i = 0; i < g_stg_n; i++) g_stg_fr[i] = 0.0;
 }
 static void g_stg_report(void) {
     double now = g_stg_now(), el = now - g_stg_t0;
@@ -2671,6 +2695,7 @@ void g3d_renderer_render(void) {
 #ifndef G3D_STAGE_TRACE
     if (g_stg_frame == 0) { g_stg_t0 = g_stg_now(); g_stg_last = g_stg_t0; }
     G3D_STG("OUTSIDE_3d(script+2d+present)");   /* time since the previous frame's render ended */
+    g_stg_hitch();
 #endif
 #ifdef __vita__
     /* PS Vita (vitaGL): la pasada de sombra del sol y la principal, con shaders propios (vita/gl_vita.c). Sin HDR ni bloom,
@@ -2738,6 +2763,16 @@ void g3d_renderer_render(void) {
             if (np) { g3d_shader_free((G3DShaderProgram *)g_renderer.phong_shader); g_renderer.phong_shader = np; g_renderer_phong_rt = rt; }
             else if (rt) { fprintf(stderr, "G3D: sin el PBR con trazado de rayos: se apaga\n"); g3d_rt_set(0); }
         }
+#ifndef VITA
+        if (g_renderer_phong_rt != g_skin_phong_rt_modo) {   /* y la de las mallas con piel en la GPU */
+            if (g_skin_phong_rt) { g3d_shader_free(g_skin_phong_rt); g_skin_phong_rt = NULL; }
+            g_skin_phong_rt_modo = g_renderer_phong_rt;
+            if (g_renderer_phong_rt && g_skin_state == 1) {
+                g_skin_phong_rt = g3d_shader_load_skinned_phong_rt(g_renderer_phong_rt == 2);
+                if (!g_skin_phong_rt) fprintf(stderr, "G3D: sin el PBR con piel y trazado de rayos: las mallas con piel se mueven en la CPU\n");
+            }
+        }
+#endif
         if (g_renderer_phong_rt) g3d_rt_frame();
         G3D_STG("r_rt_tlas");
     }
@@ -2760,6 +2795,11 @@ void g3d_renderer_render(void) {
        recorte alfa, para que tapen y sean tapados por la geometria sin ordenar. */
     g3d_sprites_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_sprites_render");
+    {   /* calcomanias (marcas, huellas): tinen lo opaco ya iluminado, en una sola llamada */
+        extern void g3d_decal_render(G3DCamera *camera, int flip_y);
+        g3d_decal_render(g_renderer.active_camera, g_renderer.flip_y);
+        G3D_STG("g3d_decal_render");
+    }
     /* Depth now holds the opaque occluders: test every entity's box against it
        so the next frame can skip whatever is fully hidden. */
     {
@@ -3003,7 +3043,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 #ifndef VITA
     if (skin_mo) {
         rhi_geometry *sg = g3d_mesh_skin_geometry(g3d_mesh, 0);
-        if (sg) { shader = g_skin_phong; draw_geo = sg; }
+        if (sg) { shader = g_renderer_phong_rt ? g_skin_phong_rt : g_skin_phong; draw_geo = sg; }
         else skin_mo = NULL;
     }
 #endif

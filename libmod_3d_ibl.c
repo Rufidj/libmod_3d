@@ -464,6 +464,9 @@ void g3d_ibl_update(void) {
     rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
     rhi_set_depth_test(1);
 
+    {   static int avisos = 0;   /* G3D_HITCH: cuantas veces se cocina, y si se abandona */
+        static int on = -1; if (on < 0) on = getenv("G3D_HITCH") != NULL;
+        if (on && avisos < 40) { avisos++; fprintf(stderr, "G3D-IBL: paso %d/%d listo=%d cielo=%d\n", g_ibl_step, IBL_STEPS, g_ibl.ready, sky_ok); } }
     if (!sky_ok) {               /* the sky isn't up yet: stay dirty and retry later */
         g_ibl_running = 0; g_ibl_step = 0;
         return;

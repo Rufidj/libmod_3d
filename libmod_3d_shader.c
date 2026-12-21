@@ -1107,7 +1107,7 @@ static const g3d_rt_parche g3d_rt_parches[] = {
     { "    FragColor = vec4(result, uOpacity);\n",
       "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : uOpacity);\n", 0, 1 },
 };
-G3DShaderProgram *g3d_shader_load_phong_rt(int refl) {
+static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL;
     if (!nl) return NULL;
     size_t cap = strlen(src) + sizeof(g3d_rt_cabecera) + sizeof(g3d_rt_cabecera_refl) + 1;
@@ -1137,10 +1137,11 @@ G3DShaderProgram *g3d_shader_load_phong_rt(int refl) {
     int falta = 0;
     for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++)
         if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { fprintf(stderr, "G3D: el shader PBR ha cambiado: falta el ancla %d de la variante con trazado de rayos\n", (int)i); falta = 1; }
-    G3DShaderProgram *p = falta ? NULL : g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    G3DShaderProgram *p = falta ? NULL : g3d_shader_create(vert, f);
     free(f);
     return p;
 }
+G3DShaderProgram *g3d_shader_load_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_vert_gl33, refl); }
 /* Fragmento del pase de reflejos del suelo mojado (pantalla completa, tras lo opaco y el cielo): reconstruye posicion y
    normal desde la profundidad, lee del alfa de la escena cuanto refleja cada pixel y lanza el rayo con rtReflect.
    Salida: color reflejado y su peso (se mezcla con RHI_BLEND_ALPHA). Devuelve memoria propia (free). */
@@ -1259,6 +1260,8 @@ static const char *g3d_shader_shadow_skin_vert =
     "    vec3 p = (skinMatrix() * vec4(position, 1.0)).xyz + uSkinOffset;\n"
     "    gl_Position = uLightSpaceMatrix * uModel * vec4(p, 1.0);\n"
     "}\n";
+/* la variante con trazado de rayos para las mallas con piel deformadas en la GPU (su BLAS la reajusta libmod_3d_rt.c desde la CPU) */
+G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_skin_vert, refl); }
 G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type) {
     switch (type) {
     case G3D_SHADER_PHONG:  return g3d_shader_create(g3d_shader_phong_skin_vert, g3d_shader_phong_frag_gl33);

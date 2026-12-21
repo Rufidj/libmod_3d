@@ -83,6 +83,7 @@ void g3d_texture_free(G3DTexture *texture);
    La fuerza (1 = por defecto, 0 = apagado) vale para lo que se cargue despues;
    la variable de entorno G3D_AUTO_NORMAL la fija si el script no la cambia. */
 G3DTexture *g3d_texture_auto_normal(G3DTexture *albedo);
+G3DTexture *g3d_texture_auto_height(G3DTexture *albedo);   /* altura para POM desde el brillo del color (se recuerda) */
 void g3d_texture_auto_normal_set(float strength);
 float g3d_texture_auto_normal_get(void);
 

@@ -151,6 +151,9 @@ float g3d_model_height(G3DModel *model);
 float g3d_model_size(G3DModel *model);
 int64_t g3d_model_submesh(G3DModel *model, int i);
 int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type);
+int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture);   /* por nombre de material (prefijo); tipo 4 = altura, texture 0 = desde el color */
+int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth);
+const char *g3d_model_submesh_material_name(G3DModel *model, int i);
 int64_t g3d_model_submesh_texture(G3DModel *model, int i);
 int64_t g3d_model_submesh_is_water(G3DModel *model, int i);
 int64_t g3d_model_node_find_ci(G3DModel *m, const char *name);

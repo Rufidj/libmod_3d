@@ -396,9 +396,8 @@ static int vita_saltar_piel(const G3DModel *model) {
 /* ---- Skinning por GPU (por defecto en PC y consolas con Vulkan/GL; no en la Vita) ----
    La malla se sube una vez en su pose de reposo y el shader la deforma con model->joint_matrix: animar cuesta solo calcular
    los huesos. Se queda en la CPU si: G3D_GPU_SKIN=0, el modelo tiene mas de G3D_SKIN_MAX_BONES huesos, el renderer no tiene
-   los shaders, o el trazado de rayos esta encendido (su BLAS se reajusta con los vertices de la CPU). */
+   los shaders (con trazado de rayos, tambien su variante con rayos). La BLAS de esas mallas sale de g3d_skin_rt_positions. */
 extern int g3d_renderer_gpu_skin_ok(void);
-extern int g3d_rt_enabled(void);
 static int skin_gpu_ok(const G3DModel *model) {
 #if defined(VITA) || defined(__vita__)
     (void)model;
@@ -407,9 +406,36 @@ static int skin_gpu_ok(const G3DModel *model) {
     static int env = -1;
     if (env < 0) { const char *e = getenv("G3D_GPU_SKIN"); env = e ? atoi(e) != 0 : 1; }
     if (!env || model->joint_count <= 0 || model->joint_count > G3D_SKIN_MAX_BONES) return 0;
-    if (g3d_rt_enabled()) return 0;
     return g3d_renderer_gpu_skin_ok();
 #endif
+}
+
+/* Trazado de rayos con la malla deformada en la GPU: la BLAS necesita las posiciones en la CPU. Solo posiciones (ni
+   normales, ni caja, ni subida a la GPU), y libmod_3d_rt.c lo pide solo cuando va a reajustar la BLAS. */
+void g3d_skin_rt_positions(G3DMesh *mesh) {
+    const G3DModel *mo = (const G3DModel *)mesh->skin_model;
+    if (!mo || !mesh->bind_pos || !mesh->vjoints || !mesh->vweights || !mesh->vertices || mo->joint_count <= 0) return;
+    const Mat4 *JM = mo->joint_matrix;
+    const int jc = mo->joint_count;
+    const float o0 = mo->skin_offset[0], o1 = mo->skin_offset[1], o2 = mo->skin_offset[2];
+    for (uint32_t v = 0; v < mesh->vertex_count; v++) {
+        const uint16_t *jin = &mesh->vjoints[v * 4];
+        const float *w = &mesh->vweights[v * 4];
+        const float *bp = &mesh->bind_pos[v * 3];
+        float *op = mesh->vertices[v].position;
+        float ws = w[0] + w[1] + w[2] + w[3];
+        if (ws < 1e-6f) { op[0] = bp[0] + o0; op[1] = bp[1] + o1; op[2] = bp[2] + o2; continue; }
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            if (w[k] == 0.0f) continue;                    /* lo normal: uno o dos huesos por vertice */
+            const float *m = JM[jin[k] < jc ? jin[k] : 0].m;
+            x += w[k] * (m[0] * bp[0] + m[4] * bp[1] + m[8] * bp[2] + m[12]);
+            y += w[k] * (m[1] * bp[0] + m[5] * bp[1] + m[9] * bp[2] + m[13]);
+            z += w[k] * (m[2] * bp[0] + m[6] * bp[1] + m[10] * bp[2] + m[14]);
+        }
+        ws = 1.0f / ws;                                    /* como el shader: pesos normalizados */
+        op[0] = x * ws + o0; op[1] = y * ws + o1; op[2] = z * ws + o2;
+    }
 }
 
 /* Caja de la malla sin tocar vertices: cada hueso arrastra sus vertices a una distancia fija de su origen (la de la pose de

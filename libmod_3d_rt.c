@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
@@ -18,6 +19,7 @@
 #include "libmod_3d_math.h"
 #include "libmod_3d_material.h"
 #include "libmod_3d_texture.h"
+#include "libmod_3d_camera.h"
 #include <math.h>
 
 extern int g3d_dev_cfg_pub(const char *key, int def);
@@ -60,12 +62,39 @@ void g3d_rt_mesh_free(G3DMesh *m) {
 static unsigned int g_rt_frame;
 static int g_rt_ninst, g_rt_nblas, g_rt_nrefit;
 /* la BLAS de la malla (la crea la primera vez; si es de piel, la reajusta una vez por fotograma) */
-static rhi_blas *mesh_blas(G3DMesh *m) {
+/* Mallas con piel deformadas en la GPU: la BLAS se reajusta una vez cada g_rt_piel_cada fotogramas (G3D_RT_SKIN_CADA, 2 por
+   omision) a menos de g_rt_piel_cerca unidades de la camara (G3D_RT_SKIN_CERCA, 30), el doble de espaciado hasta el doble de
+   esa distancia y el cuadruple mas lejos; las mallas se reparten entre fotogramas y sus posiciones se calculan en la CPU solo
+   entonces. Lo unico que lleva retraso es la postura de brazos y piernas en sombras y reflejos: la entidad esta donde toca. */
+extern void g3d_skin_rt_positions(G3DMesh *mesh);
+extern G3DCamera *g3d_renderer_get_camera(void);
+static int g_rt_piel_cada = -1;
+static float g_rt_piel_cerca = 30.0f;
+static rhi_blas *mesh_blas(G3DMesh *m, const Mat4 *w) {
     if (!m->vertices || !m->indices || m->vertex_count < 3 || m->index_count < 3) return NULL;
+    int gpu = m->skinned && m->skin_gpu;
     if (!m->rt_blas) {
+        if (gpu) g3d_skin_rt_positions(m);
         m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned);
         m->rt_stamp = g_rt_frame;
     } else if (m->skinned && m->rt_stamp != g_rt_frame) {
+        if (gpu) {
+            if (g_rt_piel_cada < 0) {
+                const char *e = getenv("G3D_RT_SKIN_CADA"); g_rt_piel_cada = e ? atoi(e) : 2; if (g_rt_piel_cada < 1) g_rt_piel_cada = 1;
+                e = getenv("G3D_RT_SKIN_CERCA"); if (e) g_rt_piel_cerca = (float)atof(e);
+            }
+            unsigned cada = (unsigned)g_rt_piel_cada;
+            const G3DCamera *cam = g3d_renderer_get_camera();
+            if (cam) {
+                float dx = w->m[12] - cam->position.x, dy = w->m[13] - cam->position.y, dz = w->m[14] - cam->position.z;
+                float d2 = dx * dx + dy * dy + dz * dz, c2 = g_rt_piel_cerca * g_rt_piel_cerca;
+                if (d2 > 4.0f * c2) cada *= 4; else if (d2 > c2) cada *= 2;
+            }
+            unsigned turno = (unsigned)((uintptr_t)m >> 6) * 2654435761u >> 16;   /* el reparto: fijo para cada malla */
+            if ((g_rt_frame + turno) % cada != 0 && g_rt_frame - m->rt_stamp < cada)
+                return (rhi_blas *)m->rt_blas;
+            g3d_skin_rt_positions(m);
+        }
         rhi_vk_blas_update((rhi_blas *)m->rt_blas, &m->vertices[0].position[0], sizeof(G3DVertex));
         m->rt_stamp = g_rt_frame;
     }
@@ -96,8 +125,6 @@ void g3d_rt_frame(void) {
         if (!e || !e->active || !e->mesh) continue;
         if (e->opacity < 0.8f) continue;                 /* lo translucido (marcas, humo, cristales) no hace sombra */
         G3DMesh *m = (G3DMesh *)e->mesh;
-        rhi_blas *b = mesh_blas(m);
-        if (!b) continue;
         Mat4 w = g3d_entity_impl_get_world_matrix(ents[i]);
         if (m->anim_node >= 0 && e->anim_model) {        /* pieza con animacion de nodo: como en la pasada principal */
             G3DModel *am = (G3DModel *)e->anim_model;
@@ -107,6 +134,8 @@ void g3d_rt_frame(void) {
             }
         }
         if (!rt_matriz_sana(w.m)) { g_rt_malas++; continue; }   /* una matriz degenerada rompe el recorrido de TODOS los rayos */
+        rhi_blas *b = mesh_blas(m, &w);
+        if (!b) continue;
         /* lo que los reflejos necesitan del material: textura de color, color (con el tinte de la entidad) y si es pantalla */
         int tex = -1; uint32_t rgba = 0xFFFFFFFFu, fl = 0;
         {   G3DMaterial *mt = e->material_id >= 0 ? g3d_material_impl_get(e->material_id) : NULL;

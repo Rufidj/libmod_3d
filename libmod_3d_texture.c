@@ -553,6 +553,59 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
     return out;
 }
 
+/* Altura aproximada para el relieve por paralaje (POM) sacada del brillo de la textura de color: lo oscuro (juntas,
+   grietas) queda hondo y lo claro alto. Normalizada por el contraste de la textura y suavizada 3x3 (en bucle, las texturas
+   se repiten). Se recuerda por textura; NULL si no hay pixeles RGBA o el color es liso. Va en .r (RGBA). */
+typedef struct { G3DTexture *alb, *hgt; } AutoHeightEntry;
+static AutoHeightEntry *g_ah = NULL; static int g_ah_count = 0, g_ah_cap = 0;
+G3DTexture *g3d_texture_auto_height(G3DTexture *alb) {
+    if (!alb) return NULL;
+    for (int i = 0; i < g_ah_count; i++) if (g_ah[i].alb == alb) return g_ah[i].hgt;
+    G3DTexture *out = NULL;
+    uint32_t w = alb->width, h = alb->height;
+    if (alb->data && alb->channels == 4 && w >= 32 && h >= 32 && alb->data_size == (size_t)w * h * 4) {
+        size_t n = (size_t)w * h;
+        float *lum = (float *)malloc(n * sizeof(float));
+        uint8_t *hd = (uint8_t *)malloc(n * 4);
+        if (lum && hd) {
+            double sum = 0.0, sum2 = 0.0;
+            const uint8_t *p = alb->data;
+            for (size_t i = 0; i < n; i++, p += 4) {
+                float l = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.0f / 255.0f);
+                lum[i] = l; sum += l; sum2 += (double)l * l;
+            }
+            double mean = sum / n, var = sum2 / n - mean * mean;
+            float sd = var > 0.0 ? (float)sqrt(var) : 0.0f;
+            if (sd >= 0.012f) {
+                float k = 1.0f / (4.0f * sd);                 /* media +- 2 desviaciones -> 0..1 */
+                for (uint32_t y = 0; y < h; y++) {
+                    uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
+                    for (uint32_t x = 0; x < w; x++) {
+                        uint32_t xm = (x + w - 1) % w, xp = (x + 1) % w;
+                        float b = (lum[ym*w+xm] + 2*lum[ym*w+x] + lum[ym*w+xp] + 2*lum[y*w+xm] + 4*lum[y*w+x] + 2*lum[y*w+xp]
+                                 + lum[yp*w+xm] + 2*lum[yp*w+x] + lum[yp*w+xp]) * (1.0f / 16.0f);
+                        float v = 0.5f + ((float)(b - mean)) * k;
+                        v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                        uint8_t q = (uint8_t)(v * 255.0f + 0.5f), *o = hd + ((size_t)y * w + x) * 4;
+                        o[0] = o[1] = o[2] = q; o[3] = 255;
+                    }
+                }
+                out = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+                if (out) {
+                    out->id = 1; snprintf(out->name, sizeof(out->name), "auto_height");
+                    out->width = w; out->height = h; out->channels = 4; out->data = hd; out->data_size = n * 4; hd = NULL;
+                    g3d_texture_defer_upload(out);
+                    g3d_texture_flush_pending();
+                }
+            }
+        }
+        free(lum); free(hd);
+    }
+    if (g_ah_count >= g_ah_cap) { g_ah_cap = g_ah_cap ? g_ah_cap * 2 : 32; g_ah = (AutoHeightEntry *)realloc(g_ah, (size_t)g_ah_cap * sizeof(*g_ah)); }
+    if (g_ah) { g_ah[g_ah_count].alb = alb; g_ah[g_ah_count].hgt = out; g_ah_count++; }
+    return out;
+}
+
 /* ============================================================================
    DEFAULT TEXTURES
    ============================================================================

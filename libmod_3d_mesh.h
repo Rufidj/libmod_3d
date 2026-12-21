@@ -160,6 +160,8 @@ typedef struct {
     void **mesh_normal;      /* per-submesh normal / metallic / roughness maps (NULL if none) */
     void **mesh_metallic;
     void **mesh_roughness;
+    void **mesh_height;      /* per-submesh: mapa de alturas para el relieve por paralaje (NULL si ninguno) */
+    float *mesh_parallax;    /* per-submesh: profundidad del relieve (0 = sin relieve) */
     unsigned char *submesh_water;  /* per-submesh: 1 if this room is a TR water room (NULL if N/A) */
 
     /* ---- Skeletal animation (glTF) ---- */

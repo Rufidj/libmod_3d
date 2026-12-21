@@ -655,6 +655,23 @@ int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_model_submesh_map((G3DModel *)(intptr_t)params[0], params[1], params[2]);
     return __r;
 }
+int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_model_set_material_map((G3DModel *)(intptr_t)params[0], __S1, (int)params[2], params[3]);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_model_set_material_parallax((G3DModel *)(intptr_t)params[0], __S1, *(float *)&params[2]);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params) {
+    int64_t str = string_new(g3d_model_submesh_material_name((G3DModel *)(intptr_t)params[0], (int)params[1]));
+    string_use(str);
+    return str;
+}
 int64_t g3d_model_submesh_texture_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_model_submesh_texture((G3DModel *)(intptr_t)params[0], (int)params[1]);
     return __r;
@@ -999,6 +1016,14 @@ int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params) { g3d_fx_clear(); return 1; }
+#include "libmod_3d_decal.h"
+int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_decal_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
+                         *(float *)&params[5], *(float *)&params[6], *(float *)&params[7], *(float *)&params[8], *(float *)&params[9],
+                         *(float *)&params[10], *(float *)&params[11]);
+}
+int64_t g3d_decal_clear_bgd(INSTANCE *my, int64_t *params) { g3d_decal_clear(); return 1; }
+int64_t g3d_decal_count_bgd(INSTANCE *my, int64_t *params) { return g3d_decal_count(); }
 int64_t g3d_weather_puddle_bgd(INSTANCE *my, int64_t *params) {
     float __r = g3d_weather_puddle(*(float *)&params[0], *(float *)&params[1]);
     return (int64_t) * (int32_t *)&__r;

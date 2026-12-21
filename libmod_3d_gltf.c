@@ -583,6 +583,10 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
     free(indices);
     free(sj);
     free(sw);
+    {   /* la submalla se llama como su material del glTF (G3D_MODEL_SET_MATERIAL_MAP lo busca por nombre) */
+        cgltf_material *nm = g_node_mat_filter ? g_node_mat : target;
+        if (mesh && nm && nm->name) { strncpy(mesh->name, nm->name, sizeof(mesh->name) - 1); mesh->name[sizeof(mesh->name) - 1] = 0; }
+    }
     return mesh;
 }
 
@@ -716,7 +720,7 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
             *list = (G3DMesh *)realloc(*list, (size_t)*cap * sizeof(G3DMesh));
             *tlist = (void **)realloc(*tlist, (size_t)*cap * sizeof(void *));
         }
-        mesh_own_buffers(&(*list)[*count], "chunk", cv, vc, ci, ic);
+        mesh_own_buffers(&(*list)[*count], src->name, cv, vc, ci, ic);   /* conserva el nombre del material */
         memcpy((*list)[*count].emissive, src->emissive, sizeof(src->emissive));
         memcpy((*list)[*count].gloss, src->gloss, sizeof(src->gloss));
         (*tlist)[*count] = tex;      /* chunks share the material's texture */
@@ -1487,7 +1491,7 @@ void g3d_gltf_unload(G3DModel *model) {
     }
     printf("G3D: modelo liberado: %s (%d texturas)\n", model->filepath, g_gltf_tex_cache_count - n);
     g_gltf_tex_cache_count = n;
-    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal);
+    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal); free(model->mesh_height); free(model->mesh_parallax);
     free(model->mesh_metallic); free(model->mesh_roughness); free(model->submesh_water);
     g3d_gltf_free(model);
 }

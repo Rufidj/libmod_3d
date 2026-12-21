@@ -637,6 +637,51 @@ int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t ma
     return (int64_t)(intptr_t)arr[i];
 }
 
+/* Mapas para las submallas cuyo material (nombre del glTF) empieza por `name` (sin distinguir mayusculas; "" = todas):
+   tipo 1 normal, 2 metalico, 3 rugosidad, 4 altura (relieve por paralaje; texture 0 = sacarla del brillo de su color).
+   Antes de G3D_MODEL_SPAWN. Devuelve cuantas submallas se tocaron. */
+static int name_starts_ci(const char *s, const char *pre) {
+    if (!pre || !*pre) return 1;
+    if (!s) return 0;
+    for (; *pre; s++, pre++) { if (!*s) return 0; char a = *s, b = *pre; if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; if (a != b) return 0; }
+    return 1;
+}
+int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture) {
+    if (!model || model->mesh_count == 0 || type < 1 || type > 4) return 0;
+    void ***arr = type == 1 ? &model->mesh_normal : type == 2 ? &model->mesh_metallic : type == 3 ? &model->mesh_roughness : &model->mesh_height;
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        if (!name_starts_ci(model->meshes[i].name, name)) continue;
+        if (model->mesh_outline && model->mesh_outline[i]) continue;
+        void *t = texture > 0 ? (void *)(intptr_t)texture : NULL;
+        if (!t && type == 4 && model->mesh_textures && model->mesh_textures[i]) t = g3d_texture_auto_height((G3DTexture *)model->mesh_textures[i]);
+        if (!t && texture > 0) continue;
+        if (!*arr) { *arr = (void **)calloc(model->mesh_count, sizeof(void *)); if (!*arr) return n; }
+        (*arr)[i] = t;
+        if (type == 4 && t) {
+            if (!model->mesh_parallax) model->mesh_parallax = (float *)calloc(model->mesh_count, sizeof(float));
+            if (model->mesh_parallax && model->mesh_parallax[i] <= 0.0f) model->mesh_parallax[i] = 0.04f;
+        }
+        if (t) n++;
+    }
+    return n;
+}
+/* Profundidad del relieve (UV) de esas submallas; 0 = sin relieve */
+int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth) {
+    if (!model || model->mesh_count == 0) return 0;
+    if (!model->mesh_parallax) model->mesh_parallax = (float *)calloc(model->mesh_count, sizeof(float));
+    if (!model->mesh_parallax) return 0;
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++)
+        if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_parallax[i] = depth > 0.0f ? depth : 0.0f; n++; }
+    return n;
+}
+/* Nombre del material de la submalla i ("" si no hay) */
+const char *g3d_model_submesh_material_name(G3DModel *model, int i) {
+    if (!model || i < 0 || i >= (int)model->mesh_count) return "";
+    return model->meshes[i].name;
+}
+
 int64_t g3d_model_submesh_texture(G3DModel *model, int i) {
     if (!model || i < 0 || i >= (int)model->mesh_count || !model->mesh_textures ||
         !model->mesh_textures[i])
@@ -828,12 +873,17 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     unsigned char *key_out = (unsigned char *)calloc(model->mesh_count, 1);
     float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* material pulido del glTF (G3DMesh.gloss) */
     int key_count = 0;
+    void **key_hgt = (void **)calloc(model->mesh_count, sizeof(void *));   /* relieve por paralaje */
+    float *key_par = (float *)calloc(model->mesh_count, sizeof(float));
 
     for (uint32_t j = 0; j < model->mesh_count; j++) {
         void *alb = model->mesh_textures ? model->mesh_textures[j] : NULL;
         void *nrm = model->mesh_normal ? model->mesh_normal[j] : NULL;
         void *met = model->mesh_metallic ? model->mesh_metallic[j] : NULL;
         void *rgh = model->mesh_roughness ? model->mesh_roughness[j] : NULL;
+        void *hgt = model->mesh_height ? model->mesh_height[j] : NULL;
+        float par = (hgt && model->mesh_parallax) ? model->mesh_parallax[j] : 0.0f;
+        if (par <= 0.0f) hgt = NULL;
         /* La cascara de contorno no lleva texturas, igual que otros materiales
            planos, asi que entra en la clave: si no, se fusionarian y el contorno
            acabaria aplicandose a piezas que no lo son (o al reves). */
@@ -846,7 +896,8 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (key_alb[k] == alb && key_nrm[k] == nrm &&
                     key_met[k] == met && key_rgh[k] == rgh &&
                     (!key_out || key_out[k] == outl) &&
-                    (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1]))) {
+                    (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1])) &&
+                    (!key_hgt || (key_hgt[k] == hgt && key_par[k] == par))) {
                     mat = key_mat[k];
                     break;
                 }
@@ -869,6 +920,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (nrm) g3d_material_impl_set_map(mat, 1, nrm);
                 if (met) g3d_material_impl_set_map(mat, 2, met);
                 if (rgh) g3d_material_impl_set_map(mat, 3, rgh);
+                if (hgt) { g3d_material_impl_set_map(mat, 4, hgt); g3d_material_impl_set_parallax(mat, par); }
             }
             if (key_mat && mat >= 0) {
                 key_alb[key_count] = alb; key_nrm[key_count] = nrm;
@@ -876,6 +928,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 key_mat[key_count] = mat;
                 if (key_out) key_out[key_count] = outl;
                 if (key_gl) { key_gl[key_count*2] = gl[0]; key_gl[key_count*2+1] = gl[1]; }
+                if (key_hgt) { key_hgt[key_count] = hgt; key_par[key_count] = par; }
                 key_count++;
             }
         }
@@ -895,7 +948,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     if (model->mesh_count > (uint32_t)key_count)
         printf("G3D: model spawn: %u submeshes sharing %d materials\n",
                model->mesh_count, key_count);
-    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl);
+    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl); free(key_hgt); free(key_par);
 
     /* Far-LOD: one merged, decimated mesh drawn (with the model albedo) instead
        of all the submesh children when the model is beyond g3d_set_lod distance. */
