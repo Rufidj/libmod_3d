@@ -1266,6 +1266,9 @@ int64_t g3d_set_raytracing(int64_t enabled) { g3d_rt_set((int)enabled); return g
 /* G3D_SET_AUTO_LIGHTS(fuerza): las luces que salen solas de las piezas que brillan (bombillas de farola...); 0 = apagadas */
 extern void g3d_auto_lights_set(float k);
 int64_t g3d_set_auto_lights(float k) { g3d_auto_lights_set(k); return 1; }
+/* oclusion del cielo bajo techo (tuneles, puentes): 0 = apagada, 1 = bajo techo nada de luz del cielo; por omision 0.75 */
+extern void g3d_weather_set_sky_occlusion(float k);
+int64_t g3d_set_sky_occlusion(float k) { g3d_weather_set_sky_occlusion(k); return 1; }
 int64_t g3d_raytracing_available(void) { return g3d_rt_available(); }
 int64_t g3d_set_tonemap(int64_t mode) {
     g3d_renderer_set_tonemap((int)mode);

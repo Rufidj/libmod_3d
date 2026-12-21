@@ -13,9 +13,48 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(G3D_HAVE_VULKAN) && !defined(_WIN32) && !defined(__vita__) && !defined(__PROSPERO__)
+#if defined(G3D_HAVE_VULKAN) && !defined(__vita__) && !defined(__PROSPERO__)
 #define G3D_DLSS_LOADER 1
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#define G3D_DLSS_LIBNAME "g3d_dlss.dll"
+static void *dl_open(const char *p) { return (void *)LoadLibraryA(p); }
+static void *dl_sym(void *l, const char *n) { return (void *)GetProcAddress((HMODULE)l, n); }
+static void dl_close(void *l) { FreeLibrary((HMODULE)l); }
+static const char *dl_error(void) { static char b[48]; snprintf(b, sizeof(b), "LoadLibrary: error %lu", (unsigned long)GetLastError()); return b; }
+/* ruta de este modulo (libg3dnative.dll / libmod3_3d.dll), para buscar el complemento a su lado */
+static int dl_self_path(char *out, size_t n) {
+    HMODULE m = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(void *)&dl_self_path, &m)) return 0;
+    DWORD k = GetModuleFileNameA(m, out, (DWORD)n);
+    return k > 0 && k < n;
+}
+#else
 #include <dlfcn.h>
+#define G3D_DLSS_LIBNAME "libg3d_dlss.so"
+static void *dl_open(const char *p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+static void *dl_sym(void *l, const char *n) { return dlsym(l, n); }
+static void dl_close(void *l) { dlclose(l); }
+static const char *dl_error(void) { return dlerror(); }
+static int dl_self_path(char *out, size_t n) {
+    Dl_info di;
+    if (!dladdr((void *)&dl_self_path, &di) || !di.dli_fname) return 0;
+    snprintf(out, n, "%s", di.dli_fname);
+    return 1;
+}
+#endif
+/* deja en p solo la carpeta (acepta / y \\) */
+static void dl_dirname(char *p) {
+    char *a = strrchr(p, '/'), *b = strrchr(p, '\\');
+    if (b && (!a || b > a)) a = b;
+    if (a) *a = 0; else snprintf(p, 2, ".");
+}
 #endif
 
 static struct {
@@ -52,26 +91,22 @@ static int try_load(void) {
     const char *e = getenv("G3D_DLSS_PLUGIN");
     if (e && *e) snprintf(path, sizeof(path), "%s", e);
     else {
-        Dl_info di;
-        if (dladdr((void *)&try_load, &di) && di.dli_fname) {
-            snprintf(dir, sizeof(dir), "%s", di.dli_fname);
-            char *sl = strrchr(dir, '/'); if (sl) *sl = 0; else snprintf(dir, sizeof(dir), ".");
-        }
-        snprintf(path, sizeof(path), "%s/libg3d_dlss.so", dir);
+        if (dl_self_path(dir, sizeof(dir))) dl_dirname(dir);
+        snprintf(path, sizeof(path), "%s/" G3D_DLSS_LIBNAME, dir);
     }
-    { snprintf(dir, sizeof(dir), "%s", path); char *sl = strrchr(dir, '/'); if (sl) *sl = 0; else snprintf(dir, sizeof(dir), "."); }
-    S.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!S.lib) { fprintf(stderr, "G3D: DLSS: no esta el complemento (%s)\n", dlerror()); return 0; }
-    g3d_dlssp_version_fn ver = (g3d_dlssp_version_fn)dlsym(S.lib, "g3d_dlssp_version");
-    g3d_dlssp_init_fn init = (g3d_dlssp_init_fn)dlsym(S.lib, "g3d_dlssp_init");
-    S.render_size = (g3d_dlssp_render_size_fn)dlsym(S.lib, "g3d_dlssp_render_size");
-    S.evaluate = (g3d_dlssp_evaluate_fn)dlsym(S.lib, "g3d_dlssp_evaluate");
-    S.shutdown = (g3d_dlssp_shutdown_fn)dlsym(S.lib, "g3d_dlssp_shutdown");
+    snprintf(dir, sizeof(dir), "%s", path); dl_dirname(dir);
+    S.lib = dl_open(path);
+    if (!S.lib) { fprintf(stderr, "G3D: DLSS: no esta el complemento (%s)\n", dl_error()); return 0; }
+    g3d_dlssp_version_fn ver = (g3d_dlssp_version_fn)dl_sym(S.lib, "g3d_dlssp_version");
+    g3d_dlssp_init_fn init = (g3d_dlssp_init_fn)dl_sym(S.lib, "g3d_dlssp_init");
+    S.render_size = (g3d_dlssp_render_size_fn)dl_sym(S.lib, "g3d_dlssp_render_size");
+    S.evaluate = (g3d_dlssp_evaluate_fn)dl_sym(S.lib, "g3d_dlssp_evaluate");
+    S.shutdown = (g3d_dlssp_shutdown_fn)dl_sym(S.lib, "g3d_dlssp_shutdown");
     if (!ver || !init || !S.render_size || !S.evaluate || !S.shutdown || ver() != G3D_DLSS_PLUGIN_VERSION) {
-        fprintf(stderr, "G3D: DLSS: complemento de otra version\n"); dlclose(S.lib); S.lib = NULL; return 0;
+        fprintf(stderr, "G3D: DLSS: complemento de otra version\n"); dl_close(S.lib); S.lib = NULL; return 0;
     }
     g3d_dlssp_init_info ii = { ni.instance, ni.physical, ni.device, ni.get_instance_proc_addr, ni.get_device_proc_addr, dir, dir };
-    if (init(&ii) != 0) { dlclose(S.lib); S.lib = NULL; return 0; }
+    if (init(&ii) != 0) { dl_close(S.lib); S.lib = NULL; return 0; }
     fprintf(stderr, "G3D: DLSS listo (%s)\n", path);
     return 1;
 }
@@ -138,7 +173,7 @@ void *g3d_dlss_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
 void g3d_dlss_shutdown(void) {
     if (S.out) { rhi_texture_destroy(S.out); S.out = NULL; }
 #ifdef G3D_DLSS_LOADER
-    if (S.lib) { S.shutdown(); dlclose(S.lib); S.lib = NULL; }
+    if (S.lib) { S.shutdown(); dl_close(S.lib); S.lib = NULL; }
 #endif
     if (S.state == 1) S.state = 0;
 }

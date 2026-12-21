@@ -914,6 +914,10 @@ int64_t g3d_set_auto_lights_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_auto_lights(*(float *)&params[0]);
     return __r;
 }
+int64_t g3d_set_sky_occlusion_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_set_sky_occlusion(*(float *)&params[0]);
+    return __r;
+}
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_raytracing_available();
     return __r;

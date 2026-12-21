@@ -136,7 +136,16 @@ static float  g_roof_shelter = 0.0f;
 static GLuint g_roof_tex = 0; static rhi_texture *g_roof_rhi = NULL;
 
 static int roof_mod(int a) { a %= ROOF_N; return a < 0 ? a + ROOF_N : a; }
-static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f; }
+/* Oclusion del cielo: bajo techo (tunel, puente, soportal, cueva) la luz ambiente y la del cielo (IBL) bajan. Usa este mismo
+   mapa, asi que con ella encendida se mantiene al dia aunque no llueva. 0 = apagada; 1 = bajo techo no llega nada del cielo.
+   G3D_SKY_OCC=<0..1> la fija (pruebas). */
+static float g_sky_occ = -1.0f;
+float g3d_weather_sky_occlusion(void) {
+    if (g_sky_occ < 0.0f) { const char *e = getenv("G3D_SKY_OCC"); g_sky_occ = e ? (float)atof(e) : 0.75f; }
+    return g_sky_occ;
+}
+void g3d_weather_set_sky_occlusion(float k) { g_sky_occ = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k); }
+static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f || g3d_weather_sky_occlusion() > 0.001f; }
 
 /* altura de lo que hay encima de la celda del mundo (X, Z); ROOF_NADA si no se sabe */
 static float roof_celda(int X, int Z) {
@@ -228,6 +237,7 @@ void g3d_weather_roof_bind(G3DShaderProgram *sh, int unit) {
     g3d_shader_set_float(sh, "uRoofN", (float)ROOF_N);
     g3d_shader_set_vec2(sh, "uRoofCtr", ((float)g_roof_ccx + 0.5f) * ROOF_CS, ((float)g_roof_ccz + 0.5f) * ROOF_CS);
     g3d_shader_set_float(sh, "uRoofHalf", (float)(ROOF_N / 2 - 2) * ROOF_CS);
+    g3d_shader_set_float(sh, "uSkyOcc", g3d_weather_sky_occlusion());
 }
 
 float g3d_weather_cover(float x, float y, float z) {

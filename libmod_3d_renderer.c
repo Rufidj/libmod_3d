@@ -3226,7 +3226,9 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
         }
-        if (wet[0] > 0.001f || wet[1] > 0.001f) g3d_weather_roof_bind(shader, 18);   /* bajo techo, seco */
+        {   extern float g3d_weather_sky_occlusion(void);   /* bajo techo, seco y sin la luz del cielo */
+            if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
+            else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }
     g3d_shader_set_vec3(shader, "uEntityColor",
                         vec3_make(g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]));

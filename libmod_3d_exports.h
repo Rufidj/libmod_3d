@@ -297,6 +297,7 @@ int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_auto_lights_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_sky_occlusion_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_underwater_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ocean_bgd(INSTANCE *my, int64_t *params);
@@ -1082,6 +1083,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),
     FUNC("G3D_RAYTRACING_AVAILABLE", "", TYPE_INT, g3d_raytracing_available_bgd),
     FUNC("G3D_SET_AUTO_LIGHTS", "F", TYPE_INT, g3d_set_auto_lights_bgd),
+    FUNC("G3D_SET_SKY_OCCLUSION", "F", TYPE_INT, g3d_set_sky_occlusion_bgd),
     FUNC(NULL, NULL, 0, NULL)};
 
 /* Hooks del módulo */
