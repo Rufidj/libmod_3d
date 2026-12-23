@@ -161,6 +161,14 @@ void g3d_collider_remove_box(int id) {
     g_boxes[id].active = 0;
 }
 
+/* Para la malla de navegacion: recorre las cajas activas (0..g3d_collider_box_max()-1). */
+int g3d_collider_box_max(void) { return MAX_BOXES; }
+int g3d_collider_box_get(int id, float mn[3], float mx[3]) {
+    if (id < 0 || id >= MAX_BOXES || !g_boxes[id].active) return 0;
+    for (int k = 0; k < 3; k++) { mn[k] = g_boxes[id].mn[k]; mx[k] = g_boxes[id].mx[k]; }
+    return 1;
+}
+
 void g3d_collider_clear(void) {
     for (int i = 0; i < MAX_BOXES; i++) g_boxes[i].active = 0;
 }

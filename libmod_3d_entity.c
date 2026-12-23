@@ -438,3 +438,120 @@ void g3d_entity_impl_set_spawn_parent(int parent_id) {
         g3d_sprite_set_origin(0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
+
+/* Luz propia de las PIEZAS de un modelo puesto con g3d_model_spawn: las submallas hijas de `root` cuyo material
+   empieza por `name` (sin mayusculas; "" = todas; acabado en $ = nombre exacto) brillan con (r,g,b) lineal, multiplicado por su color. La primera
+   vez cada pieza recibe una copia propia de su material, asi que cada coche enciende sus faros o sus luces de freno
+   sin tocar a los demas que comparten modelo. Devuelve cuantas piezas cambio. */
+#include "libmod_3d_material.h"
+#include "libmod_3d_mesh.h"
+static int ent_name_ci(const char *s, const char *pre) {
+    if (!pre || !*pre) return 1;
+    if (!s) return 0;
+    for (; *pre; s++, pre++) {
+        if (*pre == '$' && !pre[1]) return !*s;          /* "nombre$" = exactamente ese nombre */
+        if (!*s) return 0; char a = *s, b = *pre; if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; if (a != b) return 0; }
+    return 1;
+}
+/* Cache de piezas por (raiz, nombre): un coche pide sus ruedas y sus luces cada fotograma, y recorrer todas las
+   entidades de la escena para cada una costaba milisegundos. Se comprueba que las piezas guardadas sigan siendo
+   hijas de esa raiz; si no, se vuelve a buscar. */
+#define PART_CACHE 1024
+#define PART_MAX 512
+typedef struct { int root; char name[48]; int n; int ids[PART_MAX]; float c[3]; } PartCache;
+static PartCache g_part_cache[PART_CACHE];
+static PartCache *part_find(int root, const char *name) {
+    unsigned h = (unsigned)root * 2654435761u;
+    for (const char *q = name; *q; q++) h = h * 31u + (unsigned char)*q;
+    PartCache *pc = &g_part_cache[h % PART_CACHE];
+    if (pc->n > 0 && pc->root == root && strncmp(pc->name, name, sizeof(pc->name)) == 0) {
+        int ok = 1;
+        for (int k = 0; k < pc->n && ok; k++) {
+            int i = pc->ids[k];
+            ok = i < g_entity_count && g_entities[i].active && g_entities[i].parent_id == root && g_entities[i].mesh &&
+                 ent_name_ci(((G3DMesh *)g_entities[i].mesh)->name, name);
+        }
+        if (ok) return pc;
+    }
+    pc->root = root; strncpy(pc->name, name, sizeof(pc->name) - 1); pc->name[sizeof(pc->name) - 1] = 0; pc->n = 0;
+    float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+    for (int i = 0; i < g_entity_count && pc->n < PART_MAX; i++) {
+        G3DEntity *e = &g_entities[i];
+        if (!e->active || e->parent_id != root || !e->mesh) continue;
+        G3DMesh *m = (G3DMesh *)e->mesh;
+        if (!ent_name_ci(m->name, name)) continue;
+        for (int k = 0; k < 3; k++) { if (m->aabb_min[k] < mn[k]) mn[k] = m->aabb_min[k]; if (m->aabb_max[k] > mx[k]) mx[k] = m->aabb_max[k]; }
+        pc->ids[pc->n++] = i;
+    }
+    for (int k = 0; k < 3; k++) pc->c[k] = pc->n ? (mn[k] + mx[k]) * 0.5f : 0.0f;
+    if (strlen(name) >= sizeof(pc->name)) pc->n = -pc->n;   /* nombre demasiado largo: no se guarda */
+    return pc;
+}
+
+int g3d_entity_impl_set_part_emissive(int root, const char *name, float r, float g, float b) {
+    if (root < 0 || root >= g_entity_count || !g_entities[root].active) return 0;
+    int n = 0;
+    PartCache *pc = part_find(root, name ? name : "");
+    int cnt = pc->n < 0 ? -pc->n : pc->n;
+    for (int k = 0; k < cnt; k++) {
+        G3DEntity *e = &g_entities[pc->ids[k]];
+        G3DMaterial *m = g3d_material_impl_get(e->material_id);
+        if (!m || !m->emis_own) {               /* copia propia del material (una vez) */
+            int nm = g3d_material_impl_create();
+            G3DMaterial *c = g3d_material_impl_get(nm);
+            if (!c) continue;
+            m = g3d_material_impl_get(e->material_id);   /* (el pool no se mueve, pero por si acaso) */
+            if (m) { *c = *m; c->id = nm; c->active = 1; }
+            c->from_spawn = 1; c->emis_own = 1;
+            e->material_id = nm;
+            m = c;
+        }
+        m->emissive[0] = r > 0.0f ? r : 0.0f; m->emissive[1] = g > 0.0f ? g : 0.0f; m->emissive[2] = b > 0.0f ? b : 0.0f;
+        n++;
+    }
+    return n;
+}
+
+/* Giro de las PIEZAS de un modelo puesto (las ruedas de un coche): las hijas de `root` cuyo material empieza por `name`
+   ("nombre$" = exacto) giran juntas alrededor del centro de su caja comun: `spin` sobre el eje X del modelo (rodar) y
+   despues `steer` sobre el vertical (la direccion), en radianes. Para que cada rueda gire sobre si misma tiene que ser
+   una pieza aparte (p. ej. materiales "rueda_DI_...", "rueda_DD_..."). Devuelve cuantas piezas movio. */
+/* Gira las piezas 'name' un angulo (radianes) sobre el eje (ax,ay,az) que pasa por el centro de su caja mas
+ * (ox,oy,oz), todo en coordenadas del modelo: un volante inclinado, la aguja de un reloj (que gira sobre el eje
+ * de la esfera, no sobre su propio centro), una puerta sobre su bisagra... */
+int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz,
+                                  float ax, float ay, float az, float ang) {
+    if (root < 0 || root >= g_entity_count || !g_entities[root].active) return 0;
+    PartCache *pc = part_find(root, name ? name : "");
+    int cnt = pc->n < 0 ? -pc->n : pc->n;
+    if (!cnt) return 0;
+    float l = sqrtf(ax * ax + ay * ay + az * az);
+    if (l < 1e-6f) return 0;
+    Quat q = quat_from_axis_angle(vec3_make(ax / l, ay / l, az / l), ang);
+    for (int k = 0; k < cnt; k++) {
+        G3DEntity *e = &g_entities[pc->ids[k]];
+        Vec3 c = vec3_make((pc->c[0] + ox) * e->scale.x, (pc->c[1] + oy) * e->scale.y, (pc->c[2] + oz) * e->scale.z);
+        Vec3 r = quat_rotate_vec3(q, c);
+        e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* el pivote se queda donde estaba */
+        e->rotation = q;
+        e->world_matrix_dirty = 1;
+    }
+    return cnt;
+}
+
+int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer) {
+    if (root < 0 || root >= g_entity_count || !g_entities[root].active) return 0;
+    PartCache *pc = part_find(root, name ? name : "");
+    int cnt = pc->n < 0 ? -pc->n : pc->n;
+    if (!cnt) return 0;
+    Quat q = quat_multiply(quat_from_axis_angle(vec3_make(0.0f, 1.0f, 0.0f), steer), quat_from_axis_angle(vec3_make(1.0f, 0.0f, 0.0f), spin));
+    for (int k = 0; k < cnt; k++) {
+        G3DEntity *e = &g_entities[pc->ids[k]];
+        Vec3 c = vec3_make(pc->c[0] * e->scale.x, pc->c[1] * e->scale.y, pc->c[2] * e->scale.z);
+        Vec3 r = quat_rotate_vec3(q, c);
+        e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* el centro de la rueda se queda donde estaba */
+        e->rotation = q;
+        e->world_matrix_dirty = 1;
+    }
+    return cnt;
+}

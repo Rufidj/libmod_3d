@@ -500,7 +500,20 @@ static const char *g3d_water_glsl_tcs =
     "        float d1 = waterSampleField(tcWorldXZ[1]).y;\n"
     "        float d2 = waterSampleField(tcWorldXZ[2]).y;\n"
     "        float d3 = waterSampleField(tcWorldXZ[3]).y;\n"
-    "        if (max(max(d0, d1), max(d2, d3)) <= 0.0) {\n"
+    "        float wet = max(max(d0, d1), max(d2, d3));\n"
+    /*     With a sea the grid is stretched over four times the map, so a patch is
+           ~270 units across and a whole lake fits inside one without touching
+           any of its corners: looking at the corners alone threw such lakes away.
+           Look inside too (7x7, ~1/8 of a patch apart) before calling it dry. */
+    "        if (wet <= 0.0) {\n"
+    "            for (int j = 1; j < 8 && wet <= 0.0; j++)\n"
+    "                for (int i = 1; i < 8; i++) {\n"
+    "                    vec2 qa = mix(tcWorldXZ[0], tcWorldXZ[1], float(i) / 8.0);\n"
+    "                    vec2 qb = mix(tcWorldXZ[3], tcWorldXZ[2], float(i) / 8.0);\n"
+    "                    wet = max(wet, waterSampleField(mix(qa, qb, float(j) / 8.0)).y);\n"
+    "                }\n"
+    "        }\n"
+    "        if (wet <= 0.0) {\n"
     "            gl_TessLevelOuter[0] = 0.0;\n"
     "            gl_TessLevelOuter[1] = 0.0;\n"
     "            gl_TessLevelOuter[2] = 0.0;\n"
@@ -522,6 +535,15 @@ static const char *g3d_water_glsl_tcs =
     "        gl_TessLevelOuter[3] = e3;\n"
     "        gl_TessLevelInner[0] = max(e1, e3);\n"
     "        gl_TessLevelInner[1] = max(e0, e2);\n"
+    /*     A shore (some corner dry): the inside needs vertices close enough to
+           draw the edge of the water, ~8 units, or a small lake in a big patch
+           is two triangles. Only the INNER levels: the outer ones must stay
+           as they are so the seam with the next patch still matches. */
+    "        if (min(min(d0, d1), min(d2, d3)) <= 0.0) {\n"
+    "            float shore = clamp(distance(tcWorldXZ[0], tcWorldXZ[1]) / 8.0, 1.0, 32.0);\n"
+    "            gl_TessLevelInner[0] = max(gl_TessLevelInner[0], shore);\n"
+    "            gl_TessLevelInner[1] = max(gl_TessLevelInner[1], shore);\n"
+    "        }\n"
     "    }\n"
     "}\n";
 

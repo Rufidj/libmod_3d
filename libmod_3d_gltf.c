@@ -1491,7 +1491,15 @@ void g3d_gltf_unload(G3DModel *model) {
     }
     printf("G3D: modelo liberado: %s (%d texturas)\n", model->filepath, g_gltf_tex_cache_count - n);
     g_gltf_tex_cache_count = n;
-    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal); free(model->mesh_height); free(model->mesh_parallax);
+    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal); free(model->mesh_height);
+    if (model->mesh_splat) {                         /* los juegos de capas se comparten: liberar cada uno una vez */
+        for (uint32_t i = 0; i < model->mesh_count; i++) {
+            void *sp = model->mesh_splat[i]; if (!sp) continue;
+            for (uint32_t k = i; k < model->mesh_count; k++) if (model->mesh_splat[k] == sp) model->mesh_splat[k] = NULL;
+            free(sp);
+        }
+        free(model->mesh_splat); model->mesh_splat = NULL;
+    } free(model->mesh_parallax);
     free(model->mesh_metallic); free(model->mesh_roughness); free(model->submesh_water);
     g3d_gltf_free(model);
 }

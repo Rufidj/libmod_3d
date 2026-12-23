@@ -102,6 +102,13 @@ int g3d_material_impl_set_roughness(int material_id, float value) {
     return 1;
 }
 
+int g3d_material_impl_set_emissive(int material_id, float r, float g, float b) {
+    G3DMaterial *mat = g3d_material_impl_get(material_id);
+    if (!mat) return 0;
+    mat->emissive[0] = r < 0.0f ? 0.0f : r; mat->emissive[1] = g < 0.0f ? 0.0f : g; mat->emissive[2] = b < 0.0f ? 0.0f : b;
+    return 1;
+}
+
 int g3d_material_impl_set_triplanar(int material_id, int on) {
     G3DMaterial *mat = g3d_material_impl_get(material_id);
     if (!mat) return 0;

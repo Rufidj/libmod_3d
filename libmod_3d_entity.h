@@ -172,6 +172,8 @@ int g3d_model_spawn(int scene_id, void *model, float x, float y, float z,
 /* Cleanup */
 void g3d_entity_impl_shutdown(void);
 
+int g3d_entity_impl_set_part_emissive(int root, const char *name, float r, float g, float b);
+
 #ifdef __cplusplus
 }
 #endif
@@ -179,5 +181,8 @@ void g3d_entity_impl_shutdown(void);
 #ifdef __vita__
 extern unsigned int g3d_entity_world_stamp;
 #endif
+
+int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
+int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
 
 #endif /* __LIBMOD_3D_ENTITY_H */

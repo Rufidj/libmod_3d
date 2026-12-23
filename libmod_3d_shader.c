@@ -409,6 +409,8 @@ uniform sampler2D uBiomeSand;
 uniform sampler2D uBiomeGrass;
 uniform sampler2D uBiomeRock;
 uniform sampler2D uBiomeSnow;
+uniform int       uSplat;      // 1 = mezcla por mapa (G3D_MODEL_SET_MATERIAL_SPLAT): capas = uBiome*, pesos = uSplatMap (R arena, G hierba, B roca, A = 1 - nieve)
+uniform sampler2D uSplatMap;
 
 out vec4 FragColor;
 
@@ -438,18 +440,20 @@ float pcfAtlas(vec2 uv, float depth, float bias) {
 float calculateShadow() {
     if (uCastShadow == 0) return 0.0;
 
-    vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position, 1.0);
+    // desplazada un poco por la normal (mas en la lejana, de texel mas grande): sin bandas de autosombra en laderas con sol rasante
+    vec3 sn = normalize(fs_in.normal);
+    vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position + sn * 0.06, 1.0);
     vec3 nc = n4.xyz / n4.w * 0.5 + 0.5;
     float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;        // 0 en el centro de la cascada cercana, 1 en su borde
     float sN = 0.0;
     if (en < 0.97 && nc.z <= 1.0) sN = pcfAtlas(vec2(nc.x * (2.0 / 3.0), nc.y), nc.z, 0.005);
     if (en < 0.80) return sN;
 
-    vec4 f4 = uLightSpaceMatrix2 * vec4(fs_in.position, 1.0);
+    vec4 f4 = uLightSpaceMatrix2 * vec4(fs_in.position + sn * 0.35, 1.0);
     vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;
     float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;
     float sF = 0.0;
-    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.008);
+    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1,9 m con 600 m de profundidad (SHADOW_FAR_DIST)
     sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // lejos: la sombra se desvanece en vez de aparecer de golpe
     return mix(sN, sF, smoothstep(0.80, 0.96, en));
 }
@@ -663,6 +667,31 @@ void main() {
         col = mix(col, vec3(1.00, 0.35, 0.06), biomeLava);
 
         albedo = col;
+    }
+
+    // ---- Suelo con mezcla por mapa (splat): RGBA = arena, hierba, roca, nieve; el resto, el albedo propio ----
+    if (uSplat == 1) {
+        vec4 w = texture(uSplatMap, fs_in.texcoord);
+        w.a = 1.0 - w.a;                       // el alfa guarda 1 - nieve (opaco = sin nieve)
+        vec3 wp = fs_in.position;
+        // dos escalas giradas para que no se note la repeticion de cada capa
+        vec2 t1 = wp.xz * uBiomeTexScale;
+        vec2 t2 = mat2(0.8, -0.6, 0.6, 0.8) * wp.xz * (uBiomeTexScale * 0.31) + 0.37;
+        float nz = biomeNoise(wp.xz * 0.05);
+        vec3 col = vec3(0.0); float sw = 0.0;
+        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * mix(texture(uBiomeSand,  t1).rgb, texture(uBiomeSand,  t2).rgb, 0.3 + 0.4 * nz); sw += w.r; }
+        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * mix(texture(uBiomeGrass, t1).rgb, texture(uBiomeGrass, t2).rgb, 0.3 + 0.4 * nz); sw += w.g; }
+        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) {
+            // la roca, en triplanar: en laderas y acantilados no se estira; la segunda
+            // escala (variacion grande) solo donde la cara mira hacia arriba
+            vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
+            vec3 rk = texture(uBiomeRock, t1).rgb * an.y
+                    + texture(uBiomeRock, wp.zy * uBiomeTexScale).rgb * an.x
+                    + texture(uBiomeRock, wp.xy * uBiomeTexScale).rgb * an.z;
+            col += w.b * mix(rk, texture(uBiomeRock, t2).rgb, (0.3 + 0.4 * nz) * an.y); sw += w.b;
+        }
+        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * mix(texture(uBiomeSnow,  t1).rgb, texture(uBiomeSnow,  t2).rgb, 0.3 + 0.4 * nz); sw += w.a; }
+        albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
     }
 
     albedo *= uEntityColor;   // per-entity RGB tint (BennuGD-style colour)

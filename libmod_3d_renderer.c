@@ -32,6 +32,7 @@ static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de 
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_voxterrain.h"
 #include "libmod_3d_flow.h"
+#include "libmod_3d_cascade.h"
 #include <SDL.h>
 #include "libmod_3d_particles.h"
 #include "libmod_3d_water_splash.h"
@@ -756,6 +757,10 @@ void g3d_renderer_begin_frame(void) {
 #endif
 #define SHADOW_FAR_EXTENT  300.0f
 #define SHADOW_DIST        120.0f
+/* Profundidad de la cascada lejana (a cada lado del centro, a lo largo de la luz). Con 120 m, como la cercana, y el sol bajo
+   (la luz casi horizontal) se recortaba lo que quedaba a mas de 120 m hacia el sol dentro de sus 300 m de ancho: las sombras de
+   las montanas aparecian de golpe al acercarse. Los sesgos del shader (calculateShadow) estan medidos para estas dos medidas. */
+#define SHADOW_FAR_DIST    300.0f
 
 #ifdef __vita__
 static void vita_luces(void) {
@@ -797,8 +802,9 @@ static void vita_luces(void) {
 uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_width + g_renderer.shadow_map_width / 2; }
 
 #ifndef VITA
-#if defined(__vita__) || defined(__PROSPERO__)
-/* El volumen de la malla (esfera que envuelve su caja) toca la ventana de la cascada? lsm es ortografica. */
+/* El volumen de la malla (esfera que envuelve su caja) toca la ventana de la cascada? lsm es ortografica.
+   En todas las plataformas: sin esto, en PC cada cascada dibujaba TODAS las entidades (un escenario troceado de 6 km y el
+   trafico: 7-8 ms de pasada de sombras). */
 static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) {
     Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
     Vec3 c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
@@ -811,10 +817,9 @@ static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) 
     Vec3 p = mat4_transform_point(lsm, c);
     return fabsf(p.x) <= 1.0f + r && fabsf(p.y) <= 1.0f + r;
 }
-#endif
 
 /* Dibuja la profundidad de la escena desde el sol en el rectangulo (vx, vy, vw, vh) del atlas, con una ventana de lado 2*extent. */
-static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, int vy, int vw, int vh) {
+static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dist, int vx, int vy, int vw, int vh) {
     Vec3 up = (fabsf(dir.y) > 0.99f) ? vec3_make(0, 0, 1) : vec3_make(0, 1, 0);
     /* centro ajustado a la rejilla de texels (en el plano perpendicular a la luz): la sombra no "nada" al mover la camara */
     Vec3 right = vec3_normalize(vec3_cross(dir, up));
@@ -823,9 +828,9 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
     float cx = vec3_dot(center, right), cy = vec3_dot(center, upv);
     float sx = floorf(cx / texel + 0.5f) * texel, sy = floorf(cy / texel + 0.5f) * texel;
     center = vec3_add(center, vec3_add(vec3_scale(right, sx - cx), vec3_scale(upv, sy - cy)));
-    Vec3 eye = vec3_sub(center, vec3_scale(dir, SHADOW_DIST));
+    Vec3 eye = vec3_sub(center, vec3_scale(dir, dist));
     Mat4 light_view = mat4_look_at(eye, center, up);
-    Mat4 light_proj = mat4_ortho(-extent, extent, -extent, extent, 1.0f, SHADOW_DIST * 2.0f);
+    Mat4 light_proj = mat4_ortho(-extent, extent, -extent, extent, 1.0f, dist * 2.0f);
     Mat4 lsm = mat4_multiply(light_proj, light_view);
 
     rhi_viewport(vx, vy, vw, vh);
@@ -875,9 +880,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, int vx, i
 #endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
-#if defined(__vita__) || defined(__PROSPERO__)
         if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* fuera de la ventana de sombra: ni se manda */
-#endif
         G3DModel *smo = skin_gpu_model(m);
         rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
         if (sg) {   /* con piel en la GPU: su shader, y luego se vuelve al normal */
@@ -953,14 +956,14 @@ void g3d_renderer_shadow_pass(void) {
     rhi_target_bind(g_renderer.shadow_rt);
 #endif
     int W = (int)g_renderer.shadow_map_width, H = (int)g_renderer.shadow_map_height;
-    g_renderer.light_space_matrix = shadow_render_cascade(dir, center, SHADOW_NEAR_EXTENT, 0, 0, W, H);
+    g_renderer.light_space_matrix = shadow_render_cascade(dir, center, SHADOW_NEAR_EXTENT, SHADOW_DIST, 0, 0, W, H);
 #ifdef __vita__
     rhi_gl_target_bind_raw((uint32_t)(0));
     return;                                           /* una sola cascada */
 #endif
     static unsigned int far_n = 0;
     if (g3d_dev_cfg("far_every", 2) <= 1 || (far_n++ & 1) == 0 || far_n < 4)              /* la lejana, cada 2 fotogramas (y las primeras veces, para que exista) */
-        g_renderer.light_space_matrix2 = shadow_render_cascade(dir, center, SHADOW_FAR_EXTENT, W, 0, W / 2, H / 2);
+        g_renderer.light_space_matrix2 = shadow_render_cascade(dir, center, SHADOW_FAR_EXTENT, SHADOW_FAR_DIST, W, 0, W / 2, H / 2);
 #endif
 }
 
@@ -1004,6 +1007,9 @@ void g3d_renderer_spot_shadow_pass(void) {
         /* los focos van antes que los puntos, y entre si por cercania a la camara: asi el grupo de 4 que da sombra es estable
            (en orden de lista, al encenderse los faros de varios karts en un tunel el grupo cambiaba de un fotograma a otro) */
         { Vec3 v = vec3_sub(l->position, cam); dd = v.x*v.x + v.y*v.y + v.z*v.z; }
+        /* fuera de alcance: su luz no llega a nada cerca de la camara y su sombra no se veria (luces de un tunel a 1 km,
+           faros de coches lejanos); sin esto pagaba hasta 4 mapas de sombra por focos que no iluminan nada visible */
+        { float alc = (l->range > 0.0f ? l->range : 30.0f) * 1.5f + 40.0f; if (dd > alc * alc) continue; }
         /* histeresis: el que ya daba sombra se queda salvo que otro este mucho mas cerca (si no, al cruzarse dos karts
            la sombra del tunel aparece y desaparece de golpe) */
         for (int k = 0; k < G3D_MAX_SC; k++) if (prev_caster[k] == light_ids[i]) { dd *= 0.35f; break; }
@@ -1236,7 +1242,7 @@ void g3d_renderer_underwater_pass(void) {
 static const char *hdr_bright_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F; uniform sampler2D uHDR; uniform float uThresh;\n"
-    "void main(){ vec3 c = texture(uHDR, vUV).rgb;\n"
+    "void main(){ vec3 c = texture(uHDR, vUV).rgb; if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);\n"
     "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
     "  float k = max(l - uThresh, 0.0);\n"
     "  F = vec4(c * (k / max(l, 1e-4)), 1.0); }\n";
@@ -1279,7 +1285,7 @@ static const char *hdr_resolve_frag =
     "void main(){\n"
     "  float ao = (uUseAO == 1) ? mix(1.0, texture(uAO, vUV).r, 0.75) : 1.0;\n"   /* 75% strength: darken crevices, keep open areas clean */
     "  vec2 fc = gl_FragCoord.xy; if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
-    "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb;\n"   /* 1:1, no bilinear softening */
+    "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb; if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);\n"   /* 1:1, no bilinear softening */
     "  if (uLens.z > 0.0) { vec2 uv = (fc + 0.5) / vec2(textureSize(uHDR, 0)); vec2 d = (uv - 0.5) * uLens.z * 0.012;\n"
     "    hdr.r = texture(uHDR, uv + d).r; hdr.b = texture(uHDR, uv - d).b; }\n"
     "  float ae = 1.0;\n"   /* objetivo: media logaritmica (con peso al centro) de 2^-3.4 en luz lineal, ajustada para que una escena normal no cambie */
@@ -1986,7 +1992,7 @@ static const char *volfog_frag =
     "  if (en < 0.97 && nc.z <= 1.0) return nc.z - 0.005 > texture(uShadowMap, vec2(nc.x * (2.0 / 3.0), nc.y)).r ? 0.0 : 1.0;\n"
     "  vec4 f4 = uLightSpaceMatrix2 * vec4(p, 1.0); vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;\n"
     "  float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;\n"
-    "  if (ef < 0.97 && fc.z <= 1.0) return fc.z - 0.008 > texture(uShadowMap, vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5)).r ? 0.0 : 1.0;\n"
+    "  if (ef < 0.97 && fc.z <= 1.0) return fc.z - 0.0032 > texture(uShadowMap, vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5)).r ? 0.0 : 1.0;\n"
     "  return 1.0;\n"
     "}\n"
     "float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5); }\n"   /* x4pi: 1 = isotropa */
@@ -2043,7 +2049,7 @@ static const char *volfog_temporal_frag =
     "uniform float uFogDist; uniform int uValid;\n"
     "void main(){\n"
     "  ivec2 hp = min(ivec2(vUV * uHalfSize), ivec2(uHalfSize) - 1);\n"
-    "  vec4 c = texelFetch(uCur, hp, 0);\n"
+    "  vec4 c = texelFetch(uCur, hp, 0); if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0, 0.0, 0.0, 1.0);\n"
     "  if (uValid == 0) { F = c; return; }\n"
     "  vec4 mn = c, mx = c;\n"
     "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"
@@ -2057,7 +2063,7 @@ static const char *volfog_temporal_frag =
     "  if (pc.w <= 1e-5) { F = c; return; }\n"
     "  vec2 pu = pc.xy / pc.w * 0.5 + 0.5;\n"
     "  if (any(lessThan(pu, vec2(0.0))) || any(greaterThan(pu, vec2(1.0)))) { F = c; return; }\n"
-    "  vec4 h = clamp(texture(uHist, pu), mn, mx);\n"
+    "  vec4 h = texture(uHist, pu); if (any(isnan(h)) || any(isinf(h))) h = c; h = clamp(h, mn, mx);\n"
     "  F = mix(c, h, 0.9);\n"
     "}\n";
 static const char *volfog_comp_frag =
@@ -2729,6 +2735,10 @@ void g3d_renderer_render(void) {
         g3d_taa_set_external(f3, f3 ? g3d_fsr3_jitter_phases((int)g_renderer.render_width, (int)g_renderer.display_width) : 0);
         g3d_taa_set_need_motion(g3d_post_motion_blur_on());   /* el motion blur necesita los vectores aunque no haya TAA */
     }
+    /* La vista de ESTE fotograma antes de nada: si no, el TAA (y las sombras) cogian la del fotograma anterior
+       y, con la camara siguiendo a un coche, el coche "temblaba" en los vectores de movimiento: el TAA y el
+       desenfoque de movimiento lo emborronaban aunque en pantalla no se moviera. */
+    if (g_renderer.active_camera) g3d_camera_update(g_renderer.active_camera);
     if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: el desplazamiento de este fotograma (sin el, la camara tal cual) */
         Mat4 tp = g3d_camera_get_projection(g_renderer.active_camera);
         if (g_renderer.flip_y) { tp.m[1] = -tp.m[1]; tp.m[5] = -tp.m[5]; tp.m[9] = -tp.m[9]; tp.m[13] = -tp.m[13]; }
@@ -2830,6 +2840,10 @@ void g3d_renderer_render(void) {
        repainted by the sky where there's no opaque geometry behind them. */
     g3d_renderer_transparent_pass();
     G3D_STG("r_transparent_pass");
+    {   /* navegacion en modo depuracion (G3D_NAV_DEBUG): la malla y los agentes encima de la escena */
+        extern void g3d_nav_debug_render(G3DCamera *camera, int flip_y);
+        g3d_nav_debug_render(g_renderer.active_camera, g_renderer.flip_y);
+    }
     /* Transparent water + flows after the opaque pass (same Y-flip for GRAPH).
        Grab the opaque scene first so the water can refract it. */
     g3d_water_tick();   /* re-emit ripples at registered sources (river mouths) */
@@ -2890,6 +2904,8 @@ void g3d_renderer_render(void) {
     }
     g3d_flow_render_pass(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_flow_render_pass");
+    g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* cascadas de decorado */
+    G3D_STG("g3d_cascade_render");
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
@@ -3115,9 +3131,14 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         const char *bn[4] = { "uBiomeSand", "uBiomeGrass", "uBiomeRock", "uBiomeSnow" };
         float bmask[4] = { 0, 0, 0, 0 };
         int any_biome_tex = 0;
-        if (g3d_material->biome) {
+        G3DSplatSet *spl = (G3DSplatSet *)g3d_material->splat;
+        G3DTexture *splmap = spl ? (G3DTexture *)spl->map : NULL;
+        int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
+        g3d_shader_set_int(shader, "uSplat", splat_on);
+        if (splat_on) { g3d_texture_bind(splmap, 22); g3d_shader_set_sampler2d(shader, "uSplatMap", 22); }
+        if (g3d_material->biome || splat_on) {
             for (int b = 0; b < 4; b++) {
-                G3DTexture *bt = (G3DTexture *)g3d_material->biome_tex[b];
+                G3DTexture *bt = (G3DTexture *)(splat_on ? spl->layer[b] : g3d_material->biome_tex[b]);
                 if (bt && bt->gl_handle) { bmask[b] = 1.0f; any_biome_tex = 1; g3d_texture_bind(bt, 11 + b); }
                 else rhi_texture_bind(g_renderer.white_rhi, 11 + b);
                 g3d_shader_set_sampler2d(shader, bn[b], 11 + b);
@@ -3126,7 +3147,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         }
         g3d_shader_set_int(shader, "uHasBiomeTex", any_biome_tex);
         if (any_biome_tex) {
-            g3d_shader_set_float(shader, "uBiomeTexScale", g3d_material->biome_tex_scale);
+            g3d_shader_set_float(shader, "uBiomeTexScale", splat_on ? spl->scale : g3d_material->biome_tex_scale);
             g3d_shader_set_vec4(shader, "uBiomeTexMask",
                                 vec4_make(bmask[0], bmask[1], bmask[2], bmask[3]));
         }
@@ -3163,6 +3184,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_int(shader, "uTriplanar", 0);
         g3d_shader_set_int(shader, "uScreen", 0);
         g3d_shader_set_int(shader, "uBiome", 0);
+        g3d_shader_set_int(shader, "uSplat", 0);
         g3d_shader_set_int(shader, "uHasBiomeTex", 0);
         g3d_shader_set_int(shader, "uHasWallTex", 0);
         g3d_shader_set_int(shader, "uHasNormalMap", 0);
@@ -3221,7 +3243,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         }
         g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
         g3d_shader_set_int(shader, "uWetGround", ground);
-        g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0], g3d_mesh->emissive[1], g3d_mesh->emissive[2]));
+        {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
+            g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
         if (g_renderer_phong_rt == 2) {   /* reflejos por rayos (variante del PBR); G3D_RT_VERREFL=1: el suelo mojado muestra solo el reflejo */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);

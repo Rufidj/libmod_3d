@@ -48,8 +48,10 @@ static const char *inst_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + wp.x * 0.25 + wp.z * 0.25)\n"
-    "               * uWind * max(position.y, 0.0) * 0.04;\n"
+    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
+       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
+    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway;\n"
     "    wp.z += sway * 0.5;\n"
     "    gl_Position = uProjection * uView * wp;\n"
@@ -94,7 +96,7 @@ static const char *inst_frag =
     "    vec3 f = l2.xyz / l2.w * 0.5 + 0.5;\n"
     "    float ef = max(abs(f.x - 0.5), abs(f.y - 0.5)) * 2.0;\n"
     "    float sF = 0.0;\n"
-    "    if (ef < 0.97 && f.z <= 1.0) sF = pcfA(vec2(2.0/3.0 + f.x / 3.0, f.y * 0.5), f.z, 0.006);\n"
+    "    if (ef < 0.97 && f.z <= 1.0) sF = pcfA(vec2(2.0/3.0 + f.x / 3.0, f.y * 0.5), f.z, 0.0024);\n"
     "    sF *= 1.0 - smoothstep(0.78, 0.96, ef);\n"
     "    return mix(sN, sF, smoothstep(0.80, 0.96, en));\n"
     "}\n"
@@ -121,8 +123,10 @@ static const char *inst_depth_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + wp.x * 0.25 + wp.z * 0.25)\n"
-    "               * uWind * max(position.y, 0.0) * 0.04;\n"
+    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
+       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
+    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway; wp.z += sway * 0.5;\n"
     "    gl_Position = uLightSpace * wp;\n"
     "}\n";
@@ -201,6 +205,7 @@ typedef struct {
     float *mats;            /* count*16 instance model matrices */
     int count, cap;
     float wind;
+    float lod_dist;           /* G3D_INSTANCES_SET_LOD: malla simplificada desde aqui (0 = la global de G3D_SET_LOD) */
     float max_dist;
     rhi_geometry *vao; rhi_buffer *inst_vbo;       /* camera pass: geometria + matrices visibles */
     rhi_geometry *vao_shadow; rhi_buffer *all_vbo; /* shadow pass: geometria + TODAS las matrices */
@@ -235,6 +240,15 @@ typedef struct {
        trabajo. Con esto, las piezas 2..N reutilizan lo que calculo la primera.
        -1 = este grupo se recorta a si mismo. */
     int cull_src;
+    /* PASADA DE SOMBRAS recortada: solo las instancias que caen dentro de la
+       cascada, y las lejanas con la malla de bajo poligono. Antes se dibujaban
+       TODAS con la malla completa en cada cascada: 1877 arboles de 125.000
+       triangulos = 470 millones de triangulos por fotograma solo en sombras. */
+    float *sh_near, *sh_far, *sh_ffar; int sh_cap;
+    /* un juego de buferes por cascada: rellenar el mismo dos veces en un fotograma obliga a Vulkan a reservar memoria nueva
+       (la GPU aun lee la copia anterior): ~150 us por dibujado, 5-6 ms en un bosque */
+    rhi_geometry *vao_sh[2], *vao_shf[2], *vao_shff[2]; rhi_buffer *sh_vbo[2], *shf_vbo[2], *shff_vbo[2];
+    G3DMesh *sh_lod;          /* solo para sombras lejanas: mucho mas tosca que lod_mesh (es nuestra: se libera aqui) */
 } Group;
 
 static struct {
@@ -342,11 +356,21 @@ static void group_build_lod(Group *gr) {
 static void group_free_gpu(Group *gr) {
     rhi_geometry_destroy(gr->vao);        gr->vao = NULL;
     rhi_geometry_destroy(gr->vao_shadow); gr->vao_shadow = NULL;
+    for (int c = 0; c < 2; c++) {
+        rhi_geometry_destroy(gr->vao_sh[c]);   gr->vao_sh[c] = NULL;
+        rhi_geometry_destroy(gr->vao_shf[c]);  gr->vao_shf[c] = NULL;
+        rhi_geometry_destroy(gr->vao_shff[c]); gr->vao_shff[c] = NULL;
+        rhi_buffer_destroy(gr->sh_vbo[c]);     gr->sh_vbo[c] = NULL;
+        rhi_buffer_destroy(gr->shf_vbo[c]);    gr->shf_vbo[c] = NULL;
+        rhi_buffer_destroy(gr->shff_vbo[c]);   gr->shff_vbo[c] = NULL;
+    }
     rhi_geometry_destroy(gr->lod_vao);    gr->lod_vao = NULL;
     rhi_buffer_destroy(gr->inst_vbo);     gr->inst_vbo = NULL;
     rhi_buffer_destroy(gr->all_vbo);      gr->all_vbo = NULL;
     rhi_buffer_destroy(gr->skin_vbo);     gr->skin_vbo = NULL;
     rhi_buffer_destroy(gr->lod_inst_vbo); gr->lod_inst_vbo = NULL;
+    if (gr->sh_lod) { g3d_mesh_free(gr->sh_lod); gr->sh_lod = NULL; }
+    free(gr->sh_near); free(gr->sh_far); free(gr->sh_ffar); gr->sh_near = gr->sh_far = gr->sh_ffar = NULL; gr->sh_cap = 0;
     gr->gpu_cap = gr->lod_gpu_cap = 0; gr->all_uploaded = 0;
 }
 
@@ -374,6 +398,7 @@ int g3d_instances_create(void *mesh, void *texture) {
     gr->visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->count = 0;
     gr->wind = 0.0f;
+    gr->lod_dist = 0.0f;
     gr->max_dist = 250.0f;
     gr->cull_src = -1;
     gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
@@ -539,6 +564,12 @@ void g3d_instances_set_distance(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].max_dist = (dist > 1.0f) ? dist : 1.0f;
 }
+/* Distancia a partir de la que este grupo se dibuja con su malla simplificada, sin tocar la global (G3D_SET_LOD tambien
+   simplifica los modelos enteros de la escena). 0 = volver a la global. */
+void g3d_instances_set_lod(int group, float dist) {
+    if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
+        g_inst.g[group].lod_dist = (dist > 0.0f) ? dist : 0.0f;
+}
 void g3d_instances_clear(int group) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].count = 0;
@@ -647,9 +678,84 @@ void g3d_instances_render_depth(Mat4 light_space) {
     g3d_shader_use(g_inst.skin_depth_shader);
     g3d_shader_set_mat4(g_inst.skin_depth_shader, "uLightSpace", light_space);
 
+    /* Camara (para elegir malla completa o de bajo poligono) y escala del ortografico de la luz. */
+    G3DCamera *cam = g3d_renderer_get_camera();
+    Vec3 cp = cam ? cam->position : vec3_make(0.0f, 0.0f, 0.0f);
+    /* En la sombra el detalle lejano no se aprecia: sin LOD fijado por el juego, malla simple a partir de 60 m. */
+    /* Por grupo (abajo): esa distancia o la del grupo si es menor; y mas alla de 2,5 veces, una malla aun mas tosca (en la
+       cascada lejana los texels miden ~30 cm). */
+    float shlod = g_lod_dist > 0.0f ? g_lod_dist : 60.0f;
+    const float *L = light_space.m;
+    float lsx = sqrtf(L[0]*L[0] + L[4]*L[4] + L[8]*L[8]);
+    float lsy = sqrtf(L[1]*L[1] + L[5]*L[5] + L[9]*L[9]);
+    float lsxy = lsx > lsy ? lsx : lsy;
+    /* que cascada es: cada una tiene su tamano fijo; la primera que llega (la cercana, todos los fotogramas) usa el juego 0 */
+    static float esc0 = 0.0f;
+    if (esc0 <= 0.0f) esc0 = lsxy;
+    int c = fabsf(lsxy - esc0) <= esc0 * 0.01f ? 0 : 1;
+
     for (int i = 0; i < MAX_GROUPS; i++) {
         Group *gr = &g_inst.g[i];
         if (!gr->active || gr->count == 0) continue;
+        if (!gr->skinned) {
+            if (gr->sh_cap < gr->count) {
+                gr->sh_cap = gr->cap;
+                gr->sh_near = (float *)realloc(gr->sh_near, (size_t)gr->sh_cap * 64);
+                gr->sh_far  = (float *)realloc(gr->sh_far,  (size_t)gr->sh_cap * 64);
+                gr->sh_ffar = (float *)realloc(gr->sh_ffar, (size_t)gr->sh_cap * 64);
+            }
+            if (!gr->vao_sh[c]) {
+                gr->sh_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                gr->vao_sh[c] = inst_geometry(&LAY_MESH_POS, gr->mesh->rhi_vb, gr->sh_vbo[c], gr->mesh->rhi_ib);
+                if (gr->lod_mesh) {
+                    gr->shf_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                    gr->vao_shf[c] = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->shf_vbo[c], gr->lod_mesh->rhi_ib);
+                    if (!gr->sh_lod) gr->sh_lod = g3d_mesh_simplify(gr->mesh, 5);
+                    if (gr->sh_lod && gr->sh_lod->index_count < gr->lod_mesh->index_count) {
+                        gr->shff_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                        gr->vao_shff[c] = inst_geometry(&LAY_MESH, gr->sh_lod->rhi_vb, gr->shff_vbo[c], gr->sh_lod->rhi_ib);
+                    }
+                }
+            }
+            /* radio de la malla (en su espacio) */
+            float ex = gr->mesh->aabb_max[0] - gr->mesh->aabb_min[0];
+            float ey = gr->mesh->aabb_max[1] - gr->mesh->aabb_min[1];
+            float ez = gr->mesh->aabb_max[2] - gr->mesh->aabb_min[2];
+            float rad = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
+            float cyo = 0.5f * (gr->mesh->aabb_max[1] + gr->mesh->aabb_min[1]);
+            float gl = (gr->lod_dist > 0.0f && gr->lod_dist < shlod) ? gr->lod_dist : shlod;
+            float glod2 = gl * gl, glod3 = glod2 * 6.25f;
+            int nn = 0, nf = 0, nff = 0, use_lod = (gr->vao_shf[c] != NULL), use_ff = (gr->vao_shff[c] != NULL);
+            for (int n = 0; n < gr->count; n++) {
+                const float *m = &gr->mats[n * 16];
+                float s = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
+                float wx = m[12], wy = m[13] + cyo * s, wz = m[14];
+                float cx = L[0]*wx + L[4]*wy + L[8]*wz + L[12];
+                float cy = L[1]*wx + L[5]*wy + L[9]*wz + L[13];
+                float r = rad * s * lsxy;
+                if (cx < -1.0f - r || cx > 1.0f + r || cy < -1.0f - r || cy > 1.0f + r) continue;
+                float dx = m[12] - cp.x, dy = m[13] - cp.y, dz = m[14] - cp.z;
+                float d2 = dx*dx + dy*dy + dz*dz;
+                if (use_ff && d2 >= glod3) memcpy(&gr->sh_ffar[nff++ * 16], m, 64);
+                else if (use_lod && d2 >= glod2) memcpy(&gr->sh_far[nf++ * 16], m, 64);
+                else memcpy(&gr->sh_near[nn++ * 16], m, 64);
+            }
+            g3d_shader_use(g_inst.depth_shader);
+            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
+            if (nn > 0) {
+                rhi_buffer_respecify(gr->sh_vbo[c], (size_t)nn * 64, gr->sh_near);
+                rhi_draw_indexed_instanced(gr->vao_sh[c], RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)nn);
+            }
+            if (nf > 0) {
+                rhi_buffer_respecify(gr->shf_vbo[c], (size_t)nf * 64, gr->sh_far);
+                rhi_draw_indexed_instanced(gr->vao_shf[c], RHI_TOPO_TRIANGLES, gr->lod_mesh->index_count, 0, (uint32_t)nf);
+            }
+            if (nff > 0) {
+                rhi_buffer_respecify(gr->shff_vbo[c], (size_t)nff * 64, gr->sh_ffar);
+                rhi_draw_indexed_instanced(gr->vao_shff[c], RHI_TOPO_TRIANGLES, gr->sh_lod->index_count, 0, (uint32_t)nff);
+            }
+            continue;
+        }
         ensure_all_uploaded(gr);
         if (gr->skinned && gr->skin_model) {
             g3d_shader_use(g_inst.skin_depth_shader);
@@ -754,8 +860,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             amx = vec3_make(cx+hx, cy+hy, cz+hz);
         }
         /* Bin visible instances into NEAR (full/LOD0) and FAR (auto low-poly). */
-        int use_lod = (g_lod_dist > 0.0f && gr->lod_mesh && gr->lod_visible);
-        float lod2 = g_lod_dist * g_lod_dist;
+        float gld = gr->lod_dist > 0.0f ? gr->lod_dist : g_lod_dist;
+        int use_lod = (gld > 0.0f && gr->lod_mesh && gr->lod_visible);
+        float lod2 = gld * gld;
         int vis = 0, visf = 0;
         /* Piezas hermanas: se copia el recorte ya hecho por la primera. */
         /* Solo se comparte si esta pieza puede dibujar EXACTAMENTE lo mismo que

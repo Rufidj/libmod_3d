@@ -666,6 +666,26 @@ int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, 
     }
     return n;
 }
+/* Suelo con varias texturas: a las submallas cuyo material empieza por 'name' les pone una imagen de mezcla
+   (R arena, G hierba, B roca, A = 1 - nieve; sus UV) y las cuatro capas que se repiten cada 1/scale metros.
+   Una capa a 0 no se usa (su parte queda con el color propio del material). */
+int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass,
+                                     int64_t rock, int64_t snow, float scale) {
+    if (!model || model->mesh_count == 0 || map <= 0) return 0;
+    G3DSplatSet *set = (G3DSplatSet *)calloc(1, sizeof(G3DSplatSet));
+    if (!set) return 0;
+    set->map = (void *)(intptr_t)map;
+    int64_t L[4] = { sand, grass, rock, snow };
+    for (int k = 0; k < 4; k++) set->layer[k] = L[k] > 0 ? (void *)(intptr_t)L[k] : NULL;
+    set->scale = scale > 0.0f ? scale : 0.1f;
+    if (!model->mesh_splat) model->mesh_splat = (void **)calloc(model->mesh_count, sizeof(void *));
+    if (!model->mesh_splat) { free(set); return 0; }
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++)
+        if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_splat[i] = set; n++; }
+    if (!n) free(set);
+    return n;
+}
 /* Profundidad del relieve (UV) de esas submallas; 0 = sin relieve */
 int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth) {
     if (!model || model->mesh_count == 0) return 0;
@@ -874,6 +894,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* material pulido del glTF (G3DMesh.gloss) */
     int key_count = 0;
     void **key_hgt = (void **)calloc(model->mesh_count, sizeof(void *));   /* relieve por paralaje */
+    void **key_spl = (void **)calloc(model->mesh_count, sizeof(void *));   /* suelo con mezcla de capas */
     float *key_par = (float *)calloc(model->mesh_count, sizeof(float));
 
     for (uint32_t j = 0; j < model->mesh_count; j++) {
@@ -883,6 +904,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
         void *rgh = model->mesh_roughness ? model->mesh_roughness[j] : NULL;
         void *hgt = model->mesh_height ? model->mesh_height[j] : NULL;
         float par = (hgt && model->mesh_parallax) ? model->mesh_parallax[j] : 0.0f;
+        void *spl = model->mesh_splat ? model->mesh_splat[j] : NULL;
         if (par <= 0.0f) hgt = NULL;
         /* La cascara de contorno no lleva texturas, igual que otros materiales
            planos, asi que entra en la clave: si no, se fusionarian y el contorno
@@ -897,7 +919,8 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                     key_met[k] == met && key_rgh[k] == rgh &&
                     (!key_out || key_out[k] == outl) &&
                     (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1])) &&
-                    (!key_hgt || (key_hgt[k] == hgt && key_par[k] == par))) {
+                    (!key_hgt || (key_hgt[k] == hgt && key_par[k] == par)) &&
+                    (!key_spl || key_spl[k] == spl)) {
                     mat = key_mat[k];
                     break;
                 }
@@ -921,6 +944,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (met) g3d_material_impl_set_map(mat, 2, met);
                 if (rgh) g3d_material_impl_set_map(mat, 3, rgh);
                 if (hgt) { g3d_material_impl_set_map(mat, 4, hgt); g3d_material_impl_set_parallax(mat, par); }
+                m->splat = spl;
             }
             if (key_mat && mat >= 0) {
                 key_alb[key_count] = alb; key_nrm[key_count] = nrm;
@@ -929,6 +953,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (key_out) key_out[key_count] = outl;
                 if (key_gl) { key_gl[key_count*2] = gl[0]; key_gl[key_count*2+1] = gl[1]; }
                 if (key_hgt) { key_hgt[key_count] = hgt; key_par[key_count] = par; }
+                if (key_spl) key_spl[key_count] = spl;
                 key_count++;
             }
         }
@@ -1025,6 +1050,24 @@ int64_t g3d_material_set_metallic(int material_id, float value) {
 
 int64_t g3d_material_set_roughness(int material_id, float value) {
     return g3d_material_impl_set_roughness(material_id, value);
+}
+
+/* Luz propia del material (lineal; 0,0,0 = apagado). Se multiplica por su color/textura: un piloto rojo con
+   (6,6,6) brilla rojo aunque sea de noche. Se puede cambiar cada fotograma (frenar, encender faros). */
+int64_t g3d_material_set_emissive(int material_id, float r, float g, float b) {
+    return g3d_material_impl_set_emissive(material_id, r, g, b);
+}
+/* Lo mismo para las piezas de un modelo puesto (faros, pilotos...), por el nombre de su material: ver entity.c */
+int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b) {
+    return g3d_entity_impl_set_part_emissive((int)root, name, r, g, b);
+}
+/* Ruedas: giro (rodar) y direccion de las piezas de un modelo puesto, en radianes; ver entity.c */
+/* Giro de piezas sobre un eje y un pivote cualesquiera (volante, agujas...), en radianes; ver entity.c */
+int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang) {
+    return g3d_entity_impl_set_part_axis((int)root, name, ox, oy, oz, ax, ay, az, ang);
+}
+int64_t g3d_entity_set_part_turn(int64_t root, const char *name, float spin, float steer) {
+    return g3d_entity_impl_set_part_turn((int)root, name, spin, steer);
 }
 
 /* OBSOLETAS: una API de fisica antigua que quedo como stubs (no hacen nada). La
