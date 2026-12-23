@@ -68,6 +68,8 @@ float g3d_camera_safe_distance(float tx, float ty, float tz,
 void g3d_collider_set_box(int id, float minx, float miny, float minz,
                           float maxx, float maxy, float maxz);
 void g3d_collider_remove_box(int id);
+int  g3d_collider_box_max(void);
+int  g3d_collider_box_get(int id, float mn[3], float mx[3]);
 int  g3d_collider_add_box(float minx, float miny, float minz,
                           float maxx, float maxy, float maxz);
 void g3d_collider_clear(void);

@@ -167,6 +167,27 @@ static GLenum gl_filter(rhi_filter f, rhi_mip_mode m, int is_min) {
     if (is_min && m == RHI_MIP_LINEAR) return f == RHI_FILTER_LINEAR ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
     return f == RHI_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
 }
+/* Filtrado anisotropo (x16 o lo que admita la GPU; G3D_ANISO=n): las texturas vistas de canto no se emborronan. */
+#ifndef GL_TEXTURE_MAX_ANISOTROPY
+#define GL_TEXTURE_MAX_ANISOTROPY 0x84FE
+#endif
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY 0x84FF
+#endif
+static void gl_aniso(GLenum T, rhi_filter f, rhi_mip_mode m) {
+#if !defined(VITA) && !defined(__vita__) && !defined(__EMSCRIPTEN__)
+    static float a = -1.0f;
+    if (a < 0.0f) {
+        float mx = 0.0f; glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &mx);
+        while (glGetError() != GL_NO_ERROR) {}
+        const char *e = getenv("G3D_ANISO"); a = e ? (float)atof(e) : 16.0f;
+        if (a > mx) a = mx;
+    }
+    if (a > 1.0f && f == RHI_FILTER_LINEAR && m == RHI_MIP_LINEAR) glTexParameterf(T, GL_TEXTURE_MAX_ANISOTROPY, a);
+#else
+    (void)T; (void)f; (void)m;
+#endif
+}
 static GLenum gl_wrap(rhi_wrap w) { return w == RHI_WRAP_CLAMP ? GL_CLAMP_TO_EDGE : w == RHI_WRAP_BORDER_WHITE ? GL_CLAMP_TO_BORDER : GL_REPEAT; }
 static GLenum gl_compressed(rhi_format f) {
     switch (f) { case RHI_FMT_BC1: return GL_COMPRESSED_RGB_S3TC_DXT1_EXT; case RHI_FMT_BC2: return GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
@@ -229,6 +250,7 @@ static rhi_texture *gl_texture_create(const rhi_texture_desc *d) {
     if (d->cube) glTexParameteri(T, GL_TEXTURE_WRAP_R, gl_wrap(d->sampler.wrap_u));
     glTexParameteri(T, GL_TEXTURE_MIN_FILTER, gl_filter(d->sampler.min_filter, d->sampler.mip_mode, 1));
     glTexParameteri(T, GL_TEXTURE_MAG_FILTER, gl_filter(d->sampler.mag_filter, RHI_MIP_NONE, 0));
+    gl_aniso(T, d->sampler.min_filter, d->sampler.mip_mode);
     if (d->mip_levels > 0) glTexParameteri(T, GL_TEXTURE_MAX_LEVEL, (GLint)d->mip_levels - 1);
 #ifndef VITA
     if (d->sampler.wrap_u == RHI_WRAP_BORDER_WHITE || d->sampler.wrap_v == RHI_WRAP_BORDER_WHITE) {
@@ -748,6 +770,7 @@ static void gl_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) {
     glTexParameteri(T, GL_TEXTURE_WRAP_S, gl_wrap(sd->wrap_u)); glTexParameteri(T, GL_TEXTURE_WRAP_T, gl_wrap(sd->wrap_v));
     glTexParameteri(T, GL_TEXTURE_MIN_FILTER, gl_filter(sd->min_filter, sd->mip_mode, t->levels > 1));
     glTexParameteri(T, GL_TEXTURE_MAG_FILTER, gl_filter(sd->mag_filter, RHI_MIP_NONE, 0));
+    if (t->levels > 1) gl_aniso(T, sd->min_filter, sd->mip_mode);
 }
 static void gl_bind_tex_id(uint32_t id, int unit) {
     if (id && id < g_reg_n && g_reg[id]) { gl_texture_bind(g_reg[id], unit); return; }

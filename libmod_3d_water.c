@@ -668,7 +668,7 @@ int g3d_water_ensure_field(void) {
     if (!g3d_waterfield_init(H, side, ws))
         return 0;
     printf("G3D: unified water field started from the scene terrain "
-           "(%dx%d over %.0f units)\n", side, side, ws);
+           "(%dx%d over %.0f units; terrain %dx%d)\n", g3d_waterfield_side(), g3d_waterfield_side(), ws, side, side);
     return 1;
 }
 

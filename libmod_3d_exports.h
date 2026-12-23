@@ -245,6 +245,10 @@ int64_t g3d_material_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_metallic_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_part_emissive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_part_turn_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_body_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_body_set_velocity_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_step_bgd(INSTANCE *my, int64_t *params);
@@ -301,6 +305,7 @@ int64_t g3d_set_sky_occlusion_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_underwater_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ocean_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_field_max_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_surf_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_surf_wave_bgd(INSTANCE *my, int64_t *params);
@@ -375,6 +380,7 @@ int64_t g3d_worldgen_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_worldgen_tile_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_worldgen_tile_free_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_distance_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_instances_set_lod_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_scatter_model_bgd(INSTANCE *my, int64_t *params);
@@ -438,6 +444,11 @@ int64_t g3d_rope_load_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_set_wind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_destroy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_set_style_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_set_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_remove_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_river_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_color_bgd(INSTANCE *my, int64_t *params);
@@ -452,6 +463,40 @@ int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_set_sources_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_build_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_rebuild_area_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_ready_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_save_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_path_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_path_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_path_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_path_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_path_partial_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_nearest_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_random_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_random_near_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_raycast_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_point_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_point_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_point_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_remove_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_target_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_stop_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_teleport_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_set_speed_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_vx_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_vy_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_vz_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_agent_state_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_update_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_nav_debug_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_wetness_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_puddle_bgd(INSTANCE *my, int64_t *params);
@@ -463,6 +508,10 @@ int64_t g3d_particles_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_set_floor_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_particles_set_origin_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_particles_set_velocity_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_particles_set_rate_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_particles_set_style_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_cube_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_column_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_wedge_bgd(INSTANCE *my, int64_t *params);
@@ -588,6 +637,7 @@ int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_material_splat_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params);
 
 DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
@@ -717,6 +767,10 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_COLOR", "IFFFF", TYPE_INT, g3d_material_set_color_bgd),
     FUNC("G3D_MATERIAL_SET_METALLIC", "IF", TYPE_INT, g3d_material_set_metallic_bgd),
     FUNC("G3D_MATERIAL_SET_ROUGHNESS", "IF", TYPE_INT, g3d_material_set_roughness_bgd),
+    FUNC("G3D_MATERIAL_SET_EMISSIVE", "IFFF", TYPE_INT, g3d_material_set_emissive_bgd),
+    FUNC("G3D_ENTITY_SET_PART_EMISSIVE", "ISFFF", TYPE_INT, g3d_entity_set_part_emissive_bgd),
+    FUNC("G3D_ENTITY_SET_PART_TURN", "ISFF", TYPE_INT, g3d_entity_set_part_turn_bgd),
+    FUNC("G3D_ENTITY_SET_PART_AXIS", "ISFFFFFFF", TYPE_INT, g3d_entity_set_part_axis_bgd),
     FUNC("G3D_PHYSICS_BODY_CREATE", "IIFF", TYPE_INT, g3d_physics_body_create_bgd),
     FUNC("G3D_PHYSICS_BODY_SET_VELOCITY", "IFFF", TYPE_INT, g3d_physics_body_set_velocity_bgd),
     FUNC("G3D_PHYSICS_STEP", "F", TYPE_INT, g3d_physics_step_bgd),
@@ -868,6 +922,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATER_SET_SSR", "IF", TYPE_INT, g3d_water_set_ssr_bgd),
     FUNC("G3D_SET_UNDERWATER", "IFFFF", TYPE_INT, g3d_set_underwater_bgd),
     FUNC("G3D_WATER_SET_OCEAN", "FFF", TYPE_INT, g3d_water_set_ocean_bgd),
+    FUNC("G3D_WATER_SET_FIELD_MAX", "I", TYPE_INT, g3d_water_set_field_max_bgd),
     FUNC("G3D_WATER_SET_TESSELLATION", "I", TYPE_INT, g3d_water_set_tessellation_bgd),
     /* olas de playa: intensidad, longitud (en profundidad), velocidad, subida */
     FUNC("G3D_WATER_SET_SURF", "FFFF", TYPE_INT, g3d_water_set_surf_bgd),
@@ -892,6 +947,40 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_DECAL_ADD", "FFFFFFFFFFFF", TYPE_INT, g3d_decal_add_bgd),
     FUNC("G3D_DECAL_CLEAR", "", TYPE_INT, g3d_decal_clear_bgd),
     FUNC("G3D_DECAL_COUNT", "", TYPE_INT, g3d_decal_count_bgd),
+    FUNC("G3D_NAV_SET_SOURCES", "I", TYPE_INT, g3d_nav_set_sources_bgd),
+    FUNC("G3D_NAV_BUILD", "FFFFF", TYPE_INT, g3d_nav_build_bgd),
+    FUNC("G3D_NAV_REBUILD_AREA", "FFFF", TYPE_INT, g3d_nav_rebuild_area_bgd),
+    FUNC("G3D_NAV_CLEAR", "", TYPE_INT, g3d_nav_clear_bgd),
+    FUNC("G3D_NAV_READY", "", TYPE_INT, g3d_nav_ready_bgd),
+    FUNC("G3D_NAV_SAVE", "S", TYPE_INT, g3d_nav_save_bgd),
+    FUNC("G3D_NAV_LOAD", "S", TYPE_INT, g3d_nav_load_bgd),
+    FUNC("G3D_NAV_PATH", "FFFFFF", TYPE_INT, g3d_nav_path_bgd),
+    FUNC("G3D_NAV_PATH_X", "I", TYPE_FLOAT, g3d_nav_path_x_bgd),
+    FUNC("G3D_NAV_PATH_Y", "I", TYPE_FLOAT, g3d_nav_path_y_bgd),
+    FUNC("G3D_NAV_PATH_Z", "I", TYPE_FLOAT, g3d_nav_path_z_bgd),
+    FUNC("G3D_NAV_PATH_PARTIAL", "", TYPE_INT, g3d_nav_path_partial_bgd),
+    FUNC("G3D_NAV_NEAREST", "FFF", TYPE_INT, g3d_nav_nearest_bgd),
+    FUNC("G3D_NAV_RANDOM", "", TYPE_INT, g3d_nav_random_bgd),
+    FUNC("G3D_NAV_RANDOM_NEAR", "FFFF", TYPE_INT, g3d_nav_random_near_bgd),
+    FUNC("G3D_NAV_RAYCAST", "FFFFFF", TYPE_INT, g3d_nav_raycast_bgd),
+    FUNC("G3D_NAV_POINT_X", "", TYPE_FLOAT, g3d_nav_point_x_bgd),
+    FUNC("G3D_NAV_POINT_Y", "", TYPE_FLOAT, g3d_nav_point_y_bgd),
+    FUNC("G3D_NAV_POINT_Z", "", TYPE_FLOAT, g3d_nav_point_z_bgd),
+    FUNC("G3D_NAV_AGENT_ADD", "FFFFFF", TYPE_INT, g3d_nav_agent_add_bgd),
+    FUNC("G3D_NAV_AGENT_REMOVE", "I", TYPE_INT, g3d_nav_agent_remove_bgd),
+    FUNC("G3D_NAV_AGENT_TARGET", "IFFF", TYPE_INT, g3d_nav_agent_target_bgd),
+    FUNC("G3D_NAV_AGENT_STOP", "I", TYPE_INT, g3d_nav_agent_stop_bgd),
+    FUNC("G3D_NAV_AGENT_TELEPORT", "IFFF", TYPE_INT, g3d_nav_agent_teleport_bgd),
+    FUNC("G3D_NAV_AGENT_SET_SPEED", "IF", TYPE_INT, g3d_nav_agent_set_speed_bgd),
+    FUNC("G3D_NAV_AGENT_X", "I", TYPE_FLOAT, g3d_nav_agent_x_bgd),
+    FUNC("G3D_NAV_AGENT_Y", "I", TYPE_FLOAT, g3d_nav_agent_y_bgd),
+    FUNC("G3D_NAV_AGENT_Z", "I", TYPE_FLOAT, g3d_nav_agent_z_bgd),
+    FUNC("G3D_NAV_AGENT_VX", "I", TYPE_FLOAT, g3d_nav_agent_vx_bgd),
+    FUNC("G3D_NAV_AGENT_VY", "I", TYPE_FLOAT, g3d_nav_agent_vy_bgd),
+    FUNC("G3D_NAV_AGENT_VZ", "I", TYPE_FLOAT, g3d_nav_agent_vz_bgd),
+    FUNC("G3D_NAV_AGENT_STATE", "I", TYPE_INT, g3d_nav_agent_state_bgd),
+    FUNC("G3D_NAV_UPDATE", "F", TYPE_INT, g3d_nav_update_bgd),
+    FUNC("G3D_NAV_DEBUG", "I", TYPE_INT, g3d_nav_debug_bgd),
     FUNC("G3D_WEATHER_SET", "IF", TYPE_INT, g3d_weather_set_bgd),
     FUNC("G3D_WEATHER_PUDDLE", "FF", TYPE_FLOAT, g3d_weather_puddle_bgd),
     FUNC("G3D_WEATHER_WETNESS", "FFF", TYPE_INT, g3d_weather_wetness_bgd),
@@ -960,6 +1049,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WORLDGEN_SET_WATER_DEPTH", "F", TYPE_INT, g3d_worldgen_set_water_depth_bgd),
     FUNC("G3D_WORLDGEN_SET_BIOME_TEXTURES", "IIIIF", TYPE_INT, g3d_worldgen_set_biome_textures_bgd),
     FUNC("G3D_INSTANCES_SET_DISTANCE", "IF", TYPE_INT, g3d_instances_set_distance_bgd),
+    FUNC("G3D_INSTANCES_SET_LOD", "IF", TYPE_INT, g3d_instances_set_lod_bgd),
     FUNC("G3D_INSTANCES_CLEAR", "I", TYPE_INT, g3d_instances_clear_bgd),
     FUNC("G3D_INSTANCES_COUNT", "I", TYPE_INT, g3d_instances_count_bgd),
     FUNC("G3D_SCATTER_MODEL", "IIIFFFFI", TYPE_INT, g3d_scatter_model_bgd),
@@ -1025,6 +1115,12 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ROPE_SET_WIND", "IFFFF", TYPE_INT, g3d_rope_set_wind_bgd),
     FUNC("G3D_ROPE_DESTROY", "I", TYPE_INT, g3d_rope_destroy_bgd),
     FUNC("G3D_FLOW_ADD", "FFFFFFFFF", TYPE_INT, g3d_flow_add_bgd),
+    /* cascada de decorado: borde (x,y,z), hacia donde sale (dx,dz), ancho, altura de la caida -> id */
+    FUNC("G3D_CASCADE_ADD", "FFFFFFF", TYPE_INT, g3d_cascade_add_bgd),
+    FUNC("G3D_CASCADE_SET_STYLE", "IFFF", TYPE_INT, g3d_cascade_set_style_bgd),   /* caudal, niebla, espuma */
+    FUNC("G3D_CASCADE_SET_COLOR", "IFFF", TYPE_INT, g3d_cascade_set_color_bgd),
+    FUNC("G3D_CASCADE_REMOVE", "I", TYPE_INT, g3d_cascade_remove_bgd),
+    FUNC("G3D_CASCADE_CLEAR", "", TYPE_INT, g3d_cascade_clear_bgd),
     FUNC("G3D_FLOW_ADD_RIVER", "IFFFFFFFF", TYPE_INT, g3d_flow_add_river_bgd),
     FUNC("G3D_FLOW_SET_TEXTURE", "I", TYPE_INT, g3d_flow_set_texture_bgd),
     FUNC("G3D_FLOW_SET_COLOR", "FFF", TYPE_INT, g3d_flow_set_color_bgd),
@@ -1037,6 +1133,10 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_PARTICLES_SET_COLOR", "IFFF", TYPE_INT, g3d_particles_set_color_bgd),
     FUNC("G3D_PARTICLES_SET_FLOOR", "IF", TYPE_INT, g3d_particles_set_floor_bgd),
     FUNC("G3D_PARTICLES_CLEAR", "", TYPE_INT, g3d_particles_clear_bgd),
+    FUNC("G3D_PARTICLES_SET_ORIGIN", "IFFF", TYPE_INT, g3d_particles_set_origin_bgd),
+    FUNC("G3D_PARTICLES_SET_VELOCITY", "IFFF", TYPE_INT, g3d_particles_set_velocity_bgd),
+    FUNC("G3D_PARTICLES_SET_RATE", "IF", TYPE_INT, g3d_particles_set_rate_bgd),
+    FUNC("G3D_PARTICLES_SET_STYLE", "IFF", TYPE_INT, g3d_particles_set_style_bgd),
     FUNC("G3D_RAYCAST", "FFFFFFPPP", TYPE_INT, g3d_raycast_bgd),
     FUNC("G3D_PRIMITIVE_CUBE", "", TYPE_INT, g3d_primitive_cube_bgd),
     FUNC("G3D_PRIMITIVE_COLUMN", "I", TYPE_INT, g3d_primitive_column_bgd),
@@ -1078,6 +1178,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_MAP", "ISII", TYPE_INT, g3d_model_set_material_map_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_PARALLAX", "ISF", TYPE_INT, g3d_model_set_material_parallax_bgd),
+    FUNC("G3D_MODEL_SET_MATERIAL_SPLAT", "ISIIIIIF", TYPE_INT, g3d_model_set_material_splat_bgd),
     FUNC("G3D_MODEL_SUBMESH_MATERIAL", "II", TYPE_STRING, g3d_model_submesh_material_bgd),
     FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),
     FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),

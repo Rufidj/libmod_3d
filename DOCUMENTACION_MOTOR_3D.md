@@ -235,6 +235,7 @@ Todos los `.c` listados están en el `CMakeLists.txt` (39 fuentes propias, más
 | Ruta | Contenido |
 |---|---|
 | `jolt/` | Jolt Physics (fuente completa, MIT). |
+| `recast/` | Recast, Detour y DetourCrowd 1.6.0 (zlib): malla de navegación, caminos y multitudes. |
 | `smaa/`, `smaa_shader.h` | Shaders/LUTs oficiales de SMAA. |
 | `fsr/`, `fsr_shader.h` | Shaders de AMD FidelityFX Super Resolution 1. |
 | `cgltf.h` | Parser glTF *single‑file*. |
@@ -703,6 +704,61 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_MOUSE_UPDATE` | (—)→I | Lee el delta del ratón este frame. |
 | `G3D_MOUSE_DX` | (—)→I | Delta X desde el último `UPDATE`. |
 | `G3D_MOUSE_DY` | (—)→I | Delta Y desde el último `UPDATE`. |
+
+### 6.29 Calcas (`libmod_3d_decal.c`)
+
+Marcas sobre lo ya dibujado (huellas de ruedas, pisadas, manchas): un anillo de 4096 calcas que se dibuja en
+**una sola llamada**, con mezcla multiplicativa (oscurece o tiñe el suelo), desvanecido en la GPU y niebla.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_DECAL_ADD` | `FFFFFFFFFFFF`→I | `(x, y, z, pitch, yaw, ancho, largo, r, g, b, alfa, vida)`; ángulos en grados, `vida` en segundos (0 = para siempre). La mitad final de su vida se desvanece. Al llenarse el anillo pisa la más vieja. |
+| `G3D_DECAL_CLEAR` | (—)→I | Quita todas. |
+| `G3D_DECAL_COUNT` | (—)→I | Calcas visibles ahora. |
+
+### 6.30 Navegación de la IA (`libmod_3d_nav.cpp`, Recast/Detour)
+
+Malla de navegación por baldosas construida **sola a partir del mundo de colisión**: el relieve de la escena
+(`G3D_SET_TERRAIN_COLLIDER` / `.scene`), los cuerpos estáticos de Jolt (`G3D_COLLIDER_ADD_MESH/MODEL`,
+carreteras) y las cajas de `G3D_COLLIDER_ADD_BOX`. Lo que es suelo para la física es suelo para la IA.
+La construcción reparte las baldosas entre los hilos de la CPU (el mapa de GTA3 entero, 1,4 millones de
+triángulos: 0,7 s); se puede guardar y cargar ya hecha (el mismo mapa: 13 ms).
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_NAV_BUILD` | `FFFFF`→I | `(radio, altura, escalón, pendiente_grados, celda)` del agente tipo; `celda` 0 = radio/2. Devuelve los polígonos (‑1 si no hay geometría). Borra los agentes. |
+| `G3D_NAV_SET_SOURCES` | `I`→I | Qué geometría usa: suma de 1 relieve, 2 Jolt estático, 4 cajas (por omisión 7). |
+| `G3D_NAV_REBUILD_AREA` | `FFFF`→I | Rehace solo las baldosas del rectángulo `(minx, minz, maxx, maxz)` con la geometría de ahora (una puerta, un puente que cae). |
+| `G3D_NAV_SAVE` / `G3D_NAV_LOAD` | `S`→I | Guarda/carga la malla (para no construirla al jugar, p. ej. en consolas). |
+| `G3D_NAV_CLEAR` / `G3D_NAV_READY` | (—)→I | Borra la malla / 1 si hay malla. |
+| `G3D_NAV_PATH` | `FFFFFF`→I | Camino de `(sx,sy,sz)` a `(ex,ey,ez)`: número de puntos de giro (0 = no hay). |
+| `G3D_NAV_PATH_X/Y/Z` | `I`→F | Punto `i` del último camino. |
+| `G3D_NAV_PATH_PARTIAL` | (—)→I | 1 si el destino no se alcanza y el camino acaba en lo más cercano. |
+| `G3D_NAV_NEAREST` | `FFF`→I | Punto de la malla más cercano (resultado en `G3D_NAV_POINT_X/Y/Z`). |
+| `G3D_NAV_RANDOM` / `G3D_NAV_RANDOM_NEAR` | (—) / `FFFF`→I | Punto transitable al azar (en toda la malla / a menos de un radio). Para patrullas y deambular. |
+| `G3D_NAV_RAYCAST` | `FFFFFF`→I | 1 si se puede ir en línea recta por el suelo; si no, el corte queda en `G3D_NAV_POINT_*`. |
+| `G3D_NAV_POINT_X/Y/Z` | (—)→F | Resultado de `NEAREST`, `RANDOM*` y `RAYCAST`. |
+| `G3D_NAV_AGENT_ADD` | `FFFFFF`→I | Agente `(x, y, z, radio, altura, velocidad)`; se coloca en la malla. Hasta 256. |
+| `G3D_NAV_AGENT_TARGET` | `IFFF`→I | Destino: el agente va solo, esquivando a los demás y anticipando las curvas. |
+| `G3D_NAV_AGENT_STOP` / `_REMOVE` | `I`→I | Parar / quitar. |
+| `G3D_NAV_AGENT_TELEPORT` | `IFFF`→I | Mover al instante (conserva el destino). |
+| `G3D_NAV_AGENT_SET_SPEED` | `IF`→I | Velocidad máxima. |
+| `G3D_NAV_AGENT_X/Y/Z`, `_VX/VY/VZ` | `I`→F | Posición (ya sobre el suelo) y velocidad: para colocar el modelo y elegir su animación. |
+| `G3D_NAV_AGENT_STATE` | `I`→I | 0 parado o sin camino, 1 yendo, 2 ha llegado, ‑1 no existe. |
+| `G3D_NAV_UPDATE` | `F`→I | Avanza a todos los agentes `dt` segundos (una vez por fotograma). |
+| `G3D_NAV_DEBUG` | `I`→I | Dibuja la malla (bordes oscuros = paredes y precipicios), los agentes y el último camino. |
+
+```
+g3d_set_terrain_collider(suelo);            // y/o g3d_collider_add_model(nivel, ...)
+g3d_nav_build(0.5, 2.0, 0.4, 45.0, 0.0);    // una vez al cargar (o g3d_nav_load)
+enemigo = g3d_nav_agent_add(x, y, z, 0.5, 2.0, 5.0);
+LOOP
+    g3d_nav_agent_target(enemigo, jugador_x, jugador_y, jugador_z);
+    g3d_nav_update(1.0 / 60.0);
+    g3d_entity_set_position(modelo, g3d_nav_agent_x(enemigo), g3d_nav_agent_y(enemigo), g3d_nav_agent_z(enemigo));
+    FRAME;
+END
+```
 
 ---
 

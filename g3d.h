@@ -153,6 +153,7 @@ int64_t g3d_model_submesh(G3DModel *model, int i);
 int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type);
 int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture);   /* por nombre de material (prefijo); tipo 4 = altura, texture 0 = desde el color */
 int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth);
+int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass, int64_t rock, int64_t snow, float scale);
 const char *g3d_model_submesh_material_name(G3DModel *model, int i);
 int64_t g3d_model_submesh_texture(G3DModel *model, int i);
 int64_t g3d_model_submesh_is_water(G3DModel *model, int i);
@@ -171,6 +172,10 @@ int64_t g3d_material_create(void);
 int64_t g3d_material_set_color(int material_id, float r, float g, float b, float a);
 int64_t g3d_material_set_metallic(int material_id, float value);
 int64_t g3d_material_set_roughness(int material_id, float value);
+int64_t g3d_material_set_emissive(int material_id, float r, float g, float b);
+int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b);
+int64_t g3d_entity_set_part_turn(int64_t root, const char *name, float spin, float steer);
+int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
 int64_t g3d_physics_body_create(int64_t entity_id, int64_t shape, float mass, float radius);
 int64_t g3d_physics_body_set_velocity(int64_t body_id, float vx, float vy, float vz);
 int64_t g3d_physics_step(float delta_time);

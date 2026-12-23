@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define G3D_ROAD_MAX        8
-#define G3D_ROAD_MAX_NODES  512
+#define G3D_ROAD_MAX_NODES  2048   /* un nodo cada 10 m: etapas de hasta 20 km (con 512 se cortaban a 5,1 km) */
 
 int   g3d_road_create(int closed);                 /* id de la carretera, o -1 */
 void  g3d_road_destroy(int road);

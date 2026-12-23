@@ -180,10 +180,38 @@ static void wf_free_arrays(void) {
     W.vx = W.vz = NULL;
 }
 
+/* Tope de resolucion del campo (g3d_waterfield_set_max_side): con mundos grandes el coste de la simulacion
+   crece con las celdas; por encima del tope el relieve se remuestrea (bilineal) a una rejilla mas gruesa. */
+static int g_wf_max_side = 0;
+static int g_wf_src_side = 0;
+void g3d_waterfield_set_max_side(int n) { g_wf_max_side = n >= 2 ? n : 0; }
+
+static float *wf_resample(const float *src, int ss, int ds) {
+    float *o = (float *)malloc((size_t)ds * ds * sizeof(float));
+    if (!o) return NULL;
+    for (int j = 0; j < ds; j++) {
+        float fj = (float)j * (float)(ss - 1) / (float)(ds - 1);
+        int j0 = (int)fj; if (j0 > ss - 2) j0 = ss - 2; float tj = fj - (float)j0;
+        for (int i = 0; i < ds; i++) {
+            float fi = (float)i * (float)(ss - 1) / (float)(ds - 1);
+            int i0 = (int)fi; if (i0 > ss - 2) i0 = ss - 2; float ti = fi - (float)i0;
+            const float *a = src + (size_t)j0 * ss + i0, *b = a + ss;
+            o[(size_t)j * ds + i] = (a[0] * (1.0f - ti) + a[1] * ti) * (1.0f - tj) + (b[0] * (1.0f - ti) + b[1] * ti) * tj;
+        }
+    }
+    return o;
+}
+
 int g3d_waterfield_init(const float *terrain, int side, float world_size) {
     if (!terrain || side < 2 || world_size <= 0.0f) return 0;
     wf_free_arrays();
     memset(&W, 0, sizeof(W));
+    g_wf_src_side = side;
+    float *rs = NULL;
+    if (g_wf_max_side >= 2 && side > g_wf_max_side) {
+        rs = wf_resample(terrain, side, g_wf_max_side);
+        if (rs) { terrain = rs; side = g_wf_max_side; }
+    }
 
     int N = side * side;
     W.side = side;
@@ -203,9 +231,11 @@ int g3d_waterfield_init(const float *terrain, int side, float world_size) {
     if (!W.terr || !W.route || !W.d || !W.fL || !W.fR || !W.fT || !W.fB || !W.vx || !W.vz) {
         wf_free_arrays();
         memset(&W, 0, sizeof(W));
+        free(rs);
         return 0;
     }
     memcpy(W.terr, terrain, (size_t)N * sizeof(float));
+    free(rs);
 
     W.sea = G3D_NO_WATER;
     W.rain = 0.0f;
@@ -230,7 +260,13 @@ void g3d_waterfield_set_terrain(const float *terrain) {
     if (!W.active || !terrain) return;
     /* Depths are kept: raising ground under a lake displaces the water rather
        than deleting it, and the sim redistributes it over the next steps. */
-    memcpy(W.terr, terrain, (size_t)(W.side * W.side) * sizeof(float));
+    if (g_wf_src_side != W.side && g_wf_src_side >= 2) {
+        float *rs = wf_resample(terrain, g_wf_src_side, W.side);
+        if (!rs) return;
+        memcpy(W.terr, rs, (size_t)(W.side * W.side) * sizeof(float));
+        free(rs);
+    } else
+        memcpy(W.terr, terrain, (size_t)(W.side * W.side) * sizeof(float));
     wf_rebuild_routing();
     W.sea_dirty = 1;   /* the sea must re-claim cells the edit lowered */
     W.revision = ++g_wf_revision_seq;

@@ -27,6 +27,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_paint.c
     libmod_3d_water.c
     libmod_3d_flow.c
+    libmod_3d_cascade.c
     libmod_3d_particles.c
     libmod_3d_fire.c
     libmod_3d_fx.c
@@ -70,4 +71,13 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_scatter.c
     libmod_3d_cave.c
     libmod_3d_voxterrain.c
+    libmod_3d_nav.cpp
+    # Recast/Detour/DetourCrowd 1.6.0, licencia zlib en recast/LICENSE: navegacion de la IA
+    recast/Recast.cpp recast/RecastAlloc.cpp recast/RecastArea.cpp recast/RecastAssert.cpp recast/RecastContour.cpp
+    recast/RecastFilter.cpp recast/RecastLayers.cpp recast/RecastMesh.cpp recast/RecastMeshDetail.cpp
+    recast/RecastRasterization.cpp recast/RecastRegion.cpp
+    recast/DetourAlloc.cpp recast/DetourAssert.cpp recast/DetourCommon.cpp recast/DetourNavMesh.cpp
+    recast/DetourNavMeshBuilder.cpp recast/DetourNavMeshQuery.cpp recast/DetourNode.cpp
+    recast/DetourCrowd.cpp recast/DetourLocalBoundary.cpp recast/DetourObstacleAvoidance.cpp recast/DetourPathCorridor.cpp
+    recast/DetourPathQueue.cpp recast/DetourProximityGrid.cpp
 )

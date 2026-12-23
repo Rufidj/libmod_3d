@@ -25,7 +25,7 @@
 #include <GL/glext.h>
 #endif
 
-#define G3D_MAX_FLOWS 16
+#define G3D_MAX_FLOWS 64
 #define FLOW_COLS 8
 #define FLOW_ROWS 24
 

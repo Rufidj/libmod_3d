@@ -24,7 +24,7 @@
 #define GL_POINT_SPRITE 0x8861
 #endif
 
-#define G3D_MAX_EMITTERS 16
+#define G3D_MAX_EMITTERS 64
 
 /* ---- shaders ----------------------------------------------------------- */
 
@@ -36,6 +36,7 @@ static const char *part_vert =
     "uniform mat4 uProjection;\n"
     "uniform float uSize;\n"
     "uniform float uViewportH;\n"
+    "uniform float uGrowth;\n"         /* el tamano crece con la edad (humo): x(1+uGrowth) al morir */
     "out float vLife;\n"
     "void main() {\n"
     "    vLife = life;\n"
@@ -43,20 +44,21 @@ static const char *part_vert =
     "    gl_Position = uProjection * vpos;\n"
     "    /* perspective point size: world size projected to pixels */\n"
     "    float d = max(-vpos.z, 0.1);\n"
-    "    gl_PointSize = clamp(uSize * uViewportH / d, 1.0, 256.0);\n"
+    "    gl_PointSize = clamp(uSize * (1.0 + uGrowth * (1.0 - life)) * uViewportH / d, 1.0, 256.0);\n"
     "}\n";
 
 static const char *part_frag =
     "#version 330 core\n"
     "in float vLife;\n"
     "uniform vec3 uColor;\n"
+    "uniform float uAlpha;\n"
     "out vec4 FragColor;\n"
     "void main() {\n"
     "    vec2 p = gl_PointCoord * 2.0 - 1.0;\n"
     "    float r = dot(p, p);\n"
     "    if (r > 1.0) discard;\n"            /* round droplet */
     "    float soft = 1.0 - r;\n"
-    "    float alpha = soft * soft * clamp(vLife * 1.5, 0.0, 1.0);\n"
+    "    float alpha = soft * soft * clamp(vLife * 1.5, 0.0, 1.0) * uAlpha;\n"
     "    FragColor = vec4(uColor, alpha);\n"
     "}\n";
 
@@ -79,6 +81,9 @@ typedef struct {
     float life;             /* full lifetime */
     float floor_y;          /* particles below this respawn (vanish) */
     float color[3];
+    float rate;             /* 0..1: parte de las particulas que renacen al morir (0 = el emisor se apaga poco a poco) */
+    float growth;           /* tamano extra al final de la vida */
+    float alpha;            /* opacidad maxima */
     int count;
     Particle *pool;
     float *buffer;          /* interleaved pos(3)+life01(1) for the VBO */
@@ -145,6 +150,7 @@ int g3d_particles_create(float x, float y, float z, float ex, float ey,
     e->size = size; e->life = life; e->count = count;
     e->floor_y = -1.0e9f; /* no floor by default */
     e->color[0] = 1.0f; e->color[1] = 1.0f; e->color[2] = 1.0f;
+    e->rate = 1.0f; e->growth = 0.0f; e->alpha = 1.0f;
     e->pool = (Particle *)malloc((size_t)count * sizeof(Particle));
     e->buffer = (float *)malloc((size_t)count * 4 * sizeof(float));
     if (!e->pool || !e->buffer) { free(e->pool); free(e->buffer); return -1; }
@@ -176,6 +182,27 @@ void g3d_particles_set_floor(int id, float y) {
     if (id < 0 || id >= g_part.count)
         return;
     g_part.emitters[id].floor_y = y;
+}
+
+void g3d_particles_set_origin(int id, float x, float y, float z) {
+    if (id < 0 || id >= g_part.count) return;
+    g_part.emitters[id].ox = x; g_part.emitters[id].oy = y; g_part.emitters[id].oz = z;
+}
+
+void g3d_particles_set_velocity(int id, float vx, float vy, float vz) {
+    if (id < 0 || id >= g_part.count) return;
+    g_part.emitters[id].vx = vx; g_part.emitters[id].vy = vy; g_part.emitters[id].vz = vz;
+}
+
+void g3d_particles_set_rate(int id, float rate) {
+    if (id < 0 || id >= g_part.count) return;
+    g_part.emitters[id].rate = rate < 0.0f ? 0.0f : (rate > 1.0f ? 1.0f : rate);
+}
+
+void g3d_particles_set_style(int id, float growth, float alpha) {
+    if (id < 0 || id >= g_part.count) return;
+    g_part.emitters[id].growth = growth < 0.0f ? 0.0f : growth;
+    g_part.emitters[id].alpha = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
 }
 
 void g3d_particles_burst(float x, float y, float z, int count, float speed,
@@ -261,8 +288,13 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
         int n = 0;
         for (int i = 0; i < e->count; i++) {
             Particle *p = &e->pool[i];
+            if (p->life <= -1.0f) {                    /* apagada: solo renace si el emisor emite */
+                if (e->rate <= 0.0f || frand() > e->rate * dt / (e->life > 0.01f ? e->life : 0.01f) * 2.0f) continue;
+                respawn(e, p);
+            }
             p->life -= dt;
             if (p->life <= 0.0f || p->py < e->floor_y) {
+                if (e->rate < 1.0f && frand() >= e->rate) { p->life = -1.0f; continue; }
                 respawn(e, p);
             } else {
                 p->vy -= e->gravity * dt;
@@ -278,14 +310,18 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
 
 #ifdef __PROSPERO__
         /* buffer nuevo en cada subida: si la GPU aun usa el del fotograma anterior, SubData la esperaba (varios ms) */
-        rhi_buffer_respecify(e->rvb, (size_t)e->count * 4 * sizeof(float), e->buffer);
+        if (n == 0) continue;
+        rhi_buffer_respecify(e->rvb, (size_t)n * sizeof(float), e->buffer);
 #else
-        rhi_buffer_update(e->rvb, 0, (size_t)e->count * 4 * sizeof(float), e->buffer);
+        if (n == 0) continue;
+        rhi_buffer_update(e->rvb, 0, (size_t)n * sizeof(float), e->buffer);
 #endif
         g3d_shader_set_float(g_part.shader, "uSize", e->size);
+        g3d_shader_set_float(g_part.shader, "uGrowth", e->growth);
+        g3d_shader_set_float(g_part.shader, "uAlpha", e->alpha);
         g3d_shader_set_vec3(g_part.shader, "uColor",
                             vec3_make(e->color[0], e->color[1], e->color[2]));
-        rhi_draw(e->geo, RHI_TOPO_POINTS, 0, (uint32_t)e->count);
+        rhi_draw(e->geo, RHI_TOPO_POINTS, 0, (uint32_t)(n / 4));
     }
 
     /* one-shot droplet bursts (splashes): integrate + draw, free dead slots */
@@ -316,6 +352,8 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
             rhi_buffer_update(g_drops_rvb, 0, (size_t)n * sizeof(float), g_drops_buf);
 #endif
             g3d_shader_set_float(g_part.shader, "uSize", g_drops_size);
+            g3d_shader_set_float(g_part.shader, "uGrowth", 0.0f);
+            g3d_shader_set_float(g_part.shader, "uAlpha", 1.0f);
             g3d_shader_set_vec3(g_part.shader, "uColor",
                                 vec3_make(g_drops_color[0], g_drops_color[1],
                                           g_drops_color[2]));

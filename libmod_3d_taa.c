@@ -308,6 +308,9 @@ static const char *taa_frag =
     "uniform sampler2D uCur; uniform sampler2D uHist; uniform sampler2D uDepth; uniform sampler2D uVel;\n"
     "uniform int uUseVel; uniform vec3 uProjZ;\n"
     "uniform mat4 uReproj; uniform vec2 uTexel; uniform vec2 uJitter; uniform int uReset; uniform float uBlend;\n"
+    /* ok(): fuera NaN/Inf (max(NaN, 0) no esta definido en GLSL: NVIDIA da 0, AMD lo deja pasar y un solo pixel
+       envenenaba el historial hasta dejar la pantalla en negro) */
+    "vec3 ok(vec3 c){ return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0)); }\n"
     "vec3 comp(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
     "vec3 decomp(vec3 c){ return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4); }\n"
     "vec3 toY(vec3 c){ return vec3(0.25*c.r + 0.5*c.g + 0.25*c.b, 0.5*c.r - 0.5*c.b, -0.25*c.r + 0.5*c.g - 0.25*c.b); }\n"
@@ -330,7 +333,7 @@ static const char *taa_frag =
     "         + texture(uHist, vec2(t3.x, t12.y)).rgb * w3.x * w12.y\n"
     "         + texture(uHist, vec2(t12.x, t3.y)).rgb * w12.x * w3.y;\n"
     "  float ws = w12.x*w0.y + w0.x*w12.y + w12.x*w12.y + w3.x*w12.y + w12.x*w3.y;\n"
-    "  return max(r / ws, vec3(0.0));\n"
+    "  return ok(r / ws);\n"
     "}\n"
     "void main(){\n"
     "  vec2 uv = vUV;\n"
@@ -338,7 +341,7 @@ static const char *taa_frag =
     "  float dmin = 1.0; vec2 best = uv;\n"
     "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"
     "    vec2 o = vec2(float(x), float(y)) * uTexel;\n"
-    "    vec3 s = toY(comp(texture(uCur, uv + o).rgb));\n"
+    "    vec3 s = toY(comp(ok(texture(uCur, uv + o).rgb)));\n"
     "    m1 += s; m2 += s * s;\n"
     "    if (x == 0 && y == 0) cc = s;\n"
     "    float d = texture(uDepth, uv + o).r;\n"
@@ -363,7 +366,7 @@ static const char *taa_frag =
     "  vec3 h = toY(comp(histCR(puv)));\n"
     "  h = clipBox(mn, mx, h);\n"
     "  float w = uBlend;\n"
-    "  F = vec4(decomp(fromY(mix(h, cc, w))), 1.0);\n"
+    "  F = vec4(ok(decomp(fromY(mix(h, cc, w)))), 1.0);\n"
     "}\n";
 
 static int taa_init(void) {

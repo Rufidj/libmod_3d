@@ -700,6 +700,40 @@ float g3d_rigidbody_render_z(int id) { return jrb_ok(id) ? jrb_render(id).GetZ()
    heightmap demos) behave exactly as before. */
 int g3d_jolt_mesh_count(void) { return g_mesh_count; }
 
+/* Triangulos en el mundo de todos los cuerpos ESTATICOS (mallas de nivel, carreteras, cajas...), sin el relieve
+   (la navegacion lo toma de g3d_scene_heightfield a resolucion completa: aqui va recortado a 256). Para la malla de
+   navegacion: lo que es suelo o pared para la fisica lo es tambien para la IA. Devuelve el numero de triangulos y en
+   *out un bloque de malloc (9 floats por triangulo) que libera quien llama; 0 si no hay. */
+int g3d_jolt_static_triangles(float **out) {
+    *out = nullptr;
+    if (!g_inited || !g_ps) return 0;
+    BodyIDVector ids; g_ps->GetBodies(ids);
+    std::vector<float> v;
+    const BodyLockInterface &li = g_ps->GetBodyLockInterfaceNoLock();
+    const int K = Shape::cGetTrianglesMinTrianglesRequested;
+    Float3 tri[K * 3];
+    for (const BodyID &id : ids) {
+        if (g_terrain_has && id == g_terrain_bid) continue;
+        BodyLockRead lock(li, id);
+        if (!lock.Succeeded()) continue;
+        const Body &b = lock.GetBody();
+        if (!b.IsStatic() || b.IsSensor()) continue;
+        const Shape *s = b.GetShape();
+        Shape::GetTrianglesContext ctx;
+        s->GetTrianglesStart(ctx, AABox::sBiggest(), b.GetCenterOfMassPosition(), b.GetRotation(), Vec3::sReplicate(1.0f));
+        for (;;) {
+            int n = s->GetTrianglesNext(ctx, K, tri, nullptr);
+            if (n <= 0) break;
+            for (int i = 0; i < n * 3; i++) { v.push_back(tri[i].x); v.push_back(tri[i].y); v.push_back(tri[i].z); }
+        }
+    }
+    if (v.empty()) return 0;
+    *out = (float *)malloc(v.size() * sizeof(float));
+    if (!*out) return 0;
+    memcpy(*out, v.data(), v.size() * sizeof(float));
+    return (int)(v.size() / 9);
+}
+
 /* Highest solid Y directly under (x,z), searching down from y_top to y_min.
    Returns -1e30 if the ray hits nothing (open air below the character). */
 float g3d_jolt_ground_below(float x, float z, float y_top, float y_min) {

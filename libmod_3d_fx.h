@@ -9,7 +9,7 @@
  *                   la direccion de su velocidad (lengua de fuego).
  *   (rvx,rvy,rvz) = velocidad de arrastre: la particula se mueve con v + rv pero se orienta/estira solo con v
  *   (asi una llama puede ir pegada a un kart que corre: rv = velocidad del kart, v = chorro hacia atras).
- *   kind 2 = CHISPA (punto brillante estirado segun la velocidad). pal 0 amarillo, 1 azul, 2 naranja, 3 morado.
+ *   kind 2 = CHISPA (punto brillante estirado segun la velocidad). pal 0 amarillo, 1 azul, 2 naranja, 3 morado, 4 rojo, 5 verde, 6 blanco.
  */
 #ifndef __LIBMOD_3D_FX_H
 #define __LIBMOD_3D_FX_H
