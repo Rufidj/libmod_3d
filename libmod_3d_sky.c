@@ -2,6 +2,7 @@
  * libmod_3d_sky.c - Skybox / sky dome implementation
  */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_sky.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_shader.h"
@@ -185,6 +186,15 @@ void g3d_sky_set_gradient(float tr, float tg, float tb,
     g3d_ibl_invalidate();   /* the sky IS the environment: re-capture it */
 }
 
+/* El color con el que el cielo pinta el HORIZONTE (no uHorizonColor: a la altura 0 el degradado ya lleva un 68 % del color de
+   arriba). Para que la niebla case con el cielo (G3D_SET_FOG_SKY). 0 si el cielo no es un degradado. */
+int g3d_sky_horizon_color(float out[3]) {
+    if (!g_sky.initialized || !g_sky.enabled || g_sky.tex_handle) return 0;
+    float t = powf(0.5f + 0.5f * 0.01f, 0.55f);
+    for (int i = 0; i < 3; i++) out[i] = g_sky.horizon[i] + (g_sky.top[i] - g_sky.horizon[i]) * t;
+    return 1;
+}
+
 void g3d_sky_set_clouds(float amount, float speed) {
     if (!sky_init())
         return;
@@ -280,7 +290,7 @@ static void sky_draw(Mat4 view_rot, Mat4 proj) {
     g3d_shader_set_vec3(g_sky.shader, "uSunColor", sun_col);
     g_sky.sun_dir[0]=sun_dir.x; g_sky.sun_dir[1]=sun_dir.y; g_sky.sun_dir[2]=sun_dir.z;
     g_sky.sun_col[0]=sun_col.x; g_sky.sun_col[1]=sun_col.y; g_sky.sun_col[2]=sun_col.z;
-    g3d_shader_set_float(g_sky.shader, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(g_sky.shader, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudAmt", g_sky.cloud_amt);
     g3d_shader_set_float(g_sky.shader, "uCloudSpeed", g_sky.cloud_speed > 0.0f ? g_sky.cloud_speed : 1.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudLow", 260.0f);

@@ -1,6 +1,7 @@
 /*
  * libmod_3d_fire.c - Procedural shader fire + flickering torch light.
  */
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_fire.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_light.h"
@@ -147,7 +148,7 @@ void g3d_fire_owner_gone(int owner) {
 /* la luz calida que parpadea de cada fuego va en la lista de luces del fotograma (no gasta luces del motor ni sombras) */
 void g3d_fire_frame_lights(Vec3 cam) {
     if (g_nfire == 0) return;
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
     for (int i = 0; i < g_nfire; i++) {
         Fire *f = &g_fires[i];
         if (!fire_live(f)) continue;
@@ -179,7 +180,7 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     ensure_fire_gl();
     if (!g_fire_shader) return;
 
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     /* que fuegos se ven: de la escena activa, cerca y delante de la camara */
     static unsigned char vis[FIRE_MAX];

@@ -37,6 +37,7 @@
 #include "libmod_3d_fire.h"
 #include "libmod_3d_fx.h"
 #include "libmod_3d_weather.h"
+#include "libmod_3d_replay.h"
 #include "libmod_3d_obj.h"
 #include "libmod_3d_fbx.h"
 #include "libmod_3d_flow.h"
@@ -182,6 +183,7 @@ int64_t g3d_physics_step(float delta_time);
 int64_t g3d_set_clear_color(float r, float g, float b, float a);
 int64_t g3d_set_ambient_light(float r, float g, float b, float intensity);
 int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float end);
+int64_t g3d_set_fog_sky(float amount);
 int64_t g3d_mouse_capture(int enable);
 int64_t g3d_mouse_update(void);
 int64_t g3d_mouse_dx(void);
@@ -230,6 +232,7 @@ int64_t g3d_triangles(void);
 int64_t g3d_culled(void);
 int64_t g3d_watersim_set_viscosity(float scale);
 int64_t g3d_water_set_caustics(float strength);
+int64_t g3d_water_set_inland(float waves);
 int64_t g3d_water_set_underwater_look(float visibility, float shafts);
 float g3d_weather_puddle(float x, float z);
 int64_t g3d_weather_wetness(float wet, float puddles, float rain);
@@ -260,6 +263,7 @@ int64_t g3d_light_enable_shadow(int light_id, int enabled);
 int64_t g3d_light_set_shadow_quality(int light_id, int resolution);
 int64_t g3d_camera_set_projection(int64_t camera_id, int64_t projection_type);
 int64_t g3d_camera_set_fov(int64_t camera_id, float fov);
+int64_t g3d_camera_set_clip(int64_t camera_id, float near_d, float far_d);
 
 /* pantalla 3D con una textura GL ajena (en BennuGD2: la de un GRAPH) */
 int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, float rz, float hh,

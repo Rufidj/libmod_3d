@@ -269,6 +269,7 @@ void g3d_renderer_render_mesh(void *mesh,           /* G3DMesh* */
 
 /* Linear fog: blends scene toward color between start and end distance */
 void g3d_renderer_set_fog(int enabled, Vec3 color, float start, float end);
+void g3d_renderer_set_fog_sky(float amount);
 void g3d_renderer_get_fog(int *enabled, Vec3 *color, float *start, float *end);
 
 /* Set lighting uniforms */
@@ -292,5 +293,11 @@ void g3d_renderer_set_deferred_clear_flag(int *flag);
 #ifdef __cplusplus
 }
 #endif
+
+/* Reloj de los efectos (agua, fuego, particulas, cascadas, vegetacion, cielo...): milisegundos como SDL_GetTicks,
+   pero con escala. 0 = todo quieto (modo foto, pausa), 0.25 = camara lenta, 1 = normal. */
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+void g3d_set_time_scale(float s);
+float g3d_get_time_scale(void);
 
 #endif /* __LIBMOD_3D_RENDERER_H */

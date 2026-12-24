@@ -1,6 +1,7 @@
 /*
  * libmod_3d_fx.c - humo, llamas y chispas (ver libmod_3d_fx.h).
  */
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_fx.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
@@ -224,7 +225,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
 void g3d_fx_render(G3DCamera *camera, int flip_y) {
 #ifndef VITA
     if (!camera) return;
-    static Uint32 last = 0; Uint32 now = SDL_GetTicks();
+    static Uint32 last = 0; Uint32 now = g3d_ticks();
     float dt = last ? (now - last) / 1000.0f : 0.016f; last = now;
     if (dt > 0.05f) dt = 0.05f;
 

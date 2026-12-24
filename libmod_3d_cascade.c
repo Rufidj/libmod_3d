@@ -14,6 +14,7 @@
 #include "libmod_3d_math.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_water_field.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,10 +157,12 @@ static const char *ca_mist_vert =
     "    float life = fract(uTime * 0.075 * (0.75 + 0.5 * fract(seed * 7.13)) + seed);\n"
     "    vec3 side = vec3(-uOut.z, 0.0, uOut.x);\n"
     "    float across = (fract(seed * 3.71) - 0.5) * uWidth * 1.1;\n"
-    "    float h = clamp(uDrop, 4.0, 60.0);\n"
+    /* las grandes (uMist > 1) levantan una columna de agua pulverizada mucho mas alta, que se ve desde lejos */ \
+    "    float big = clamp(uMist - 1.0, 0.0, 1.5);\n"
+    "    float h = clamp(uDrop, 4.0, 60.0 + 70.0 * big);\n"
     "    vec3 c = position + side * across * (1.0 + life * 0.7)\n"
     "           + uOut * (1.0 + life * h * 0.30 * (0.6 + 0.8 * fract(seed * 5.3)))\n"
-    "           + vec3(0.0, -0.6 + life * h * 0.40, 0.0);\n"
+    "           + vec3(0.0, -0.6 + life * h * (0.40 + 0.35 * big * fract(seed * 2.9)), 0.0);\n"
     "    float size = (uWidth * 0.16 + h * 0.045) * (0.40 + life * 1.4) * (0.6 + 0.4 * uMist);\n"
     "    vec3 right = vec3(uView[0][0], uView[1][0], uView[2][0]);\n"
     "    vec3 up    = vec3(uView[0][1], uView[1][1], uView[2][1]);\n"
@@ -181,6 +184,7 @@ static const char *ca_mist_frag =
     "uniform float uMist;\n"
     "uniform vec3 uSunColor;\n"
     "uniform vec3 uAmbient;\n"
+    "uniform vec3 uSunDir;\n"
     "void main() {\n"
     "    vec2 q = vAttr.xy;\n"
     "    float r = length(q);\n"
@@ -193,6 +197,15 @@ static const char *ca_mist_frag =
     "    a *= soft(vClip, vWorld, 4.0);\n"
     "    if (a < 0.004) discard;\n"
     "    vec3 col = vec3(0.93, 0.96, 1.0) * (uAmbient * 1.6 + uSunColor * 0.55);\n"
+    /* ARCOIRIS: con el sol a la espalda, el agua pulverizada que se ve a ~42 grados del punto antisolar se tine
+       de colores (rojo por fuera, violeta por dentro). Solo con sol y donde la niebla es densa. */
+    "    vec3 vd = normalize(vWorld - uCamPos);\n"
+    "    float ang = degrees(acos(clamp(dot(vd, -normalize(uSunDir)), -1.0, 1.0)));\n"
+    "    float o = (ang - 41.0) / 1.1;\n"
+    "    vec3 rb = clamp(vec3(1.2 - abs(o - 1.1), 1.2 - abs(o - 0.1), 1.2 - abs(o + 0.9)), 0.0, 1.0);\n"
+    "    float band = (1.0 - smoothstep(1.4, 2.4, abs(o))) * clamp(normalize(uSunDir).y * 4.0 + 0.3, 0.0, 1.0) * clamp(uMist - 0.8, 0.0, 1.0);\n"
+    "    col = mix(col, rb * uSunColor * 1.6, band * 0.75);\n"
+    "    a = min(a * (1.0 + band * 0.8), 1.0);\n"
     "    FragColor = vec4(fog(col, vWorld), a);\n"
     "}\n";
 
@@ -233,6 +246,7 @@ typedef struct {
     float caudal, mist, foam;
     float color[3];
     float fall_t;                  /* segundos de caida */
+    float launch;                  /* m/s con que sale despedida del borde; 0 = segun el caudal */
     float land[3];                 /* donde cae (centro del pie) */
     struct rhi_geometry *geo; struct rhi_buffer *vb;
     int n_curtain, n_mist, n_foam; /* vertices de cada parte (en ese orden en el buffer) */
@@ -242,6 +256,7 @@ static struct {
     int inited, failed;
     G3DShaderProgram *curtain, *mist, *foam;
     Cascade c[G3D_MAX_CASCADES];
+    int curtains_done;             /* las cortinas ya se dibujaron este fotograma (antes de la copia para el agua) */
 } CA;
 
 static void ca_free_geo(Cascade *c) {
@@ -257,13 +272,17 @@ static void put(float *v, int *n, float x, float y, float z, float a, float b, f
 }
 
 /* Las tres mallas de una cascada en un unico buffer (posicion + 3 datos por vertice). */
+/* Velocidad de salida: la del caudal (un rio que se asoma al borde) o la fijada con g3d_cascade_set_launch (un
+ * chorro que salta en arco por encima de lo que haya debajo, una carretera por ejemplo). */
+static float ca_v0(const Cascade *c) { return c->launch > 0.0f ? c->launch : 1.0f + 1.4f * c->caudal; }
+
 static void ca_build(Cascade *c) {
     ca_free_geo(c);
     float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
     float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
     float px = -oz, pz = ox;                          /* a lo ancho */
     float T = sqrtf(2.0f * fmaxf(c->drop, 0.5f) / CA_G);
-    float v0 = 1.0f + 1.4f * c->caudal;               /* velocidad con la que sale del borde */
+    float v0 = ca_v0(c);                              /* velocidad con la que sale del borde */
     c->fall_t = T;
     c->land[0] = c->x + ox * v0 * T * 1.1f;
     c->land[1] = c->y - c->drop;
@@ -340,6 +359,12 @@ void g3d_cascade_set_style(int id, float caudal, float niebla, float espuma) {
     c->dirty = 1;                                     /* el caudal cambia la parabola */
 }
 
+void g3d_cascade_set_launch(int id, float speed) {
+    Cascade *c = ca_get(id); if (!c) return;
+    c->launch = fmaxf(speed, 0.0f);
+    c->dirty = 1;
+}
+
 void g3d_cascade_set_color(int id, float r, float g, float b) {
     Cascade *c = ca_get(id); if (!c) return;
     c->color[0] = r; c->color[1] = g; c->color[2] = b;
@@ -380,52 +405,51 @@ static void ca_common_uniforms(G3DShaderProgram *sh, G3DCamera *cam, Mat4 view, 
     g3d_shader_set_float(sh, "uFogEnd", fnd);
 }
 
-void g3d_cascade_render(G3DCamera *camera, int flip_y) {
-    if (!camera || CA.failed) return;
+/* Lo comun a las dos llamadas del fotograma: shaders, matrices, luz y mallas al dia. 0 = nada que dibujar. */
+typedef struct { Mat4 view, proj, invvp; float t; int has_depth; float sd[3], sc[3], amb[3]; } CaFrame;
+
+static int ca_begin(G3DCamera *camera, int flip_y, CaFrame *F) {
+    if (!camera || CA.failed) return 0;
     int any = 0;
     for (int i = 0; i < G3D_MAX_CASCADES; i++) any |= CA.c[i].active;
-    if (!any) return;
+    if (!any) return 0;
     if (!CA.inited) {
         CA.curtain = g3d_shader_create(ca_vert, ca_curtain_frag);
         CA.mist = g3d_shader_create(ca_mist_vert, ca_mist_frag);
         CA.foam = g3d_shader_create(ca_vert, ca_foam_frag);
-        if (!CA.curtain || !CA.mist || !CA.foam) { CA.failed = 1; printf("G3D cascade: shader failed\n"); return; }
+        if (!CA.curtain || !CA.mist || !CA.foam) { CA.failed = 1; printf("G3D cascade: shader failed\n"); return 0; }
         CA.inited = 1;
     }
-
-    Mat4 view = g3d_camera_get_view(camera);
-    Mat4 proj = g3d_camera_get_projection(camera);
-    if (flip_y) { proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5]; proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13]; }
-    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
-    float t = (float)SDL_GetTicks() / 1000.0f;
-    int has_depth = g3d_renderer_scene_depth_texture() != 0;
-
-    float sd[3] = { 0 }, sc[3] = { 0 }, amb[3] = { 0 };
-    g3d_sky_get_sun(sd, sc);
-    g3d_sky_get_ambient(amb);
-    if (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2] < 1e-6f) { sd[0] = 0.35f; sd[1] = 0.82f; sd[2] = 0.45f; }
-    if (sc[0] + sc[1] + sc[2] < 1e-4f && amb[0] + amb[1] + amb[2] < 1e-4f) {
-        sc[0] = 1.0f; sc[1] = 0.97f; sc[2] = 0.92f; amb[0] = 0.22f; amb[1] = 0.27f; amb[2] = 0.33f;
+    F->view = g3d_camera_get_view(camera);
+    F->proj = g3d_camera_get_projection(camera);
+    if (flip_y) { F->proj.m[1] = -F->proj.m[1]; F->proj.m[5] = -F->proj.m[5]; F->proj.m[9] = -F->proj.m[9]; F->proj.m[13] = -F->proj.m[13]; }
+    F->invvp = mat4_inverse(mat4_multiply(F->proj, F->view));
+    F->t = (float)g3d_ticks() / 1000.0f;
+    F->has_depth = g3d_renderer_scene_depth_texture() != 0;
+    memset(F->sd, 0, sizeof F->sd); memset(F->sc, 0, sizeof F->sc); memset(F->amb, 0, sizeof F->amb);
+    g3d_sky_get_sun(F->sd, F->sc);
+    g3d_sky_get_ambient(F->amb);
+    if (F->sd[0] * F->sd[0] + F->sd[1] * F->sd[1] + F->sd[2] * F->sd[2] < 1e-6f) { F->sd[0] = 0.35f; F->sd[1] = 0.82f; F->sd[2] = 0.45f; }
+    if (F->sc[0] + F->sc[1] + F->sc[2] < 1e-4f && F->amb[0] + F->amb[1] + F->amb[2] < 1e-4f) {
+        F->sc[0] = 1.0f; F->sc[1] = 0.97f; F->sc[2] = 0.92f; F->amb[0] = 0.22f; F->amb[1] = 0.27f; F->amb[2] = 0.33f;
     }
-
     for (int i = 0; i < G3D_MAX_CASCADES; i++) if (CA.c[i].active && CA.c[i].dirty) ca_build(&CA.c[i]);
-
     rhi_set_blend(RHI_BLEND_ALPHA);
     rhi_set_depth_test(1);
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
+    return 1;
+}
 
-    /* 1) espuma del pie (lo mas bajo), 2) cortinas, 3) niebla por encima de todo */
-    ca_common_uniforms(CA.foam, camera, view, proj, invvp, has_depth, sc, amb, t);
-    for (int i = 0; i < G3D_MAX_CASCADES; i++) {
-        Cascade *c = &CA.c[i];
-        if (!c->active || !c->geo || c->foam <= 0.0f) continue;
-        g3d_shader_set_float(CA.foam, "uFoam", c->foam);
-        rhi_draw(c->geo, RHI_TOPO_TRIANGLES, (uint32_t)(c->n_curtain + c->n_mist), (uint32_t)c->n_foam);
-    }
+static void ca_end(void) {
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
+}
 
-    ca_common_uniforms(CA.curtain, camera, view, proj, invvp, has_depth, sc, amb, t);
-    g3d_shader_set_vec3(CA.curtain, "uSunDir", vec3_make(sd[0], sd[1], sd[2]));
+static void ca_draw_curtains(G3DCamera *camera, const CaFrame *F) {
+    ca_common_uniforms(CA.curtain, camera, F->view, F->proj, F->invvp, F->has_depth, F->sc, F->amb, F->t);
+    g3d_shader_set_vec3(CA.curtain, "uSunDir", vec3_make(F->sd[0], F->sd[1], F->sd[2]));
     for (int i = 0; i < G3D_MAX_CASCADES; i++) {
         Cascade *c = &CA.c[i];
         if (!c->active || !c->geo) continue;
@@ -440,8 +464,73 @@ void g3d_cascade_render(G3DCamera *camera, int flip_y) {
             rhi_draw(c->geo, RHI_TOPO_TRIANGLES, (uint32_t)(L * per), (uint32_t)per);
         }
     }
+}
 
-    ca_common_uniforms(CA.mist, camera, view, proj, invvp, has_depth, sc, amb, t);
+/* La poza es del campo de agua: el choque lo dibuja la propia superficie (g3d_cascade_impacts), y el disco de
+   espuma de aqui encima solo la tapaba. */
+static int ca_lands_in_field(const Cascade *c) {
+    if (!g3d_waterfield_active()) return 0;
+    float l = g3d_waterfield_level_at(c->land[0], c->land[2]);
+    return l > G3D_NO_WATER_TEST && fabsf(l - c->land[1]) < 3.0f;
+}
+
+void g3d_cascade_render_curtains(G3DCamera *camera, int flip_y) {
+    CaFrame F;
+    if (!ca_begin(camera, flip_y, &F)) return;
+    ca_draw_curtains(camera, &F);
+    ca_end();
+    CA.curtains_done = 1;
+}
+
+int g3d_cascade_impacts(float *out, int max, float camx, float camz) {
+    int n = 0;
+    float dist[64];
+    if (max > 64) max = 64;
+    for (int i = 0; i < G3D_MAX_CASCADES && max > 0; i++) {
+        Cascade *c = &CA.c[i];
+        if (!c->active) continue;
+        if (c->dirty) {                               /* el pie sale de la parabola: calcularlo sin la malla */
+            float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
+            float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
+            float T = sqrtf(2.0f * fmaxf(c->drop, 0.5f) / CA_G), v0 = ca_v0(c);
+            c->land[0] = c->x + ox * v0 * T * 1.1f; c->land[1] = c->y - c->drop; c->land[2] = c->z + oz * v0 * T * 1.1f;
+        }
+        float ddx = c->land[0] - camx, ddz = c->land[2] - camz, d2 = ddx * ddx + ddz * ddz;
+        int at = n;
+        if (n == max) { if (d2 >= dist[n - 1]) continue; at = n - 1; } else n++;
+        while (at > 0 && dist[at - 1] > d2) { dist[at] = dist[at - 1]; memcpy(&out[at * 8], &out[(at - 1) * 8], 8 * sizeof(float)); at--; }
+        float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
+        float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
+        float hw = c->width * 0.5f * (1.0f + 0.45f) * 0.8f;   /* la cortina se abre al caer */
+        float *o = &out[at * 8];
+        dist[at] = d2;
+        o[0] = c->land[0]; o[1] = c->land[1]; o[2] = c->land[2];
+        o[3] = (3.0f + 0.10f * c->drop + 0.12f * c->width) * (0.6f + 0.4f * c->caudal);
+        o[4] = c->caudal; o[5] = c->foam;
+        o[6] = -oz * hw; o[7] = ox * hw;
+    }
+    return n;
+}
+
+void g3d_cascade_render(G3DCamera *camera, int flip_y) {
+    CaFrame F;
+    int curtains = !CA.curtains_done;
+    CA.curtains_done = 0;
+    if (!ca_begin(camera, flip_y, &F)) return;
+
+    /* 1) espuma del pie (lo mas bajo), 2) cortinas, 3) niebla por encima de todo */
+    ca_common_uniforms(CA.foam, camera, F.view, F.proj, F.invvp, F.has_depth, F.sc, F.amb, F.t);
+    for (int i = 0; i < G3D_MAX_CASCADES; i++) {
+        Cascade *c = &CA.c[i];
+        if (!c->active || !c->geo || c->foam <= 0.0f || ca_lands_in_field(c)) continue;
+        g3d_shader_set_float(CA.foam, "uFoam", c->foam);
+        rhi_draw(c->geo, RHI_TOPO_TRIANGLES, (uint32_t)(c->n_curtain + c->n_mist), (uint32_t)c->n_foam);
+    }
+
+    if (curtains) ca_draw_curtains(camera, &F);
+
+    ca_common_uniforms(CA.mist, camera, F.view, F.proj, F.invvp, F.has_depth, F.sc, F.amb, F.t);
+    g3d_shader_set_vec3(CA.mist, "uSunDir", vec3_make(F.sd[0], F.sd[1], F.sd[2]));
     for (int i = 0; i < G3D_MAX_CASCADES; i++) {
         Cascade *c = &CA.c[i];
         if (!c->active || !c->geo || c->mist <= 0.0f) continue;
@@ -452,10 +541,7 @@ void g3d_cascade_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(CA.mist, "uMist", c->mist);
         rhi_draw(c->geo, RHI_TOPO_TRIANGLES, (uint32_t)c->n_curtain, (uint32_t)c->n_mist);
     }
-
-    rhi_geometry_unbind();
-    rhi_set_depth_write(1);
-    rhi_set_blend(RHI_BLEND_NONE);
+    ca_end();
 }
 
 void g3d_cascade_shutdown(void) {
@@ -471,11 +557,14 @@ void g3d_cascade_shutdown(void) {
 
 int  g3d_cascade_add(float x, float y, float z, float dx, float dz, float w, float d) { (void)x; (void)y; (void)z; (void)dx; (void)dz; (void)w; (void)d; return -1; }
 void g3d_cascade_set_style(int id, float a, float b, float c) { (void)id; (void)a; (void)b; (void)c; }
+void g3d_cascade_set_launch(int id, float s) { (void)id; (void)s; }
 void g3d_cascade_set_color(int id, float r, float g, float b) { (void)id; (void)r; (void)g; (void)b; }
 void g3d_cascade_remove(int id) { (void)id; }
 void g3d_cascade_clear(void) {}
 int  g3d_cascade_count(void) { return 0; }
 void g3d_cascade_render(G3DCamera *c, int f) { (void)c; (void)f; }
+void g3d_cascade_render_curtains(G3DCamera *c, int f) { (void)c; (void)f; }
+int  g3d_cascade_impacts(float *o, int m, float x, float z) { (void)o; (void)m; (void)x; (void)z; return 0; }
 void g3d_cascade_shutdown(void) {}
 
 #endif

@@ -71,6 +71,9 @@ typedef struct {
        blended). Set from BennuGD's 0..255 `alpha` local via g3d_entity_set_alpha. */
     float opacity;
 
+    /* Nieve cuajada en esta entidad: snow_set = 1 -> la de G3D_WEATHER_SNOW por snow_mul (0 = nada: un interior). */
+    int snow_set; float snow_mul;
+
     /* RGB tint 0..1 multiplied into the albedo (1,1,1 = no tint). Like BennuGD's
        per-graphic colour. Set via g3d_entity_set_color (0..255). */
     float tint[3];
@@ -139,6 +142,7 @@ int g3d_entity_impl_set_material(int entity_id, int material_id);
 /* Opacity 0..1 (applied to the entity and all its children, so it works on a
    whole g3d_model_spawn tree). 1 = opaque, < 1 = alpha blended. */
 int g3d_entity_impl_set_alpha(int entity_id, float opacity);
+int g3d_entity_impl_set_snow(int entity_id, float mul);
 
 /* RGB tint 0..1 multiplied into the albedo (applied to the whole tree). */
 int g3d_entity_impl_set_color(int entity_id, float r, float g, float b);

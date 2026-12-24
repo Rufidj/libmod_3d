@@ -2,6 +2,7 @@
  * libmod_3d_flow.c - Flowing water (waterfalls / rivers) implementation
  */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_flow.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water.h"
@@ -567,7 +568,7 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
         proj.m[9] = -proj.m[9];
         proj.m[13] = -proj.m[13];
     }
-    float time = (float)SDL_GetTicks() / 1000.0f;
+    float time = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(g_flow.shader);
     g3d_shader_set_mat4(g_flow.shader, "uView", view);

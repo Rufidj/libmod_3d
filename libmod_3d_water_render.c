@@ -24,6 +24,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
 #include "libmod_3d_sky.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_cascade.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +119,7 @@ static struct {
     float foam_last_t;
     float foam_decay;
     float foam_max_cover;    /* techo: el tono del agua nunca se tapa del todo */
+    float inland_waves;      /* oleaje de lagos/pozas/rios respecto al del mar (0..1) */
 } R = {
     .want_spectrum = 1, .spectrum_scale = 1.0f, .caustics = 1.0f,
     .under_visibility = 28.0f, .under_shafts = 1.0f,
@@ -133,6 +135,7 @@ static struct {
     .rough = 0.06f, .opacity = 1.0f, .foam = 0.55f, .refract = 1.0f,
     .sea_extent = 4.0f,
     .foam_decay = 0.22f, .foam_max_cover = 0.78f,
+    .inland_waves = 0.12f,
     /* One in one: a slope of 1 is 45 degrees, well past what a river bed does
        and short of nothing but a real ledge. A fixed DROP would not do -- 0.3
        units is seven degrees on the editor's 2.5-unit cells, and every ordinary
@@ -588,6 +591,13 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
     g3d_shader_set_int(sh, "uFieldTex", 0);
     g3d_renderer_bind_scene_depth(2);
     g3d_shader_set_int(sh, "uDepthTex", 2);
+    if (g3d_renderer_scene_texture()) {
+        g3d_renderer_bind_scene(1);
+        g3d_shader_set_int(sh, "uSceneTex", 1);
+        g3d_shader_set_int(sh, "uHasScene", 1);
+    } else {
+        g3d_shader_set_int(sh, "uHasScene", 0);
+    }
     if (g3d_water_spectrum_ready()) {
         g3d_water_spectrum_bind(3, 4);
         g3d_shader_set_int(sh, "uDisplacement", 3);
@@ -790,7 +800,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     Mat4 viewproj = mat4_multiply(proj, view);
     Mat4 invvp = mat4_inverse(viewproj);
 
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     /* Advance the FFT cascades BEFORE binding the surface program. The compute
        passes bind their own programs, so running them mid-setup would leave a
@@ -827,6 +837,23 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(sh, "uWaveLen", R.len);
     g3d_shader_set_float(sh, "uWaveSpeed", R.speed);
     g3d_shader_set_float(sh, "uChoppy", R.choppy);
+    g3d_shader_set_float(sh, "uInlandWaves", R.inland_waves);
+    {   static int dbg = -1;
+        if (dbg < 0) { const char *e = getenv("G3D_WATER_DEBUG"); dbg = e ? atoi(e) : 0; }
+        g3d_shader_set_int(sh, "uDebug", dbg);
+    }
+    {   /* el pie de las cascadas de decorado que caen en este agua (las mas cercanas a la camara) */
+        float imp[8 * 8];
+        int n = g3d_cascade_impacts(imp, 8, camera->position.x, camera->position.z);
+        g3d_shader_set_int(sh, "uImpactN", n);
+        for (int i = 0; i < n; i++) {
+            char nm[24];
+            snprintf(nm, sizeof nm, "uImpact[%d]", i);
+            g3d_shader_set_vec4(sh, nm, vec4_make(imp[i * 8 + 0], imp[i * 8 + 1], imp[i * 8 + 2], imp[i * 8 + 3]));
+            snprintf(nm, sizeof nm, "uImpactK[%d]", i);
+            g3d_shader_set_vec4(sh, nm, vec4_make(imp[i * 8 + 4], imp[i * 8 + 5], imp[i * 8 + 6], imp[i * 8 + 7]));
+        }
+    }
     g3d_shader_set_float(sh, "uSurfAmount", R.surf_amount);
     g3d_shader_set_float(sh, "uSurfFreq", R.surf_freq);
     g3d_shader_set_float(sh, "uSurfSpeed", R.surf_speed);
@@ -857,8 +884,10 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(sh, "uOpacity", R.opacity);
     g3d_shader_set_float(sh, "uFoamAmount", R.foam);
     g3d_shader_set_float(sh, "uFoamMaxCover", R.foam_max_cover);
-    rhi_texture_bind(R.foam_rt[R.foam_cur], 7);
-    g3d_shader_set_int(sh, "uFoamTex", 7);
+    /* Unidad 8: la 5, 6 y 7 son del IBL (g3d_ibl_bind mas abajo). En la 7 la espuma quedaba tapada por la LUT
+       del IBL y el agua leia esa LUT como espuma: lagos y pozas lechosos de orilla a orilla. */
+    rhi_texture_bind(R.foam_rt[R.foam_cur], 8);
+    g3d_shader_set_int(sh, "uFoamTex", 8);
     glActiveTexture(GL_TEXTURE0);
     g3d_shader_set_float(sh, "uRefractStrength", R.refract);
 
@@ -1037,6 +1066,10 @@ void g3d_water_render_set_falls(float slope, float drop, float foam, float mist)
     R.fall_mist  = mist < 0.0f ? 0.0f : mist;
 }
 
+void g3d_water_render_set_inland(float waves) {
+    R.inland_waves = waves < 0.0f ? 0.0f : (waves > 1.0f ? 1.0f : waves);
+}
+
 void g3d_water_render_set_caustics(float strength) {
     R.caustics = strength < 0.0f ? 0.0f : strength;
 }
@@ -1085,6 +1118,7 @@ void g3d_water_render_set_falls(float s, float d, float f, float m) {
     (void)s; (void)d; (void)f; (void)m;
 }
 void g3d_water_render_force_tessellation(int m) { (void)m; }
+void g3d_water_render_set_inland(float w) { (void)w; }
 void g3d_water_render_set_sea_extent(float m) { (void)m; }
 void g3d_water_render_shutdown(void) {}
 

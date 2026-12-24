@@ -485,7 +485,7 @@ void g3d_water_falls_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_mat4(sh, "uView", view);
     g3d_shader_set_mat4(sh, "uProjection", proj);
     g3d_shader_set_vec3(sh, "uCameraPos", camera->position);
-    g3d_shader_set_float(sh, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(sh, "uFoamAmount", F.foam);
     g3d_shader_set_float(sh, "uMist", F.mist);
     g3d_shader_set_vec3(sh, "uScatterColor", vec3_make(0.30f, 0.45f, 0.50f));
