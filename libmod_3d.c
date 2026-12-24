@@ -27,7 +27,7 @@ static int64_t g3d_engine_obj_id = 0;
 #define G3D_VK_API_1_3 ((1u << 22) | (3u << 12))
 static int g3d_vkh = 0;              /* 1 = el 3D dibuja con el Vulkan del anfitrion */
 static GPU_Image *g3d_vkh_img;       /* su pantalla, envuelta para sdl-gpu */
-static uint64_t g3d_vkh_vkimg;
+static uint64_t g3d_vkh_vkimg, g3d_vkh_vkview; static int g3d_vkh_w, g3d_vkh_h;
 typedef union { void (*(SDLCALL *f)(void *, const char *))(void); void *p; } g3d_vkh_gipa;
 static void SDLCALL g3d_vkh_device_request(const GPU_VulkanContext *c, void *info, void *ud) {
     g3d_vkh_gipa g; g.f = c->get_instance_proc_addr; (void)ud;
@@ -57,11 +57,14 @@ static int g3d_host_backend_ready(void) {
 static void g3d_vkh_blit(void) {
     uint64_t img, view; int w, h;
     if (rhi_vk_host_screen(&img, &view, &w, &h)) return;
-    if (!g3d_vkh_img || img != g3d_vkh_vkimg) {
+    /* al cambiar de resolucion la imagen se rehace y el driver puede devolver el MISMO valor de VkImage: sdl-gpu guarda
+       en el envoltorio la vista y su descriptor, asi que comparar solo la imagen dejaba dibujando con la vista destruida
+       (dispositivo perdido, al azar, al pasar a pantalla completa y volver). Se compara todo. */
+    if (!g3d_vkh_img || img != g3d_vkh_vkimg || view != g3d_vkh_vkview || w != g3d_vkh_w || h != g3d_vkh_h) {
         if (g3d_vkh_img) GPU_FreeImage(g3d_vkh_img);
         GPU_VulkanImage vi = { img, view, (Uint16)w, (Uint16)h };
         g3d_vkh_img = GPU_CreateImageUsingTexture((GPU_TextureHandle)&vi, GPU_FALSE);
-        g3d_vkh_vkimg = img;
+        g3d_vkh_vkimg = img; g3d_vkh_vkview = view; g3d_vkh_w = w; g3d_vkh_h = h;
         if (!g3d_vkh_img) { fprintf(stderr, "G3D: GPU_CreateImageUsingTexture: %s\n", GPU_PopErrorCode().details); return; }
         GPU_SetBlending(g3d_vkh_img, GPU_FALSE);          /* opaca, como el 3D pintado en la pantalla con OpenGL */
         GPU_SetImageFilter(g3d_vkh_img, GPU_FILTER_LINEAR);
