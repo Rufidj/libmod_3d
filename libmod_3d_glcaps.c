@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /*
  * libmod_3d_glcaps.c - Runtime GL capability detection and quality tiers
  *
@@ -152,6 +153,9 @@ static void glcaps_detect(void) {
         g_caps.texture_array   = (v >= 300);
         g_caps.npot            = (v >= 200);
     }
+
+    /* pruebas: G3D_GL_SIN_COMPUTE=1 deja el GL de escritorio como WebGL2 (sin compute ni teselacion: tier MID) */
+    if (getenv("G3D_GL_SIN_COMPUTE")) { g_caps.compute = 0; g_caps.tessellation = 0; g_caps.geometry_shader = 0; }
 
     /* Compute needs image load/store to write its results anywhere useful. */
     if (g_caps.compute && v < 403 && !g_caps.es && !gl_has_ext("GL_ARB_shader_image_load_store"))

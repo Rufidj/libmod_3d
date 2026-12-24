@@ -46,21 +46,37 @@ static GLenum gl_target(rhi_buffer_kind k) {
     }
 }
 
+/* Los indices se cargan por GL_ELEMENT_ARRAY_BUFFER: WebGL no deja enlazar como indices un buffer que haya estado
+   en GL_ARRAY_BUFFER (antes se cargaban por ahi y en el navegador no se dibujaba ninguna malla). Enlazarlo cambiaria
+   el EBO del VAO activo: se carga con el VAO 0 y luego se deja el que hubiera. */
+static GLint idx_begin(const rhi_buffer *b) {
+    GLint vao = 0;
+    if (b->target != GL_ELEMENT_ARRAY_BUFFER) return 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    if (vao) glBindVertexArray(0);
+    return vao;
+}
+static void idx_end(const rhi_buffer *b, GLint vao) {
+    if (b->target != GL_ELEMENT_ARRAY_BUFFER) return;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    if (vao) glBindVertexArray((GLuint)vao);
+}
+
 static rhi_buffer *gl_buffer_create(rhi_buffer_kind kind, rhi_usage usage, size_t size, const void *data) {
     rhi_buffer *b = (rhi_buffer *)calloc(1, sizeof(*b));
     if (!b) return NULL;
     b->target = gl_target(kind); b->size = size; b->usage = usage;
     glGenBuffers(1, &b->id);
-    /* La carga se hace por GL_ARRAY_BUFFER incluso para indices: enlazar GL_ELEMENT_ARRAY_BUFFER cambiaria el
-       EBO del VAO que hubiera enlazado en ese momento. El EBO se asocia dentro del VAO de la geometria. */
-    GLenum t = (b->target == GL_ELEMENT_ARRAY_BUFFER) ? GL_ARRAY_BUFFER : b->target;
-    glBindBuffer(t, b->id);
-    glBufferData(t, (GLsizeiptr)size, data, usage >= RHI_USAGE_DYNAMIC ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    GLint vao = idx_begin(b);
+    glBindBuffer(b->target, b->id);
+    glBufferData(b->target, (GLsizeiptr)size, data, usage >= RHI_USAGE_DYNAMIC ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    idx_end(b, vao);
     return b;
 }
 
 static void gl_buffer_update(rhi_buffer *b, size_t offset, size_t size, const void *data) {
-    GLenum t = (b->target == GL_ELEMENT_ARRAY_BUFFER) ? GL_ARRAY_BUFFER : b->target;
+    GLenum t = b->target;
+    GLint vao = idx_begin(b);
     glBindBuffer(t, b->id);
 #ifdef __vita__
     /* en vitaGL, SubData de un buffer en uso copia antes todo el contenido viejo: se pide uno nuevo entero */
@@ -68,7 +84,8 @@ static void gl_buffer_update(rhi_buffer *b, size_t offset, size_t size, const vo
     else
 #endif
     glBufferSubData(t, (GLintptr)offset, (GLsizeiptr)size, data);
-    glBindBuffer(t, 0);
+    if (t != GL_ELEMENT_ARRAY_BUFFER) glBindBuffer(t, 0);
+    idx_end(b, vao);
 }
 
 static void gl_buffer_destroy(rhi_buffer *b) {
@@ -110,9 +127,10 @@ static rhi_geometry *gl_geometry_create(const rhi_vertex_layout *l, rhi_buffer *
 }
 
 static void gl_buffer_respecify(rhi_buffer *b, size_t size, const void *data) {
-    GLenum t = (b->target == GL_ELEMENT_ARRAY_BUFFER) ? GL_ARRAY_BUFFER : b->target;
-    glBindBuffer(t, b->id);
-    glBufferData(t, (GLsizeiptr)size, data, b->usage >= RHI_USAGE_DYNAMIC ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    GLint vao = idx_begin(b);
+    glBindBuffer(b->target, b->id);
+    glBufferData(b->target, (GLsizeiptr)size, data, b->usage >= RHI_USAGE_DYNAMIC ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    idx_end(b, vao);
     b->size = size;
 }
 
