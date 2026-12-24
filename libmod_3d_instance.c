@@ -271,6 +271,11 @@ static float g_lod_dist = 0.0f;
 void g3d_instances_set_lod_distance(float d) { g_lod_dist = (d > 0.0f) ? d : 0.0f; }
 float g3d_instances_get_lod_distance(void) { return g_lod_dist; }
 
+/* Vulkan: las instancias visibles se reescriben enteras cada fotograma. Con update, el backend copiaba antes el bufer
+   viejo entero (para conservar lo que no se escribe) leyendo de memoria mapeada de la grafica, lentisima de leer desde
+   el procesador: varios ms en un bosque. Respecify lo cambia por la otra copia sin conservar nada. */
+static int inst_orphan(void) { return rhi_backend_current() == RHI_BACKEND_VULKAN; }
+
 static int inst_init(void) {
     if (g_inst.initialized) return 1;
 #ifndef VITA
@@ -945,7 +950,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
 subir_al_gpu:
         /* NEAR batch: full mesh (skinned if the group is skinned). */
         if (vis > 0) {
-            if (vis > gr->gpu_cap) { gr->gpu_cap = vis; rhi_buffer_respecify(gr->inst_vbo, (size_t)gr->gpu_cap * 64, gr->visible); }
+            if (vis > gr->gpu_cap || inst_orphan()) { if (vis > gr->gpu_cap) gr->gpu_cap = vis; rhi_buffer_respecify(gr->inst_vbo, (size_t)vis * 64, gr->visible); }
             else rhi_buffer_update(gr->inst_vbo, 0, (size_t)vis * 64, gr->visible);
             G3DShaderProgram *sp = gr->skinned ? g_inst.skin_shader : g_inst.shader;
             g3d_shader_use(sp);
@@ -963,7 +968,7 @@ subir_al_gpu:
 
         /* FAR batch: auto-decimated STATIC mesh (never skinned -> cheap). */
         if (visf > 0) {
-            if (visf > gr->lod_gpu_cap) { gr->lod_gpu_cap = visf; rhi_buffer_respecify(gr->lod_inst_vbo, (size_t)gr->lod_gpu_cap * 64, gr->lod_visible); }
+            if (visf > gr->lod_gpu_cap || inst_orphan()) { if (visf > gr->lod_gpu_cap) gr->lod_gpu_cap = visf; rhi_buffer_respecify(gr->lod_inst_vbo, (size_t)visf * 64, gr->lod_visible); }
             else rhi_buffer_update(gr->lod_inst_vbo, 0, (size_t)visf * 64, gr->lod_visible);
             G3DShaderProgram *sp = g_inst.shader;
             g3d_shader_use(sp);

@@ -319,6 +319,101 @@ static void wr_compute_levels(int i0, int j0, int i1, int j1) {
     }
 }
 
+/* Lo ultimo que se subio de cada celda. Un rio que cruza el mapa hace que el rectangulo mojado sea casi todo el campo,
+ * pero de un fotograma a otro solo se mueven de verdad unos cientos de celdas (manantiales, cascadas): con esta copia se
+ * suben solo los bloques donde algo cambio mas de lo que se llega a ver, y no unos 9 MB por fotograma. */
+#define WR_TILE      32
+#define WR_EPS_DEPTH 0.001f    /* m */
+#define WR_EPS_FLOW  0.02f     /* m/s */
+static float *wr_snap_d, *wr_snap_vx, *wr_snap_vz;
+static unsigned char *wr_tile_mark;
+static int wr_snap_side;
+static unsigned int wr_snap_trev;
+
+static int wr_snap_alloc(int S) {
+    if (wr_snap_d && wr_snap_side == S) return 1;
+    free(wr_snap_d); free(wr_snap_vx); free(wr_snap_vz); free(wr_tile_mark);
+    size_t n = (size_t)S * S, nt = (size_t)((S + WR_TILE - 1) / WR_TILE) * ((S + WR_TILE - 1) / WR_TILE);
+    wr_snap_d = malloc(n * sizeof(float)); wr_snap_vx = malloc(n * sizeof(float)); wr_snap_vz = malloc(n * sizeof(float));
+    wr_tile_mark = malloc(nt);
+    if (!wr_snap_d || !wr_snap_vx || !wr_snap_vz || !wr_tile_mark) {
+        free(wr_snap_d); free(wr_snap_vx); free(wr_snap_vz); free(wr_tile_mark);
+        wr_snap_d = wr_snap_vx = wr_snap_vz = NULL; wr_tile_mark = NULL; wr_snap_side = 0;
+        return 0;
+    }
+    wr_snap_side = S;
+    return 1;
+}
+
+/* niveles + subida de un rectangulo de celdas (y la copia de lo subido, si se pide) */
+static void wr_upload_rect(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz, int snap) {
+    int S = g3d_waterfield_side();
+    wr_compute_levels(i0, j0, i1, j1);
+    int w = i1 - i0 + 1, h = j1 - j0 + 1;
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            int c = (j + j0) * S + (i + i0);
+            float *p = &R.stage[(j * w + i) * 4];
+            p[0] = R.level[c];
+            p[1] = d[c];
+            p[2] = vx[c];
+            p[3] = vz[c];
+        }
+        if (snap) {
+            size_t c0 = (size_t)(j + j0) * S + i0;
+            memcpy(wr_snap_d + c0, d + c0, (size_t)w * sizeof(float));
+            memcpy(wr_snap_vx + c0, vx + c0, (size_t)w * sizeof(float));
+            memcpy(wr_snap_vz + c0, vz + c0, (size_t)w * sizeof(float));
+        }
+    }
+    rhi_texture_update(R.field_rt, 0, 0, (uint32_t)i0, (uint32_t)j0, (uint32_t)w, (uint32_t)h, R.stage);
+}
+
+/* El nivel de una celda seca sale de sus vecinas: un bloque se mira con un anillo de una celda de mas. */
+static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
+    int S = g3d_waterfield_side();
+    if (--i0 < 0) i0 = 0;
+    if (--j0 < 0) j0 = 0;
+    if (++i1 > S - 1) i1 = S - 1;
+    if (++j1 > S - 1) j1 = S - 1;
+    int n = i1 - i0 + 1;
+    for (int j = j0; j <= j1; j++) {
+        size_t c = (size_t)j * S + i0;
+        const float *a = d + c, *b = wr_snap_d + c, *ax = vx + c, *bx = wr_snap_vx + c, *az = vz + c, *bz = wr_snap_vz + c;
+        int ch = 0;                       /* sin salir a media fila: asi el compilador lo hace con SIMD */
+        for (int i = 0; i < n; i++)
+            ch |= (fabsf(a[i] - b[i]) > WR_EPS_DEPTH) | (fabsf(ax[i] - bx[i]) > WR_EPS_FLOW) | (fabsf(az[i] - bz[i]) > WR_EPS_FLOW);
+        if (ch) return 1;
+    }
+    return 0;
+}
+
+static void wr_upload_dirty_tiles(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
+    int S = g3d_waterfield_side(), NT = (S + WR_TILE - 1) / WR_TILE;
+    int ti0 = i0 / WR_TILE, tj0 = j0 / WR_TILE, ti1 = i1 / WR_TILE, tj1 = j1 / WR_TILE;
+    /* Primero se marcan todos y luego se suben: si se fuese subiendo, la copia de un bloque ya subido taparia el
+       cambio que su vecino ve en el anillo compartido. */
+    for (int tj = tj0; tj <= tj1; tj++)
+        for (int ti = ti0; ti <= ti1; ti++) {
+            int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
+            wr_tile_mark[tj * NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
+                ci1 > S - 1 ? S - 1 : ci1, cj1 > S - 1 ? S - 1 : cj1, d, vx, vz);
+        }
+    /* los bloques marcados seguidos de una fila van en una sola subida */
+    for (int tj = tj0; tj <= tj1; tj++) {
+        int run = -1;
+        for (int ti = ti0; ti <= ti1 + 1; ti++) {
+            int m = ti <= ti1 && wr_tile_mark[tj * NT + ti];
+            if (m && run < 0) run = ti;
+            if (!m && run >= 0) {
+                int ci1 = ti * WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
+                wr_upload_rect(run * WR_TILE, tj * WR_TILE, ci1 > S - 1 ? S - 1 : ci1, cj1 > S - 1 ? S - 1 : cj1, d, vx, vz, 1);
+                run = -1;
+            }
+        }
+    }
+}
+
 static int wr_ensure_field_texture(void) {
     int S = g3d_waterfield_side();
     if (S < 2) return 0;
@@ -397,21 +492,15 @@ static int wr_ensure_field_texture(void) {
         R.up_i0 = 0; R.up_j0 = 0; R.up_i1 = -1; R.up_j1 = -1;
     }
 
-    wr_compute_levels(i0, j0, i1, j1);
-
-    int w = i1 - i0 + 1, h = j1 - j0 + 1;
-    for (int j = 0; j < h; j++) {
-        for (int i = 0; i < w; i++) {
-            int c = (j + j0) * S + (i + i0);
-            float *p = &R.stage[(j * w + i) * 4];
-            p[0] = R.level[c];
-            p[1] = d[c];
-            p[2] = vx[c];
-            p[3] = vz[c];
-        }
+    /* Subida entera: textura nueva, suelo nuevo o sin copia de lo subido. Si no, solo los bloques que han cambiado. */
+    unsigned int trev = g3d_waterfield_terrain_revision();
+    if (recreate || !wr_snap_d || wr_snap_side != S || trev != wr_snap_trev) {
+        if (!wr_snap_alloc(S)) { wr_upload_rect(i0, j0, i1, j1, d, vx, vz, 0); return 1; }
+        wr_snap_trev = trev;
+        wr_upload_rect(i0, j0, i1, j1, d, vx, vz, 1);
+        return 1;
     }
-
-    rhi_texture_update(R.field_rt, 0, 0, (uint32_t)i0, (uint32_t)j0, (uint32_t)w, (uint32_t)h, R.stage);
+    wr_upload_dirty_tiles(i0, j0, i1, j1, d, vx, vz);
     return 1;
 }
 
