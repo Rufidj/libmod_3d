@@ -118,11 +118,26 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
        which would return zero samples and wrongly hide it. */
     float margin = camera->near_plane * 4.0f + 0.5f;
 
-    for (int i = 0; i < entity_count; i++) {
+#ifdef __EMSCRIPTEN__
+    /* WebGL: cada beginQuery/endQuery/getQueryParameter pasa por JS y por el proceso de la GPU. Se reparte: cada fotograma
+       se lanzan como mucho OCC_WEB_BUDGET consultas, empezando donde lo dejo el anterior; el resto guarda su ultima respuesta. */
+    enum { OCC_WEB_BUDGET = 48 };
+    static int s_start = 0;
+    int budget = OCC_WEB_BUDGET, start = entity_count ? s_start % entity_count : 0, last = start;
+#endif
+    for (int j = 0; j < entity_count; j++) {
+#ifdef __EMSCRIPTEN__
+        int i = (start + j) % entity_count;
+#else
+        int i = j;
+#endif
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
+#ifdef __EMSCRIPTEN__
+        if (budget <= 0) { if (!e->occ_visible) g_culled++; continue; }
+#endif
 
         /* Collect the previous frame's answer. Never block: if the GPU hasn't
            finished, keep the old state and try again next frame. */
@@ -191,7 +206,13 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
         rhi_draw_indexed(g_geo, RHI_TOPO_TRIANGLES, 36, 0);
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         e->occ_pending = 1;
+#ifdef __EMSCRIPTEN__
+        budget--; last = i + 1;
+#endif
     }
+#ifdef __EMSCRIPTEN__
+    s_start = budget <= 0 ? last : 0;
+#endif
 
     rhi_geometry_unbind();
     rhi_set_color_write(1);

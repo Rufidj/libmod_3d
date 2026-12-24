@@ -544,6 +544,7 @@ struct rhi_program {
     unsigned int hashes[RHI_MAX_UNIFORMS];
     char names[RHI_MAX_UNIFORMS][64];
     int count;
+    unsigned short slot[RHI_MAX_UNIFORMS * 2];   /* tabla hash abierta: indice+1 en los arrays de arriba (0 = libre) */
 };
 unsigned int rhi_uloc_gl_calls = 0, rhi_uloc_full = 0;
 
@@ -611,16 +612,18 @@ static unsigned int uniform_hash(const char *s) {
 }
 static int gl_attrib_location(rhi_program *p, const char *name) { return glGetAttribLocation(p->id, name); }
 static int gl_uniform_location(rhi_program *p, const char *name) {
-    unsigned int h = uniform_hash(name);
-    for (int i = 0; i < p->count; i++)
+    unsigned int h = uniform_hash(name), m = RHI_MAX_UNIFORMS * 2 - 1, k = h & m;
+    for (; p->slot[k]; k = (k + 1) & m) {      /* antes era una busqueda lineal: con ~60 uniforms por draw pesaba mucho en wasm */
+        int i = p->slot[k] - 1;
         if (p->hashes[i] == h && strcmp(p->names[i], name) == 0) return p->locations[i];
+    }
     int loc = glGetUniformLocation(p->id, name);
     rhi_uloc_gl_calls++;
     if (p->count >= RHI_MAX_UNIFORMS) rhi_uloc_full++;
     if (p->count < RHI_MAX_UNIFORMS) {
         p->locations[p->count] = loc; p->hashes[p->count] = h;
         strncpy(p->names[p->count], name, 63); p->names[p->count][63] = 0;
-        p->count++;
+        p->count++; p->slot[k] = (unsigned short)p->count;
     }
     return loc;
 }
