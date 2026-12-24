@@ -440,18 +440,24 @@ static const char *g3d_water_glsl_vert =
     "out float vFallV;\n"    /* where it is down the WHOLE cascade, 0..1    */
     "out float vFallH;\n"    /* total height of that cascade                */
     "out vec2  vFallDir;\n"  /* which way it is going down                  */
+    /* Sin teselacion la rejilla se dibuja dos veces: gruesa sobre todo el mundo y fina alrededor de la camara
+       (xy = desplazamiento, z = escala); los rios estrechos caian entre los vertices de la gruesa. */
+    "uniform vec4 uGridXform;\n"
+    "out vec2  vGridXZ;\n"
     "void main() {\n"
-    "    vec4 f = waterSampleField(position.xz);\n"
+    "    vec2 gxz = position.xz * uGridXform.z + uGridXform.xy;\n"
+    "    vGridXZ = gxz;\n"
+    "    vec4 f = waterSampleField(gxz);\n"
     "    vDepth = f.y;\n"
     "    vFlow  = f.zw;\n"
     /* Waves fade out as the water gets shallow, so the surface meets the shore
        flat instead of stabbing through the beach. */
     "    float shoal = clamp(f.y / 1.5, 0.0, 1.0);\n"
     "    vec3 nrm; float crest;\n"
-    "    vec3 disp = waterSurface(position.xz, shoal, nrm, crest, vFold);\n"
+    "    vec3 disp = waterSurface(gxz, shoal, nrm, crest, vFold);\n"
     "    vBaseY = f.x;\n"
     "    vec2 fdir; float ftop, fbot, fslope;\n"
-    "    vFall = waterFallAt(position.xz, f.x, fdir, ftop, fbot, fslope);\n"
+    "    vFall = waterFallAt(gxz, f.x, fdir, ftop, fbot, fslope);\n"
     "    vFallH = max(ftop - fbot, 0.0);\n"
     "    vFallV = (vFallH > 0.001) ? clamp((ftop - f.x) / vFallH, 0.0, 1.0) : 0.0;\n"
     "    vFallDir = fdir;\n"
@@ -461,7 +467,7 @@ static const char *g3d_water_glsl_vert =
        curtain dropped from the ledge goes straight INSIDE the hillside and
        disappears. Stepping downhill by clearance/slope lifts the sheet off the
        face by a fixed distance whatever the angle, which is all it needs. */
-    "    vec2 pw = position.xz + fdir * (vFall * 0.15 / max(fslope, 0.5));\n"
+    "    vec2 pw = gxz + fdir * (vFall * 0.15 / max(fslope, 0.5));\n"
     "    vec3 wp = vec3(pw.x, f.x, pw.y) + disp * (1.0 - vFall);\n"
     /* Falling water faces DOWNHILL, not up: shading it with the wave normal
        lights a vertical sheet as if it were a pond. */
@@ -843,7 +849,14 @@ static const char *g3d_water_glsl_frag =
     "}\n"
     "#endif\n"
     "\n"
+    "#if !WATER_TESS\n"
+    "in vec2  vGridXZ;\n"
+    "uniform vec4 uGridHole;\n"     /* la gruesa no pinta donde esta la fina: xy = centro, z = medio lado (0 = sin hueco) */
+    "#endif\n"
     "void main() {\n"
+    "#if !WATER_TESS\n"
+    "    if (uGridHole.z > 0.0 && abs(vGridXZ.x - uGridHole.x) < uGridHole.z && abs(vGridXZ.y - uGridHole.y) < uGridHole.z) discard;\n"
+    "#endif\n"
     /* Dry ground: the field says there is no water here. */
     "    if (vDepth <= 0.0) discard;\n"
     /* And dry ground the INTERPOLATION invented. A dry cell reports the level
