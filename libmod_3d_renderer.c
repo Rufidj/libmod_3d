@@ -1064,8 +1064,8 @@ void g3d_renderer_spot_shadow_pass(void) {
                 float dx = world.m[12] - eye.x, dz = world.m[14] - eye.z;
                 if (dx * dx + dz * dz < 9.0f) continue;   /* the torch that owns this light */
             }
-#ifdef __PROSPERO__
-            {   /* fuera del alcance de la luz no puede dar sombra: ni se manda (cada dibujo cuesta mucho en la consola) */
+            {   /* fuera del alcance de la luz no puede dar sombra: ni se manda (antes solo en PS5; en PC cada foco volvia a
+                   dibujar la escena entera, varios ms por foco) */
                 Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
                 Vec3 mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
                 Vec3 mk = mat4_transform_point(world, hi);
@@ -1078,7 +1078,6 @@ void g3d_renderer_spot_shadow_pass(void) {
                 float zf = -pv.z, tf = tanf(fov * 0.5f * 3.14159265f / 180.0f), margen = mr * sqrtf(1.0f + tf * tf);
                 if (zf + mr < 0.0f || fabsf(pv.x) > zf * tf + margen || fabsf(pv.y) > zf * tf + margen) continue;
             }
-#endif
             G3DModel *smo = skin_gpu_model(m);
             rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
             if (sg) {
@@ -2703,8 +2702,20 @@ static void g_stg_report(void) {
     printf("\n"); g_stg_t0 = now;
 }
 #endif
+static float g_wsim_dt;
 void g3d_renderer_render(void) {
     if (g_fog_sky > 0.0f) fog_apply_sky();   /* el cielo puede haber cambiado despues de G3D_SET_FOG */
+    /* El agua viva avanza en otro hilo mientras se dibujan las sombras y la escena; se espera antes de dibujarla. */
+    g_wsim_dt = 0.0f;
+    if (g3d_watersim_active() && !g3d_voxterrain_active()) {
+        static unsigned int wsim_last = 0;
+        unsigned int now = g3d_ticks();
+        float dt = wsim_last ? (now - wsim_last) / 1000.0f : 0.016f;
+        wsim_last = now;
+        if (dt > 0.1f) dt = 0.1f;
+        g_wsim_dt = dt;
+        if (dt > 0.0f) g3d_waterfield_step_async(dt);
+    }
 #ifndef G3D_STAGE_TRACE
     if (g_stg_frame == 0) { g_stg_t0 = g_stg_now(); g_stg_last = g_stg_t0; }
     G3D_STG("OUTSIDE_3d(script+2d+present)");   /* time since the previous frame's render ended */
@@ -2888,12 +2899,8 @@ void g3d_renderer_render(void) {
     /* live height-field water sim (unified lakes+rivers): advance + draw.
        On voxel terrain the 3D voxel water owns everything -> don't draw the 2.5D. */
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
-        static unsigned int wsim_last = 0;
-        unsigned int now = g3d_ticks();
-        float dt = wsim_last ? (now - wsim_last) / 1000.0f : 0.016f;
-        wsim_last = now;
-        if (dt > 0.1f) dt = 0.1f;
-        if (dt > 0.0f) g3d_watersim_step(dt);
+        float dt = g_wsim_dt;
+        g3d_waterfield_join();            /* el paso se lanzo al empezar el fotograma, en otro hilo */
     G3D_STG("watersim_step");
         /* Droplets at the foot of the falls and off anything solid standing in
            moving water. Before the particle pass below, so they are drawn the

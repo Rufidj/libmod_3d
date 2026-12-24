@@ -136,7 +136,10 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
 #ifdef __EMSCRIPTEN__
-        if (budget <= 0) { if (!e->occ_visible) g_culled++; continue; }
+        /* Solo se reparten las visibles (si una se oculta tarde, solo cuesta dibujarla un poco mas). Las ocultas se
+           consultan siempre: si esperasen su turno, un coche que sale de detras de una loma apareceria de golpe. */
+        int web_hidden = !e->occ_visible;
+        if (budget <= 0 && !web_hidden) continue;
 #endif
 
         /* Collect the previous frame's answer. Never block: if the GPU hasn't
@@ -207,7 +210,7 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         e->occ_pending = 1;
 #ifdef __EMSCRIPTEN__
-        budget--; last = i + 1;
+        if (!web_hidden) { budget--; last = i + 1; }
 #endif
     }
 #ifdef __EMSCRIPTEN__

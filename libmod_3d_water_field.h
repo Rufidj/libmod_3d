@@ -159,6 +159,12 @@ void g3d_waterfield_settle(float seconds);
 /* Bump the internal revision so renderers know the field changed. Read it to
    skip GPU re-uploads when nothing moved. */
 unsigned int g3d_waterfield_revision(void);
+/* El mismo paso que g3d_waterfield_step, pero en otro hilo: vuelve enseguida. g3d_waterfield_join espera a que acabe
+   (antes de usar lo que ha calculado). Lo que cambia el campo ya espera solo. En web y Vita es el paso normal. */
+void g3d_waterfield_step_async(float dt);
+void g3d_waterfield_join(void);
+/* Cambia cuando cambia el suelo del campo (init / set_terrain): lo que guarde una copia del nivel debe rehacerla entera. */
+unsigned int g3d_waterfield_terrain_revision(void);
 
 /* ---- Queries (physics, gameplay, buoyancy) ------------------------------ */
 
