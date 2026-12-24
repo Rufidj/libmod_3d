@@ -140,6 +140,7 @@ int64_t g3d_camera_set_position_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_camera_look_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_camera_set_projection_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_camera_set_fov_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_camera_set_clip_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_gltf_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_unload_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_load_tr_bgd(INSTANCE *my, int64_t *params);
@@ -255,6 +256,7 @@ int64_t g3d_physics_step_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_clear_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ambient_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fog_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_gradient_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_clouds_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params);
@@ -321,6 +323,7 @@ int64_t g3d_triangles_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_culled_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_inland_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_clear_bgd(INSTANCE *my, int64_t *params);
@@ -446,6 +449,29 @@ int64_t g3d_rope_destroy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_set_style_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_set_launch_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_time_scale_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_get_time_scale_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_weather_snow_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_weather_hole_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_snow_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_rec_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_track_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_value_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_capture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_stop_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_recording_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_save_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_info_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_peek_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_start_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_length_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_frames_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_apply_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_get_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_replay_get_step_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_remove_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_clear_bgd(INSTANCE *my, int64_t *params);
@@ -677,6 +703,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_CAMERA_LOOK_AT", "IFFFFFF", TYPE_INT, g3d_camera_look_at_bgd),
     FUNC("G3D_CAMERA_SET_PROJECTION", "II", TYPE_INT, g3d_camera_set_projection_bgd),
     FUNC("G3D_CAMERA_SET_FOV", "IF", TYPE_INT, g3d_camera_set_fov_bgd),
+    FUNC("G3D_CAMERA_SET_CLIP", "IFF", TYPE_INT, g3d_camera_set_clip_bgd),
     FUNC("G3D_LOAD_GLTF", "S", TYPE_INT, g3d_model_load_gltf_bgd),
     FUNC("G3D_MODEL_UNLOAD", "I", TYPE_INT, g3d_model_unload_bgd),
     FUNC("G3D_LOAD_TR", "S", TYPE_INT, g3d_load_tr_bgd),
@@ -777,6 +804,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_CLEAR_COLOR", "FFFF", TYPE_INT, g3d_set_clear_color_bgd),
     FUNC("G3D_SET_AMBIENT_LIGHT", "FFFF", TYPE_INT, g3d_set_ambient_light_bgd),
     FUNC("G3D_SET_FOG", "IFFFFF", TYPE_INT, g3d_set_fog_bgd),
+    FUNC("G3D_SET_FOG_SKY", "F", TYPE_INT, g3d_set_fog_sky_bgd),
     FUNC("G3D_SKY_SET_GRADIENT", "FFFFFF", TYPE_INT, g3d_sky_set_gradient_bgd),
     FUNC("G3D_SKY_SET_CLOUDS", "FF", TYPE_INT, g3d_sky_set_clouds_bgd),
     FUNC("G3D_SKY_SET_LOW_CLOUDS", "FFFF", TYPE_INT, g3d_sky_set_low_clouds_bgd),
@@ -939,6 +967,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_CULLED", "", TYPE_INT, g3d_culled_bgd),
     FUNC("G3D_WATERSIM_SET_EVAPORATION", "F", TYPE_INT, g3d_watersim_set_evaporation_bgd),
     FUNC("G3D_WATER_SET_CAUSTICS", "F", TYPE_INT, g3d_water_set_caustics_bgd),
+    FUNC("G3D_WATER_SET_INLAND", "F", TYPE_INT, g3d_water_set_inland_bgd),
     FUNC("G3D_WATER_SET_UNDERWATER_LOOK", "FF", TYPE_INT, g3d_water_set_underwater_look_bgd),
     FUNC("G3D_FIRE_ADD", "FFFF", TYPE_INT, g3d_fire_add_bgd),
     FUNC("G3D_FIRE_CLEAR", "", TYPE_INT, g3d_fire_clear_bgd),
@@ -1118,6 +1147,29 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     /* cascada de decorado: borde (x,y,z), hacia donde sale (dx,dz), ancho, altura de la caida -> id */
     FUNC("G3D_CASCADE_ADD", "FFFFFFF", TYPE_INT, g3d_cascade_add_bgd),
     FUNC("G3D_CASCADE_SET_STYLE", "IFFF", TYPE_INT, g3d_cascade_set_style_bgd),   /* caudal, niebla, espuma */
+    FUNC("G3D_CASCADE_SET_LAUNCH", "IF", TYPE_INT, g3d_cascade_set_launch_bgd),   /* m/s: salto en arco; 0 = segun caudal */
+    FUNC("G3D_SET_TIME_SCALE", "F", TYPE_INT, g3d_set_time_scale_bgd),   /* 0 = todo quieto, 0.25 = camara lenta */
+    FUNC("G3D_GET_TIME_SCALE", "", TYPE_FLOAT, g3d_get_time_scale_bgd),
+    FUNC("G3D_WEATHER_SNOW", "F", TYPE_INT, g3d_weather_snow_bgd),   /* nieve cuajada 0..1 */
+    FUNC("G3D_WEATHER_HOLE", "FFFF", TYPE_INT, g3d_weather_hole_bgd),
+    FUNC("G3D_ENTITY_SET_SNOW", "IF", TYPE_INT, g3d_entity_set_snow_bgd),   /* entidad, cuanta nieve cuaja (1 normal, 0 nada, 2 el doble) */   /* x, y, z, radio: ahi no cae nada */
+    FUNC("G3D_REPLAY_REC", "IIF", TYPE_INT, g3d_replay_rec_bgd),   /* pistas, valores, hz */
+    FUNC("G3D_REPLAY_TRACK", "II", TYPE_INT, g3d_replay_track_bgd),   /* pista, entidad */
+    FUNC("G3D_REPLAY_VALUE", "IF", TYPE_INT, g3d_replay_value_bgd),
+    FUNC("G3D_REPLAY_CAPTURE", "F", TYPE_INT, g3d_replay_capture_bgd),   /* t en segundos */
+    FUNC("G3D_REPLAY_STOP", "", TYPE_INT, g3d_replay_stop_bgd),
+    FUNC("G3D_REPLAY_CLEAR", "", TYPE_INT, g3d_replay_clear_bgd),
+    FUNC("G3D_REPLAY_RECORDING", "", TYPE_INT, g3d_replay_recording_bgd),
+    FUNC("G3D_REPLAY_SAVE", "SS", TYPE_INT, g3d_replay_save_bgd),   /* archivo, info */
+    FUNC("G3D_REPLAY_LOAD", "S", TYPE_INT, g3d_replay_load_bgd),
+    FUNC("G3D_REPLAY_INFO", "", TYPE_STRING, g3d_replay_info_bgd),
+    FUNC("G3D_REPLAY_PEEK", "S", TYPE_STRING, g3d_replay_peek_bgd),   /* info de un archivo sin cargarlo */
+    FUNC("G3D_REPLAY_START", "", TYPE_FLOAT, g3d_replay_start_bgd),
+    FUNC("G3D_REPLAY_LENGTH", "", TYPE_FLOAT, g3d_replay_length_bgd),
+    FUNC("G3D_REPLAY_FRAMES", "", TYPE_INT, g3d_replay_frames_bgd),
+    FUNC("G3D_REPLAY_APPLY", "F", TYPE_INT, g3d_replay_apply_bgd),   /* coloca las entidades atadas en t */
+    FUNC("G3D_REPLAY_GET", "IF", TYPE_FLOAT, g3d_replay_get_bgd),   /* valor interpolado */
+    FUNC("G3D_REPLAY_GET_STEP", "IF", TYPE_FLOAT, g3d_replay_get_step_bgd),   /* valor sin interpolar */
     FUNC("G3D_CASCADE_SET_COLOR", "IFFF", TYPE_INT, g3d_cascade_set_color_bgd),
     FUNC("G3D_CASCADE_REMOVE", "I", TYPE_INT, g3d_cascade_remove_bgd),
     FUNC("G3D_CASCADE_CLEAR", "", TYPE_INT, g3d_cascade_clear_bgd),

@@ -54,6 +54,10 @@ void g3d_water_render_set_falls(float slope, float drop, float foam, float mist)
 void g3d_water_render_set_caustics(float strength);
 float g3d_water_render_get_caustics(void);
 
+/* Oleaje del agua de interior (lagos, pozas, rios: lo que no esta al nivel del mar) respecto al del mar.
+   0 = espejo con solo rizado .. 1 = el mismo oleaje que el mar. Por defecto 0,12. */
+void g3d_water_render_set_inland(float waves);
+
 /* Beach surf: waves that shoal, break into a white line and run up the sand.
    `amount` 0 disables it. `wavelength` is measured in units of DEPTH (the phase
    follows the bottom, which is what turns the crests to face the shore), `speed`

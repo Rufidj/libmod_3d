@@ -288,6 +288,7 @@ uniform float uOpacity;     // entity opacity 0..1 (1 = opaque); < 1 -> transpar
 uniform vec3  uEntityColor; // per-entity RGB tint (1,1,1 = none), multiplies albedo
 uniform vec4  uWet;         // x: surface wetness, y: puddle level, z: rain falling on them, w: time (all 0 = dry)
 uniform int   uWetGround;   // 1 = this mesh is big enough to be ground (puddles form on it, not on small props)
+uniform float uSnow;        // snow cover 0..1 (G3D_WEATHER_SNOW)
 uniform sampler2D uRoof;    // mapa de techos (libmod_3d_weather.c): altura de lo primero que hay encima, por celda
 uniform float uRoofOn, uRoofCs, uRoofN, uRoofHalf; uniform vec2 uRoofCtr;
 float roofCell(vec2 c, float y) {
@@ -756,6 +757,19 @@ void main() {
         }
     }
 
+    // ---- snow cover: on what faces up, in drifts (noise), thicker the flatter; not under a roof ----
+    float snowK = 0.0;
+    if (uSnow > 0.001) {
+        vec3 gS = normalize(fs_in.normal); if (!frontFace) gS = -gS;
+        vec2 sq = fs_in.position.xz;
+        float sn = wetNoise(sq * 0.07) * 0.55 + wetNoise(sq * 0.31 + 7.0) * 0.30 + wetNoise(sq * 1.9 + 3.0) * 0.15;
+        float up = smoothstep(0.50, 0.92, gS.y);
+        float c = uSnow * 1.35 + (sn - 0.5) * 0.9 - (1.0 - up) * 0.6;
+        snowK = up * smoothstep(0.15, 0.55, c) * (1.0 - roofCover(fs_in.position));
+        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), snowK);
+        normal = normalize(mix(normal, gS, snowK * 0.6));
+    }
+
     // ---- PBR lighting ----
     vec3 N = normal;
     vec3 V = viewDir;
@@ -765,6 +779,7 @@ void main() {
     if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, uvp).r, 0.0, 1.0);
     rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
     rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
+    rough = mix(rough, 0.62, snowK); metal = mix(metal, 0.0, snowK);
     vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
 
     float shadow = calculateShadow();

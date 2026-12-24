@@ -26,7 +26,7 @@ static rhi_geometry *g_dc_geo; static rhi_buffer *g_dc_vb;
 static int g_dc_fallo;
 
 static float reloj(void) {                     /* el de ahora aunque todavia no se haya dibujado este fotograma */
-    Uint32 now = SDL_GetTicks();
+    Uint32 now = g3d_ticks();
     if (!g_dc_ultimo) g_dc_ultimo = now;
     double dt = (now - g_dc_ultimo) / 1000.0; if (dt > 0.25) dt = 0.25;   /* tras una pausa larga no envejece de golpe */
     g_dc_t += dt; g_dc_ultimo = now;

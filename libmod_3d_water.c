@@ -566,7 +566,7 @@ static float g_ripple_strength = 1.0f;
 void g3d_water_set_ripple_strength(float s) { g_ripple_strength = s < 0.0f ? 0.0f : s; }
 
 void g3d_water_ripple(float x, float z, float strength) {
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     int slot = -1; float oldest = 1e30f;
     for (int i = 0; i < MAX_RIPPLES; i++) {
         if (!g_ripples[i].active) { slot = i; break; }
@@ -605,7 +605,7 @@ void g3d_water_add_ripple_source(float x, float z, float strength) {
 
 void g3d_water_tick(void) {
     static float last = -1.0f;
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     if (now - last < 0.35f) return;
     last = now;
     for (int i = 0; i < g_ripple_src_count; i++)
@@ -614,7 +614,7 @@ void g3d_water_tick(void) {
 
 /* Upload the active ripples to whichever water shader is bound. */
 static void set_ripple_uniforms(G3DShaderProgram *sh) {
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     float data[MAX_RIPPLES * 4];
     int n = 0;
     for (int i = 0; i < MAX_RIPPLES; i++) {
@@ -825,7 +825,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
         proj.m[13] = -proj.m[13];
     }
     Mat4 model = mat4_translate(0.0f, g_water.level, 0.0f);
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(g_water.shader);
     g3d_shader_set_mat4(g_water.shader, "uModel", model);
@@ -1192,7 +1192,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5];
         proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13];
     }
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(sh);
     g3d_shader_set_mat4(sh, "uView", view);
@@ -1387,7 +1387,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
         proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5];
         proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13];
     }
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(sh);
     g3d_shader_set_mat4(sh, "uView", view);

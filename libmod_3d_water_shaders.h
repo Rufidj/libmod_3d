@@ -37,6 +37,20 @@ static const char *g3d_water_glsl_common =
     "uniform float uWaveLen;\n"
     "uniform float uWaveSpeed;\n"
     "uniform float uChoppy;\n"
+    /* ---- Agua de interior ------------------------------------------------
+       Un lago, una poza o un rio no tienen MAR DE FONDO: las olas crecen con la
+       distancia libre sobre la que sopla el viento (el fetch), y en cien metros de
+       agua no da para mas que rizado. Con el mismo oleaje que el mar, una poza
+       rompe en espuma de borde a borde. Lo que no esta al nivel del mar se toma
+       por agua de interior y su oleaje se escala por uInlandWaves. */
+    "uniform float uInlandWaves;\n"
+    "float waterOpenness(float level) {\n"
+    "    if (uSeaLevel < -1.0e29) return 0.0;\n"
+    "    return 1.0 - smoothstep(0.4, 1.5, abs(level - uSeaLevel));\n"
+    "}\n"
+    "float waterWaveScale(float level) {\n"
+    "    return mix(uInlandWaves, 1.0, waterOpenness(level));\n"
+    "}\n"
     "\n"
     /* ---- Beach surf ---------------------------------------------------
        Real shore waves are not just chop: they SHOAL (grow and slow as the
@@ -327,8 +341,9 @@ static const char *g3d_water_glsl_common =
        analytic derivative here can know without reading the field anyway. */
     "vec3 waterSurfAdd(vec2 p, float t, inout vec3 nrm) {\n"
     "    if (uSurfAmount <= 0.0 || uSurfHeight <= 0.0) return vec3(0.0);\n"
-    "    float d0 = waterSampleField(p).y;\n"
-    "    if (d0 <= 0.0) return vec3(0.0);\n"
+    "    vec4 f0 = waterSampleField(p);\n"
+    "    float d0 = f0.y;\n"
+    "    if (d0 <= 0.0 || waterOpenness(f0.x) < 0.5) return vec3(0.0);\n"   /* sin rompientes en un lago */
     "    const float e = 0.9;\n"
     "    float h0 = surfHeightAt(p, d0, t);\n"
     "    float hx = surfHeightAt(p + vec2(e, 0.0), waterSampleField(p + vec2(e, 0.0)).y, t);\n"
@@ -369,6 +384,7 @@ static const char *g3d_water_glsl_common =
     "\n"
     "vec3 waterSurface(vec2 p, float scale, out vec3 nrm, out float crest,\n"
     "                  out float fold) {\n"
+    "    scale *= waterWaveScale(waterSampleField(p).x);\n"
     "#if WATER_SPECTRUM\n"
     "    vec2 slope;\n"
     /* Distance-based mip for the geometry. Displacing far-away vertices from
@@ -637,6 +653,7 @@ static const char *g3d_water_glsl_frag =
     "uniform float uOpacity;\n"
     "uniform float uFallFoam;\n"     /* aeration down a waterfall */
     "uniform float uFallMist;\n"     /* the glow where it lands   */
+    "uniform int   uDebug;\n"        /* G3D_WATER_DEBUG: 1 espuma (orilla, cresta+rotura, persistente), 2 choque (hervor, espuma, n) */
     "\n"
     "uniform int   uFogEnabled;\n"
     "uniform vec3  uFogColor;\n"
@@ -730,6 +747,71 @@ static const char *g3d_water_glsl_frag =
     "    return normalize(vec3((n0 - nx) * strength, 0.12, (n0 - nz) * strength));\n"
     "}\n"
     "\n"
+    /* ---- Choque de las cascadas (G3D_CASCADE_*) con la poza ----------------
+       Donde cae una cascada el agua no esta quieta: el chorro entra con aire,
+       la poza HIERVE en el centro (agua batida, blanca y turquesa por las
+       burbujas), salen ondas en anillo que se rompen al alejarse y la espuma se
+       va abriendo en jirones que se deshacen. Todo analitico, sin estado: un
+       transporte radial con dos fases cruzadas (el truco del flow map) lleva la
+       espuma hacia fuera sin que el dibujo se estire. */
+    "uniform int  uImpactN;\n"
+    "uniform vec4 uImpact[8];\n"    /* xyz = centro del pie, w = radio del choque */
+    "uniform vec4 uImpactK[8];\n"   /* x = caudal, y = espuma, zw = medio ancho de la cortina (vector) */
+    "void waterImpacts(vec2 p, float level, out vec2 slope, out float foam, out float churn) {\n"
+    "    slope = vec2(0.0); foam = 0.0; churn = 0.0;\n"
+    "    for (int i = 0; i < 8; i++) {\n"
+    "        if (i >= uImpactN) break;\n"
+    "        vec4 c = uImpact[i]; vec4 k = uImpactK[i];\n"
+    "        if (abs(level - c.y) > 3.0) continue;\n"   /* otra agua (el rio de arriba) */
+    /*     el chorro cae a lo largo de una LINEA (el ancho de la cortina), no en un punto */
+    "        vec2 d = p - c.xz;\n"
+    "        float l2 = dot(k.zw, k.zw);\n"
+    "        float ta = l2 > 1.0e-4 ? clamp(dot(d, k.zw) / l2, -1.0, 1.0) : 0.0;\n"
+    "        d -= k.zw * ta;\n"
+    "        float r = length(d);\n"
+    "        float R0 = max(c.w, 0.5);\n"
+    "        float reach = R0 * (2.4 + 1.6 * k.x);\n"
+    "        if (r > reach * 1.5) continue;\n"
+    "        vec2 dir = d / max(r, 1.0e-3);\n"
+    "        float seed = float(i) * 17.31;\n"
+    /*     el hervidero */
+    "        float core = exp(-(r * r) / (R0 * R0) * 1.2);\n"
+    "        churn = max(churn, core * clamp(k.x, 0.3, 1.6));\n"
+    "        vec2 bq = p * 1.7 + vec2(uTime * 1.9, -uTime * 1.3) + seed;\n"
+    "        float b0 = valueNoise(bq), bx = valueNoise(bq + vec2(0.35, 0.0)), bz = valueNoise(bq + vec2(0.0, 0.35));\n"
+    "        slope += vec2(b0 - bx, b0 - bz) * 2.2 * core * k.x;\n"
+    /*     anillos que salen; la fase se tuerce con ruido para que no sean circulos de compas */
+    "        float wob = valueNoise(dir * 2.3 + vec2(uTime * 0.21, seed)) * 2.5;\n"
+    "        float wl = 1.1 + 0.12 * R0;\n"
+    "        float ph = r * 6.2831853 / wl - uTime * 4.5 + wob;\n"
+    "        float ring = exp(-r / (reach * 0.55)) * smoothstep(R0 * 0.4, R0 * 1.2, r);\n"
+    "        slope += dir * cos(ph) * 0.30 * k.x * ring;\n"
+    /*     espuma: jirones arrastrados hacia fuera; mas rapidos cerca, cada vez mas rotos */
+    "        float sp = 0.9 + 0.9 * k.x;\n"
+    "        float t0 = fract(uTime * 0.12), t1 = fract(uTime * 0.12 + 0.5);\n"
+    "        float w = abs(0.5 - t0) * 2.0;\n"
+    /*     el ruido en coordenadas del MUNDO arrastradas hacia fuera: con la distancia a la linea solo, el
+           dibujo no cambia a lo ancho y sale en franjas rectas */
+    "        vec2 q0 = p - dir * (t0 * sp * 8.3);\n"
+    "        vec2 q1 = p - dir * (t1 * sp * 8.3);\n"
+    "        float n0 = valueNoise(q0 * 0.55 + seed) * 0.62 + valueNoise(q0 * 1.6 + seed + 3.7) * 0.38;\n"
+    "        float n1 = valueNoise(q1 * 0.55 + seed + 9.1) * 0.62 + valueNoise(q1 * 1.6 + seed + 1.3) * 0.38;\n"
+    "        float n = mix(n0, n1, w);\n"
+    "        float cover = 1.0 - smoothstep(R0 * 0.5, reach, r);\n"
+    /*     lejos del centro la espuma se abre en ENCAJE (hebras finas con agua entre medias), no en manchas:
+           las crestas del ruido (1-|2n-1|) dan ese dibujo de red; cerca del hervidero se rellena */
+    "        float lace = 1.0 - abs(n * 2.0 - 1.0);\n"
+    "        float fl = smoothstep(0.90 - 0.14 * cover, 0.975 - 0.05 * cover, lace);\n"
+    "        float fb = smoothstep(0.70, 0.86, n) * cover * cover * cover;\n"
+    "        float f = max(fl * (0.45 + 0.55 * cover), fb);\n"
+    "        f *= smoothstep(reach * 1.5, reach * 0.8, r);\n"
+    /*     el hervidero: casi todo blanco pero roto, con huecos de agua verde que se abren y cierran */
+    "        float hv = valueNoise(p * 0.9 + vec2(uTime * 0.7, -uTime * 0.5) + seed) * 0.6 + n * 0.4;\n"
+    "        f = max(f, smoothstep(0.25, 0.9, core) * smoothstep(0.25, 0.55, hv));\n"
+    "        foam = max(foam, clamp(f * k.y, 0.0, 1.0));\n"
+    "    }\n"
+    "}\n"
+    "\n"
     "#if WATER_SSR\n"
     /* Screen-space reflection. Marches the reflected ray in world space,
        projecting each step to compare against the depth buffer. Returns 0 in
@@ -812,16 +894,20 @@ static const char *g3d_water_glsl_frag =
     /* Rebuild the wave normal here rather than using the interpolated one: the
        automatic mip level is chosen per pixel, so distant water averages its
        waves instead of flickering between them. */
-    "    vec2 sl = waterSpectrumSlopeAuto(vWorldPos.xz, shoal);\n"
+    "    vec2 sl = waterSpectrumSlopeAuto(vWorldPos.xz, shoal * waterWaveScale(vBaseY));\n"
     "    base = normalize(vec3(-sl.x, 1.0, -sl.y));\n"
     "#endif\n"
     "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z));\n"
+    "    vec2 impSlope; float impFoam, impChurn;\n"
+    "    waterImpacts(vWorldPos.xz, vBaseY, impSlope, impFoam, impChurn);\n"
+    "    impFoam *= 1.0 - vFall; impChurn *= 1.0 - vFall;\n"
+    "    N = normalize(N + vec3(-impSlope.x, 0.0, -impSlope.y));\n"
     "    if (dot(N, V) < 0.0) N = reflect(N, V);\n"   /* never shade a back-face */
     /* Averaging the normal threw away sub-pixel wave detail; that detail was
        spreading the highlight, so put the energy back as roughness. Without
        this the distant sea turns into a mirror and the sun glint aliases into
        hard sparkling dots -- the classic specular-aliasing giveaway. */
-    "    float roughDist = uRoughness + 0.28 * (1.0 - detailFade);\n"
+    "    float roughDist = uRoughness + 0.28 * (1.0 - detailFade) + 0.20 * impChurn;\n"
     "\n"
     /* --- how much water the view ray travels through ---------------------- */
     "    float column = vDepth;\n"
@@ -862,6 +948,10 @@ static const char *g3d_water_glsl_frag =
        the real turquoise-to-deep-blue gradient instead of a flat blue tint. */
     "    vec3 T = exp(-uAbsorption * usedColumn);\n"
     "    vec3 body = refracted * T + uScatterColor * (1.0 - T);\n"
+    /* Agua llena de burbujas al pie de una cascada: la luz rebota en el aire y
+       sale clara y turquesa, se ve menos el fondo. */
+    "    vec3 aerated = (uScatterColor * 2.6 + vec3(0.10, 0.16, 0.16)) * (uSunColor * 0.55 + uAmbient * 1.2);\n"
+    "    body = mix(body, aerated, clamp(impChurn * 0.75, 0.0, 0.85));\n"
     "\n"
     /* --- reflection -------------------------------------------------------- */
     "    vec3 R = reflect(-V, N);\n"
@@ -943,7 +1033,7 @@ static const char *g3d_water_glsl_frag =
        with what is left under it -- which is why breakers form on the bar and
        not out at sea, and why they hug the shoreline's shape. */
     "    float surfFoam = 0.0;\n"
-    "    if (uSurfAmount > 0.0 && vDepth > 0.0) {\n"
+    "    if (uSurfAmount > 0.0 && vDepth > 0.0 && waterOpenness(vBaseY) > 0.5) {\n"
     "        float ph = beachPhaseAt(vWorldPos.xz, vDepth, uTime);\n"
     "        float band = sin(ph * 6.2831853);\n"
     "        float crest = max(band, 0.0);\n"
@@ -977,6 +1067,7 @@ static const char *g3d_water_glsl_frag =
     "                    * (1.0 - clamp(breakFoam,  0.0, 1.0))\n"
     "                    * (1.0 - clamp(persist * 0.45, 0.0, 1.0));\n"
     "    float foam = min(cov * uFoamAmount, uFoamMaxCover);\n"
+    "    foam = max(foam, impFoam * 0.92);\n"
     "    vec3 foamColor = (uSunColor * 0.5 + uAmbient) * (0.85 + 0.15 * foamNoise);\n"
     "    color = mix(color, foamColor, foam);\n"
     "\n"
@@ -1047,6 +1138,8 @@ static const char *g3d_water_glsl_frag =
     "        color = mix(color, uFogColor, fogT);\n"
     "    }\n"
     "\n"
+    "    if (uDebug == 1) { FragColor = vec4(shoreFoam, max(crestFoam, breakFoam), persist, 1.0); return; }\n"
+    "    if (uDebug == 2) { FragColor = vec4(impChurn, impFoam, float(uImpactN) / 8.0, 1.0); return; }\n"
     "    FragColor = vec4(color, alpha);\n"
     "}\n";
 
@@ -1176,6 +1269,8 @@ static const char *g3d_water_glsl_caustics_frag =
     "in vec2 vUV;\n"
     "out vec4 FragColor;\n"
     "uniform sampler2D uDepthTex;\n"
+    "uniform sampler2D uSceneTex;\n"   /* el fondo ya iluminado: la cáustica lo AVIVA, no lo pinta */
+    "uniform int   uHasScene;\n"
     "uniform mat4  uInvViewProj;\n"
     "uniform vec3  uSunDir;\n"
     "uniform vec3  uSunColor;\n"
@@ -1256,7 +1351,27 @@ static const char *g3d_water_glsl_caustics_frag =
     "    float byDepth = exp(-h * 0.16) * smoothstep(0.15, 1.6, h);\n"
     /* Whatever colour the water has already absorbed cannot arrive down here. */
     "    vec3 tint = exp(-uAbsorption * h);\n"
-    "    vec3 caustic = uSunColor * tint * (focus * byDepth * uStrength);\n"
+    /* Esta pasada se suma DESPUES de la superficie, encima de ella: lo que llegue
+       aqui tiene que pasar por lo mismo que la imagen del fondo que ya dibujo el
+       agua. Sin esto las venas se pintaban a plena luz sobre la superficie y una
+       poza de diez metros parecia el suelo de una piscina. */
+    "    vec3 view = P - uCameraPos;\n"
+    "    float viewLen = h;\n"
+    "    float fres = 0.0;\n"
+    "    if (uCameraPos.y > level && view.y < -1.0e-4) {\n"
+    "        float te = (level - uCameraPos.y) / view.y;\n"
+    "        vec3 E = uCameraPos + view * te;\n"
+    "        viewLen = length(P - E);\n"
+    "        float ndv = clamp(-normalize(view).y, 0.0, 1.0);\n"
+    "        fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);\n"
+    "    }\n"
+    "    vec3 Tview = exp(-uAbsorption * viewLen);\n"
+    /* Lo que hace una cáustica es concentrar la luz que YA cae sobre el fondo:
+       multiplica el color del fondo (su albedo por la luz del sol), no es una
+       luz blanca. Sin escena capturada, el color del sol como antes. */
+    "    vec3 bed = uSunColor * 0.35;\n"
+    "    if (uHasScene != 0) bed = texture(uSceneTex, vUV).rgb;\n"
+    "    vec3 caustic = bed * tint * Tview * (1.0 - fres) * (focus * byDepth * uStrength * 1.6);\n"
     /* Hard ceiling. Caustics only ever ADD light, so nothing downstream can pull
        an over-bright result back; a single bad frame washes the sea out
        completely. Real caustics are a modest brightening over the sea bed. */
@@ -1477,7 +1592,7 @@ static const char *g3d_water_glsl_foam_comp =
     "        float ph = beachPhaseAt(world, depth, uTime);\n"
     "        float crest = max(sin(ph * 6.2831853), 0.0);\n"
     "        float ratio = crest * surfBreakiness(depth);\n"
-    "        float born = smoothstep(0.80, 1.25, ratio) * smoothstep(0.15, 0.6, depth);\n"
+    "        float born = smoothstep(0.80, 1.25, ratio) * smoothstep(0.15, 0.6, depth) * waterOpenness(f.x);\n"
     "        foam = max(foam, born);\n"
     /*     A little is also churned up in the shallows, where the water is always
            disturbed even between waves. */

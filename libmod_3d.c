@@ -5,6 +5,7 @@
    en los demas .c. El mismo archivo sirve para BennuGD3: lo que cambia de anfitrion
    esta en libmod_3d_host.h y se compila con bgd3/CMakeLists.txt. */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "g3d.h"
 #include "libmod_3d.h"
 #include "libmod_3d_rhi.h"
@@ -824,6 +825,9 @@ int64_t g3d_set_ambient_light_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_ambient_light(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return __r;
 }
+int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_fog_sky(*(float *)&params[0]);
+}
 int64_t g3d_set_fog_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_fog((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
     return __r;
@@ -1031,6 +1035,9 @@ int64_t g3d_watersim_settle_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params) {
     g3d_watersim_set_evaporation(*(float *)&params[0]);
     return 1;
+}
+int64_t g3d_water_set_inland_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_water_set_inland(*(float *)&params[0]);
 }
 int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_water_set_caustics(*(float *)&params[0]);
@@ -1730,6 +1737,10 @@ int64_t g3d_cascade_set_style_bgd(INSTANCE *my, int64_t *params) {
     g3d_cascade_set_style((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return 1;
 }
+int64_t g3d_cascade_set_launch_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cascade_set_launch((int)params[0], *(float *)&params[1]);
+    return 1;
+}
 int64_t g3d_cascade_set_color_bgd(INSTANCE *my, int64_t *params) {
     g3d_cascade_set_color((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return 1;
@@ -1899,6 +1910,10 @@ int64_t g3d_camera_set_projection_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_camera_set_fov_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_camera_set_fov(params[0], *(float *)&params[1]);
+    return __r;
+}
+int64_t g3d_camera_set_clip_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_camera_set_clip(params[0], *(float *)&params[1], *(float *)&params[2]);
     return __r;
 }
 int64_t g3d_char_create_bgd(INSTANCE *my, int64_t *params) {
@@ -2344,7 +2359,7 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             {
                 static Uint32 ultimo = 0;
                 static float  paso   = 1.0f / 60.0f;
-                Uint32 ahora = SDL_GetTicks();
+                Uint32 ahora = g3d_ticks();
                 if ( ahora != ultimo ) {
                     if ( ultimo ) {
                         paso = ( ahora - ultimo ) / 1000.0f;
@@ -2367,7 +2382,7 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             {   /* el mismo paso de tiempo que las telas: medido aqui, una vez por frame */
                 static Uint32 ultimo = 0;
                 static float  paso   = 1.0f / 60.0f;
-                Uint32 ahora = SDL_GetTicks();
+                Uint32 ahora = g3d_ticks();
                 if ( ahora != ultimo ) {
                     if ( ultimo ) {
                         paso = ( ahora - ultimo ) / 1000.0f;
@@ -2421,7 +2436,7 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
                 g3d_camera_look_at_impl( cam, vec3_make( tx, ty, tz ), vec3_make( 0.0f, 1.0f, 0.0f ) );
 
                 float fov = (float) LOCDOUBLE( libmod_3d, i, LOC3D_FOV );
-                g3d_camera_set_perspective( cam, fov, 16.0f / 9.0f, 0.1f, 1000.0f );
+                g3d_camera_set_perspective( cam, fov, 16.0f / 9.0f, cam->near_plane, cam->far_plane );
             }
             break;
         }
@@ -2592,3 +2607,41 @@ int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[0]);
     return r;
 }
+
+/* ---- reloj de los efectos, nieve cuajada y repeticiones ---- */
+#include "libmod_3d_replay.h"
+int64_t g3d_set_time_scale_bgd(INSTANCE *my, int64_t *params) { g3d_set_time_scale(*(float *)&params[0]); return 1; }
+int64_t g3d_get_time_scale_bgd(INSTANCE *my, int64_t *params) { float f = g3d_get_time_scale(); return *(int32_t *)&f; }
+int64_t g3d_weather_snow_bgd(INSTANCE *my, int64_t *params) { g3d_weather_snow(*(float *)&params[0]); return 1; }
+int64_t g3d_entity_set_snow_bgd(INSTANCE *my, int64_t *params) { return g3d_entity_impl_set_snow((int)params[0], *(float *)&params[1]); }
+int64_t g3d_weather_hole_bgd(INSTANCE *my, int64_t *params) { g3d_weather_hole(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); return 1; }
+int64_t g3d_replay_rec_bgd(INSTANCE *my, int64_t *params) { return g3d_replay_rec((int)params[0], (int)params[1], *(float *)&params[2]); }
+int64_t g3d_replay_track_bgd(INSTANCE *my, int64_t *params) { g3d_replay_track((int)params[0], (int)params[1]); return 1; }
+int64_t g3d_replay_value_bgd(INSTANCE *my, int64_t *params) { g3d_replay_value((int)params[0], *(float *)&params[1]); return 1; }
+int64_t g3d_replay_capture_bgd(INSTANCE *my, int64_t *params) { return g3d_replay_capture(*(float *)&params[0]); }
+int64_t g3d_replay_stop_bgd(INSTANCE *my, int64_t *params) { g3d_replay_stop(); return 1; }
+int64_t g3d_replay_clear_bgd(INSTANCE *my, int64_t *params) { g3d_replay_clear(); return 1; }
+int64_t g3d_replay_recording_bgd(INSTANCE *my, int64_t *params) { return g3d_replay_recording(); }
+int64_t g3d_replay_save_bgd(INSTANCE *my, int64_t *params) {
+    int r = g3d_replay_save(string_get(params[0]), string_get(params[1]));
+    string_discard(params[0]); string_discard(params[1]);
+    return r;
+}
+int64_t g3d_replay_load_bgd(INSTANCE *my, int64_t *params) {
+    int r = g3d_replay_load(string_get(params[0]));
+    string_discard(params[0]);
+    return r;
+}
+int64_t g3d_replay_info_bgd(INSTANCE *my, int64_t *params) {
+    int64_t str = string_new(g3d_replay_info()); string_use(str); return str;
+}
+int64_t g3d_replay_peek_bgd(INSTANCE *my, int64_t *params) {
+    int64_t str = string_new(g3d_replay_peek(string_get(params[0])));
+    string_discard(params[0]); string_use(str); return str;
+}
+int64_t g3d_replay_start_bgd(INSTANCE *my, int64_t *params) { float f = g3d_replay_start(); return *(int32_t *)&f; }
+int64_t g3d_replay_length_bgd(INSTANCE *my, int64_t *params) { float f = g3d_replay_length(); return *(int32_t *)&f; }
+int64_t g3d_replay_frames_bgd(INSTANCE *my, int64_t *params) { return g3d_replay_frames(); }
+int64_t g3d_replay_apply_bgd(INSTANCE *my, int64_t *params) { g3d_replay_apply(*(float *)&params[0]); return 1; }
+int64_t g3d_replay_get_bgd(INSTANCE *my, int64_t *params) { float f = g3d_replay_get((int)params[0], *(float *)&params[1]); return *(int32_t *)&f; }
+int64_t g3d_replay_get_step_bgd(INSTANCE *my, int64_t *params) { float f = g3d_replay_get_step((int)params[0], *(float *)&params[1]); return *(int32_t *)&f; }

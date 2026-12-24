@@ -15,6 +15,8 @@
 #define G3D_SHADOW_EVERY_DEFAULT 1
 #endif
 static int g3d_dev_cfg(const char *key, int def);
+static float g_fog_sky;               /* G3D_SET_FOG_SKY (definida junto a g3d_renderer_set_fog) */
+static void fog_apply_sky(void);
 static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3d_rt.c): 1 = sombras, 2 = y reflejos */
 static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de sombras del sol */
 #include "libmod_3d_renderer.h"
@@ -596,6 +598,7 @@ void g3d_renderer_set_backface_cull(int enabled) { g_backface_cull = enabled ? 1
 /* Opacity + RGB tint for the mesh currently being drawn (set per entity by the
    forward pass; read by render_mesh -> uOpacity / uEntityColor). */
 static float g_draw_opacity = 1.0f;
+static float g_draw_snow = 1.0f;     /* nieve de la entidad que se dibuja (G3D_ENTITY_SET_SNOW) */
 static float g_draw_tint[3] = { 1.0f, 1.0f, 1.0f };
 
 /* A real blend mode (anything except NONE/NORMAL/DISABLED) must go through the
@@ -1227,7 +1230,7 @@ void g3d_renderer_underwater_pass(void) {
     g3d_shader_use(sh);
     rhi_texture_bind(g_renderer.scene_cap, 0);
     g3d_shader_set_int(sh, "uScene", 0);
-    g3d_shader_set_float(sh, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(sh, "uStr", g_renderer.underwater_strength);
     g3d_shader_set_vec3(sh, "uTint", vec3_make(g_renderer.underwater_tint[0],
                                                g_renderer.underwater_tint[1],
@@ -1806,7 +1809,7 @@ void g3d_renderer_cloud_pass(void) {
     g3d_shader_set_vec3(sh, "uSunDir", vec3_make(sdir[0], sdir[1], sdir[2]));
     g3d_shader_set_vec3(sh, "uSunColor", vec3_make(scol[0], scol[1], scol[2]));
     g3d_shader_set_vec3(sh, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
-    g3d_shader_set_float(sh, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(sh, "uCloudCover", cover);
     g3d_shader_set_float(sh, "uCloudSpeed", speed);
     g3d_shader_set_float(sh, "uCloudBase", base);
@@ -1926,7 +1929,7 @@ void g3d_renderer_rt_refl_pass(void) {
     g3d_shader_set_float(sh, "uFogStart", g_renderer.fog_start); g3d_shader_set_float(sh, "uFogEnd", g_renderer.fog_end);
     {   float cover = 0.0f, base = 0.0f, thick = 1.0f, speed = 1.0f;
         g3d_sky_low_clouds(&cover, &base, &thick, &speed);
-        g3d_shader_set_float(sh, "uTime", (float)SDL_GetTicks() / 1000.0f); g3d_shader_set_vec3(sh, "uSunDir", sun_toward);
+        g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f); g3d_shader_set_vec3(sh, "uSunDir", sun_toward);
         g3d_shader_set_float(sh, "uCloudCover", cover); g3d_shader_set_float(sh, "uCloudBase", base);
         g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
@@ -2318,6 +2321,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
         int is_transparent = (entity->opacity < 0.996f) || blend_is_special(entity->blend_mode);
         if (is_transparent != want_transparent) continue;
         g_draw_opacity = entity->opacity;
+        g_draw_snow = entity->snow_set ? entity->snow_mul : 1.0f;
         g_draw_tint[0] = entity->tint[0];
         g_draw_tint[1] = entity->tint[1];
         g_draw_tint[2] = entity->tint[2];
@@ -2521,6 +2525,8 @@ void g3d_renderer_forward_pass(void) {
 
     G3DCamera *camera = g_renderer.active_camera;
     g3d_camera_update(camera);
+    {   static int nof = -1; if (nof < 0) nof = getenv("G3D_NOFRUSTUM") != NULL;   /* pruebas: sin descarte por la vista */
+        if (nof) g_renderer.frustum_culling_enabled = 0; }
     if (g_renderer.frustum_culling_enabled)
         g3d_camera_update_frustum(camera);
 
@@ -2534,7 +2540,7 @@ void g3d_renderer_forward_pass(void) {
     /* Opaque only. Transparent entities are drawn later (after the sky) so the
        sky doesn't repaint them where there's no opaque geometry behind. */
     draw_scene_entities(camera, entities, entity_count, 0);
-    g_draw_opacity = 1.0f;
+    g_draw_opacity = 1.0f; g_draw_snow = 1.0f;
     g_draw_tint[0] = g_draw_tint[1] = g_draw_tint[2] = 1.0f;
 }
 
@@ -2561,7 +2567,7 @@ void g3d_renderer_transparent_pass(void) {
     rhi_set_depth_write(1);
     rhi_set_blend(RHI_BLEND_NONE);
 #endif
-    g_draw_opacity = 1.0f;
+    g_draw_opacity = 1.0f; g_draw_snow = 1.0f;
     g_draw_tint[0] = g_draw_tint[1] = g_draw_tint[2] = 1.0f;
 }
 
@@ -2698,6 +2704,7 @@ static void g_stg_report(void) {
 }
 #endif
 void g3d_renderer_render(void) {
+    if (g_fog_sky > 0.0f) fog_apply_sky();   /* el cielo puede haber cambiado despues de G3D_SET_FOG */
 #ifndef G3D_STAGE_TRACE
     if (g_stg_frame == 0) { g_stg_t0 = g_stg_now(); g_stg_last = g_stg_t0; }
     G3D_STG("OUTSIDE_3d(script+2d+present)");   /* time since the previous frame's render ended */
@@ -2856,8 +2863,6 @@ void g3d_renderer_render(void) {
 #else
     if (!g3d_dev_cfg("nocapture", 0) && (g3d_water_is_enabled() || g3d_fluid_count() > 0 || (g3d_watersim_active() && field_in_view) || g3d_voxwater_active())) {
 #endif
-        g3d_renderer_capture_scene();
-        G3D_STG("capture_scene");
         {   /* the depth copy is a CPU-side blit on the PS5 (~2.3 ms): refresh it every 2nd frame, the water only
                uses it for refraction/soft edges (default 2 on PS5, 1 elsewhere; cfg depth_every) */
             static unsigned int dn = 0;
@@ -2870,6 +2875,11 @@ void g3d_renderer_render(void) {
                 g3d_renderer_capture_depth();   /* for screen-space reflections in the water */
         }
         G3D_STG("capture_depth");
+        /* Las cortinas de las cascadas ANTES de copiar el color: asi la poza las refleja (SSR) y las ve a traves
+           del agua. Despues de la profundidad, que ellas usan para fundirse con la roca y no la escriben. */
+        g3d_cascade_render_curtains(g_renderer.active_camera, g_renderer.flip_y);
+        g3d_renderer_capture_scene();
+        G3D_STG("capture_scene");
     }
     if (!g3d_dev_cfg("nowater", 0)) g3d_water_render_pass(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_water_render_pass");
@@ -2879,11 +2889,11 @@ void g3d_renderer_render(void) {
        On voxel terrain the 3D voxel water owns everything -> don't draw the 2.5D. */
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
         static unsigned int wsim_last = 0;
-        unsigned int now = SDL_GetTicks();
+        unsigned int now = g3d_ticks();
         float dt = wsim_last ? (now - wsim_last) / 1000.0f : 0.016f;
         wsim_last = now;
         if (dt > 0.1f) dt = 0.1f;
-        g3d_watersim_step(dt);
+        if (dt > 0.0f) g3d_watersim_step(dt);
     G3D_STG("watersim_step");
         /* Droplets at the foot of the falls and off anything solid standing in
            moving water. Before the particle pass below, so they are drawn the
@@ -2895,11 +2905,11 @@ void g3d_renderer_render(void) {
     /* 3D voxel water (fills caves, waterfalls): advance + draw */
     if (g3d_voxwater_active()) {
         static unsigned int vw_last = 0;
-        unsigned int now = SDL_GetTicks();
+        unsigned int now = g3d_ticks();
         float dt = vw_last ? (now - vw_last) / 1000.0f : 0.016f;
         vw_last = now;
         if (dt > 0.1f) dt = 0.1f;
-        g3d_voxwater_step(dt);
+        if (dt > 0.0f) g3d_voxwater_step(dt);
         g3d_voxwater_render(g_renderer.active_camera, g_renderer.flip_y);
     }
     g3d_flow_render_pass(g_renderer.active_camera, g_renderer.flip_y);
@@ -3243,6 +3253,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         }
         g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
         g3d_shader_set_int(shader, "uWetGround", ground);
+        {   float sn = g3d_weather_get_snow() * g_draw_snow; g3d_shader_set_float(shader, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
             g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
         if (g_renderer_phong_rt == 2) {   /* reflejos por rayos (variante del PBR); G3D_RT_VERREFL=1: el suelo mojado muestra solo el reflejo */
@@ -3250,7 +3261,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
         }
         {   extern float g3d_weather_sky_occlusion(void);   /* bajo techo, seco y sin la luz del cielo */
-            if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
+            if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
             else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }
     g3d_shader_set_vec3(shader, "uEntityColor",
@@ -3286,7 +3297,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     {
         float cover = 0.0f, base = 0.0f, thick = 1.0f, speed = 1.0f;
         g3d_sky_low_clouds(&cover, &base, &thick, &speed);
-        g3d_shader_set_float(shader, "uTime", (float)SDL_GetTicks() / 1000.0f);
+        g3d_shader_set_float(shader, "uTime", (float)g3d_ticks() / 1000.0f);
         g3d_shader_set_vec3(shader, "uSunDir", sun_toward);
         g3d_shader_set_float(shader, "uCloudCover", cover);
         g3d_shader_set_float(shader, "uCloudBase", base);
@@ -3461,11 +3472,26 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
    ============================================================================
  */
 
+/* G3D_SET_FOG_SKY: cuanto sigue el color de la niebla al del cielo en el horizonte (0 = el color pedido, 1 = el del cielo).
+   Con un mundo grande lo lejano acaba del color de la niebla; si no es el del cielo queda una franja de otro color. */
+static float g_fog_user[3] = { 0.6f, 0.7f, 0.8f };
+static float g_fog_sky = 0.0f;
+static void fog_apply_sky(void) {
+    float sc[3];
+    extern int g3d_sky_horizon_color(float out[3]);
+    for (int i = 0; i < 3; i++) g_renderer.fog_color[i] = g_fog_user[i];
+    if (g_fog_sky > 0.0f && g3d_sky_horizon_color(sc))
+        for (int i = 0; i < 3; i++) g_renderer.fog_color[i] = g_fog_user[i] + (sc[i] - g_fog_user[i]) * g_fog_sky;
+}
+void g3d_renderer_set_fog_sky(float amount) {
+    g_fog_sky = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    fog_apply_sky();
+}
+
 void g3d_renderer_set_fog(int enabled, Vec3 color, float start, float end) {
     g_renderer.fog_enabled = enabled;
-    g_renderer.fog_color[0] = color.x;
-    g_renderer.fog_color[1] = color.y;
-    g_renderer.fog_color[2] = color.z;
+    g_fog_user[0] = color.x; g_fog_user[1] = color.y; g_fog_user[2] = color.z;
+    fog_apply_sky();
     g_renderer.fog_start = start;
     g_renderer.fog_end = end;
 }
@@ -3535,3 +3561,15 @@ void g3d_renderer_draw_bounding_box(Vec3 min, Vec3 max, Vec3 color) {
 void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color) {
     /* TODO: Debug visualization of camera frustum */
 }
+
+/* ---- reloj de los efectos ---- */
+static double g_clk_ms = 0.0; static Uint32 g_clk_real = 0; static float g_clk_scale = 1.0f;
+unsigned int g3d_ticks(void) {
+    Uint32 r = SDL_GetTicks();
+    if (!g_clk_real) { g_clk_real = r; g_clk_ms = (double)r; }
+    g_clk_ms += (double)(Uint32)(r - g_clk_real) * (double)g_clk_scale;
+    g_clk_real = r;
+    return (unsigned int)g_clk_ms;
+}
+void g3d_set_time_scale(float s) { g3d_ticks(); g_clk_scale = s < 0.0f ? 0.0f : (s > 8.0f ? 8.0f : s); }
+float g3d_get_time_scale(void) { return g_clk_scale; }

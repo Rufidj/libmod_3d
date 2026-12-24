@@ -2,6 +2,7 @@
  * libmod_3d_cloth.c - Cloth simulation (Verlet + distance constraints)
  */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_cloth.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
@@ -53,7 +54,7 @@ static int       g_push_n = 0;
 int g3d_cloth_push_capsule(float ax, float ay, float az,
                            float bx, float by, float bz, float radius) {
     if (radius <= 0.0f) return 0;
-    Uint32 ahora = SDL_GetTicks();
+    Uint32 ahora = g3d_ticks();
     Vec3 a = vec3_make(ax, ay, az), b = vec3_make(bx, by, bz);
     /* si ese mismo sitio ya estaba empujando, se refresca en vez de crecer */
     for (int i = 0; i < g_push_n; i++) {
@@ -109,7 +110,7 @@ int g3d_push_apply(float *x, float *y, float *z) {
 
 /* Se quedan los de este frame (60 ms de margen); los demas se caen de la lista. */
 void g3d_push_caducar(void) {
-    Uint32 ahora = SDL_GetTicks();
+    Uint32 ahora = g3d_ticks();
     int j = 0;
     for (int i = 0; i < g_push_n; i++)
         if (ahora - g_push[i].t <= 60) { g_push_hit[j] = g_push_hit[i]; g_push[j++] = g_push[i]; }
@@ -256,7 +257,7 @@ void g3d_cloth_update(int cloth, float dt) {
     Cloth *c = get(cloth); if (!c) return;
     if (dt <= 0.0f) dt = 1.0f / 60.0f;
     if (dt > 0.05f) dt = 0.05f;
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
     int np = c->nx * c->ny;
 
     /* Verlet integration */

@@ -1138,6 +1138,10 @@ int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float e
     g3d_renderer_set_fog(enabled, vec3_make(r, g, b), start, end);
     return 1;
 }
+int64_t g3d_set_fog_sky(float amount) {
+    g3d_renderer_set_fog_sky(amount);
+    return 1;
+}
 
 /* Sky / skybox */
 
@@ -1398,6 +1402,10 @@ int64_t g3d_watersim_set_viscosity(float scale) {
 
 int64_t g3d_water_set_caustics(float strength) {
     g3d_water_render_set_caustics(strength);
+    return 1;
+}
+int64_t g3d_water_set_inland(float waves) {
+    g3d_water_render_set_inland(waves);
     return 1;
 }
 int64_t g3d_water_set_underwater_look(float visibility, float shafts) {
@@ -1672,7 +1680,15 @@ int64_t g3d_camera_set_fov(int64_t camera_id, float fov) {
     G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
     if (!cam)
         return 0;
-    g3d_camera_set_perspective(cam, fov, 16.0f / 9.0f, 0.1f, 1000.0f);
+    /* conserva los planos de recorte de la camara (G3D_CAMERA_SET_CLIP): antes se reponian 0,1 y 1000 en cada llamada
+       y todo lo que pasara de 1 km desaparecia (montanas que "se iban dibujando" al acercarse) */
+    g3d_camera_set_perspective(cam, fov, 16.0f / 9.0f, cam->near_plane, cam->far_plane);
+    return 1;
+}
+int64_t g3d_camera_set_clip(int64_t camera_id, float near_d, float far_d) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam || !(near_d > 0.0f) || !(far_d > near_d)) return 0;
+    g3d_camera_set_perspective(cam, cam->fov, cam->aspect_ratio, near_d, far_d);
     return 1;
 }
 

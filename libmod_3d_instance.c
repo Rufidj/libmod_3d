@@ -75,6 +75,7 @@ static const char *inst_frag =
     "uniform mat4 uLightSpace2;\n"
     "uniform int uHasShadow;\n"
     "uniform int uAlphaCut;\n"       /* 1 = alpha-test (foliage); 0 = solid (creatures) */
+    "uniform float uSnow;\n"         /* nieve cuajada (G3D_WEATHER_SNOW), solo en las que no tienen esqueleto */
     "out vec4 FragColor;\n"
     "float pcfA(vec2 uv, float cur, float bias) {\n"
     "    float sh = 0.0;\n"
@@ -103,6 +104,9 @@ static const char *inst_frag =
     "void main() {\n"
     "    vec3 albedo = uHasTex == 1 ? texture(uTex, vUV).rgb : vec3(0.4, 0.6, 0.3);\n"
     "    if (uAlphaCut == 1 && uHasTex == 1 && texture(uTex, vUV).a < 0.5) discard;\n"  /* alpha-cut leaves only */
+    "    if (uSnow > 0.001) { float up = smoothstep(0.25, 0.85, normalize(vN).y);\n"
+    "        float n = fract(sin(dot(floor(vWP.xz * 1.7), vec2(12.9898, 78.233))) * 43758.5453);\n"
+    "        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), up * clamp(uSnow * 1.3 - n * 0.35, 0.0, 1.0)); }\n"
     "    float d = max(dot(normalize(vN), normalize(-uLightDir)), 0.0);\n"
     "    float sh = shadowAt();\n"
     "    vec3 col = albedo * (uAmbient + uLightColor * d * (1.0 - sh * 0.7));\n"
@@ -541,6 +545,9 @@ void g3d_instances_set(int group, int index, float x, float y, float z,
     for (int k = 0; k < 16; k++)
         gr->mats[index * 16 + k] = m.m[k];
     gr->dirty = 1;
+    /* La rejilla del descarte guarda en que celda cae cada copia: si se mueve y no se rehace, la copia se sigue
+       descartando con la caja de su celda vieja (algo que cambia de sitio desaparece al salir de ella). */
+    gr->grid_dirty = 1;
 }
 
 void g3d_instances_set_wind(int group, float strength) {
@@ -671,7 +678,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
     for (int i = 0; i < MAX_GROUPS; i++) if (g_inst.g[i].active && g_inst.g[i].count) any = 1;
     if (!any) return;
 
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     g3d_shader_use(g_inst.depth_shader);
     g3d_shader_set_mat4(g_inst.depth_shader, "uLightSpace", light_space);
     g3d_shader_set_float(g_inst.depth_shader, "uTime", now);
@@ -804,7 +811,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     }
 
     /* Set the common uniforms on BOTH the static and the skinned shader. */
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     int shadows = g3d_renderer_shadows_on();
     if (shadows) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
     Mat4 lspace = g3d_renderer_light_space();
@@ -815,6 +822,8 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         g3d_shader_set_mat4(sp, "uView", view);
         g3d_shader_set_mat4(sp, "uProjection", proj);
         g3d_shader_set_float(sp, "uTime", now);
+        {   extern float g3d_weather_get_snow(void);
+            g3d_shader_set_float(sp, "uSnow", s == 0 ? g3d_weather_get_snow() : 0.0f); }
         g3d_shader_set_vec3(sp, "uLightDir", ldir);
         g3d_shader_set_vec3(sp, "uLightColor", lcol);
         /* La ambiental sale del CIELO, no de un valor fijo. Estaba clavada en

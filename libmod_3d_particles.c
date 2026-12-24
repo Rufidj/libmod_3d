@@ -2,6 +2,7 @@
  * libmod_3d_particles.c - point-sprite particle system
  */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_particles.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
@@ -249,7 +250,7 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
 
 #ifndef VITA
     /* dt from the wall clock (capped) */
-    unsigned int now = SDL_GetTicks();
+    unsigned int now = g3d_ticks();
     float dt = (g_part.last_ticks > 0) ? (now - g_part.last_ticks) / 1000.0f : 0.016f;
     g_part.last_ticks = now;
     if (dt > 0.05f) dt = 0.05f;

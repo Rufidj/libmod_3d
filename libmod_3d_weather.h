@@ -33,4 +33,9 @@ float g3d_weather_shelter(void);                                 /* 0..1: cuanto
 #ifdef __cplusplus
 }
 #endif
+/* NIEVE CUAJADA: 0..1, cuanto blanquea lo que mira hacia arriba (suelo, techos, copas), a manchas, no bajo techo */
+void  g3d_weather_snow(float amount);
+void  g3d_weather_hole(float x, float y, float z, float r);   /* sin copos ni gotas dentro de esa esfera (un coche, r = 0 nada) */
+float g3d_weather_get_snow(void);
+
 #endif

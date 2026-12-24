@@ -1,6 +1,7 @@
 /*
  * libmod_3d_weather.c - nieve y lluvia (ver libmod_3d_weather.h).
  */
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include <stdint.h>
 #include "libmod_3d_weather.h"
 #include "libmod_3d_shader.h"
@@ -57,7 +58,7 @@ float g3d_weather_puddle_at(float x, float z) {
     float edge = 0.97f - g_puddle * 0.47f;
     return w_step(edge - 0.035f, edge + 0.035f, n) * w_step(0.0f, 0.10f, g_puddle);
 }
-void g3d_weather_get_wetness(float out[4]) { out[0] = g_wet; out[1] = g_puddle; out[2] = g_wet_rain; out[3] = (float)(SDL_GetTicks() % 1000000u) * 0.001f; }
+void g3d_weather_get_wetness(float out[4]) { out[0] = g_wet; out[1] = g_puddle; out[2] = g_wet_rain; out[3] = (float)(g3d_ticks() % 1000000u) * 0.001f; }
 
 #ifndef VITA
 static G3DShaderProgram *g_w_shader = NULL;
@@ -68,6 +69,7 @@ static const char *w_vert =
     "uniform mat4 uVP; uniform vec3 uCam; uniform vec3 uRight; uniform float uTime; uniform float uCount;\n"
     "uniform vec3 uWind; uniform float uType; uniform float uSize; uniform float uSpeed; uniform vec3 uBox;\n"
     "uniform sampler2D uRoof; uniform float uRoofOn; uniform float uRoofCs; uniform float uRoofN; uniform vec2 uRoofCtr; uniform float uRoofHalf;\n"   /* mapa de techos */
+    "uniform vec4 uHole;\n"   /* esfera sin copos (el coche con la camara dentro) */
     "out vec2 vUV; out float vA;\n"
     "float h1(float n){ return fract(sin(n*12.9898)*43758.5453); }\n"
     "void main(){\n"
@@ -83,6 +85,7 @@ static const char *w_vert =
     "  vec3 w = uCam + rel;\n"
     /* bajo techo (tunel, cueva, puente) no cae: la gota solo se ve por encima de lo primero que hay en su vertical */
     "  if (uRoofOn > 0.5 && max(abs(w.x-uRoofCtr.x), abs(w.z-uRoofCtr.y)) < uRoofHalf && w.y < texelFetch(uRoof, ivec2(mod(floor(w.xz / uRoofCs), uRoofN)), 0).r) { gl_Position = vec4(2.0,2.0,2.0,1.0); vUV = vec2(0.0); vA = 0.0; return; }\n"
+    "  if (uHole.w > 0.0 && length(w - uHole.xyz) < uHole.w) { gl_Position = vec4(2.0,2.0,2.0,1.0); vUV = vec2(0.0); vA = 0.0; return; }\n"
     "  vec2 q = (c==0)?vec2(-0.5,-0.5):(c==1)?vec2(0.5,-0.5):(c==2)?vec2(0.5,0.5):(c==3)?vec2(-0.5,-0.5):(c==4)?vec2(0.5,0.5):vec2(-0.5,0.5);\n"
     "  vec3 pos;\n"
     "  if (snow) { float s = (0.055 + 0.085*h1(fid+9.0)) * uSize; pos = w + (uRight*q.x + vec3(0.0,1.0,0.0)*q.y) * s; }\n"
@@ -127,6 +130,8 @@ static const char *w_frag =
 extern float g3d_jolt_ground_below(float x, float z, float y_top, float y_min);
 extern int g3d_jolt_mesh_count(void);
 #endif
+static float  g_hole[4];
+void g3d_weather_hole(float x, float y, float z, float r) { g_hole[0] = x; g_hole[1] = y; g_hole[2] = z; g_hole[3] = r > 0.0f ? r : 0.0f; }
 static float  g_roof[ROOF_N * ROOF_N];
 static int    g_roof_cx[ROOF_N * ROOF_N], g_roof_cz[ROOF_N * ROOF_N];
 static unsigned char g_roof_ok[ROOF_N * ROOF_N];
@@ -145,7 +150,8 @@ float g3d_weather_sky_occlusion(void) {
     return g_sky_occ;
 }
 void g3d_weather_set_sky_occlusion(float k) { g_sky_occ = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k); }
-static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f || g3d_weather_sky_occlusion() > 0.001f; }
+float g3d_weather_get_snow(void);
+static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f; }
 
 /* altura de lo que hay encima de la celda del mundo (X, Z); ROOF_NADA si no se sabe */
 static float roof_celda(int X, int Z) {
@@ -326,7 +332,7 @@ static void vita_weather_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_mat4(g_wv_shader, "uVP", mat4_multiply(proj, view));
     g3d_shader_set_vec3(g_wv_shader, "uCam", camera->position);
     g3d_shader_set_vec3(g_wv_shader, "uRight", g3d_camera_get_right(camera));
-    g3d_shader_set_float(g_wv_shader, "uTime", (float)(SDL_GetTicks() % 600000u) * 0.001f);
+    g3d_shader_set_float(g_wv_shader, "uTime", (float)(g3d_ticks() % 600000u) * 0.001f);
     g3d_shader_set_vec3(g_wv_shader, "uWind", vec3_make(g_w_wind[0], 0.0f, g_w_wind[1]));
     g3d_shader_set_float(g_wv_shader, "uSnow", nieve ? 1.0f : 0.0f);
     g3d_shader_set_float(g_wv_shader, "uSize", g_w_size);
@@ -355,7 +361,7 @@ void g3d_weather_render(G3DCamera *camera, int flip_y) {
     if (flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
     Mat4 vp = mat4_multiply(proj, view);
     Vec3 cR = g3d_camera_get_right(camera);
-    float time = (float)fmod((double)SDL_GetTicks() / 1000.0, 3600.0);
+    float time = (float)fmod((double)g3d_ticks() / 1000.0, 3600.0);
     float maxn = (g_w_type == 1) ? 8000.0f : 6000.0f;
     float color[3] = { g_w_col[0], g_w_col[1], g_w_col[2] };
     if (!g_w_style_set) {                            /* por defecto: nieve blanca, lluvia azulada */
@@ -364,6 +370,7 @@ void g3d_weather_render(G3DCamera *camera, int flip_y) {
     g3d_shader_use(g_w_shader);
     g3d_shader_set_mat4(g_w_shader, "uVP", vp);
     g3d_shader_set_vec3(g_w_shader, "uCam", camera->position);
+    { Vec4 hv = { g_hole[0], g_hole[1], g_hole[2], g_hole[3] }; g3d_shader_set_vec4(g_w_shader, "uHole", hv); }
     g3d_shader_set_vec3(g_w_shader, "uRight", cR);
     g3d_shader_set_float(g_w_shader, "uTime", time);
     g3d_shader_set_float(g_w_shader, "uCount", maxn * g_w_int);
@@ -387,3 +394,8 @@ void g3d_weather_render(G3DCamera *camera, int flip_y) {
     (void)camera; (void)flip_y;
 #endif
 }
+
+/* nieve cuajada (ver libmod_3d_weather.h) */
+static float g_snow_cover = 0.0f;
+void  g3d_weather_snow(float amount) { g_snow_cover = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount); }
+float g3d_weather_get_snow(void) { return g_snow_cover; }

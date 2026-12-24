@@ -252,6 +252,17 @@ int g3d_entity_impl_set_material(int entity_id, int material_id) {
     return 1;
 }
 
+/* Cuanta nieve cuaja en la entidad (y sus piezas): por cuanto se multiplica la de G3D_WEATHER_SNOW (0 = nada). */
+int g3d_entity_impl_set_snow(int entity_id, float mul) {
+    G3DEntity *entity = g3d_entity_impl_get(entity_id);
+    if (!entity) return 0;
+    entity->snow_set = 1; entity->snow_mul = mul < 0.0f ? 0.0f : mul;
+    for (int i = 0; entity->has_child && i < g_entity_count; i++)
+        if (g_entities[i].active && g_entities[i].parent_id == entity_id && i != entity_id)
+            g3d_entity_impl_set_snow(i, mul);
+    return 1;
+}
+
 int g3d_entity_impl_set_alpha(int entity_id, float opacity) {
     G3DEntity *entity = g3d_entity_impl_get(entity_id);
     if (!entity)
