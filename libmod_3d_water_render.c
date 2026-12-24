@@ -62,6 +62,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
    its detail in real vertices. */
 #define WR_PATCHES_TESS 96
 #define WR_PATCHES_FLAT 320
+#define WR_FINE_EXTENT 1600.0f   /* lado de la rejilla fina alrededor de la camara (sin teselacion): 5 m por cuadro */
 
 #ifndef VITA
 
@@ -983,7 +984,26 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
 
-    rhi_draw_indexed(R.geo, R.use_tess ? RHI_TOPO_PATCH4 : RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
+    if (R.use_tess) {
+        rhi_draw_indexed(R.geo, RHI_TOPO_PATCH4, (uint32_t)R.index_count, 0);
+    } else {
+        /* Rejilla plana: con WR_PATCHES_FLAT cuadros sobre todo el mundo cada uno mide decenas de metros y un rio
+           estrecho cae entre dos vertices (no se veia en WebGL ni en GL sin teselacion). Se dibuja ademas la misma
+           rejilla encogida a WR_FINE_EXTENT alrededor de la camara, y la gruesa deja ese cuadro sin pintar. */
+        float fine = WR_FINE_EXTENT;
+        if (fine > extent) fine = extent;
+        float cell = fine / (float)R.grid_res;
+        float cx = floorf(camera->position.x / cell + 0.5f) * cell, cz = floorf(camera->position.z / cell + 0.5f) * cell;
+        float half = fine * 0.5f - cell;              /* un cuadro de solape: sin rendija entre las dos */
+        g3d_shader_set_vec4(sh, "uGridXform", vec4_make(0.0f, 0.0f, 1.0f, 0.0f));
+        g3d_shader_set_vec4(sh, "uGridHole", vec4_make(cx, cz, fine < extent ? half : 0.0f, 0.0f));
+        rhi_draw_indexed(R.geo, RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
+        if (fine < extent) {
+            g3d_shader_set_vec4(sh, "uGridXform", vec4_make(cx, cz, fine / extent, 0.0f));
+            g3d_shader_set_vec4(sh, "uGridHole", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
+            rhi_draw_indexed(R.geo, RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
+        }
+    }
     rhi_geometry_unbind();
 
     rhi_set_depth_write(1);

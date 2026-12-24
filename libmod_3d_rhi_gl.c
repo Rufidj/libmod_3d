@@ -658,6 +658,29 @@ static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         t->levels = 1;
     }
+#ifdef __EMSCRIPTEN__
+    if (depth) {
+        /* WebGL2 no copia profundidad con glCopyTexImage2D (la textura quedaba vacia y las cascadas, que se funden
+           con lo que tienen detras, no se veian): se copia con glBlitFramebuffer a una textura del MISMO formato
+           que la profundidad de los targets (DEPTH_COMPONENT24). */
+        static GLuint cap_fbo = 0;
+        if (!cap_fbo) glGenFramebuffers(1, &cap_fbo);
+        GLint src = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &src);
+        glBindFramebuffer(GL_FRAMEBUFFER, cap_fbo);
+        if (w != t->w || h != t->h || fmt != t->format) {
+            glBindTexture(GL_TEXTURE_2D, t->id);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            t->w = w; t->h = h; t->format = fmt;
+        }
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t->id, 0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)src);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, cap_fbo);
+        glBlitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)src);
+        return t;
+    }
+#endif
     glBindTexture(GL_TEXTURE_2D, t->id);
     if (w != t->w || h != t->h || fmt != t->format) {
         /* GL_RGB si el destino es 8 bits: asi lo hacia el codigo original; RGBA16F evita la conversion por CPU de la PS5 */
