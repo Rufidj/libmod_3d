@@ -30,6 +30,10 @@ static const char *g3d_water_glsl_common =
     /* .xy = world xz of the field's lower corner, .zw = its extent. One vec4
        because the uniform helpers do not carry a vec2 setter. */
     "uniform vec4  uFieldOriginSize;\n"
+    /* La estela (libmod_3d_water_wake.c): alto y espuma de las olas de lo que se mueve por el agua, en una zona que
+       sigue al barco. .xy = origen, .z = lado, .w = celda (0 = no hay) */
+    "uniform sampler2D uWakeTex;\n"
+    "uniform vec4  uWake;\n"
     "uniform vec3  uCameraPos;\n"    /* every stage needs it: LOD, culling, view */
     "uniform float uSeaLevel;\n"       /* level outside the field; -1e30 = none */
     "uniform float uTime;\n"
@@ -130,6 +134,14 @@ static const char *g3d_water_glsl_common =
     /* Surface level, depth and flow at a world position. Outside the field the
        sea (if any) continues to the horizon with infinite depth, which is what
        makes an ocean and a lake the same code path. */
+    "vec2 waterWake(vec2 p) {\n"
+    "    if (uWake.w <= 0.0) return vec2(0.0);\n"
+    "    vec2 uv = (p - uWake.xy) / uWake.z;\n"
+    "    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec2(0.0);\n"
+    "    vec2 e = min(uv, 1.0 - uv);\n"
+    "    return textureLod(uWakeTex, uv, 0.0).rg * smoothstep(0.0, 0.04, min(e.x, e.y));\n"
+    "}\n"
+    "\n"
     "vec4 waterSampleField(vec2 worldXZ) {\n"
     "    vec2 uv = waterFieldUV(worldXZ);\n"
     "    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {\n"
@@ -402,11 +414,13 @@ static const char *g3d_water_glsl_common =
     "    nrm = normalize(vec3(-slope.x, 1.0, -slope.y));\n"
     "    disp += waterSurfAdd(p, uTime, nrm);\n"
     "    crest = clamp(disp.y * 1.6, -1.0, 1.0);\n"
+    "    disp.y += waterWake(p).x;\n"
     "    return disp;\n"
     "#else\n"
     "    fold = 0.0;\n"
     "    vec3 g = waterGerstner(p, scale, nrm, crest);\n"
     "    g += waterSurfAdd(p, uTime, nrm);\n"
+    "    g.y += waterWake(p).x;\n"
     "    return g;\n"
     "#endif\n"
     "}\n";
@@ -444,6 +458,17 @@ static const char *g3d_water_glsl_vert =
        (xy = desplazamiento, z = escala); los rios estrechos caian entre los vertices de la gruesa. */
     "uniform vec4 uGridXform;\n"
     "out vec2  vGridXZ;\n"
+    /* La malla fina de la estela: en su borde (uWakeMorph.y metros) cada vertice va a donde lo pondria la rejilla
+       de alrededor (cuadros de uWakeMorph.x con origen en uWakeLattice, triangulos a-d-b y b-d-e), y hacia dentro a
+       su sitio exacto: sin escalon entre las dos. uWakeMorph.z = 1 solo al dibujar la malla de la estela. */
+    "uniform vec4 uWakeMorph;\n"
+    "uniform vec4 uWakeLattice;\n"
+    "vec3 waterGridPoint(vec2 g) {\n"
+    "    vec4 f = waterSampleField(g);\n"
+    "    vec3 n; float cr, fo;\n"
+    "    vec3 d = waterSurface(g, clamp(f.y / 1.5, 0.0, 1.0), n, cr, fo);\n"
+    "    return vec3(g.x, f.x, g.y) + d;\n"
+    "}\n"
     "void main() {\n"
     "    vec2 gxz = position.xz * uGridXform.z + uGridXform.xy;\n"
     "    vGridXZ = gxz;\n"
@@ -473,6 +498,22 @@ static const char *g3d_water_glsl_vert =
        lights a vertical sheet as if it were a pond. */
     "    vec3 fnrm = normalize(vec3(fdir.x * fslope, 1.0, fdir.y * fslope));\n"
     "    vNormal = normalize(mix(nrm, fnrm, vFall));\n"
+    "    if (uWakeMorph.z > 0.5) {\n"
+    "        vec2 q = (gxz - uWake.xy) / uWake.z;\n"
+    "        float ed = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y)) * uWake.z;\n"
+    "        float m = smoothstep(0.0, uWakeMorph.y, ed);\n"
+    "        if (m < 0.999) {\n"
+    "            float c = uWakeMorph.x;\n"
+    "            vec2 l = (gxz - uWakeLattice.xy) / c;\n"
+    "            vec2 i0 = floor(l); vec2 fr = l - i0;\n"
+    "            vec2 g0 = uWakeLattice.xy + i0 * c;\n"
+    "            vec3 A = waterGridPoint(g0), B = waterGridPoint(g0 + vec2(c, 0.0)), D = waterGridPoint(g0 + vec2(0.0, c));\n"
+    "            vec3 cw;\n"
+    "            if (fr.x + fr.y <= 1.0) cw = A + (B - A) * fr.x + (D - A) * fr.y;\n"
+    "            else { vec3 E = waterGridPoint(g0 + vec2(c, c)); cw = E + (D - E) * (1.0 - fr.x) + (B - E) * (1.0 - fr.y); }\n"
+    "            wp = mix(cw, wp, m);\n"
+    "        }\n"
+    "    }\n"
     "    vCrest = crest;\n"
     "    vWorldPos = wp;\n"
     "    gl_Position = uProjection * uView * vec4(wp, 1.0);\n"
@@ -852,10 +893,12 @@ static const char *g3d_water_glsl_frag =
     "#if !WATER_TESS\n"
     "in vec2  vGridXZ;\n"
     "uniform vec4 uGridHole;\n"     /* la gruesa no pinta donde esta la fina: xy = centro, z = medio lado (0 = sin hueco) */
+    "uniform vec4 uWakeHole;\n"     /* ni ninguna de las dos donde esta la malla de la estela (igual) */
     "#endif\n"
     "void main() {\n"
     "#if !WATER_TESS\n"
     "    if (uGridHole.z > 0.0 && abs(vGridXZ.x - uGridHole.x) < uGridHole.z && abs(vGridXZ.y - uGridHole.y) < uGridHole.z) discard;\n"
+    "    if (uWakeHole.z > 0.0 && abs(vGridXZ.x - uWakeHole.x) < uWakeHole.z && abs(vGridXZ.y - uWakeHole.y) < uWakeHole.z) discard;\n"
     "#endif\n"
     /* Dry ground: the field says there is no water here. */
     "    if (vDepth <= 0.0) discard;\n"
@@ -915,6 +958,15 @@ static const char *g3d_water_glsl_frag =
     "    waterImpacts(vWorldPos.xz, vBaseY, impSlope, impFoam, impChurn);\n"
     "    impFoam *= 1.0 - vFall; impChurn *= 1.0 - vFall;\n"
     "    N = normalize(N + vec3(-impSlope.x, 0.0, -impSlope.y));\n"
+    /* la estela: pendiente de sus olas (diferencias de una celda) y su espuma */
+    "    vec2 wk = vec2(0.0);\n"
+    "    if (uWake.w > 0.0) {\n"
+    "        float c = uWake.w;\n"
+    "        wk = waterWake(vWorldPos.xz);\n"
+    "        float gx = waterWake(vWorldPos.xz + vec2(c, 0.0)).x - waterWake(vWorldPos.xz - vec2(c, 0.0)).x;\n"
+    "        float gz = waterWake(vWorldPos.xz + vec2(0.0, c)).x - waterWake(vWorldPos.xz - vec2(0.0, c)).x;\n"
+    "        N = normalize(N + vec3(-gx, 0.0, -gz) / (2.0 * c));\n"
+    "    }\n"
     "    if (dot(N, V) < 0.0) N = reflect(N, V);\n"   /* never shade a back-face */
     /* Averaging the normal threw away sub-pixel wave detail; that detail was
        spreading the highlight, so put the energy back as roughness. Without
@@ -1081,6 +1133,7 @@ static const char *g3d_water_glsl_frag =
     "                    * (1.0 - clamp(persist * 0.45, 0.0, 1.0));\n"
     "    float foam = min(cov * uFoamAmount, uFoamMaxCover);\n"
     "    foam = max(foam, impFoam * 0.92);\n"
+    "    foam = max(foam, smoothstep(0.05, 0.9, wk.y * (0.55 + 0.9 * foamNoise)) * 0.95);\n"
     "    vec3 foamColor = (uSunColor * 0.5 + uAmbient) * (0.85 + 0.15 * foamNoise);\n"
     "    color = mix(color, foamColor, foam);\n"
     "\n"
@@ -1290,6 +1343,8 @@ static const char *g3d_water_glsl_caustics_frag =
     "uniform vec3  uAbsorption;\n"
     "uniform float uStrength;\n"
     "uniform float uFlipY;\n"
+    "uniform int   uVolN;\n"                    /* volumenes de agua manuales (g3d_water_volume_add) */
+    "uniform vec4  uVol0, uVolY0, uVol1, uVolY1;\n"
     "\n"
     "float chash(vec2 p) {\n"
     "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
@@ -1301,6 +1356,16 @@ static const char *g3d_water_glsl_caustics_frag =
     "    f = f * f * (3.0 - 2.0 * f);\n"
     "    return mix(mix(chash(i), chash(i + vec2(1, 0)), f.x),\n"
     "               mix(chash(i + vec2(0, 1)), chash(i + vec2(1, 1)), f.x), f.y);\n"
+    "}\n"
+    /* El dibujo de la red de cáusticas en el punto 'entry' (por donde entró la luz) */
+    "float causticWeb(vec2 entry) {\n"
+    "    const mat2 rot = mat2(0.6, -0.8, 0.8, 0.6);\n"
+    "    vec2 e1 = entry * 0.42 + vec2(uTime * 0.30, uTime * 0.19);\n"
+    "    vec2 e2 = entry * 0.47 - vec2(uTime * 0.23, uTime * 0.27);\n"
+    "    float n1 = cnoise(e1) + 0.5 * cnoise(e1 * 2.1 + 17.0);\n"
+    "    float n2 = cnoise(e2) + 0.5 * cnoise(e2 * 2.3 - 11.0);\n"
+    "    float ridge = 1.0 - clamp(abs(n1 - n2) * 3.2, 0.0, 1.0);\n"
+    "    return pow(ridge, 3.0);\n"
     "}\n"
     "\n"
     "void main() {\n"
@@ -1315,6 +1380,12 @@ static const char *g3d_water_glsl_caustics_frag =
     "\n"
     "    vec4 f = waterSampleField(P.xz);\n"
     "    float level = f.x, wdepth = f.y;\n"
+    /* dentro de un volumen manual su tapa es la superficie; el agua de un tanque es clara (absorbe la cuarta parte) */
+    "    float hk = 1.0, vk = 1.0;\n"
+    "    if (uVolN > 0 && P.x > uVol0.x && P.x < uVol0.z && P.z > uVol0.y && P.z < uVol0.w && P.y < uVolY0.x && P.y > uVolY0.y)\n"
+    "        { level = uVolY0.x; wdepth = uVolY0.x - uVolY0.y; hk = 0.25; vk = uVolY0.z; }\n"
+    "    else if (uVolN > 1 && P.x > uVol1.x && P.x < uVol1.z && P.z > uVol1.y && P.z < uVol1.w && P.y < uVolY1.x && P.y > uVolY1.y)\n"
+    "        { level = uVolY1.x; wdepth = uVolY1.x - uVolY1.y; hk = 0.25; vk = uVolY1.z; }\n"
     "    if (wdepth <= 0.0) discard;\n"          /* no water over this point */
     "    float h = level - P.y;\n"
     "    if (h <= 0.02) discard;\n"              /* the point is above the surface */
@@ -1345,14 +1416,20 @@ static const char *g3d_water_glsl_caustics_frag =
      * across the sea and the water flashes white every few seconds. Rotating one
      * layer and separating the scales leaves them no way to agree over more than
      * a filament at a time, which is what a caustic web actually is. */
-    "    const mat2 rot = mat2(0.6, -0.8, 0.8, 0.6);\n"
-    "    vec2 e1 = entry * 0.42 + vec2(uTime * 0.30, uTime * 0.19);\n"
-    "    vec2 e2 = entry * 0.47 - vec2(uTime * 0.23, uTime * 0.27);\n"
-    "    float n1 = cnoise(e1) + 0.5 * cnoise(e1 * 2.1 + 17.0);\n"
-    "    float n2 = cnoise(e2) + 0.5 * cnoise(e2 * 2.3 - 11.0);\n"
-    "    float ridge = 1.0 - clamp(abs(n1 - n2) * 3.2, 0.0, 1.0);\n"
-    /* Sharpen: real caustics are thin bright filaments, not soft blobs. */
-    "    float focus = pow(ridge, 3.0);\n"
+    "    float focus = causticWeb(entry);\n"
+    /* En las caras empinadas (rocas, paredes) el punto de entrada apenas cambia con la altura y la red salia en
+       vetas verticales: ahi se dibuja con las coordenadas de la propia pared (a lo largo y en altura), y entre una
+       y otra se mezcla segun lo vertical que sea la cara (normal sacada de la profundidad). */
+    "    vec3 Nf = cross(dFdx(P), dFdy(P));\n"
+    "    if (dot(Nf, Nf) > 1.0e-10) {\n"
+    "        Nf = normalize(Nf);\n"
+    "        float vert = smoothstep(0.45, 0.85, 1.0 - abs(Nf.y));\n"
+    "        if (vert > 0.0) {\n"
+    "            vec2 T = normalize(vec2(-Nf.z, Nf.x) + vec2(1.0e-5, 0.0));\n"
+    "            float fw = causticWeb(vec2(dot(P.xz, T), P.y * 1.15) + Lr.xz * 3.0);\n"
+    "            focus = mix(focus, fw, vert);\n"
+    "        }\n"
+    "    }\n"
     "\n"
     /* Fades out with depth (the pattern blurs away) and in very shallow water
        (there is no lens left to focus anything). */
@@ -1361,15 +1438,15 @@ static const char *g3d_water_glsl_caustics_frag =
        in only below 0.35 left a shallow shelf lit at full strength across its
        whole extent, which reads as a white sea rather than as a caustic web.
        Peak around a metre or two, then absorption takes over. */
-    "    float byDepth = exp(-h * 0.16) * smoothstep(0.15, 1.6, h);\n"
+    "    float byDepth = exp(-h * hk * 0.16) * smoothstep(0.15, 1.6, h);\n"
     /* Whatever colour the water has already absorbed cannot arrive down here. */
-    "    vec3 tint = exp(-uAbsorption * h);\n"
+    "    vec3 tint = exp(-uAbsorption * h * hk);\n"
     /* Esta pasada se suma DESPUES de la superficie, encima de ella: lo que llegue
        aqui tiene que pasar por lo mismo que la imagen del fondo que ya dibujo el
        agua. Sin esto las venas se pintaban a plena luz sobre la superficie y una
        poza de diez metros parecia el suelo de una piscina. */
     "    vec3 view = P - uCameraPos;\n"
-    "    float viewLen = h;\n"
+    "    float viewLen = h * hk;\n"
     "    float fres = 0.0;\n"
     "    if (uCameraPos.y > level && view.y < -1.0e-4) {\n"
     "        float te = (level - uCameraPos.y) / view.y;\n"
@@ -1384,7 +1461,7 @@ static const char *g3d_water_glsl_caustics_frag =
        luz blanca. Sin escena capturada, el color del sol como antes. */
     "    vec3 bed = uSunColor * 0.35;\n"
     "    if (uHasScene != 0) bed = texture(uSceneTex, vUV).rgb;\n"
-    "    vec3 caustic = bed * tint * Tview * (1.0 - fres) * (focus * byDepth * uStrength * 1.6);\n"
+    "    vec3 caustic = bed * tint * Tview * (1.0 - fres) * (focus * byDepth * uStrength * 1.6 * vk);\n"
     /* Hard ceiling. Caustics only ever ADD light, so nothing downstream can pull
        an over-bright result back; a single bad frame washes the sea out
        completely. Real caustics are a modest brightening over the sea bed. */

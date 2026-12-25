@@ -190,5 +190,11 @@ extern unsigned int g3d_entity_world_stamp;
 
 int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
 int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
+/* Abolladuras: hunde la chapa de las piezas de un modelo puesto (copia propia de la malla por pieza); ver entity.c */
+int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float wz, float dx, float dy, float dz,
+                         float radio, float prof, float arrugas);
+int g3d_entity_impl_dent_reset(int root);
+int g3d_entity_impl_dent_prepare(int root, const char *nombre);
+int g3d_entity_impl_dent_copies(void);
 
 #endif /* __LIBMOD_3D_ENTITY_H */

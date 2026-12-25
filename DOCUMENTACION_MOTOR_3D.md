@@ -760,6 +760,77 @@ LOOP
 END
 ```
 
+### 6.31 Abolladuras: deformación real de la carrocería (`libmod_3d_entity.c`)
+
+Hunde de verdad los vértices de las piezas de un modelo puesto con `G3D_MODEL_SPAWN` (coches que chocan, chapa
+golpeada, un poste doblado). Cada pieza tocada recibe una **copia propia** de su malla: los demás objetos del mismo
+modelo no cambian. Válido en GL y Vulkan (PC, web, PS5); no toca mallas con piel ni con animación de nodos.
+
+- **Sin grietas ni costuras**: el hundimiento depende solo de la posición, así que los vértices duplicados de las
+  costuras de UV y de las aristas vivas se mueven igual.
+- **Normales correctas**: se giran con la inversa traspuesta del jacobiano de la deformación (no se promedian
+  caras), así que las aristas vivas siguen vivas y el sombreado de la abolladura es exacto.
+- **Chapa fina**: los triángulos grandes de la zona se subdividen (≈7 cm) antes de hundir. Sin esto, una chapa
+  de pocos triángulos no se dobla y el tapizado de detrás, más fino, la atraviesa.
+- La zona es un elipsoide algo alargado en la dirección del golpe: lo que hay detrás de la chapa se hunde casi
+  lo mismo y no asoma. Los pliegues (`arrugas`) dependen solo de la posición sobre la chapa.
+- Coste: unos 5–12 ms por coche y golpe (≈100 000 vértices), todo en el fotograma del golpe; a la GPU solo se suben
+  los tramos que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- `G3D_DENT_LOG=1` en el entorno escribe el tiempo de cada golpe por fases (`=2`, además, cada pieza).
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_ENTITY_DENT` | `ISFFFFFFFFF`→I | `(raíz, piezas, x, y, z, dx, dy, dz, radio, hondura, arrugas)`: golpe en el punto `(x,y,z)` del mundo, hundiendo hacia `(dx,dy,dz)`; `radio` y `hondura` en metros (la hondura se limita a 0,6·radio); `arrugas` 0 = chapa lisa … 1 = muy arrugada. `piezas` filtra por el nombre del material como `G3D_ENTITY_SET_PART_EMISSIVE` (`""` todas; `"!rueda"` todas menos las que empiezan por *rueda*). Devuelve las piezas abolladas. |
+| `G3D_ENTITY_DENT_LOCAL` | `ISFFFFFFFFF`→I | Lo mismo con el punto y la dirección en el espacio del propio modelo (+Z el morro de un coche, +Y arriba). Sirve aunque esté volcado, y una repetición puede volver a aplicar los golpes donde estén los objetos. |
+| `G3D_ENTITY_DENT_PREPARE` | `IS`→I | Crea ya las copias de las piezas (al cargar): el primer golpe no da tirón. Devuelve cuántas. |
+| `G3D_ENTITY_DENT_RESET` | `I`→I | Deja el modelo como nuevo (solo se restaura lo que se tocó; las copias siguen preparadas). |
+
+```
+// el coche del trafico i recibe un alcance por detras y el del jugador en el morro
+G3D_ENTITY_DENT_LOCAL(coche[i], "!rueda", 0.0, 0.6, -2.25,  0.0, 0.1, 1.0,  1.1, 0.25, 0.45);
+G3D_ENTITY_DENT_LOCAL(jugador,  "!rueda", 0.0, 0.55, 2.2,   0.0, 0.1, -1.0, 1.1, 0.25, 0.45);
+```
+
+### 6.32 Agua que se deforma: estelas, golpes y salpicaduras (`libmod_3d_water_wake.c`, `libmod_3d_fx.c`)
+
+Un campo de olas de alta resolución (por omisión 192 m con celdas de 0,6 m) que **sigue a un punto** (la lancha del
+jugador) y resuelve la ecuación de ondas en la CPU, en el hilo del render, una vez por fotograma y con el reloj de los
+efectos (la cámara lenta de `G3D_SET_TIME_SCALE` también lo frena). Todo lo que flota empuja el agua: un casco hunde
+una elipse, al avanzar levanta la ola de proa y deja la **estela en V**; lo que cae da un golpe (un salto, un delfín)
+y las ondas se propagan, rebotan, se cruzan y se amortiguan. El agua del motor lo lee de una textura (unidad 9):
+
+- la superficie **sube y baja de verdad**: con la estela activa el agua se dibuja sin teselación, con la rejilla fina
+  de siempre y encima una malla propia de la zona (hasta 512 × 512) que encaja sin grietas con la de alrededor;
+- las normales salen de las olas de la estela (reflejos y brillos se doblan con ella) y la **espuma** de donde rompen;
+- `G3D_WATER_WAKE_HEIGHT` devuelve la altura en un punto: los barcos botan sobre la estela de otro.
+
+Los bordes del cuadrado son una esponja (las olas no rebotan contra el borde) y el centro se mueve por celdas enteras:
+lo que sale se pierde y lo que entra está en calma.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_WATER_WAKE_ENABLE` | `FI`→I | `(lado_m, celdas)`: crea la zona (16…1024 celdas por lado); `celdas` 0 la apaga y libera. Devuelve 1 si quedó activa. |
+| `G3D_WATER_WAKE_CENTER` | `FF`→I | `(x, z)`: el centro de la zona (llamarlo cada fotograma; conviene adelantarlo o atrasarlo para ver más estela). |
+| `G3D_WATER_WAKE_PUSH` | `FFFFFFF`→I | `(x, z, dx, dz, eslora, manga, hondura)`: un casco en el agua **este fotograma** (llamarlo en cada uno mientras flote), avanzando hacia `(dx, dz)`. Una lancha: eslora 9, manga 2,2, hondura 0,25…0,7 según la velocidad. |
+| `G3D_WATER_WAKE_IMPULSE` | `FFFF`→I | `(x, z, radio, fuerza)`: golpe; fuerza > 0 hunde el agua (algo que cae) y < 0 la levanta (algo que sale). |
+| `G3D_WATER_WAKE_HEIGHT` | `FF`→F | Altura de las olas de la estela en `(x, z)` (0 fuera de la zona). |
+| `G3D_WATER_WAKE_FOAM` | `FF`→F | Espuma de la estela en `(x, z)` (0…1). |
+| `G3D_WATER_WAKE_SET_STYLE` | `FFF`→I | `(velocidad, amortiguación, espuma)`: velocidad de las olas en m/s (7,5), cuánto se amortiguan por segundo (0,3) y cuánta espuma dejan (1). |
+
+**Salpicaduras**: `G3D_FX_EMIT` tiene el tipo **3 = agua** (además de 0 humo, 1 llama y 2 chispas). Con la paleta 0
+son gotas que caen con la gravedad y el rozamiento del aire; con la paleta 1, bruma que flota y se frena. Se ordenan
+con el humo (transparentes). `(tipo, paleta, x, y, z, vx, vy, vz, vida, tamaño0, tamaño1, alfa, estirado, rvx, rvy, rvz)`.
+
+```
+// cada fotograma: la zona sigue a la lancha y cada casco empuja el agua
+G3D_WATER_WAKE_CENTER(x - sin(rumbo) * 35.0, z - cos(rumbo) * 35.0);
+G3D_WATER_WAKE_PUSH(x, z, sin(rumbo), cos(rumbo), 9.0, 2.2, 0.25 + 0.45 * v / 52.0);
+y = nivel + G3D_WATER_WAKE_HEIGHT(x, z);                   // flota sobre la estela de los demas
+// al caer de un salto: el golpe en el agua y la salpicadura
+G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);
+G3D_FX_EMIT(3, 0, x, y, z, vx, 8.0, vz, 1.2, 0.3, 0.8, 0.9, 0.3, 0.0, 0.0, 0.0);
+```
+
 ---
 
 ## Apéndice A — Ejemplos en `TEST/`

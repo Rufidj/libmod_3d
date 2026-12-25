@@ -20,6 +20,7 @@ static void fog_apply_sky(void);
 static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3d_rt.c): 1 = sombras, 2 = y reflejos */
 static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de sombras del sol */
 #include "libmod_3d_renderer.h"
+#include "libmod_3d_water_wake.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_shader.h"
@@ -2729,6 +2730,13 @@ void g3d_renderer_render(void) {
         if (dt > 0.1f) dt = 0.1f;
         g_wsim_dt = dt;
         if (dt > 0.0f) g3d_waterfield_step_async(dt);
+    }
+    if (g3d_water_wake_active()) {           /* la estela de lo que se mueve por el agua (con el reloj de los efectos) */
+        static unsigned int wk_last = 0;
+        unsigned int now = g3d_ticks();
+        float dt = wk_last ? (now - wk_last) / 1000.0f : 0.016f;
+        wk_last = now;
+        g3d_water_wake_step(dt);
     }
 #ifndef G3D_STAGE_TRACE
     if (g_stg_frame == 0) { g_stg_t0 = g_stg_now(); g_stg_last = g_stg_t0; }

@@ -25,6 +25,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_math.h"
 #include "libmod_3d_cascade.h"
+#include "libmod_3d_water_wake.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +72,12 @@ static struct {
     int failed;                  /* shader build failed: stop retrying */
 
     G3DShaderProgram *prog;
+    G3DShaderProgram *prog_flat;   /* sin teselacion: el mismo si no la hay; con estela se dibuja todo con este */
     int use_tess;
+    int grid_tess;                 /* la rejilla hecha es de parches (1) o de triangulos (0) */
+    /* la estela (libmod_3d_water_wake.c): su textura y su malla fina (rejilla de 0..1 que se escala a su zona) */
+    struct rhi_texture *wake_rt; int wake_n; unsigned int wake_rev;
+    struct rhi_geometry *wgeo; struct rhi_buffer *wvb, *wib; int wgeo_res, wgeo_count;
     int force_tess;              /* -1 auto, 0 off, 1 on */
 
     unsigned int field_tex; struct rhi_texture *field_rt;   /* id GL = espejo transitorio */
@@ -196,7 +202,17 @@ static int wr_build_shaders(void) {
         if (v && tc && te && f)
             R.prog = g3d_shader_create_tess(v, tc, te, f);
         free(v); free(tc); free(te); free(f);
-        if (R.prog) { R.use_tess = 1; return 1; }
+        if (R.prog) {
+            R.use_tess = 1;
+            char pp[320], pq[320];
+            wr_preamble(pp, sizeof(pp), 0, 0);
+            wr_preamble(pq, sizeof(pq), 0, 1);
+            char *fv = wr_concat(pp, g3d_water_glsl_common, g3d_water_glsl_vert);
+            char *ff = wr_concat(pq, g3d_water_glsl_common, g3d_water_glsl_frag);
+            if (fv && ff) R.prog_flat = g3d_shader_create(fv, ff);
+            free(fv); free(ff);
+            return 1;
+        }
         printf("G3D: water tessellation path failed, falling back to the flat grid\n");
     }
 
@@ -208,6 +224,7 @@ static int wr_build_shaders(void) {
     if (v && f) R.prog = g3d_shader_create(v, f);
     free(v); free(f);
     R.use_tess = 0;
+    R.prog_flat = R.prog;
     return R.prog != NULL;
 }
 
@@ -273,6 +290,7 @@ static int wr_build_grid(float extent, int res, int tess) {
 
     free(verts); free(idx);
     R.index_count = ncell * per;
+    R.grid_tess = tess;
     R.grid_res = res;
     R.grid_extent = extent;
     R.grid_origin_x = -half;
@@ -634,6 +652,36 @@ int g3d_water_render_foam_readback(float *out, int *side) {
     return 1;
 }
 
+/* VOLUMENES DE AGUA MANUALES (g3d_water_volume_add): cajas de agua que el campo no conoce -- el tanque de un
+   acuario bajo tierra, una piscina cubierta --. Dentro, la camara se ve sumergida (ondulacion y tinte) y las
+   causticas iluminan lo que haya en ellas como si su tapa fuera la superficie. Dos como mucho en las causticas
+   (uniformes sueltos: los arrays de uniformes no pasan por la reflexion de Vulkan). */
+#define WR_VOL_MAX 2
+static struct { float x0, z0, x1, z1, top, bot, caus, post, tint[3]; } g_wvol[WR_VOL_MAX];
+static int g_wvol_n = 0;
+int g3d_water_render_volume_add(float x0, float z0, float x1, float z1, float top, float bot,
+                                float caustics, float wobble, float r, float g, float b) {
+    if (g_wvol_n >= WR_VOL_MAX) return -1;
+    g_wvol[g_wvol_n].x0 = fminf(x0, x1); g_wvol[g_wvol_n].x1 = fmaxf(x0, x1);
+    g_wvol[g_wvol_n].z0 = fminf(z0, z1); g_wvol[g_wvol_n].z1 = fmaxf(z0, z1);
+    g_wvol[g_wvol_n].top = fmaxf(top, bot); g_wvol[g_wvol_n].bot = fminf(top, bot);
+    g_wvol[g_wvol_n].caus = caustics; g_wvol[g_wvol_n].post = wobble;
+    g_wvol[g_wvol_n].tint[0] = r; g_wvol[g_wvol_n].tint[1] = g; g_wvol[g_wvol_n].tint[2] = b;
+    return g_wvol_n++;
+}
+void g3d_water_render_volume_clear(void) { g_wvol_n = 0; }
+int g3d_water_render_volume_at(float x, float y, float z, float *tint, float *wobble) {
+    for (int i = 0; i < g_wvol_n; i++) {
+        if (x > g_wvol[i].x0 && x < g_wvol[i].x1 && z > g_wvol[i].z0 && z < g_wvol[i].z1 &&
+            y < g_wvol[i].top && y > g_wvol[i].bot) {
+            if (tint) { tint[0] = g_wvol[i].tint[0]; tint[1] = g_wvol[i].tint[1]; tint[2] = g_wvol[i].tint[2]; }
+            if (wobble) *wobble = g_wvol[i].post;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
                         float t, int flip_y) {
     if (R.caustics <= 0.0f || R.caustics_failed) return;
@@ -665,6 +713,12 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
     g3d_shader_set_vec4(sh, "uFieldOriginSize",
                         vec4_make(-fsize * 0.5f, -fsize * 0.5f, fsize, fsize));
     g3d_shader_set_float(sh, "uSeaLevel", g3d_waterfield_get_sea_level());
+    g3d_shader_set_int(sh, "uVolN", g_wvol_n);
+    for (int i = 0; i < WR_VOL_MAX; i++) {
+        int k = i < g_wvol_n ? i : 0;
+        g3d_shader_set_vec4(sh, i ? "uVol1" : "uVol0", vec4_make(g_wvol[k].x0, g_wvol[k].z0, g_wvol[k].x1, g_wvol[k].z1));
+        g3d_shader_set_vec4(sh, i ? "uVolY1" : "uVolY0", vec4_make(g_wvol[k].top, g_wvol[k].bot, g_wvol[k].caus, 0.0f));
+    }
 
     {
         float sd[3] = { 0 }, sc[3] = { 0 };
@@ -843,6 +897,56 @@ static void wr_swash(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
    Render
    -------------------------------------------------------------------------- */
 
+/* La estela (libmod_3d_water_wake.c): su textura (alto, espuma por celda) y la malla fina que la dibuja, una rejilla
+   de 0..1 que el vertice escala a la zona (uGridXform). */
+static int wr_wake_prepare(void) {
+    float ox, oz, size; int n;
+    if (!g3d_water_wake_layout(&ox, &oz, &size, &n)) return 0;
+    if (!R.wake_rt || R.wake_n != n) {
+        if (R.wake_rt) rhi_texture_destroy(R.wake_rt);
+        rhi_texture_desc d = {0};
+        d.format = RHI_FMT_RG16F; d.width = d.height = (uint32_t)n; d.mip_levels = 1;
+        d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+        R.wake_rt = rhi_texture_create(&d);
+        R.wake_n = n; R.wake_rev = 0;
+        if (!R.wake_rt) return 0;
+    }
+    unsigned int rev;
+    const float *tx = g3d_water_wake_texels(&rev);
+    if (tx && rev != R.wake_rev) {
+        rhi_texture_update(R.wake_rt, 0, 0, 0, 0, (uint32_t)n, (uint32_t)n, tx);
+        R.wake_rev = rev;
+    }
+    int res = n > 512 ? 512 : n;
+    if (!R.wgeo || R.wgeo_res != res) {
+        int vs = res + 1;
+        float *v = (float *)malloc((size_t)vs * vs * 3 * sizeof(float));
+        unsigned int *ix = (unsigned int *)malloc((size_t)res * res * 6 * sizeof(unsigned int));
+        if (!v || !ix) { free(v); free(ix); return 0; }
+        for (int j = 0; j < vs; j++)
+            for (int i = 0; i < vs; i++) {
+                float *q = &v[(j * vs + i) * 3];
+                q[0] = (float)i / res; q[1] = 0.0f; q[2] = (float)j / res;
+            }
+        int k = 0;
+        for (int j = 0; j < res; j++)
+            for (int i = 0; i < res; i++) {
+                unsigned int a = (unsigned int)(j * vs + i), b = a + 1, d = a + (unsigned int)vs, e = d + 1;
+                ix[k++] = a; ix[k++] = d; ix[k++] = b; ix[k++] = b; ix[k++] = d; ix[k++] = e;
+            }
+        rhi_geometry_destroy(R.wgeo); rhi_buffer_destroy(R.wvb); rhi_buffer_destroy(R.wib);
+        rhi_vertex_layout lay = {0};
+        lay.stride = 3 * sizeof(float); lay.attr_count = 1;
+        lay.attrs[0].location = 0; lay.attrs[0].components = 3; lay.attrs[0].type = RHI_ATTR_FLOAT;
+        R.wvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)vs * vs * 3 * sizeof(float), v);
+        R.wib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, (size_t)k * sizeof(unsigned int), ix);
+        R.wgeo = rhi_geometry_create(&lay, R.wvb, R.wib, RHI_INDEX_U32);
+        free(v); free(ix);
+        R.wgeo_res = res; R.wgeo_count = k;
+    }
+    return R.wgeo != NULL;
+}
+
 void g3d_water_render(G3DCamera *camera, int flip_y) {
     if (!camera || R.failed) return;
     if (!g3d_waterfield_active()) return;
@@ -870,15 +974,19 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
                R.use_tess ? "tessellated" : "flat");
     }
     if (!wr_ensure_field_texture()) return;
+    /* Con estela se dibuja sin teselacion: los parches del mar miden cientos de metros y sus olas no casarian con la
+       malla fina de la estela; la rejilla plana tiene cuadros de 5 m alrededor de la camara y se funde con ella. */
+    int wake = g3d_water_wake_active() && R.prog_flat && wr_wake_prepare();
+    int tess = R.use_tess && !wake;
 
     /* The grid spans the terrain, or further out when a sea is set, so the
        ocean reaches past the shore instead of stopping at the map edge. */
     float fsize = g3d_waterfield_world_size();
     float sea = g3d_waterfield_get_sea_level();
     float extent = (sea > G3D_NO_WATER_TEST) ? fsize * R.sea_extent : fsize;
-    int res = R.use_tess ? WR_PATCHES_TESS : WR_PATCHES_FLAT;
-    if (!R.geo || R.grid_extent != extent || R.grid_res != res) {
-        if (!wr_build_grid(extent, res, R.use_tess)) return;
+    int res = tess ? WR_PATCHES_TESS : WR_PATCHES_FLAT;
+    if (!R.geo || R.grid_extent != extent || R.grid_res != res || R.grid_tess != tess) {
+        if (!wr_build_grid(extent, res, tess)) return;
     }
 
     Mat4 view = g3d_camera_get_view(camera);
@@ -913,7 +1021,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
        the field it just wrote. */
     if (wr_run && !g3d_dev_cfg_pub("nofoam", 0)) wr_foam_update(t);
 
-    G3DShaderProgram *sh = R.prog;
+    G3DShaderProgram *sh = tess ? R.prog : R.prog_flat;
     g3d_shader_use(sh);
 
     g3d_shader_set_mat4(sh, "uView", view);
@@ -1061,7 +1169,18 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         }
     }
 
-    if (R.use_tess) {
+    float wox = 0.0f, woz = 0.0f, wsz = 0.0f; int wn = 0;
+    if (wake) {
+        g3d_water_wake_layout(&wox, &woz, &wsz, &wn);
+        rhi_texture_bind(R.wake_rt, 9);
+        g3d_shader_set_vec4(sh, "uWake", vec4_make(wox, woz, wsz, wsz / (float)wn));
+    } else {
+        rhi_texture_bind(R.field_rt, 9);                /* algo valido en la unidad aunque no se lea */
+        g3d_shader_set_vec4(sh, "uWake", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+    g3d_shader_set_int(sh, "uWakeTex", 9);
+
+    if (tess) {
         g3d_shader_set_float(sh, "uTessNear", 24.0f);
         g3d_shader_set_float(sh, "uTessFar", 320.0f);
         g3d_shader_set_float(sh, "uTessMax", 14.0f);
@@ -1073,9 +1192,12 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
 
-    if (R.use_tess) {
+    if (tess) {
         rhi_draw_indexed(R.geo, RHI_TOPO_PATCH4, (uint32_t)R.index_count, 0);
     } else {
+        g3d_shader_set_vec4(sh, "uWakeHole", wake ? vec4_make(wox + wsz * 0.5f, woz + wsz * 0.5f, wsz * 0.5f, 0.0f)
+                                                  : vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
+        g3d_shader_set_vec4(sh, "uWakeMorph", vec4_make(1.0f, 1.0f, 0.0f, 0.0f));
         /* Rejilla plana: con WR_PATCHES_FLAT cuadros sobre todo el mundo cada uno mide decenas de metros y un rio
            estrecho cae entre dos vertices (no se veia en WebGL ni en GL sin teselacion). Se dibuja ademas la misma
            rejilla encogida a WR_FINE_EXTENT alrededor de la camara, y la gruesa deja ese cuadro sin pintar. */
@@ -1091,6 +1213,18 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
             g3d_shader_set_vec4(sh, "uGridXform", vec4_make(cx, cz, fine / extent, 0.0f));
             g3d_shader_set_vec4(sh, "uGridHole", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
             rhi_draw_indexed(R.geo, RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
+        }
+        if (wake) {
+            /* la malla de la estela: en su borde sigue a la rejilla que la rodea (la fina si la hay) */
+            float lc = (fine < extent) ? cell : extent / (float)R.grid_res;
+            float lx = (fine < extent) ? cx - fine * 0.5f : -extent * 0.5f;
+            float lz = (fine < extent) ? cz - fine * 0.5f : -extent * 0.5f;
+            g3d_shader_set_vec4(sh, "uGridXform", vec4_make(wox, woz, wsz, 0.0f));
+            g3d_shader_set_vec4(sh, "uGridHole", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
+            g3d_shader_set_vec4(sh, "uWakeHole", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
+            g3d_shader_set_vec4(sh, "uWakeMorph", vec4_make(lc, 10.0f, 1.0f, 0.0f));
+            g3d_shader_set_vec4(sh, "uWakeLattice", vec4_make(lx, lz, 0.0f, 0.0f));
+            rhi_draw_indexed(R.wgeo, RHI_TOPO_TRIANGLES, (uint32_t)R.wgeo_count, 0);
         }
     }
     rhi_geometry_unbind();
@@ -1199,7 +1333,11 @@ void g3d_water_render_set_sea_extent(float multiple) {
 }
 
 void g3d_water_render_shutdown(void) {
+    if (R.prog_flat && R.prog_flat != R.prog) g3d_shader_free(R.prog_flat);
+    R.prog_flat = NULL;
     if (R.prog) { g3d_shader_free(R.prog); R.prog = NULL; }
+    if (R.wake_rt) { rhi_texture_destroy(R.wake_rt); R.wake_rt = NULL; R.wake_n = 0; }
+    rhi_geometry_destroy(R.wgeo); rhi_buffer_destroy(R.wvb); rhi_buffer_destroy(R.wib); R.wgeo = NULL; R.wvb = R.wib = NULL; R.wgeo_res = 0;
     if (R.caustics_prog) { g3d_shader_free(R.caustics_prog); R.caustics_prog = NULL; }
     if (R.under_prog) { g3d_shader_free(R.under_prog); R.under_prog = NULL; }
     if (R.swash_prog) { g3d_shader_free(R.swash_prog); R.swash_prog = NULL; }
