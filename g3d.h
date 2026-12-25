@@ -208,6 +208,8 @@ int64_t g3d_ibl_refresh(void);
 int64_t g3d_set_exposure(float exposure);
 int64_t g3d_set_bloom(int64_t enabled, float amount, float threshold);
 int64_t g3d_set_raytracing(int64_t enabled);
+int64_t g3d_gpu_integrated(void);              /* 1 = grafica integrada o por software (para elegir calidad baja) */
+int64_t g3d_set_detail_cull(float px);           /* no dibujar lo que ocupe menos de px pixeles (en 1080 lineas); 0 = todo */
 int64_t g3d_set_auto_lights(float k);
 int64_t g3d_raytracing_available(void);
 int64_t g3d_set_tonemap(int64_t mode);                       /* 0 recorte, 1 ACES, 2 AgX, 3 Khronos PBR Neutral */

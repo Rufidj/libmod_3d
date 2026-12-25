@@ -1313,6 +1313,11 @@ int64_t g3d_set_raytracing(int64_t enabled) { g3d_rt_set((int)enabled); return g
 /* G3D_SET_AUTO_LIGHTS(fuerza): las luces que salen solas de las piezas que brillan (bombillas de farola...); 0 = apagadas */
 extern void g3d_auto_lights_set(float k);
 int64_t g3d_set_auto_lights(float k) { g3d_auto_lights_set(k); return 1; }
+extern int g3d_gpu_is_integrated(void);
+int64_t g3d_gpu_integrated(void) { return g3d_gpu_is_integrated(); }
+/* G3D_SET_DETAIL_CULL(px): recorte por tamano en pantalla de las entidades lejanas (0 = apagado) */
+extern void g3d_renderer_set_detail_cull(float px);
+int64_t g3d_set_detail_cull(float px) { g3d_renderer_set_detail_cull(px); return 1; }
 int64_t g3d_raytracing_available(void) { return g3d_rt_available(); }
 int64_t g3d_set_tonemap(int64_t mode) {
     g3d_renderer_set_tonemap((int)mode);

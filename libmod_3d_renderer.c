@@ -2306,6 +2306,9 @@ void g3d_renderer_reflection_pass_plane(float px, float py, float pz,
    opaque only, 1 = transparent only). Shared by the opaque forward pass and the
    later transparent pass (which runs AFTER the sky so blended objects aren't
    overwritten by the sky where there's no opaque geometry behind them). */
+static float g_detail_cull_px = 0.0f;
+void g3d_renderer_set_detail_cull(float px) { g_detail_cull_px = px > 0.0f ? px : 0.0f; }
+
 static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_count,
                                 int want_transparent) {
     for (int i = 0; i < entity_count; i++) {
@@ -2405,6 +2408,19 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             if (!g3d_camera_frustum_contains_aabb(camera, wmin, wmax)) {
                 g_renderer.entities_culled++;
                 continue;
+            }
+            /* Recorte por tamano en pantalla (g3d_set_detail_cull): lo que de lejos ocupa menos de N pixeles (medidos en
+               una pantalla de 1080 lineas) no se manda. Quita miles de dibujos de detalles lejanos en graficas modestas. */
+            if (g_detail_cull_px > 0.0f && camera->fov > 1.0f) {
+                float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
+                float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
+                float cx = 0.5f * (wmin.x + wmax.x) - camera->position.x, cy = 0.5f * (wmin.y + wmax.y) - camera->position.y,
+                      cz = 0.5f * (wmin.z + wmax.z) - camera->position.z;
+                float d = sqrtf(cx*cx + cy*cy + cz*cz) - r;
+                if (d > 1.0f && r * 540.0f < g_detail_cull_px * d * tanf(camera->fov * 0.5f * 0.01745329f)) {
+                    g_renderer.entities_culled++;
+                    continue;
+                }
             }
 #ifdef __vita__
             /* Distancia de dibujado: si el punto mas cercano de la caja ya esta detras del final de la niebla, la malla
