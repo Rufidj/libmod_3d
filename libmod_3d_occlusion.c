@@ -136,10 +136,17 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
 #ifdef __EMSCRIPTEN__
-        /* Solo se reparten las visibles (si una se oculta tarde, solo cuesta dibujarla un poco mas). Las ocultas se
-           consultan siempre: si esperasen su turno, un coche que sale de detras de una loma apareceria de golpe. */
-        int web_hidden = !e->occ_visible;
-        if (budget <= 0 && !web_hidden) continue;
+        {   /* Lo que se mueve (coches) no se oculta: con el reparto tardaria en volver a consultarse y saldria de golpe de
+               detras de una loma. Son pocos y dibujarlos siempre es barato. Las consultas se reparten solo para lo quieto
+               (consultar siempre todo lo oculto eran 1000-2000 consultas por fotograma: la web iba lentisima). */
+            Mat4 w_ = g3d_entity_impl_get_world_matrix(entities[i]);
+            float dx_ = w_.m[12] - e->occ_lastpos[0], dy_ = w_.m[13] - e->occ_lastpos[1], dz_ = w_.m[14] - e->occ_lastpos[2];
+            e->occ_lastpos[0] = w_.m[12]; e->occ_lastpos[1] = w_.m[13]; e->occ_lastpos[2] = w_.m[14];
+            if (dx_ * dx_ + dy_ * dy_ + dz_ * dz_ > 1e-4f) e->occ_moving = 60;
+            else if (e->occ_moving > 0) e->occ_moving--;
+            if (e->occ_moving > 0) { e->occ_visible = 1; e->occ_pending = 0; continue; }   /* la respuesta en vuelo es de otro sitio */
+        }
+        if (budget <= 0) { if (!e->occ_visible) g_culled++; continue; }
 #endif
 
         /* Collect the previous frame's answer. Never block: if the GPU hasn't
@@ -210,7 +217,7 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         e->occ_pending = 1;
 #ifdef __EMSCRIPTEN__
-        if (!web_hidden) { budget--; last = i + 1; }
+        budget--; last = i + 1;
 #endif
     }
 #ifdef __EMSCRIPTEN__
