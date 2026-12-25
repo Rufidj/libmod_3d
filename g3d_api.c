@@ -1317,6 +1317,11 @@ int64_t g3d_set_auto_lights(float k) { g3d_auto_lights_set(k); return 1; }
 extern void g3d_weather_set_sky_occlusion(float k);
 int64_t g3d_set_sky_occlusion(float k) { g3d_weather_set_sky_occlusion(k); return 1; }
 int64_t g3d_raytracing_available(void) { return g3d_rt_available(); }
+extern int g3d_gpu_is_integrated(void);
+int64_t g3d_gpu_integrated(void) { return g3d_gpu_is_integrated(); }
+/* G3D_SET_DETAIL_CULL(px): recorte por tamano en pantalla de las entidades lejanas (0 = apagado) */
+extern void g3d_renderer_set_detail_cull(float px);
+int64_t g3d_set_detail_cull(float px) { g3d_renderer_set_detail_cull(px); return 1; }
 int64_t g3d_set_tonemap(int64_t mode) {
     g3d_renderer_set_tonemap((int)mode);
     return 1;

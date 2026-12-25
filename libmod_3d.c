@@ -959,6 +959,13 @@ int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_raytracing_available();
     return __r;
 }
+int64_t g3d_set_detail_cull_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_detail_cull(*(float *)&params[0]);
+}
+int64_t g3d_gpu_integrated_bgd(INSTANCE *my, int64_t *params) {
+    g3d_host_backend_ready();         /* con el Vulkan del anfitrion, el dispositivo se conoce al enlazarlo */
+    return g3d_gpu_integrated();
+}
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_tonemap(params[0]);
     return __r;

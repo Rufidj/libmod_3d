@@ -11,6 +11,7 @@
 #include "libmod_3d_rhi.h"
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 
 #ifdef VITA
 #include "libmod_ray_vita_gl.h"
@@ -220,6 +221,25 @@ const G3DGLCaps *g3d_glcaps(void) {
     if (caps_vulkan()) return &g_caps;
     if (!g_caps_valid) glcaps_detect();
     return &g_caps;
+}
+
+/* 1 = grafica integrada (o por software): la que comparte la memoria con el procesador y rinde una fraccion de una
+   dedicada. Vulkan lo dice; con OpenGL (y WebGL) se deduce del nombre. Sirve para elegir una calidad baja de entrada. */
+int g3d_gpu_is_integrated(void) {
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) {
+        int t = rhi_vk_device_type();
+        if (t >= 0) return t == 1 || t == 4;
+    }
+#endif
+    const G3DGLCaps *c = g3d_glcaps();
+    char n[256] = ""; const char *r = c && c->renderer ? c->renderer : "";
+    size_t i = 0; for (; r[i] && i < sizeof(n) - 1; i++) n[i] = (char)tolower((unsigned char)r[i]); n[i] = 0;
+    static const char *integ[] = { "intel", "llvmpipe", "lavapipe", "softpipe", "swiftshader", "software", "mali", "adreno",
+        "powervr", "videocore", "apple", "radeon(tm) graphics", "radeon graphics", "radeon vega", "vega 3", "vega 6", "vega 8",
+        "vega 10", "vega 11", "radeon 610m", "radeon 660m", "radeon 680m", "radeon 760m", "radeon 780m", "radeon 880m", "radeon 890m", NULL };
+    for (int k = 0; integ[k]; k++) if (strstr(n, integ[k]) && !strstr(n, "arc")) return 1;   /* Intel Arc es dedicada */
+    return 0;
 }
 
 void g3d_glcaps_refresh(void) {
