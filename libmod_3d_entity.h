@@ -53,6 +53,8 @@ typedef struct {
     unsigned int occ_query;    /* GL query object, 0 = not created yet */
     int occ_pending;           /* a query is in flight */
     int occ_visible;           /* 0 = fully behind other geometry */
+    float occ_lastpos[3];      /* web: donde estaba al ultimo fotograma (lo que se mueve no entra en el reparto de consultas) */
+    int occ_moving;            /* web: fotogramas que quedan de "se esta moviendo" */
 
     /* Model far-LOD: on a g3d_model_spawn root, a single merged+decimated mesh
        drawn (with lod_material) when the model is beyond g3d_set_lod distance,
