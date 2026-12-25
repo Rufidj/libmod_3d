@@ -1066,6 +1066,22 @@ int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, fl
 int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang) {
     return g3d_entity_impl_set_part_axis((int)root, name, ox, oy, oz, ax, ay, az, ang);
 }
+/* Abolladuras (deformacion real de la carroceria): ver g3d_entity_impl_dent en entity.c */
+int64_t g3d_entity_dent(int64_t root, const char *name, float x, float y, float z, float dx, float dy, float dz, float radius, float depth, float wrinkles) {
+    return g3d_entity_impl_dent((int)root, name, x, y, z, dx, dy, dz, radius, depth, wrinkles);
+}
+/* Lo mismo con el punto y la direccion en el espacio del propio modelo (sin escalar): el morro, el techo... sirve igual
+   aunque el coche este volcado, y una repeticion puede volver a aplicar los golpes donde esten los coches. */
+int64_t g3d_entity_dent_local(int64_t root, const char *name, float x, float y, float z, float dx, float dy, float dz, float radius, float depth, float wrinkles) {
+    Mat4 W = g3d_entity_impl_get_world_matrix((int)root);
+    Vec3 p = mat4_transform_point(W, (Vec3){ x, y, z });
+    Vec4 d = mat4_mul_vec4(W, (Vec4){ dx, dy, dz, 0.0f });
+    float s = sqrtf(W.m[0] * W.m[0] + W.m[1] * W.m[1] + W.m[2] * W.m[2]);
+    return g3d_entity_impl_dent((int)root, name, p.x, p.y, p.z, d.x, d.y, d.z, radius * s, depth * s, wrinkles);
+}
+/* Copias de las piezas preparadas al cargar (el primer golpe no las crea en mitad de la partida) */
+int64_t g3d_entity_dent_prepare(int64_t root, const char *name) { return g3d_entity_impl_dent_prepare((int)root, name); }
+int64_t g3d_entity_dent_reset(int64_t root) { return g3d_entity_impl_dent_reset((int)root); }
 int64_t g3d_entity_set_part_turn(int64_t root, const char *name, float spin, float steer) {
     return g3d_entity_impl_set_part_turn((int)root, name, spin, steer);
 }
@@ -1417,6 +1433,10 @@ int64_t g3d_water_set_underwater_look(float visibility, float shafts) {
     g3d_water_render_set_underwater(visibility, shafts);
     return 1;
 }
+int64_t g3d_water_volume_add(float x0, float z0, float x1, float z1, float top, float bot, float caustics, float wobble, float r, float g, float b) {
+    return g3d_water_render_volume_add(x0, z0, x1, z1, top, bot, caustics, wobble, r, g, b);
+}
+int64_t g3d_water_volume_clear(void) { g3d_water_render_volume_clear(); return 1; }
 
 /* Fire */
 

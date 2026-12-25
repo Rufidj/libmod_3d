@@ -250,6 +250,17 @@ int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_emissive_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_turn_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_dent_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_dent_reset_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_dent_prepare_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_enable_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_center_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_push_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_impulse_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_height_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_foam_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_wake_set_style_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_dent_local_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_body_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_body_set_velocity_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_step_bgd(INSTANCE *my, int64_t *params);
@@ -327,6 +338,8 @@ int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_inland_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_volume_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_volume_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_create_bgd(INSTANCE *my, int64_t *params);
@@ -800,6 +813,10 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ENTITY_SET_PART_EMISSIVE", "ISFFF", TYPE_INT, g3d_entity_set_part_emissive_bgd),
     FUNC("G3D_ENTITY_SET_PART_TURN", "ISFF", TYPE_INT, g3d_entity_set_part_turn_bgd),
     FUNC("G3D_ENTITY_SET_PART_AXIS", "ISFFFFFFF", TYPE_INT, g3d_entity_set_part_axis_bgd),
+    FUNC("G3D_ENTITY_DENT", "ISFFFFFFFFF", TYPE_INT, g3d_entity_dent_bgd),
+    FUNC("G3D_ENTITY_DENT_RESET", "I", TYPE_INT, g3d_entity_dent_reset_bgd),
+    FUNC("G3D_ENTITY_DENT_PREPARE", "IS", TYPE_INT, g3d_entity_dent_prepare_bgd),
+    FUNC("G3D_ENTITY_DENT_LOCAL", "ISFFFFFFFFF", TYPE_INT, g3d_entity_dent_local_bgd),
     FUNC("G3D_PHYSICS_BODY_CREATE", "IIFF", TYPE_INT, g3d_physics_body_create_bgd),
     FUNC("G3D_PHYSICS_BODY_SET_VELOCITY", "IFFF", TYPE_INT, g3d_physics_body_set_velocity_bgd),
     FUNC("G3D_PHYSICS_STEP", "F", TYPE_INT, g3d_physics_step_bgd),
@@ -971,6 +988,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATER_SET_CAUSTICS", "F", TYPE_INT, g3d_water_set_caustics_bgd),
     FUNC("G3D_WATER_SET_INLAND", "F", TYPE_INT, g3d_water_set_inland_bgd),
     FUNC("G3D_WATER_SET_UNDERWATER_LOOK", "FF", TYPE_INT, g3d_water_set_underwater_look_bgd),
+    FUNC("G3D_WATER_VOLUME_ADD", "FFFFFFFFFFF", TYPE_INT, g3d_water_volume_add_bgd),
+    FUNC("G3D_WATER_VOLUME_CLEAR", "", TYPE_INT, g3d_water_volume_clear_bgd),
     FUNC("G3D_FIRE_ADD", "FFFF", TYPE_INT, g3d_fire_add_bgd),
     FUNC("G3D_FIRE_CLEAR", "", TYPE_INT, g3d_fire_clear_bgd),
     FUNC("G3D_FX_EMIT", "IIFFFFFFFFFFFFFF", TYPE_INT, g3d_fx_emit_bgd),
@@ -1027,6 +1046,13 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_FLUID_KIND", "I", TYPE_INT, g3d_fluid_kind_bgd),
     FUNC("G3D_FLUID_ADD_FILE", "SF", TYPE_INT, g3d_fluid_add_file_bgd),
     FUNC("G3D_WATER_LEVEL_AT", "FF", TYPE_FLOAT, g3d_water_level_at_bgd),
+    FUNC("G3D_WATER_WAKE_ENABLE", "FI", TYPE_INT, g3d_water_wake_enable_bgd),
+    FUNC("G3D_WATER_WAKE_CENTER", "FF", TYPE_INT, g3d_water_wake_center_bgd),
+    FUNC("G3D_WATER_WAKE_PUSH", "FFFFFFF", TYPE_INT, g3d_water_wake_push_bgd),
+    FUNC("G3D_WATER_WAKE_IMPULSE", "FFFF", TYPE_INT, g3d_water_wake_impulse_bgd),
+    FUNC("G3D_WATER_WAKE_HEIGHT", "FF", TYPE_FLOAT, g3d_water_wake_height_bgd),
+    FUNC("G3D_WATER_WAKE_FOAM", "FF", TYPE_FLOAT, g3d_water_wake_foam_bgd),
+    FUNC("G3D_WATER_WAKE_SET_STYLE", "FFF", TYPE_INT, g3d_water_wake_set_style_bgd),
     FUNC("G3D_LAKE_ADD", "FFFF", TYPE_INT, g3d_lake_add_bgd),
     FUNC("G3D_LAKE_ADD_R", "FFFFF", TYPE_INT, g3d_lake_add_r_bgd),
     FUNC("G3D_LAKE_SPILL_LEVEL", "FF", TYPE_FLOAT, g3d_lake_spill_level_bgd),

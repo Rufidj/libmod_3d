@@ -8,6 +8,7 @@
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "g3d.h"
 #include "libmod_3d.h"
+#include "libmod_3d_water_wake.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_host.h"     /* BennuGD2 o BennuGD3 (con __BGD3__) */
 #include <SDL.h>
@@ -784,6 +785,29 @@ int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params) {
     return g3d_material_set_emissive((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
 }
+int64_t g3d_entity_dent_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_entity_dent(params[0], __S1, *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
+                                  *(float *)&params[5], *(float *)&params[6], *(float *)&params[7],
+                                  *(float *)&params[8], *(float *)&params[9], *(float *)&params[10]);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_entity_dent_local_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_entity_dent_local(params[0], __S1, *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
+                                        *(float *)&params[5], *(float *)&params[6], *(float *)&params[7],
+                                        *(float *)&params[8], *(float *)&params[9], *(float *)&params[10]);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_entity_dent_prepare_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_entity_dent_prepare(params[0], __S1);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_entity_dent_reset_bgd(INSTANCE *my, int64_t *params) { return g3d_entity_dent_reset(params[0]); }
 int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params) {   /* angulo en milesimas de grado */
     const char *__S1 = (const char *)string_get(params[1]);
     int64_t __r = g3d_entity_set_part_axis(params[0], __S1, *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
@@ -1057,6 +1081,12 @@ int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_water_set_underwater_look(*(float *)&params[0], *(float *)&params[1]);
     return __r;
 }
+int64_t g3d_water_volume_add_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_water_volume_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
+                                *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7],
+                                *(float *)&params[8], *(float *)&params[9], *(float *)&params[10]);
+}
+int64_t g3d_water_volume_clear_bgd(INSTANCE *my, int64_t *params) { return g3d_water_volume_clear(); }
 int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_tessellation((int)params[0]);
     return 1;
@@ -1228,6 +1258,31 @@ int64_t g3d_river_point_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_river_end_bgd(INSTANCE *my, int64_t *params) {
     return g3d_river_end();
+}
+int64_t g3d_water_wake_enable_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_water_wake_enable(*(float *)&params[0], (int)params[1]);
+}
+int64_t g3d_water_wake_center_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_wake_center(*(float *)&params[0], *(float *)&params[1]); return 1;
+}
+int64_t g3d_water_wake_push_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_wake_push(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
+                        *(float *)&params[4], *(float *)&params[5], *(float *)&params[6]);
+    return 1;
+}
+int64_t g3d_water_wake_impulse_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_wake_impulse(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); return 1;
+}
+int64_t g3d_water_wake_height_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_water_wake_height(*(float *)&params[0], *(float *)&params[1]);
+    return (int64_t) * (int32_t *)&v;
+}
+int64_t g3d_water_wake_foam_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_water_wake_foam(*(float *)&params[0], *(float *)&params[1]);
+    return (int64_t) * (int32_t *)&v;
+}
+int64_t g3d_water_wake_set_style_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_wake_set_style(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
 }
 int64_t g3d_water_level_at_bgd(INSTANCE *my, int64_t *params) {
     float v = g3d_water_level_at(*(float *)&params[0], *(float *)&params[1]);

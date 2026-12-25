@@ -64,6 +64,15 @@ static const char *fx_frag =
     "    vec3 base = (pal==1) ? vec3(0.12,0.115,0.12) : vec3(0.70,0.70,0.72);\n"
     "    vec3 col = base * (0.78 + 0.34*n) * (1.0 - 0.18*smoothstep(-0.6,0.9,p.y));\n"   /* mas oscuro abajo */
     "    F = vec4(col, a*alpha);\n"
+    "  } else if (kind==3) {\n"                            /* ---- agua pulverizada ---- */
+    "    float r = length(p);\n"
+    "    float n = fbm(p*2.4 + vec2(seed*13.0, seed*7.0 - age*0.8));\n"
+    "    float gotas = smoothstep(0.62, 0.95, vn(p*9.0 + seed*31.0));\n"      /* gotas sueltas en el borde */
+    "    float a = smoothstep(1.0, 0.15, r + (n-0.5)*1.2);\n"
+    "    a = max(a * (0.55 + 0.6*n), gotas * smoothstep(1.0, 0.5, r) * 0.8);\n"
+    "    vec3 col = (pal==1) ? vec3(0.80,0.86,0.92) : vec3(0.93,0.97,1.0);\n"
+    "    col *= (0.86 + 0.24*n) * (1.0 - 0.12*smoothstep(-0.5,0.9,p.y));\n"
+    "    F = vec4(col, a*alpha*(pal==1 ? 0.55 : 0.9));\n"
     "  } else if (kind==1) {\n"                            /* ---- llama ---- */
     "    float body;\n"
     "    float n = fbm(p*2.2 + vec2(seed*23.0 - age*3.5, seed*5.0));\n"
@@ -236,6 +245,10 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         g_fx_act[live++] = g_fx_act[a];
         if (p->kind == 0)      { float d = 1.0f - 1.3f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 0.5f * dt; }
         else if (p->kind == 1) { float d = 1.0f - 2.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.6f * dt; }
+        else if (p->kind == 3) {                          /* agua: cae (pal 1 = bruma, flota y se frena) */
+            if (p->pal == 1) { float d = 1.0f - 1.4f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy -= 0.4f * dt; }
+            else { float d = 1.0f - 0.35f * dt; p->vx *= d; p->vz *= d; p->vy -= 9.8f * dt; }
+        }
         else                   { p->vy -= 9.8f * dt; }
         p->x += (p->vx + p->rx) * dt; p->y += (p->vy + p->ry) * dt; p->z += (p->vz + p->rz) * dt;
     }
@@ -264,7 +277,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
 
     /* ---- humo: de lejos a cerca, mezcla normal ---- */
     static int idx[FX_MAX]; static float dep[FX_MAX]; int n = 0;
-    for (int a = 0; a < g_fx_nact; a++) { int i = g_fx_act[a]; if (g_fx[i].kind == 0) { dep[i] = g_fx[i].x * cF.x + g_fx[i].y * cF.y + g_fx[i].z * cF.z; idx[n++] = i; } }
+    for (int a = 0; a < g_fx_nact; a++) { int i = g_fx_act[a]; if (g_fx[i].kind == 0 || g_fx[i].kind == 3) { dep[i] = g_fx[i].x * cF.x + g_fx[i].y * cF.y + g_fx[i].z * cF.z; idx[n++] = i; } }
     if (n) {
         g_depth_ref = dep; qsort(idx, n, sizeof(int), cmp_depth);
         float *o = g_fx_buf;
@@ -285,7 +298,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
 #endif
     n = 0; { float *o = g_fx_buf;
         for (int a = 0; a < g_fx_nact; a++) {
-            FxP *p = &g_fx[g_fx_act[a]]; if (p->kind == 0) continue;
+            FxP *p = &g_fx[g_fx_act[a]]; if (p->kind == 0 || p->kind == 3) continue;
             float u = p->age / p->life;
             float env = (u < 0.06f ? u / 0.06f : 1.0f);
             if (p->kind == 2) env = 1.0f;

@@ -75,6 +75,12 @@ void g3d_water_render_set_surf_wave(float height, float direction_deg);
 /* Underwater look while the camera is submerged: how far you can see, and how
    strong the shafts of sunlight are (0 = none). */
 void g3d_water_render_set_underwater(float visibility, float shafts);
+/* Volumenes de agua manuales (cajas que el campo no conoce: el tanque de un acuario bajo tierra). Dentro, camara
+   sumergida (ondulacion 'wobble' y tinte r,g,b) y causticas por 'caustics'. Devuelve su indice o -1 (dos como mucho). */
+int  g3d_water_render_volume_add(float x0, float z0, float x1, float z1, float top, float bot,
+                                 float caustics, float wobble, float r, float g, float b);
+void g3d_water_render_volume_clear(void);
+int  g3d_water_render_volume_at(float x, float y, float z, float *tint, float *wobble);
 
 /* Force the surface geometry path off/on regardless of hardware, for testing
    the fallback look. -1 = automatic (the default). */

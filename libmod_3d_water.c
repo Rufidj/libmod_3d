@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_water.h"
+#include "libmod_3d_water_render.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_scenefile.h"
 #include "libmod_3d_watersim.h"   /* flotacion en el agua que fluye (sim) */
@@ -986,6 +987,15 @@ int g3d_fluid_count(void) { return g_fluid.count; }
    renderer's underwater post-process. Called by the renderer each frame. */
 void g3d_water_update_underwater(G3DCamera *camera) {
     if (!camera) return;
+
+    /* Un volumen de agua manual (g3d_water_volume_add) manda sobre el campo: alli el campo no tiene agua. */
+    {
+        float vt[3], vw = 1.0f;
+        if (g3d_water_render_volume_at(camera->position.x, camera->position.y, camera->position.z, vt, &vw)) {
+            g3d_renderer_set_underwater(1, vt[0], vt[1], vt[2], vw);
+            return;
+        }
+    }
 
     /* Ask the field. It knows about every kind of water -- sea, lake, river,
        the pool under a waterfall -- so submersion is one query instead of a
