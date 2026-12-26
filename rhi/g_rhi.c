@@ -3,6 +3,33 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
+
+/* ---- messages: "RHI: " + text on stderr (errors, warnings) or stdout (info, debug) */
+static int g_rhi_log = -1;
+int rhi_log_level(void) {
+    if (g_rhi_log < 0) {
+        static const char *names[] = { "off", "error", "warn", "info", "debug" };
+        const char *e = getenv("G3D_LOG");
+        g_rhi_log = 2;
+        if (e && *e >= '0' && *e <= '9') g_rhi_log = atoi(e) > 4 ? 4 : atoi(e);
+        else if (e) for (int i = 0; i < 5; i++) if (!strncmp(e, names[i], strlen(names[i]))) g_rhi_log = i;
+    }
+    return g_rhi_log;
+}
+int rhi_set_log_level(int level) { int old = rhi_log_level(); g_rhi_log = level < 0 ? 0 : level > 4 ? 4 : level; return old; }
+void rhi_log(int level, const char *fmt, ...) {
+    if (level < 1 || rhi_log_level() < level) return;
+    static const char *prefix[] = { "", "RHI error: ", "RHI warning: ", "RHI: ", "RHI: " };
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(line);
+    while (n && line[n - 1] == '\n') line[--n] = 0;
+    fprintf(level <= 2 ? stderr : stdout, "%s%s\n", prefix[level], line);
+}
 
 /* El backend GL lo aporta libmod_3d (rhi_register_backend al cargar el modulo); el Vulkan va en libbggfx (vulkan/). */
 static const rhi_backend_ops *ops_tab[2];

@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_texture.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include <stdio.h>
@@ -129,7 +130,7 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
             }
         }
     } else {
-        fprintf(stderr, "G3D: Unsupported texture format (channels=%d)\n",
+        g3d_log(G3D_LOG_ERROR, "Unsupported texture format (channels=%d)\n",
                 texture->channels);
         free(texture->data);
         g3d_handle_del(texture);
@@ -140,7 +141,7 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
 
     SDL_FreeSurface(surface);
 
-    printf("G3D: Texture loaded: %dx%d, RGBA\n", texture->width,
+    g3d_log(G3D_LOG_DEBUG, "Texture loaded: %dx%d, RGBA\n", texture->width,
            texture->height);
 
     return texture;
@@ -149,14 +150,14 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
 
 G3DTexture *g3d_texture_load_impl(const char *filepath) {
     if (!filepath) {
-        fprintf(stderr, "G3D: No filepath provided for texture\n");
+        g3d_log(G3D_LOG_ERROR, "No filepath provided for texture\n");
         return NULL;
     }
-    printf("G3D: Loading texture: %s\n", filepath);
+    g3d_log(G3D_LOG_DEBUG, "Loading texture: %s\n", filepath);
 #ifndef VITA
     SDL_Surface *surface = IMG_Load(filepath);
     if (!surface) {
-        fprintf(stderr, "G3D: Failed to load texture: %s\n", IMG_GetError());
+        g3d_log(G3D_LOG_ERROR, "Failed to load texture: %s\n", IMG_GetError());
         return NULL;
     }
     return surface_to_g3d(surface, filepath);
@@ -179,10 +180,10 @@ G3DTexture *g3d_texture_load_mem(const char *name, const void *data, unsigned lo
     if (!rw) return NULL;
     SDL_Surface *surface = IMG_Load_RW(rw, 1);   /* 1 = free the RWops */
     if (!surface) {
-        fprintf(stderr, "G3D: embedded texture decode failed: %s\n", IMG_GetError());
+        g3d_log(G3D_LOG_ERROR, "embedded texture decode failed: %s\n", IMG_GetError());
         return NULL;
     }
-    printf("G3D: embedded texture '%s' %dx%d\n", name ? name : "?", surface->w, surface->h);
+    g3d_log(G3D_LOG_DEBUG, "embedded texture '%s' %dx%d\n", name ? name : "?", surface->w, surface->h);
     return surface_to_g3d(surface, name);
 #else
     (void)name; (void)data; (void)size; return NULL;
@@ -257,7 +258,7 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
 
     texture->gpu_uploaded = 1;
 
-    printf("G3D: Texture uploaded to GPU (handle=%u)\n", texture->gl_handle);
+    g3d_log(G3D_LOG_DEBUG, "Texture uploaded to GPU (handle=%u)\n", texture->gl_handle);
 
     return 1;
 #else

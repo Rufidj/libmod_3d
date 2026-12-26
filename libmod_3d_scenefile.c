@@ -19,6 +19,7 @@
  */
 
 #include "libmod_3d_scenefile.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_material.h"
@@ -185,7 +186,7 @@ int g3d_scene_load(const char *file) {
     if (!file) return -1;
     FILE *f = fopen(file, "r");
     if (!f) {
-        fprintf(stderr, "G3D: scene file not found: %s\n", file);
+        g3d_log(G3D_LOG_ERROR, "scene file not found: %s\n", file);
         return -1;
     }
 
@@ -554,7 +555,7 @@ int g3d_scene_load(const char *file) {
         if (g3d_road_nodes(r) > 0) g3d_road_build(r);
     free(river_mask);
     fclose(f);
-    fprintf(stderr, "G3D: scene loaded: %s\n", file);
+    g3d_log(G3D_LOG_INFO, "scene loaded: %s\n", file);
     return scene;
 }
 

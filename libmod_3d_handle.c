@@ -7,6 +7,8 @@
  * while loading, so their elements are not registered one by one).
  */
 #include "libmod_3d_handle.h"
+#include "libmod_3d_log.h"
+#include "g_rhi.h"
 #include "libmod_3d_mesh.h"
 
 #include <pthread.h>
@@ -200,7 +202,7 @@ void g3d_raise(int code, const char *fmt, ...) {
     for (int i = 0; i < nseen; i++) if (!strncmp(seen[i], g_last_error, sizeof seen[i] - 1)) return;
     if (nseen >= 16) return;                    /* enough said */
     strncpy(seen[nseen], g_last_error, sizeof seen[nseen] - 1); nseen++;
-    fprintf(stderr, "G3D error: %s\n", g_last_error);
+    if (g3d_log_on(G3D_LOG_ERROR)) fprintf(stderr, "G3D error: %s\n", g_last_error);
 #endif
 }
 
@@ -212,4 +214,56 @@ void g3d_load_failed(const char *fn, const char *path) {
     } else {
         snprintf(g_last_error, sizeof g_last_error, "%s: cannot load '%s'", name, path ? path : "");
     }
+}
+
+/* ---------------------------------------------------------------- log */
+
+static int g_log_level = -1;
+
+static int parse_level(const char *e) {
+    static const char *names[] = { "off", "error", "warn", "info", "debug" };
+    if (e[0] >= '0' && e[0] <= '9') { int n = atoi(e); return n < 0 ? 0 : n > G3D_LOG_DEBUG ? G3D_LOG_DEBUG : n; }
+    for (int i = 0; i <= G3D_LOG_DEBUG; i++) if (!strncmp(e, names[i], strlen(names[i]))) return i;
+    return G3D_LOG_WARN;
+}
+
+int g3d_log_level(void) {
+    if (g_log_level < 0) {
+        const char *e = getenv("G3D_LOG");
+        g_log_level = (e && *e) ? parse_level(e) : G3D_LOG_WARN;
+    }
+    return g_log_level;
+}
+
+int g3d_set_log_level(int level) {
+    int old = g3d_log_level();
+    g_log_level = level < 0 ? 0 : level > G3D_LOG_DEBUG ? G3D_LOG_DEBUG : level;
+    rhi_set_log_level(g_log_level);                 /* the RHI under the engine says as much */
+    return old;
+}
+
+static pthread_mutex_t g_log_mx = PTHREAD_MUTEX_INITIALIZER;
+
+void g3d_log(int level, const char *fmt, ...) {
+    if (level == G3D_LOG_ERROR) {                   /* errors are kept for G3D_ERROR() even when not shown */
+        char msg[sizeof g_last_error];
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(msg, sizeof msg, fmt, ap);
+        va_end(ap);
+        pthread_mutex_lock(&g_log_mx);
+        memcpy(g_last_error, msg, sizeof msg);
+        pthread_mutex_unlock(&g_log_mx);
+    }
+    if (!g3d_log_on(level)) return;
+    static const char *prefix[] = { "", "G3D error: ", "G3D warning: ", "G3D: ", "G3D: " };
+    FILE *out = level <= G3D_LOG_WARN ? stderr : stdout;
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(line);
+    while (n && line[n - 1] == '\n') line[--n] = 0;  /* the old messages carried their own newline */
+    fprintf(out, "%s%s\n", prefix[level], line);
 }

@@ -12,6 +12,7 @@
  */
 
 #include "libmod_3d_fsr.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,7 +191,7 @@ static int fsr_init(void) {
     }
 
     if (!g.sh_easu || !g.sh_rcas) {
-        fprintf(stderr, "G3D: FSR shaders failed to build - upscaling disabled\n");
+        g3d_log(G3D_LOG_WARN, "FSR shaders failed to build - upscaling disabled\n");
         g.failed = 1;
         return 0;
     }
@@ -198,7 +199,7 @@ static int fsr_init(void) {
     { int c2[1] = {2}; g.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, QUAD, sizeof(QUAD), 1, c2, &g.rvb); }
 
     g.init = 1;
-    printf("G3D: FSR 1 ready (EASU + RCAS, float path)\n");
+    g3d_log(G3D_LOG_INFO, "FSR 1 ready (EASU + RCAS, float path)\n");
     return 1;
 }
 
@@ -233,7 +234,7 @@ unsigned int g3d_fsr_input_fbo(int render_w, int render_h, int display_w, int di
         rhi_gl_target_bind_raw((uint32_t)prev);
         g.rw = render_w; g.rh = render_h;
         g.dw = display_w; g.dh = display_h;
-        printf("G3D: FSR upscaling %dx%d -> %dx%d (%.0f%% of the pixels)\n",
+        g3d_log(G3D_LOG_INFO, "FSR upscaling %dx%d -> %dx%d (%.0f%% of the pixels)\n",
                render_w, render_h, display_w, display_h,
                100.0 * (double)(render_w * render_h) / (double)(display_w * display_h));
     }

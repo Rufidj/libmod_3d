@@ -14,6 +14,7 @@
 
 extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg dev tuning, see libmod_3d_renderer.c */
 #include "libmod_3d_water_render.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_shaders.h"
 #include "libmod_3d_water_spectrum.h"
@@ -213,7 +214,7 @@ static int wr_build_shaders(void) {
             free(fv); free(ff);
             return 1;
         }
-        printf("G3D: water tessellation path failed, falling back to the flat grid\n");
+        g3d_log(G3D_LOG_WARN, "water tessellation path failed, falling back to the flat grid\n");
     }
 
     wr_preamble(pre, sizeof(pre), 0, 0);
@@ -600,7 +601,7 @@ static void wr_foam_update(float t) {
         if (src) R.foam_prog = g3d_shader_create_compute(src);
         free(src);
         if (!R.foam_prog) {
-            printf("G3D: persistent foam unavailable, using instantaneous foam\n");
+            g3d_log(G3D_LOG_WARN, "persistent foam unavailable, using instantaneous foam\n");
             R.foam_failed = 1;
             return;
         }
@@ -964,12 +965,12 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
 #endif
 
         if (!wr_build_shaders()) {
-            fprintf(stderr, "G3D: water shader build failed; water disabled\n");
+            g3d_log(G3D_LOG_ERROR, "water shader build failed; water disabled\n");
             R.failed = 1;
             return;
         }
         R.inited = 1;
-        printf("G3D: water renderer ready (tier=%s, %s grid)\n",
+        g3d_log(G3D_LOG_INFO, "water renderer ready (tier=%s, %s grid)\n",
                g3d_tier_name(g3d_glcaps()->tier),
                R.use_tess ? "tessellated" : "flat");
     }

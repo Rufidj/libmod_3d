@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_light.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
@@ -24,7 +25,7 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
         if (!g_lights[i].active) { light_id = i; break; }
     if (light_id < 0) {
         if (g_light_count >= G3D_LIGHT_CAP) {
-            fprintf(stderr, "G3D: Max lights reached\n");
+            g3d_log(G3D_LOG_ERROR, "Max lights reached\n");
             return -1;
         }
         light_id = g_light_count++;
@@ -57,7 +58,7 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
         g3d_scene_impl_add_light(active_scene, light_id);
     }
 
-    printf("G3D: Light created: id=%d, type=%d\n", light_id, type);
+    g3d_log(G3D_LOG_DEBUG, "Light created: id=%d, type=%d\n", light_id, type);
     return light_id;
 }
 
@@ -79,7 +80,7 @@ int g3d_light_impl_destroy(int light_id) {
     }
 
     light->active = 0;
-    printf("G3D: Light destroyed: id=%d\n", light_id);
+    g3d_log(G3D_LOG_DEBUG, "Light destroyed: id=%d\n", light_id);
     return 1;
 }
 
@@ -197,7 +198,7 @@ void g3d_light_impl_shutdown(void) {
         g_lights[i].active = 0;
     }
     g_light_count = 0;
-    printf("G3D: Light system shut down\n");
+    g3d_log(G3D_LOG_INFO, "Light system shut down\n");
 }
 
 /* ============================================================================
@@ -264,7 +265,7 @@ static void mesh_auto_lights(G3DMesh *m) {
     }
     free(bx); free(p);
     m->auto_l = out; m->auto_n = no;
-    if (no > 0 && getenv("G3D_LIGHTS_DEBUG")) fprintf(stderr, "G3D: %d luces automaticas en la malla %s (emisivo %.2f)\n", no, m->name, em);
+    if (no > 0 && getenv("G3D_LIGHTS_DEBUG")) fprintf(stderr, "G3D: %d automatic lights in mesh %s (emissive %.2f)\n", no, m->name, em);
 }
 
 static G3DFrameLight *g_fl = NULL;

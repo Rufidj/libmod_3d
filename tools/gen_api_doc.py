@@ -57,6 +57,7 @@ w('Object identifiers (models, meshes, textures, levels, paint canvases) are che
 w('freed, belongs to another type or was never returned by the module raises an error (`ON ERROR` in')
 w('BennuGD3; a message on stderr in BennuGD2). `0` or a negative value means "none". Loads return `-1` on')
 w('failure; `G3D_ERROR()` gives the reason and `G3D_SET_STRICT(1)` turns load failures into errors too.')
+w('Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (0 off ... 4 debug; default 2, errors and warnings).')
 w('')
 w('## Contents')
 w('')

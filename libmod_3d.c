@@ -7,6 +7,7 @@
 
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "g3d.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_water_wake.h"
@@ -44,15 +45,15 @@ static int g3d_host_backend_ready(void) {
     static int fallo = 0; if (fallo) return 0;
     GPU_VulkanContext c; g3d_vkh_gipa g;
     if (!GPU_GetVulkanContext(&c) || !c.request_accepted) {
-        fallo = 1; fprintf(stderr, "G3D: el Vulkan de BennuGD3 no tiene lo que necesita el 3D (Vulkan 1.3 con dynamicRendering): usa VIDEO_RENDERER=opengl\n"); return 0;
+        fallo = 1; g3d_log(G3D_LOG_ERROR, "BennuGD3's Vulkan device lacks what the 3D needs (Vulkan 1.3 with dynamicRendering): use VIDEO_RENDERER=opengl\n"); return 0;
     }
     g.f = c.get_instance_proc_addr;
     if (rhi_vk_init_host(c.instance, c.physical_device, c.device, c.queue, c.queue_family, g.p, (int)renderer_scaled_width, (int)renderer_scaled_height)) {
-        fallo = 1; fprintf(stderr, "G3D: no se pudo usar el dispositivo Vulkan de BennuGD3: usa VIDEO_RENDERER=opengl\n"); return 0;
+        fallo = 1; g3d_log(G3D_LOG_ERROR, "cannot use BennuGD3's Vulkan device: use VIDEO_RENDERER=opengl\n"); return 0;
     }
     rhi_select_backend(RHI_BACKEND_VULKAN);
     g3d_vkh = 1;
-    printf("G3D: el 3D dibuja con el Vulkan de BennuGD3\n");
+    g3d_log(G3D_LOG_INFO, "the 3D draws with BennuGD3's Vulkan device\n");
     return 1;
 }
 /* La pantalla del 3D (ya enviada a la cola) se dibuja cubriendo la resolucion logica, en el orden del 2D */
@@ -67,7 +68,7 @@ static void g3d_vkh_blit(void) {
         GPU_VulkanImage vi = { img, view, (Uint16)w, (Uint16)h };
         g3d_vkh_img = GPU_CreateImageUsingTexture((GPU_TextureHandle)&vi, GPU_FALSE);
         g3d_vkh_vkimg = img; g3d_vkh_vkview = view; g3d_vkh_w = w; g3d_vkh_h = h;
-        if (!g3d_vkh_img) { fprintf(stderr, "G3D: GPU_CreateImageUsingTexture: %s\n", GPU_PopErrorCode().details); return; }
+        if (!g3d_vkh_img) { g3d_log(G3D_LOG_ERROR, "GPU_CreateImageUsingTexture: %s\n", GPU_PopErrorCode().details); return; }
         GPU_SetBlending(g3d_vkh_img, GPU_FALSE);          /* opaca, como el 3D pintado en la pantalla con OpenGL */
         GPU_SetImageFilter(g3d_vkh_img, GPU_FILTER_LINEAR);
     }
@@ -349,6 +350,7 @@ int64_t g3d_error_bgd(INSTANCE *my, int64_t *params) {
     return str;
 }
 int64_t g3d_set_strict_bgd(INSTANCE *my, int64_t *params) { g3d_set_strict((int)params[0]); return 1; }
+int64_t g3d_set_log_level_bgd(INSTANCE *my, int64_t *params) { return g3d_set_log_level((int)params[0]); }
 int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params) { g3d_lvl_free(G3D_AS(G3DLvl, params[0])); return 1; }
 int64_t g3d_lvl_planes_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_lvl_planes(params[0]);
@@ -2216,7 +2218,7 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
     g3d_prof_mark_pub("A_script_exec+frame_start");
     *key = INT64_MAX; /* Highest Z -> draws first / at the bottom */
     *ready = 1;
-    { static int n = 0; if (n < 4) { n++; printf("G3D: object_info #%d scaled=%dx%d init=%d\n", n, (int)renderer_scaled_width, (int)renderer_scaled_height, g3d_engine_initialized()); } }
+    { static int n = 0; if (n < 4) { n++; g3d_log(G3D_LOG_DEBUG, "object_info #%d scaled=%dx%d init=%d\n", n, (int)renderer_scaled_width, (int)renderer_scaled_height, g3d_engine_initialized()); } }
 
     if (!renderer_scaled_width || !renderer_scaled_height)
         return 0;
@@ -2224,7 +2226,7 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
         if (!g3d_host_backend_ready()) {
             const char *r = G3D_HOST_RENDERER();
             static int avisado = 0;
-            if (!avisado && r && *r) { avisado = 1; fprintf(stderr, "G3D: el 3D no puede dibujar con la ventana '%s': no se dibuja (usa set_mode(w, h, MODE_OPENGL) o VIDEO_RENDERER=opengl)\n", r); }
+            if (!avisado && r && *r) { avisado = 1; g3d_log(G3D_LOG_ERROR, "the 3D cannot draw on a '%s' window: nothing is drawn (use set_mode(w, h, MODE_OPENGL) or VIDEO_RENDERER=opengl)\n", r); }
             return 0;
         }
     }
@@ -2253,7 +2255,7 @@ extern int gr_defer_clear;
 #endif
 static void g3d_object_draw(void *what, REGION *clip) {
     g3d_prof_mark_pub("B_info_to_draw(2d_below)");
-    { static int n = 0; if (n < 4) { n++; printf("G3D: object_draw #%d init=%d\n", n, g3d_engine_initialized()); } }
+    { static int n = 0; if (n < 4) { n++; g3d_log(G3D_LOG_DEBUG, "object_draw #%d init=%d\n", n, g3d_engine_initialized()); } }
 #ifdef G3D_VK_HOST
     if (g3d_engine_initialized() && g3d_vkh) {
         rhi_vk_begin_frame();
@@ -2537,7 +2539,7 @@ static void g3d_process_instance_hook_bgd3( bgc_instance * ci ) {
 #endif
 
 void __bgdexport( libmod_3d, module_initialize )() {
-    printf("G3D: module_initialize\n");
+    g3d_log(G3D_LOG_DEBUG, "module_initialize\n");
     /* El RHI vive en libbggfx; su backend GL esta aqui. Si el 2D ya arranco con Vulkan, este no se elige (rhi_register_backend
        solo lo pone por omision cuando aun no hay ninguno). */
     { extern const rhi_backend_ops rhi_gl_ops; rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops); }
@@ -2561,7 +2563,7 @@ void __bgdexport( libmod_3d, module_initialize )() {
 #else
         setenv("VIDEO_RENDERER", "opengl", 1);
 #endif
-        printf("G3D: libmod_3d dibuja con OpenGL: VIDEO_RENDERER=opengl\n");
+        g3d_log(G3D_LOG_INFO, "libmod_3d draws with OpenGL (VIDEO_RENDERER=opengl)\n");
     }
 #endif
     g3d_engine_obj_id = gr_new_object(INT64_MAX, g3d_object_info, g3d_object_draw, NULL);
@@ -2582,7 +2584,7 @@ void __bgdexport( libmod_3d, module_finalize )() {
     {   /* BennuGD3 cierra sdl-gpu (y su dispositivo Vulkan) antes que los modulos: sin dispositivo no se puede liberar nada en
            la GPU. El proceso esta terminando y el driver recoge esa memoria. */
         GPU_VulkanContext c;
-        if (g3d_vkh && !GPU_GetVulkanContext(&c)) { printf("G3D: el dispositivo Vulkan ya se cerro: el 3D no libera la GPU\n"); return; }
+        if (g3d_vkh && !GPU_GetVulkanContext(&c)) { g3d_log(G3D_LOG_WARN, "the Vulkan device is already closed: the 3D leaves its GPU resources\n"); return; }
     }
 #endif
     g3d_engine_shutdown();

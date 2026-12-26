@@ -6,6 +6,7 @@
  * campo de alturas gigante. La geometria sale del mundo de colision (relieve + Jolt estatico + cajas).
  */
 #include "libmod_3d_nav.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
 #include "libmod_3d_renderer.h"
@@ -293,7 +294,7 @@ int g3d_nav_build(float radius, float height, float max_climb, float max_slope, 
     g_cfg.tile   = 64;
 
     Geo g; geo_gather(g);
-    if (g.v.empty()) { fprintf(stderr, "G3D-NAV: no hay geometria (ni relieve ni colisiones)\n"); return -1; }
+    if (g.v.empty()) { g3d_log(G3D_LOG_WARN, "nav: no geometry (neither terrain nor colliders)\n"); return -1; }
     g_orig[0] = g.bmin[0]; g_orig[1] = g.bmin[1]; g_orig[2] = g.bmin[2];
     g_ymin = g.bmin[1] - 1.0f; g_ymax = g.bmax[1] + g_cfg.height + 1.0f;
     for (;;) {   /* hasta 16384 baldosas (los bits de la referencia de Detour) */
@@ -323,7 +324,7 @@ int g3d_nav_build(float radius, float height, float max_climb, float max_slope, 
     int polys = 0;
     const dtNavMesh *cn = g_nav;
     for (int i = 0; i < cn->getMaxTiles(); i++) { const dtMeshTile *t = cn->getTile(i); if (t && t->header) polys += t->header->polyCount; }
-    fprintf(stderr, "G3D-NAV: %d triangulos -> %d baldosas de %dx%d (%d con suelo), %d poligonos, celda %.2f, %u ms\n",
+    g3d_log(G3D_LOG_INFO, "nav: %d triangles -> %d tiles of %dx%d (%d with ground), %d polygons, cell %.2f, %u ms\n",
             (int)(g.v.size() / 9), tiles, g_cfg.tile, g_cfg.tile, made, polys, g_cfg.cs, SDL_GetTicks() - t0);
     return polys;
 }

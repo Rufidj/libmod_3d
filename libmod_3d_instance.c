@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_instance.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_mesh.h"
@@ -280,13 +281,13 @@ static int inst_init(void) {
     if (g_inst.initialized) return 1;
 #ifndef VITA
     g_inst.shader = g3d_shader_create(inst_vert, inst_frag);
-    if (!g_inst.shader) { fprintf(stderr, "G3D: instance shader failed\n"); return 0; }
+    if (!g_inst.shader) { g3d_log(G3D_LOG_ERROR, "instance shader failed\n"); return 0; }
     g_inst.depth_shader = g3d_shader_create(inst_depth_vert, inst_depth_frag);
-    if (!g_inst.depth_shader) { fprintf(stderr, "G3D: instance depth shader failed\n"); return 0; }
+    if (!g_inst.depth_shader) { g3d_log(G3D_LOG_ERROR, "instance depth shader failed\n"); return 0; }
     g_inst.skin_shader = g3d_shader_create(inst_skin_vert, inst_frag);
-    if (!g_inst.skin_shader) { fprintf(stderr, "G3D: instance skin shader failed\n"); return 0; }
+    if (!g_inst.skin_shader) { g3d_log(G3D_LOG_ERROR, "instance skin shader failed\n"); return 0; }
     g_inst.skin_depth_shader = g3d_shader_create(inst_skin_depth_vert, inst_depth_frag);
-    if (!g_inst.skin_depth_shader) { fprintf(stderr, "G3D: instance skin depth shader failed\n"); return 0; }
+    if (!g_inst.skin_depth_shader) { g3d_log(G3D_LOG_ERROR, "instance skin depth shader failed\n"); return 0; }
 #endif
     g_inst.initialized = 1;
     return 1;

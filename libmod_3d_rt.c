@@ -157,7 +157,7 @@ void g3d_rt_frame(void) {
     rhi_vk_tlas_build();
     g_rt_ninst = rhi_vk_rt_stats(&g_rt_nblas, &g_rt_nrefit);
     {   static int dbg = -1; static unsigned int k; if (dbg < 0) dbg = getenv("G3D_RT_DEBUG") != NULL;
-        if (dbg && (k++ % 120) == 0) fprintf(stderr, "G3D-RT: instancias=%d blas_nuevas=%d reajustes=%d descartadas(matriz)=%d\n", g_rt_ninst, g_rt_nblas, g_rt_nrefit, g_rt_malas); }
+        if (dbg && (k++ % 120) == 0) fprintf(stderr, "G3D-RT: instances=%d new_blas=%d refits=%d dropped(matrix)=%d\n", g_rt_ninst, g_rt_nblas, g_rt_nrefit, g_rt_malas); }
     g_rt_malas = 0;
 #endif
 }

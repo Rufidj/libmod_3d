@@ -2,6 +2,7 @@
  * libmod_3d_obj.c - Wavefront .obj loader (static meshes, one submesh per material).
  */
 #include "libmod_3d_obj.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
@@ -56,7 +57,7 @@ static int parse_mtl(const char *mtlpath, const char *dir, Mtl *out, int maxm) {
 G3DModel *g3d_obj_load(const char *filepath) {
     if (!filepath) return NULL;
     FILE *f = fopen(filepath, "r");
-    if (!f) { fprintf(stderr, "G3D: obj open failed: %s\n", filepath); return NULL; }
+    if (!f) { g3d_log(G3D_LOG_ERROR, "obj open failed: %s\n", filepath); return NULL; }
 
     char dir[256]; dir_of(filepath, dir, sizeof(dir));
     Vf pos = {0}, nrm = {0}, uv = {0};
@@ -143,7 +144,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
     /* build the model: one G3DMesh per non-empty submesh */
     int valid = 0;
     for (int i = 0; i < nsub; i++) if (subs[i].verts.n >= 3) valid++;
-    if (valid == 0) { for (int i=0;i<nsub;i++) free(subs[i].verts.d); fprintf(stderr, "G3D: obj has no geometry: %s\n", filepath); return NULL; }
+    if (valid == 0) { for (int i=0;i<nsub;i++) free(subs[i].verts.d); g3d_log(G3D_LOG_ERROR, "obj has no geometry: %s\n", filepath); return NULL; }
 
     G3DMesh *meshes = (G3DMesh *)calloc(valid, sizeof(G3DMesh));
     void **textures = (void **)calloc(valid, sizeof(void *));
@@ -197,6 +198,6 @@ G3DModel *g3d_obj_load(const char *filepath) {
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
     model->skinned = 0;
     g3d_model_calculate_bounds(model);
-    printf("G3D: OBJ loaded: %s (%d submeshes)\n", filepath, out);
+    g3d_log(G3D_LOG_INFO, "OBJ loaded: %s (%d submeshes)\n", filepath, out);
     return model;
 }

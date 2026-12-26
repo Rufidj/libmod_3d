@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_scene.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_light.h"
 #include <stdio.h>
@@ -15,7 +16,7 @@ static int g_active_scene_id = -1;
 
 int g3d_scene_impl_create(const char *name) {
     if (g_scene_count >= 16) {
-        fprintf(stderr, "G3D: Max scenes reached\n");
+        g3d_log(G3D_LOG_ERROR, "Max scenes reached\n");
         return -1;
     }
 
@@ -38,7 +39,7 @@ int g3d_scene_impl_create(const char *name) {
     if (!scene->entity_ids || !scene->light_ids) {
         free(scene->entity_ids);
         free(scene->light_ids);
-        fprintf(stderr, "G3D: Failed to allocate scene arrays\n");
+        g3d_log(G3D_LOG_ERROR, "Failed to allocate scene arrays\n");
         return -1;
     }
 
@@ -48,7 +49,7 @@ int g3d_scene_impl_create(const char *name) {
     for (uint32_t i = 0; i < G3D_LIGHT_CAP; i++)
         scene->light_ids[i] = -1;
 
-    printf("G3D: Scene created: %s (id=%d)\n", name, scene_id);
+    g3d_log(G3D_LOG_DEBUG, "Scene created: %s (id=%d)\n", name, scene_id);
     return scene_id;
 }
 
@@ -78,7 +79,7 @@ int g3d_scene_impl_destroy(int scene_id) {
     if (g_active_scene_id == scene_id)
         g_active_scene_id = -1;
 
-    printf("G3D: Scene destroyed: %s\n", scene->name);
+    g3d_log(G3D_LOG_DEBUG, "Scene destroyed: %s\n", scene->name);
     return 1;
 }
 
@@ -87,7 +88,7 @@ int g3d_scene_impl_set_active(int scene_id) {
         return 0;
 
     g_active_scene_id = scene_id;
-    printf("G3D: Active scene set to: %s\n", g_scenes[scene_id].name);
+    g3d_log(G3D_LOG_DEBUG, "Active scene set to: %s\n", g_scenes[scene_id].name);
     return 1;
 }
 

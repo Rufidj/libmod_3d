@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_entity.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_material.h"
@@ -42,7 +43,7 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
     }
     if (entity_id < 0) {
         if (g_entity_count >= G3D_MAX_ENTITIES) {
-            fprintf(stderr, "G3D: Max entities reached\n");
+            g3d_log(G3D_LOG_ERROR, "Max entities reached\n");
             return -1;
         }
         entity_id = g_entity_count++;
@@ -371,7 +372,7 @@ void g3d_entity_impl_shutdown(void) {
         g_entities[i].active = 0;
     }
     g_entity_count = 0;
-    printf("G3D: Entity system shut down\n");
+    g3d_log(G3D_LOG_INFO, "Entity system shut down\n");
 }
 
 
@@ -923,7 +924,7 @@ int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float
         if (prof_on) tu += dent_ms() - t0;
         if (tocados) piezas++;
     }
-    if (prof_on) printf("G3D: DENT raiz %d: %d piezas en %.2f ms (copia %.1f, subdividir %.1f, abollar %.1f, subir %.1f)\n", root, piezas, dent_ms() - t_ini, tc, ts, td, tu);
+    if (prof_on) printf("G3D: DENT root %d: %d pieces in %.2f ms (copy %.1f, subdivide %.1f, dent %.1f, upload %.1f)\n", root, piezas, dent_ms() - t_ini, tc, ts, td, tu);
     return piezas;
 }
 

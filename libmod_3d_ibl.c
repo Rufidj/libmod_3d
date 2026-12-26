@@ -13,6 +13,7 @@
  */
 
 #include "libmod_3d_ibl.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_renderer.h"
@@ -281,22 +282,22 @@ static int ibl_init(void) {
     g_ibl.sh_pref = g3d_shader_create(VS_CUBE, FS_PREFILTER);
     g_ibl.sh_brdf = g3d_shader_create(VS_QUAD, FS_BRDF);
     if (!g_ibl.sh_irr || !g_ibl.sh_pref || !g_ibl.sh_brdf) {
-        fprintf(stderr, "G3D: IBL shader compile failed\n");
+        g3d_log(G3D_LOG_ERROR, "IBL shader compile failed\n");
         return 0;
     }
 
-    printf("G3D: TIMING ibl.shaders=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.shaders=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     { int c3[1] = {3}; g_ibl.cube_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, CUBE_VERTS, sizeof(CUBE_VERTS), 1, c3, &g_ibl.cube_vb); }
     { int c2[1] = {2}; g_ibl.quad_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, QUAD_VERTS, sizeof(QUAD_VERTS), 1, c2, &g_ibl.quad_vb); }
 
-    printf("G3D: TIMING ibl.buffers=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.buffers=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     g_ibl.env_tex = make_cubemap(ENV_SIZE, 1); g_ibl.env_cube = rhi_gl_texture_id(g_ibl.env_tex);
-    printf("G3D: TIMING ibl.env_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.env_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     g_ibl.irr_tex = make_cubemap(IRR_SIZE, 0); g_ibl.irr_cube = rhi_gl_texture_id(g_ibl.irr_tex);
-    printf("G3D: TIMING ibl.irr_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.irr_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     g_ibl.pref_tex = make_cubemap(PREF_SIZE, 1); g_ibl.pref_cube = rhi_gl_texture_id(g_ibl.pref_tex);
 
-    printf("G3D: TIMING ibl.pref_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.pref_cube=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     {
         rhi_target_desc bd = {0};
         bd.width = bd.height = BRDF_SIZE; bd.color_format = RHI_FMT_RG16F;
@@ -305,7 +306,7 @@ static int ibl_init(void) {
         g_ibl.brdf_lut = rhi_gl_texture_id(rhi_target_color(g_ibl.brdf_rt));
     }
 
-    printf("G3D: TIMING ibl.brdf_tex=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl.brdf_tex=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
     g_ibl.rt = rhi_target_create_view();
     g_ibl.fbo = rhi_gl_target_fbo(g_ibl.rt);
 
@@ -325,8 +326,8 @@ static int ibl_init(void) {
     rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
 
     g_ibl.initialized = 1;
-    printf("G3D: TIMING ibl_init=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
-    printf("G3D: IBL initialised (env %d², irradiance %d², prefilter %d² x%d mips, BRDF LUT %d²)\n",
+    g3d_log(G3D_LOG_DEBUG, "TIMING ibl_init=%ums\n", (unsigned)(SDL_GetTicks() - ibl_t0));
+    g3d_log(G3D_LOG_INFO, "IBL initialised (env %d², irradiance %d², prefilter %d² x%d mips, BRDF LUT %d²)\n",
            ENV_SIZE, IRR_SIZE, PREF_SIZE, PREF_MIPS, BRDF_SIZE);
     return 1;
 }
@@ -466,7 +467,7 @@ void g3d_ibl_update(void) {
 
     {   static int avisos = 0;   /* G3D_HITCH: cuantas veces se cocina, y si se abandona */
         static int on = -1; if (on < 0) on = getenv("G3D_HITCH") != NULL;
-        if (on && avisos < 40) { avisos++; fprintf(stderr, "G3D-IBL: paso %d/%d listo=%d cielo=%d\n", g_ibl_step, IBL_STEPS, g_ibl.ready, sky_ok); } }
+        if (on && avisos < 40) { avisos++; fprintf(stderr, "G3D-IBL: step %d/%d ready=%d sky=%d\n", g_ibl_step, IBL_STEPS, g_ibl.ready, sky_ok); } }
     if (!sky_ok) {               /* the sky isn't up yet: stay dirty and retry later */
         g_ibl_running = 0; g_ibl_step = 0;
         return;

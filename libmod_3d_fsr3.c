@@ -10,6 +10,7 @@
  *   - Lanczos aproximado (sin tabla) y sin mascara reactiva ni de transparencia (por ahora valen 0).
  */
 #include "libmod_3d_fsr3.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_glcaps.h"
@@ -113,7 +114,7 @@ static int ensure_resources(int rw, int rh, int ow, int oh) {
     F.t[T_FRAME_INFO] = mk(RHI_FMT_RGBA32F, 1, 1, 1, 1);
     F.t[T_EXPOSURE] = mk(RHI_FMT_RGBA32F, 1, 1, 1, 1);
     F.t[T_ZERO] = mk(RHI_FMT_R16F, 1, 1, 1, 1);
-    for (int i = 0; i < T_COUNT; i++) if (!F.t[i]) { fprintf(stderr, "G3D: FSR3: no se pudo crear el recurso %d\n", i); free_resources(); return 0; }
+    for (int i = 0; i < T_COUNT; i++) if (!F.t[i]) { g3d_log(G3D_LOG_ERROR, "FSR3: cannot create resource %d\n", i); free_resources(); return 0; }
     { const float e[4] = { 1.0f, 1.0f, 0.0f, 0.0f }; rhi_texture_update(F.t[T_EXPOSURE], 0, 0, 0, 0, 1, 1, e); }
     { const float z[1] = { 0.0f }; rhi_texture_update(F.t[T_ZERO], 0, 0, 0, 0, 1, 1, z); }
     F.rw = rw; F.rh = rh; F.ow = ow; F.oh = oh;
@@ -161,12 +162,12 @@ static int init_programs(void) {
     if (F.failed) return 0;
     for (int i = 0; i < G3D_FSR3_PASS_COUNT; i++) {
         F.pass[i] = g3d_shader_create_compute(g3d_fsr3_passes[i].src);
-        if (!F.pass[i]) { fprintf(stderr, "G3D: FSR3: la pasada %s no compila: se desactiva\n", g3d_fsr3_passes[i].name); F.failed = 1; return 0; }
+        if (!F.pass[i]) { g3d_log(G3D_LOG_WARN, "FSR3: pass %s does not compile: disabled\n", g3d_fsr3_passes[i].name); F.failed = 1; return 0; }
     }
     F.clr_f[0] = clr_prog("r16f", 0); F.clr_f[1] = clr_prog("rg16f", 0); F.clr_f[2] = clr_prog("rgba16f", 0); F.clr_f[3] = clr_prog("rgba32f", 0);
     F.clr_u = clr_prog("r32ui", 1);
     if (!F.clr_f[0] || !F.clr_f[1] || !F.clr_f[2] || !F.clr_f[3] || !F.clr_u) { F.failed = 1; return 0; }
-    printf("G3D: FSR 3.1 listo (%d pasadas de computo)\n", G3D_FSR3_PASS_COUNT);
+    g3d_log(G3D_LOG_INFO, "FSR 3.1 ready (%d compute passes)\n", G3D_FSR3_PASS_COUNT);
     return 1;
 }
 

@@ -7,6 +7,7 @@
  */
 
 #include "libmod_3d_occlusion.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_shader.h"
@@ -70,7 +71,7 @@ static int occ_init(void) {
         return 1;
     g_sh = g3d_shader_create(VS_BOX, FS_BOX);
     if (!g_sh) {
-        fprintf(stderr, "G3D: occlusion shader failed\n");
+        g3d_log(G3D_LOG_ERROR, "occlusion shader failed\n");
         g_enabled = 0;
         return 0;
     }
@@ -83,7 +84,7 @@ static int occ_init(void) {
         g_geo = rhi_geometry_create(&lay, g_rvb, g_rib, RHI_INDEX_U32);
     }
     g_init = 1;
-    printf("G3D: occlusion culling ready (GL occlusion queries, 1-frame latency)\n");
+    g3d_log(G3D_LOG_INFO, "occlusion culling ready (GL occlusion queries, 1-frame latency)\n");
     return 1;
 }
 

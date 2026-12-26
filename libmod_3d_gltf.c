@@ -10,6 +10,7 @@
 #define CGLTF_IMPLEMENTATION
 static double g3d_prof_now(void);
 #include "third_party/cgltf.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 
@@ -189,7 +190,7 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
             free(tex->data); tex->data = dst; tex->width = nw; tex->height = nh; tex->data_size = (size_t)nw * nh * 4;
         }
         total_kb += (int)(tex->data_size / 1024);
-        printf("VITA: textura %ux%u -> %ux%u (total %d MB)\n", w0, h0, tex->width, tex->height, total_kb / 1024);
+        g3d_log(G3D_LOG_DEBUG, "Vita: texture %ux%u -> %ux%u (total %d MB)\n", w0, h0, tex->width, tex->height, total_kb / 1024);
     }
 #endif
     if (!gltf_tint_is_white(g_gltf_tint)) {
@@ -404,7 +405,7 @@ static G3DTexture *gltf_load_base_color(cgltf_material *mat,
     G3DTexture *tex = load_image_texture(t->image, gltf_path);
     g_gltf_tint[0] = g_gltf_tint[1] = g_gltf_tint[2] = g_gltf_tint[3] = 1.0f;
     if (!tex)
-        fprintf(stderr, "G3D: glTF base-colour texture could not be decoded\n");
+        g3d_log(G3D_LOG_WARN, "glTF base-colour texture could not be decoded\n");
     return tex;
 }
 
@@ -800,7 +801,7 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
     *ptex = tlist;
     *psub = count;
     if (split_count)
-        printf("G3D: spatial chunking: %d/%d submeshes split (cell %.1f) -> %d submeshes\n",
+        g3d_log(G3D_LOG_DEBUG, "spatial chunking: %d/%d submeshes split (cell %.1f) -> %d submeshes\n",
                split_count, n, cell, count);
 }
 
@@ -827,7 +828,7 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
     /* Recompute bounds first (vertices may have just been rotated by orient) */
     for (int s = 0; s < sub; s++)
         g3d_mesh_calculate_bounds(&meshes[s]);
-    printf("G3D: TIMING recenter.bounds1=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.bounds1=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     float mn[3], mx[3];
     for (int k = 0; k < 3; k++) { mn[k] = meshes[0].aabb_min[k]; mx[k] = meshes[0].aabb_max[k]; }
     for (int s = 1; s < sub; s++) {
@@ -838,7 +839,7 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
     }
     float off[3] = { -0.5f * (mn[0] + mx[0]), -mn[1], -0.5f * (mn[2] + mx[2]) };
     if (!g_gltf_recenter) { off[0] = off[1] = off[2] = 0.0f; }   /* keep absolute coords (sectors) */
-    printf("G3D: TIMING recenter.bounds_and_range=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.bounds_and_range=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     double pt_add = 0, pt_bnd = 0, pt_up = 0; uint64_t pt_verts = 0;
     for (int s = 0; s < sub; s++) {
         G3DMesh *m = &meshes[s];
@@ -864,9 +865,9 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
         double q3 = g3d_prof_now();
         pt_add += q1 - q0; pt_bnd += q2 - q1; pt_up += q3 - q2; pt_verts += m->vertex_count;
     }
-    printf("G3D: PROF recenter: %d meshes %llu verts: add=%.1fms bounds=%.1fms upload=%.1fms\n",
+    g3d_log(G3D_LOG_DEBUG, "PROF recenter: %d meshes %llu verts: add=%.1fms bounds=%.1fms upload=%.1fms\n",
            sub, (unsigned long long)pt_verts, pt_add, pt_bnd, pt_up);
-    printf("G3D: TIMING recenter.offset_and_upload=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.offset_and_upload=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     if (out_off) { out_off[0] = off[0]; out_off[1] = off[1]; out_off[2] = off[2]; }
 }
 
@@ -942,7 +943,7 @@ static void gltf_fire_points(cgltf_data *data, G3DModel *model, const float off[
         p[3] = 0.75f * (sc > 0.01f ? sc : 1.0f);
         model->fire_n++;
     }
-    printf("G3D: glTF: %d fuegos marcados en el modelo\n", model->fire_n);
+    g3d_log(G3D_LOG_INFO, "glTF: %d fires marked in the model\n", model->fire_n);
 }
 
 /* Read the node hierarchy, the first skin's joints/inverse-binds and all the
@@ -1082,7 +1083,7 @@ G3DModel *g3d_gltf_load(const char *filepath) {
         if (strcmp(g_gltf_shared[i].path, filepath) == 0) return g_gltf_shared[i].model;
     Uint32 t0 = SDL_GetTicks();
     G3DModel *m = g3d_gltf_load_impl_timed(filepath);
-    printf("G3D: TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
     /* Luces automaticas solo del escenario: un modelo con esqueleto (personaje, kart) brilla pero no alumbra. Sus LEDs, ojos o
        pantallas daban una docena de luces fuertes pegadas al suelo que viajaban con el. Los escenarios con animaciones de nodos
        (molinos, puertas) conservan sus farolas. auto_n = -1 es "ya calculado, ninguna". */
@@ -1116,7 +1117,7 @@ static Uint32 g_ph_last = 0;
 static void gltf_ph_reset(void) { g_ph_last = SDL_GetTicks(); }
 static void gltf_ph(const char *name) {
     Uint32 n = SDL_GetTicks();
-    printf("G3D: TIMING gltf.%s=%ums\n", name, (unsigned)(n - g_ph_last));
+    g3d_log(G3D_LOG_DEBUG, "TIMING gltf.%s=%ums\n", name, (unsigned)(n - g_ph_last));
     g_ph_last = n;
 }
 
@@ -1130,12 +1131,12 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
     cgltf_data *data = NULL;
 
     if (cgltf_parse_file(&options, filepath, &data) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF parse failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF parse failed: %s\n", filepath);
         return NULL;
     }
     gltf_ph("parse");
     if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF buffer load failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF buffer load failed: %s\n", filepath);
         cgltf_free(data);
         return NULL;
     }
@@ -1211,7 +1212,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
     /* Un modelo cuyas UNICAS piezas cuelgan de un nodo animado (una caja que gira, una concha) no tiene mallas fijas: sub == 0 aqui, pero
        las piezas animadas se anaden mas abajo. Solo es un error si tampoco hay piezas animadas. */
     if (sub == 0 && anim_node_meshes == 0) {
-        fprintf(stderr, "G3D: glTF has no triangle geometry: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF has no triangle geometry: %s\n", filepath);
         free(anim_flag); free(meshes); free(textures); cgltf_free(data);
         return NULL;
     }
@@ -1236,7 +1237,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
            pool running dry, leaving thousands of chunks rendering untextured.
            A 32x32 grid over the model is already far finer than culling needs. */
         if (cell > 0.0f && diag > 0.0f && cell < diag / 32.0f) {
-            printf("G3D: chunk cell %.2f too small for a %.1f model: clamped to %.2f\n",
+            g3d_log(G3D_LOG_WARN, "chunk cell %.2f too small for a %.1f model: clamped to %.2f\n",
                    cell, diag, diag / 32.0f);
             cell = diag / 32.0f;
         }
@@ -1271,7 +1272,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         }
     }
 
-    printf("G3D: PROF gltf %s: build_submesh=%.1fms base_color_textures=%.1fms\n", filepath, pf_build, pf_tex);
+    g3d_log(G3D_LOG_DEBUG, "PROF gltf %s: build_submesh=%.1fms base_color_textures=%.1fms\n", filepath, pf_build, pf_tex);
     gltf_ph("submeshes_and_chunk");
     /* Center on X/Z, rest on Y=0, upload. Capture the offset so skinned models
        (whose bind_pos stays un-offset) can re-apply it after skinning. */
@@ -1353,7 +1354,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
             g3d_model_rest_pose(model);
     }
 
-    printf("G3D: glTF loaded: %s (%d submeshes, images=%d materials=%d, h=%.2f, anims=%d, joints=%d)\n",
+    g3d_log(G3D_LOG_INFO, "glTF loaded: %s (%d submeshes, images=%d materials=%d, h=%.2f, anims=%d, joints=%d)\n",
            filepath, sub, (int)data->images_count, (int)data->materials_count,
            meshes[0].aabb_max[1] - meshes[0].aabb_min[1],
            model->animation_count, model->joint_count);
@@ -1384,7 +1385,7 @@ static void gltf_attach_auto_normals(G3DModel *model) {
         model->mesh_normal[i] = g3d_texture_auto_normal((G3DTexture *)model->mesh_textures[i]);
         if (model->mesh_normal[i]) made++;
     }
-    printf("G3D: relieve automatico: %d de %u submallas (%.1f ms)\n", made, model->mesh_count, g3d_prof_now() - t0);
+    g3d_log(G3D_LOG_DEBUG, "automatic relief: %d of %u submeshes (%.1f ms)\n", made, model->mesh_count, g3d_prof_now() - t0);
 }
 
 /* Fracture loader: one submesh PER NODE (not per material), so a pre-fractured
@@ -1401,11 +1402,11 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     cgltf_data *data = NULL;
 
     if (cgltf_parse_file(&options, filepath, &data) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF parse failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF parse failed: %s\n", filepath);
         return NULL;
     }
     if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF buffer load failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF buffer load failed: %s\n", filepath);
         cgltf_free(data);
         return NULL;
     }
@@ -1444,7 +1445,7 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     free(mat_tex);
 
     if (sub == 0) {
-        fprintf(stderr, "G3D: glTF (fractured) has no triangle geometry: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF (fractured) has no triangle geometry: %s\n", filepath);
         free(meshes); free(textures); cgltf_free(data);
         return NULL;
     }
@@ -1463,7 +1464,7 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     model->albedo_texture = textures[0];
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
 
-    printf("G3D: glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
+    g3d_log(G3D_LOG_INFO, "glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
            filepath, sub, mc);
 
     gltf_attach_auto_normals(model);
@@ -1495,7 +1496,7 @@ void g3d_gltf_unload(G3DModel *model) {
         if (model->filepath[0] && strstr(g_gltf_tex_cache[i].key, marca)) g3d_texture_free(g_gltf_tex_cache[i].tex);
         else { if (n != i) g_gltf_tex_cache[n] = g_gltf_tex_cache[i]; n++; }
     }
-    printf("G3D: modelo liberado: %s (%d texturas)\n", model->filepath, g_gltf_tex_cache_count - n);
+    g3d_log(G3D_LOG_DEBUG, "model freed: %s (%d textures)\n", model->filepath, g_gltf_tex_cache_count - n);
     g_gltf_tex_cache_count = n;
     free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal); free(model->mesh_height);
     if (model->mesh_splat) {                         /* los juegos de capas se comparten: liberar cada uno una vez */
