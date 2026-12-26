@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_paint.h"
+#include "libmod_3d_handle.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -43,6 +44,7 @@ G3DPaintCanvas *g3d_paint_create(int width, int height) {
     G3DPaintCanvas *c = (G3DPaintCanvas *)calloc(1, sizeof(G3DPaintCanvas));
     if (!c)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DPaintCanvas, c);
     c->width = width;
     c->height = height;
     c->pixels = (unsigned char *)malloc((size_t)width * height * 4);
@@ -79,6 +81,10 @@ void g3d_paint_free(G3DPaintCanvas *c) {
     rhi_texture_destroy(c->rhi);
 #endif
     free(c->pixels);
+    /* su textura (G3D_PAINT_TEXTURE) ya no sirve: el programa no la puede usar. La estructura no se libera porque
+       un material puede seguir apuntandola. */
+    if (c->cached_tex) g3d_handle_del(c->cached_tex);
+    g3d_handle_del(c);
     free(c);
 }
 
@@ -194,6 +200,7 @@ void *g3d_paint_get_texture(G3DPaintCanvas *c) {
         t->channels = 4;
         t->gl_handle = c->gl_handle;
         t->gpu_uploaded = 1;
+        g3d_handle_add(G3D_HT_G3DTexture, t);
         c->cached_tex = t;
     }
     return c->cached_tex;

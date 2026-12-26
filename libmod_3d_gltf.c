@@ -10,6 +10,7 @@
 #define CGLTF_IMPLEMENTATION
 static double g3d_prof_now(void);
 #include "cgltf.h"
+#include "libmod_3d_handle.h"
 
 #include "libmod_3d_gltf.h"
 #include "libmod_3d_anim.h"
@@ -122,6 +123,7 @@ static G3DTexture *load_dds_from_memory(const uint8_t *d, size_t size) {
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
     if (!tex) { rhi_texture_destroy(rt); return NULL; }
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     tex->width = width; tex->height = height; tex->channels = 4;
     tex->rhi = rt; tex->gl_handle = rhi_gl_texture_id(rt); tex->gpu_uploaded = 1;
     return tex;
@@ -148,12 +150,13 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
     if (!tex) { SDL_FreeSurface(rgba); return NULL; }
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     tex->width = rgba->w;
     tex->height = rgba->h;
     tex->channels = 4;
     tex->data_size = (size_t)rgba->w * rgba->h * 4;
     tex->data = (uint8_t *)malloc(tex->data_size);
-    if (!tex->data) { free(tex); SDL_FreeSurface(rgba); return NULL; }
+    if (!tex->data) { g3d_handle_del(tex); free(tex); SDL_FreeSurface(rgba); return NULL; }
     /* Copy row by row (respect pitch) */
     for (int y = 0; y < rgba->h; y++) {
         memcpy(tex->data + (size_t)y * rgba->w * 4,
@@ -1329,6 +1332,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(textures); cgltf_free(data); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = textures;
@@ -1451,6 +1455,7 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(textures); cgltf_free(data); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = textures;
@@ -1507,6 +1512,7 @@ void g3d_gltf_unload(G3DModel *model) {
 void g3d_gltf_free(G3DModel *model) {
     if (!model)
         return;
+    g3d_handle_del(model);
 #ifdef __vita__
     {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
 #endif

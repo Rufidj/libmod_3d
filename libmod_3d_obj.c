@@ -2,6 +2,7 @@
  * libmod_3d_obj.c - Wavefront .obj loader (static meshes, one submesh per material).
  */
 #include "libmod_3d_obj.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,7 +155,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
         G3DMesh *m = g3d_mesh_create("objsub", subs[i].verts.d, (uint32_t)vc, idx, (uint32_t)vc);
         free(idx); free(subs[i].verts.d);
         if (!m) continue;
-        meshes[out] = *m; free(m);   /* upload after recentering */
+        meshes[out] = *m; g3d_handle_del(m); free(m);   /* upload after recentering */
         /* texture from the matching material's map_Kd */
         for (int mi = 0; mi < nmtl; mi++)
             if (!strcmp(mtls[mi].name, subs[i].mtl) && mtls[mi].tex[0]) {
@@ -187,6 +188,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
     }
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)out;
     model->mesh_textures = textures;

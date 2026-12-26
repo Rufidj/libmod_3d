@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_entity.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_material.h"
 #include "libmod_3d_mesh.h"
@@ -770,6 +771,7 @@ static G3DMesh *dent_copia(int ent, G3DEntity *e, int *slot) {
     k = g_dent_n++;
     g_dent[k].orig = m; g_dent[k].clone = c; g_dent[k].ent = ent; g_dent[k].vcap = vcap; g_dent[k].icap = icap;
     g_dent[k].sucia = 0; g_dent[k].dmin = 0xFFFFFFFFu; g_dent[k].dmax = 0; g_dent[k].dimin = 0xFFFFFFFFu;
+    g3d_handle_add(G3D_HT_G3DMesh, c);          /* G3D_ENTITY_MESH la devuelve al programa */
     e->mesh = c; *slot = k;
     return c;
 }

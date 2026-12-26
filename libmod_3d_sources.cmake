@@ -24,6 +24,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_terrain.c
     libmod_3d_zone.c
     libmod_3d_lvl.c
+    libmod_3d_handle.c
     libmod_3d_paint.c
     libmod_3d_water.c
     libmod_3d_flow.c

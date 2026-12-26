@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_camera.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_taa.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@ G3DCamera *g3d_camera_impl_create(G3DCameraType type) {
     G3DCamera *camera = (G3DCamera *)malloc(sizeof(G3DCamera));
     if (!camera)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DCamera, camera);
 
     camera->id = 1;  /* TODO: proper ID pool */
     camera->active = 0;
@@ -408,6 +410,7 @@ int g3d_camera_frustum_contains_aabb(G3DCamera *camera, Vec3 aabb_min,
 void g3d_camera_free(G3DCamera *camera) {
     if (!camera)
         return;
+    g3d_handle_del(camera);
 
     free(camera);
 }

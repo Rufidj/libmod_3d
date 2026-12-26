@@ -4,6 +4,7 @@
 
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_cloth.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_scene.h"
@@ -238,6 +239,7 @@ void g3d_cloth_set_texture(int cloth, unsigned int gl_handle) {
     static G3DTexture wrap[MAX_CLOTHS];
     wrap[cloth].gl_handle = gl_handle;
     wrap[cloth].gpu_uploaded = 1;
+    g3d_handle_add(G3D_HT_G3DTexture, &wrap[cloth]);
     m->albedo_texture = gl_handle ? &wrap[cloth] : NULL;
 }
 

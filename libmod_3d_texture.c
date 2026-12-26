@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_texture.h"
+#include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,8 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
     }
 
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     if (!texture) {
         SDL_FreeSurface(surface);
         return NULL;
@@ -128,6 +131,7 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
         fprintf(stderr, "G3D: Unsupported texture format (channels=%d)\n",
                 texture->channels);
         free(texture->data);
+        g3d_handle_del(texture);
         free(texture);
         SDL_FreeSurface(surface);
         return NULL;
@@ -158,6 +162,7 @@ G3DTexture *g3d_texture_load_impl(const char *filepath) {
 #else
     /* VITA: Stub */
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     memset(texture, 0, sizeof(G3DTexture));
     strncpy(texture->filepath, filepath, 255);
     return texture;
@@ -187,6 +192,7 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
                                           uint32_t height, uint32_t channels,
                                           uint8_t *data) {
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     if (!texture)
         return NULL;
 
@@ -203,6 +209,7 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
     if (data) {
         texture->data = (uint8_t *)malloc(texture->data_size);
         if (!texture->data) {
+            g3d_handle_del(texture);
             free(texture);
             return NULL;
         }
@@ -411,6 +418,7 @@ void g3d_texture_free(G3DTexture *texture) {
         free(texture->data);
     }
 
+    g3d_handle_del(texture);
     free(texture);
 }
 
@@ -537,6 +545,7 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
                         }
                     }
                     out = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+                    g3d_handle_add(G3D_HT_G3DTexture, out);
                     if (out) {
                         out->id = 1;
                         snprintf(out->name, sizeof(out->name), "auto_normal");
@@ -591,6 +600,7 @@ G3DTexture *g3d_texture_auto_height(G3DTexture *alb) {
                     }
                 }
                 out = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+                g3d_handle_add(G3D_HT_G3DTexture, out);
                 if (out) {
                     out->id = 1; snprintf(out->name, sizeof(out->name), "auto_height");
                     out->width = w; out->height = h; out->channels = 4; out->data = hd; out->data_size = n * 4; hd = NULL;
