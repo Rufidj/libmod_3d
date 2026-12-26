@@ -10,6 +10,7 @@
 #define CGLTF_IMPLEMENTATION
 static double g3d_prof_now(void);
 #include "cgltf.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 
 #include "libmod_3d_gltf.h"
@@ -501,9 +502,9 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
             if (base + nv > cap_v) {
                 /* grow vertex / skin buffers (no hard cap -> detailed meshes) */
                 while (cap_v < base + nv) cap_v *= 2;
-                verts = (G3DVertex *)realloc(verts, cap_v * sizeof(G3DVertex));
-                sj = (uint16_t *)realloc(sj, (size_t)cap_v * 4 * sizeof(uint16_t));
-                sw = (float *)realloc(sw, (size_t)cap_v * 4 * sizeof(float));
+                verts = (G3DVertex *)G3D_XREALLOC(verts, cap_v * sizeof(G3DVertex));
+                sj = (uint16_t *)G3D_XREALLOC(sj, (size_t)cap_v * 4 * sizeof(uint16_t));
+                sw = (float *)G3D_XREALLOC(sw, (size_t)cap_v * 4 * sizeof(float));
             }
 
             for (uint32_t i = 0; i < nv; i++) {
@@ -547,7 +548,7 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
             uint32_t prim_ic = prim->indices ? (uint32_t)prim->indices->count : nv;
             if (icount + prim_ic > icap) {
                 icap = (icount + prim_ic) * 2;
-                indices = (uint32_t *)realloc(indices, icap * sizeof(uint32_t));
+                indices = (uint32_t *)G3D_XREALLOC(indices, icap * sizeof(uint32_t));
             }
             for (uint32_t i = 0; i < prim_ic; i++) {
                 uint32_t idx = prim->indices
@@ -717,7 +718,7 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
                 ci[ic++] = remap[vi];
             }
         }
-        cv = (G3DVertex *)realloc(cv, (size_t)vc * sizeof(G3DVertex));
+        cv = (G3DVertex *)G3D_XREALLOC(cv, (size_t)vc * sizeof(G3DVertex));
         if (*count >= *cap) {
             *cap = *cap ? *cap * 2 : 64;
             *list = (G3DMesh *)realloc(*list, (size_t)*cap * sizeof(G3DMesh));
@@ -765,8 +766,8 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
         } else {
             if (count >= cap) {
                 cap = cap ? cap * 2 : 64;
-                list = (G3DMesh *)realloc(list, (size_t)cap * sizeof(G3DMesh));
-                tlist = (void **)realloc(tlist, (size_t)cap * sizeof(void *));
+                list = (G3DMesh *)G3D_XREALLOC(list, (size_t)cap * sizeof(G3DMesh));
+                tlist = (void **)G3D_XREALLOC(tlist, (size_t)cap * sizeof(void *));
             }
             list[count] = src[s];       /* keep as-is (takes ownership) */
             tlist[count] = stex[s];
@@ -774,7 +775,7 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
         }
         if (origin_cap < count) {
             origin_cap = count * 2 + 16;
-            origin = (int *)realloc(origin, (size_t)origin_cap * sizeof(int));
+            origin = (int *)G3D_XREALLOC(origin, (size_t)origin_cap * sizeof(int));
         }
         for (int q = count_before; q < count; q++) origin[q] = s;
     }
@@ -1260,10 +1261,10 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
             /* The chunked arrays are sized exactly: make room for the animated
                node submeshes appended after the recenter. */
             if (anim_node_meshes > 0) {
-                meshes = (G3DMesh *)realloc(meshes, (size_t)(sub + anim_node_meshes) * sizeof(G3DMesh));
-                textures = (void **)realloc(textures, (size_t)(sub + anim_node_meshes) * sizeof(void *));
+                meshes = (G3DMesh *)G3D_XREALLOC(meshes, (size_t)(sub + anim_node_meshes) * sizeof(G3DMesh));
+                textures = (void **)G3D_XREALLOC(textures, (size_t)(sub + anim_node_meshes) * sizeof(void *));
                 if (outline) {
-                    outline = (unsigned char *)realloc(outline, (size_t)(sub + anim_node_meshes) + 1);
+                    outline = (unsigned char *)G3D_XREALLOC(outline, (size_t)(sub + anim_node_meshes) + 1);
                     if (outline) memset(outline + sub, 0, (size_t)anim_node_meshes + 1);
                 }
             }

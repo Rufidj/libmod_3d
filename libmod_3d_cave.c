@@ -8,6 +8,7 @@
  */
 
 #include "libmod_3d_cave.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_chunkterrain.h"   /* g3d_heightfield_height */
 #include <stdlib.h>
 #include <string.h>
@@ -205,7 +206,7 @@ G3DMesh *g3d_cave_build_mesh(int id) {
             enx[e] = -gx / gl; eny[e] = -gy / gl; enz[e] = -gz / gl;
         }
         for (int t = 0; triTable[cubeindex][t] != -1; t += 3) {
-            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)realloc(verts, (size_t)cap * sizeof(G3DVertex)); }
+            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)G3D_XREALLOC(verts, (size_t)cap * sizeof(G3DVertex)); }
             for (int w = 0; w < 3; w++) {
                 int e = triTable[cubeindex][t + w];
                 G3DVertex *V = &verts[nv++];

@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_texture.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -611,7 +612,7 @@ G3DTexture *g3d_texture_auto_height(G3DTexture *alb) {
         }
         free(lum); free(hd);
     }
-    if (g_ah_count >= g_ah_cap) { g_ah_cap = g_ah_cap ? g_ah_cap * 2 : 32; g_ah = (AutoHeightEntry *)realloc(g_ah, (size_t)g_ah_cap * sizeof(*g_ah)); }
+    if (g_ah_count >= g_ah_cap) { g_ah_cap = g_ah_cap ? g_ah_cap * 2 : 32; g_ah = (AutoHeightEntry *)G3D_XREALLOC(g_ah, (size_t)g_ah_cap * sizeof(*g_ah)); }
     if (g_ah) { g_ah[g_ah_count].alb = alb; g_ah[g_ah_count].hgt = out; g_ah_count++; }
     return out;
 }

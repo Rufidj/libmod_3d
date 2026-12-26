@@ -18,6 +18,7 @@
  */
 
 #include "libmod_3d_trlevel.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include "ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
@@ -122,7 +123,7 @@ typedef struct {
 static void room_push(TRRoom *rm, uint32_t a, uint32_t b, uint32_t c) {
     if (rm->nidx + 3 > rm->idxcap) {
         rm->idxcap = rm->idxcap ? rm->idxcap * 2 : 256;
-        rm->idx = (uint32_t *)realloc(rm->idx, rm->idxcap * sizeof(uint32_t));
+        rm->idx = (uint32_t *)G3D_XREALLOC(rm->idx, rm->idxcap * sizeof(uint32_t));
     }
     rm->idx[rm->nidx++] = a;
     rm->idx[rm->nidx++] = b;
@@ -334,7 +335,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             }
         }
         int nt = tr_i16(r);
-        ftex = (unsigned short *)realloc(ftex, (size_t)(fn + (nt > 0 ? nt : 1) + 1) * sizeof(unsigned short));
+        ftex = (unsigned short *)G3D_XREALLOC(ftex, (size_t)(fn + (nt > 0 ? nt : 1) + 1) * sizeof(unsigned short));
         for (int t3 = 0; t3 < nt; t3++) {
             unsigned short a = tr_u16(r), b = tr_u16(r), c = tr_u16(r);
             unsigned short t = tr_u16(r);
@@ -364,7 +365,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             unsigned short oid = tr_u16(r);
             if (nstatics >= staticscap) {
                 staticscap = staticscap ? staticscap * 2 : 128;
-                statics = (TRStatic *)realloc(statics, (size_t)staticscap * sizeof(TRStatic));
+                statics = (TRStatic *)G3D_XREALLOC(statics, (size_t)staticscap * sizeof(TRStatic));
             }
             if (statics) { statics[nstatics].x = ex; statics[nstatics].y = ey;
                            statics[nstatics].z = ez; statics[nstatics].angle = ang;
@@ -913,7 +914,7 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
         uint32_t fcap = 256, o2 = 0;
         G3DVertex *fv = (G3DVertex *)malloc(fcap * sizeof(G3DVertex));
         #define EMIT(vx, ot, corner) do { \
-            if (o2 >= fcap) { fcap *= 2; fv = realloc(fv, fcap * sizeof(G3DVertex)); } \
+            if (o2 >= fcap) { fcap *= 2; fv = G3D_XREALLOC(fv, fcap * sizeof(G3DVertex)); } \
             G3DVertex _v = (vx); \
             if (ot) { _v.texcoord[0] = (ot)->u[corner]; \
                       _v.texcoord[1] = ((ot)->v[corner] + (float)(ot)->tile) / (float)ntiles; } \

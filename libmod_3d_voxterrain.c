@@ -9,6 +9,7 @@
  */
 
 #include "libmod_3d_voxterrain.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_chunkterrain.h"   /* g3d_heightfield_height */
@@ -141,7 +142,7 @@ static void vt_mesh_chunk(int cxi, int czi) {
             enx[e] = -gx / gl; eny[e] = -gy / gl; enz[e] = -gz / gl;
         }
         for (int t = 0; triTable[cubeindex][t] != -1; t += 3) {
-            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)realloc(verts, (size_t)cap * sizeof(G3DVertex)); }
+            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)G3D_XREALLOC(verts, (size_t)cap * sizeof(G3DVertex)); }
             for (int w = 0; w < 3; w++) {
                 int e = triTable[cubeindex][t + w];
                 G3DVertex *Vt = &verts[nv++];
@@ -481,7 +482,7 @@ static int vw_spill_level(int si, int sj, int sk) {
     int **bkt  = (int **)calloc((size_t)NY, sizeof(int *));
     if (!vis || !bcnt || !bcap || !bkt) { free(vis); free(bcnt); free(bcap); free(bkt); return 1e30f; }
     #define VW_SP(x,y,z,b) do { int _c = vidx(x,y,z); if (!vis[_c]) { vis[_c]=1; int _b=(b); \
-        if (bcnt[_b]>=bcap[_b]) { bcap[_b]=bcap[_b]?bcap[_b]*2:64; bkt[_b]=(int*)realloc(bkt[_b],(size_t)bcap[_b]*sizeof(int)); } \
+        if (bcnt[_b]>=bcap[_b]) { bcap[_b]=bcap[_b]?bcap[_b]*2:64; bkt[_b]=(int*)G3D_XREALLOC(bkt[_b],(size_t)bcap[_b]*sizeof(int)); } \
         bkt[_b][bcnt[_b]++]=_c; } } while (0)
     VW_SP(si, sj, sk, sj);
     int spill = -1, maxj = sj;
@@ -770,7 +771,7 @@ static void vw_build_mesh(void) {
             enx[e] = -gx / gl; eny[e] = -gy / gl; enz[e] = -gz / gl;   /* -grad -> outward */
         }
         for (int t = 0; triTable[cubeindex][t] != -1; t += 3) {
-            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)realloc(verts, (size_t)cap * sizeof(G3DVertex)); }
+            if (nv + 3 > cap) { cap *= 2; verts = (G3DVertex *)G3D_XREALLOC(verts, (size_t)cap * sizeof(G3DVertex)); }
             for (int w = 0; w < 3; w++) {
                 int e = triTable[cubeindex][t + w];
                 G3DVertex *Vt = &verts[nv++];
