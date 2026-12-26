@@ -816,6 +816,18 @@ lo que sale se pierde y lo que entra está en calma.
 | `G3D_WATER_WAKE_HEIGHT` | `FF`→F | Altura de las olas de la estela en `(x, z)` (0 fuera de la zona). |
 | `G3D_WATER_WAKE_FOAM` | `FF`→F | Espuma de la estela en `(x, z)` (0…1). |
 | `G3D_WATER_WAKE_SET_STYLE` | `FFF`→I | `(velocidad, amortiguación, espuma)`: velocidad de las olas en m/s (7,5), cuánto se amortiguan por segundo (0,3) y cuánta espuma dejan (1). |
+| `G3D_ENTITY_SET_WAKE` | `IFFF`→I | `(entidad, eslora, manga, alto)`: **estela automática**. El motor mira cada fotograma dónde está la entidad y, si toca el agua, empuja él solo (proa, estela en V según su velocidad, golpe al caer y al salir). `alto` es cuánto del objeto puede estar bajo el agua y seguir contando. Eslora ≤ 0 la quita. Activa la zona sola si no lo estaba (160 m) y la centra en la cámara salvo que el juego llame a `G3D_WATER_WAKE_CENTER`. Hasta 128 entidades. |
+
+Con `G3D_ENTITY_SET_WAKE` basta marcar una vez cada barco, boya o animal: no hace falta llamar a
+`G3D_WATER_WAKE_PUSH` ni a `G3D_WATER_WAKE_IMPULSE` cada fotograma (siguen disponibles para casos a mano).
+
+**Espuma de contacto**: donde el agua profunda toca un objeto (una pared, una roca, un casco, un pilar) aparece una
+franja de espuma de unos 2 m que respira, como el agua que lame la roca. Sale de la profundidad de la escena, así que
+funciona con cualquier malla sin configurar nada.
+
+**Crestas del mar abierto**: la espuma de las olas (pliegue del espectro FFT y altura de la cresta) se calcula por
+píxel y solo con las olas cortas, no con el mar de fondo: así no salen rombos del tamaño de la rejilla ni zonas
+enteras blancas al pasar una ola larga.
 
 **Salpicaduras**: `G3D_FX_EMIT` tiene el tipo **3 = agua** (además de 0 humo, 1 llama y 2 chispas). Con la paleta 0
 son gotas que caen con la gravedad y el rozamiento del aire; con la paleta 1, bruma que flota y se frena. Se ordenan
@@ -825,6 +837,7 @@ con el humo (transparentes). `(tipo, paleta, x, y, z, vx, vy, vz, vida, tamaño0
 // cada fotograma: la zona sigue a la lancha y cada casco empuja el agua
 G3D_WATER_WAKE_CENTER(x - sin(rumbo) * 35.0, z - cos(rumbo) * 35.0);
 G3D_WATER_WAKE_PUSH(x, z, sin(rumbo), cos(rumbo), 9.0, 2.2, 0.25 + 0.45 * v / 52.0);
+// (o, una sola vez al crearla: G3D_ENTITY_SET_WAKE(lancha, 9.0, 2.2, 1.2); y el motor hace el resto)
 y = nivel + G3D_WATER_WAKE_HEIGHT(x, z);                   // flota sobre la estela de los demas
 // al caer de un salto: el golpe en el agua y la salpicadura
 G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);

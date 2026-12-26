@@ -342,6 +342,26 @@ static const char *g3d_water_glsl_common =
     "    }\n"
     "    return slope * scale * uSpectrumScale;\n"
     "}\n"
+    /* Crest height and folding per PIXEL, also with the automatic mip. Taken per
+       vertex they turned the whitecaps into diamonds the size of the grid cells,
+       and they stopped dead where the fine grid around the camera gives way to the
+       coarse one (whose vertices are too far apart to land on a crest). */
+    "float waterSpectrumFoamAuto(vec2 p, float scale, out float height) {\n"
+    "    float fold = 0.0; height = 0.0;\n"
+    "    if (scale <= 0.001) return fold;\n"
+    "    for (int c = 0; c < 3; c++) {\n"
+    "        float tile = (c == 0) ? uTileSizes.x : ((c == 1) ? uTileSizes.y : uTileSizes.z);\n"
+    "        if (tile <= 0.0) continue;\n"
+    "        vec3 q = vec3(p / tile, float(c));\n"
+    /* Only the short cascades count toward the crest: the long swell lifts whole
+       stretches of sea at once, and an absolute height threshold then paints the
+       entire stretch white while the swell passes under it. */
+    "        if (c > 0) height += texture(uDisplacement, q).y;\n"
+    "        fold += max(0.0, 1.0 - texture(uDerivative, q).z);\n"
+    "    }\n"
+    "    height *= scale * uSpectrumScale;\n"
+    "    return fold * scale;\n"
+    "}\n"
     "#endif\n"
     "\n"
     /* The one entry point the geometry stages call. Which wave model backs it is
@@ -953,6 +973,14 @@ static const char *g3d_water_glsl_frag =
     "    vec2 sl = waterSpectrumSlopeAuto(vWorldPos.xz, shoal * waterWaveScale(vBaseY));\n"
     "    base = normalize(vec3(-sl.x, 1.0, -sl.y));\n"
     "#endif\n"
+    "    float fCrest = vCrest, fFold = vFold;\n"
+    "#if WATER_SPECTRUM\n"
+    "    {\n"
+    "        float hS, sc = shoal * waterWaveScale(vBaseY) * (1.0 - smoothstep(180.0, 600.0, distance(uCameraPos.xz, vWorldPos.xz)));\n"
+    "        fFold = waterSpectrumFoamAuto(vWorldPos.xz, sc, hS) * (1.0 - vFall);\n"
+    "        fCrest = clamp(hS * 2.6, -1.0, 1.0);\n"
+    "    }\n"
+    "#endif\n"
     "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z));\n"
     "    vec2 impSlope; float impFoam, impChurn;\n"
     "    waterImpacts(vWorldPos.xz, vBaseY, impSlope, impFoam, impChurn);\n"
@@ -1050,7 +1078,7 @@ static const char *g3d_water_glsl_frag =
        toward the viewer. Strongest looking INTO the sun through a raised crest,
        which is the glow that makes waves look like water and not glass. */
     "    float sss = pow(clamp(dot(V, -normalize(L + N * 0.6)), 0.0, 1.0), 4.0);\n"
-    "    sss *= clamp(vCrest * 0.5 + 0.5, 0.0, 1.0) * shoal;\n"
+    "    sss *= clamp(fCrest * 0.5 + 0.5, 0.0, 1.0) * shoal;\n"
     "    vec3 scatter = uScatterColor * uSunColor * sss * 1.4;\n"
     "\n"
     "    vec3 color = mix(body, reflection, F) + specular + scatter;\n"
@@ -1086,6 +1114,13 @@ static const char *g3d_water_glsl_frag =
     "        float rim = 1.0 - clamp(column / 1.1, 0.0, 1.0);\n"
     "        shoreFoam = max(shoreFoam,\n"
     "                        smoothstep(0.25, 0.95, rim * (0.65 + 0.5 * foamNoise)) * atEdge);\n"
+    /*     Against things that are NOT the terrain (cliffs, islets, piers, hulls modelled on top): the field is deep
+           and uniform there, so atEdge never fires. Water that is deep by the field but thin along the view ray is
+           water touching an object: a band of foam that breathes, like water lapping at the rock. */
+    "        float deepF = smoothstep(0.8, 1.6, vDepth);\n"
+    "        float lap = 0.75 + 0.35 * sin(uTime * 1.7 + foamNoise * 6.0);\n"
+    "        float rimObj = 1.0 - clamp(column / (2.0 * lap), 0.0, 1.0);\n"
+    "        shoreFoam = max(shoreFoam, smoothstep(0.25, 0.9, rimObj * (0.6 + 0.6 * foamNoise)) * deepF);\n"
     "    }\n"
     /* Surf rolls along the shore rather than sitting still. Driven by the noise
        field, NOT by a plain sine of world position: a clean sine is coherent
@@ -1117,13 +1152,13 @@ static const char *g3d_water_glsl_frag =
     "        float tail = smoothstep(-0.35, 0.6, band);\n"
     "        surfFoam = breaking * mix(0.35, 1.0, tail) * (0.7 + 0.5 * foamNoise);\n"
     "    }\n"
-    "    float crestFoam = smoothstep(0.86, 1.08, vCrest * (0.7 + 0.5 * foamNoise));\n"
+    "    float crestFoam = smoothstep(0.86, 1.08, fCrest * (0.7 + 0.5 * foamNoise));\n"
     "    crestFoam = max(crestFoam, surfFoam);\n"
     /* Foam from the Jacobian: where the horizontal displacement has folded the
        surface over itself, the wave is physically breaking. This tracks the real
        geometry rather than a height threshold, so foam appears on the faces that
        are actually pitching forward instead of on every high point. */
-    "    float breakFoam = smoothstep(0.45, 1.05, vFold * (0.75 + 0.5 * foamNoise));\n"
+    "    float breakFoam = smoothstep(0.75, 1.35, fFold * (0.6 + 0.7 * foamNoise));\n"
     "    float persist = texture(uFoamTex, waterFieldUV(vWorldPos.xz)).r;\n"
     /* The remembered foam is the dominant term where a wave has already gone
        through; the instantaneous ones only add the sharp edges on top. */
@@ -1205,6 +1240,7 @@ static const char *g3d_water_glsl_frag =
     "    }\n"
     "\n"
     "    if (uDebug == 1) { FragColor = vec4(shoreFoam, max(crestFoam, breakFoam), persist, 1.0); return; }\n"
+    "    if (uDebug == 3) { FragColor = vec4(surfFoam, smoothstep(0.86, 1.08, fCrest * (0.7 + 0.5 * foamNoise)), breakFoam, 1.0); return; }\n"
     "    if (uDebug == 2) { FragColor = vec4(impChurn, impFoam, float(uImpactN) / 8.0, 1.0); return; }\n"
     "    FragColor = vec4(color, alpha);\n"
     "}\n";

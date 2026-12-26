@@ -32,6 +32,7 @@ static struct {
     float speed, damp, foamk;
     WkPush push[WK_PUSH_MAX]; int npush;
     WkImp  imp[WK_IMP_MAX];   int nimp;
+    int   manual;               /* fotogramas que quedan de la ultima colocacion del juego (si no, va con la camara) */
 } K = { .speed = 7.5f, .damp = 0.30f, .foamk = 1.0f };
 
 static void wk_free(void) {
@@ -62,7 +63,12 @@ int g3d_water_wake_enable(float size, int cells) {
 
 int g3d_water_wake_active(void) { return K.n > 0; }
 
-void g3d_water_wake_center(float x, float z) { K.cx = x; K.cz = z; K.centered = 1; }
+void g3d_water_wake_center(float x, float z) { K.cx = x; K.cz = z; K.centered = 1; K.manual = 30; }
+
+void g3d_water_wake_center_auto(float x, float z) {
+    if (K.manual > 0) { K.manual--; return; }
+    K.cx = x; K.cz = z; K.centered = 1;
+}
 
 void g3d_water_wake_push(float x, float z, float dx, float dz, float length, float width, float depth) {
     if (!K.n || K.npush >= WK_PUSH_MAX) return;
