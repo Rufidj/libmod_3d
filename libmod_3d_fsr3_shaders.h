@@ -1,6 +1,6 @@
-/* libmod_3d_fsr3_shaders.h - GENERADO por fsr3/gen_fsr3.py: no editar.
+/* libmod_3d_fsr3_shaders.h - GENERADO por tools/gen_fsr3.py: no editar.
    AMD FidelityFX Super Resolution 3.1 (FidelityFX SDK v1.1.4), Copyright (C) 2024 Advanced Micro Devices, Inc.,
-   licencia MIT (fsr3/ffx/LICENSE.txt). Pasadas reescritas al GLSL del RHI de libmod_3d. */
+   licencia MIT (third_party/fsr3/LICENSE.txt). Pasadas reescritas al GLSL del RHI de libmod_3d. */
 #ifndef LIBMOD_3D_FSR3_SHADERS_H
 #define LIBMOD_3D_FSR3_SHADERS_H
 

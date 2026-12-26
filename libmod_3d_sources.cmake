@@ -13,7 +13,7 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_trlevel.c
     libmod_3d_obj.c
     libmod_3d_fbx.c
-    ufbx.c
+    third_party/ufbx.c
     libmod_3d_camera.c
     libmod_3d_renderer.c
     libmod_3d_scene.c
@@ -75,12 +75,12 @@ set(SOURCES_LIBMOD_3D
     libmod_3d_cave.c
     libmod_3d_voxterrain.c
     libmod_3d_nav.cpp
-    # Recast/Detour/DetourCrowd 1.6.0, licencia zlib en recast/LICENSE: navegacion de la IA
-    recast/Recast.cpp recast/RecastAlloc.cpp recast/RecastArea.cpp recast/RecastAssert.cpp recast/RecastContour.cpp
-    recast/RecastFilter.cpp recast/RecastLayers.cpp recast/RecastMesh.cpp recast/RecastMeshDetail.cpp
-    recast/RecastRasterization.cpp recast/RecastRegion.cpp
-    recast/DetourAlloc.cpp recast/DetourAssert.cpp recast/DetourCommon.cpp recast/DetourNavMesh.cpp
-    recast/DetourNavMeshBuilder.cpp recast/DetourNavMeshQuery.cpp recast/DetourNode.cpp
-    recast/DetourCrowd.cpp recast/DetourLocalBoundary.cpp recast/DetourObstacleAvoidance.cpp recast/DetourPathCorridor.cpp
-    recast/DetourPathQueue.cpp recast/DetourProximityGrid.cpp
+    # Recast/Detour/DetourCrowd 1.6.0, licencia zlib en third_party/recast/LICENSE: navegacion de la IA
+    third_party/recast/Recast.cpp third_party/recast/RecastAlloc.cpp third_party/recast/RecastArea.cpp third_party/recast/RecastAssert.cpp third_party/recast/RecastContour.cpp
+    third_party/recast/RecastFilter.cpp third_party/recast/RecastLayers.cpp third_party/recast/RecastMesh.cpp third_party/recast/RecastMeshDetail.cpp
+    third_party/recast/RecastRasterization.cpp third_party/recast/RecastRegion.cpp
+    third_party/recast/DetourAlloc.cpp third_party/recast/DetourAssert.cpp third_party/recast/DetourCommon.cpp third_party/recast/DetourNavMesh.cpp
+    third_party/recast/DetourNavMeshBuilder.cpp third_party/recast/DetourNavMeshQuery.cpp third_party/recast/DetourNode.cpp
+    third_party/recast/DetourCrowd.cpp third_party/recast/DetourLocalBoundary.cpp third_party/recast/DetourObstacleAvoidance.cpp third_party/recast/DetourPathCorridor.cpp
+    third_party/recast/DetourPathQueue.cpp third_party/recast/DetourProximityGrid.cpp
 )

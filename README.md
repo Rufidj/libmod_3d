@@ -130,7 +130,9 @@ The sources are in `tests/`. `tools/validate_water_glsl.py` checks the water sha
 | `libmod_3d_*.c/h`, `g3d_api.c`, `g3d.h` | the engine and its C API |
 | `libmod_3d.c`, `libmod_3d_exports.h` | the BennuGD module: wrappers and the exported names |
 | `bgd3/` | BennuGD3 integration: the `.bgdn` generator (the build is `bgdmodules/libmod_3d/CMakeLists.txt` of the BennuGD3 fork) |
-| `jolt/`, `recast/`, `fsr/`, `fsr3/`, `smaa/`, `cgltf.h`, `ufbx.*`, `dlss/` | third-party code and plugins, see `THIRD_PARTY.md` |
+| `rhi/` | the rendering abstraction (GL and Vulkan backends) for hosts without one. BennuGD2 builds use the identical copy in its `libbggpu`; `tools/sync_rhi.sh` checks and syncs the two |
+| `third_party/` | bundled third-party code, see `THIRD_PARTY.md` |
+| `dlss/` | optional NVIDIA DLSS plugin (the SDK is not included) |
 | `tests/`, `TEST/`, `examples/` | C tests, BennuGD test programs, examples |
 | `tools/` | generators and checkers |
 | `spv_cache/` | precompiled SPIR-V for targets without a GLSL compiler at run time (the PS5 packaging copies it) |

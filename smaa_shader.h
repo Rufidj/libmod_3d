@@ -1,5 +1,5 @@
 /*
- * smaa_shader.h - GENERATED from smaa/SMAA.hlsl. Do not edit by hand.
+ * smaa_shader.h - GENERATED from third_party/smaa/SMAA.hlsl. Do not edit by hand.
  *
  * The official SMAA header (Jorge Jimenez et al., MIT) embedded as a GLSL
  * source string. It compiles for GLSL via SMAA_GLSL_3 / SMAA_GLSL_4; we use

@@ -12,11 +12,11 @@
 #include "libmod_3d_physics.h"
 #include "libmod_3d_scenefile.h"
 
-#include "recast/Recast.h"
-#include "recast/DetourNavMesh.h"
-#include "recast/DetourNavMeshBuilder.h"
-#include "recast/DetourNavMeshQuery.h"
-#include "recast/DetourCrowd.h"
+#include "third_party/recast/Recast.h"
+#include "third_party/recast/DetourNavMesh.h"
+#include "third_party/recast/DetourNavMeshBuilder.h"
+#include "third_party/recast/DetourNavMeshQuery.h"
+#include "third_party/recast/DetourCrowd.h"
 
 #include <SDL.h>
 #include <vector>

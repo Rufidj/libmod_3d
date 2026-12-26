@@ -117,7 +117,7 @@ endif()
 
 # ============================================================================
 # Jolt Physics backend for rigid bodies. ON by default and self-contained:
-# Jolt's source is vendored in jolt/ (MIT, see jolt/LICENSE), so a plain clone
+# Jolt's source is vendored in third_party/jolt/ (MIT, see third_party/jolt/LICENSE), so a plain clone
 # of this repo builds it with no submodule, no external checkout and no network.
 # Nothing outside this module is needed.
 #
@@ -125,8 +125,8 @@ endif()
 # VITA always uses the fallback (Jolt is excluded there).
 # ============================================================================
 option(USE_JOLT "Use Jolt Physics for rigid bodies" ON)
-if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/jolt/Build/CMakeLists.txt")
-    message(WARNING "USE_JOLT is ON but jolt/ is missing - falling back to the built-in rigid bodies")
+if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/jolt/Build/CMakeLists.txt")
+    message(WARNING "USE_JOLT is ON but third_party/jolt/ is missing - falling back to the built-in rigid bodies")
     set(USE_JOLT OFF)
 endif()
 if(USE_JOLT AND NOT IS_VITA)
@@ -139,7 +139,7 @@ endif()
 # too - none of that is valid C, so all four need the C++ front end
 # regardless of their .c extension. Harmless everywhere: CMake passes -x c++
 # for them and otherwise compiles identically.
-set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c ufbx.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
 include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
@@ -163,7 +163,7 @@ if(USE_JOLT AND NOT IS_VITA)
     # Jolt is a static lib linked into our .so -> must be position-independent.
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
-    add_subdirectory(jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
+    add_subdirectory(third_party/jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
     set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF
         ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # cada plataforma en su carpeta: antes todas escribian en build/bin/libJolt.a y se pisaban
     target_compile_definitions(mod_3d PRIVATE USE_JOLT)
