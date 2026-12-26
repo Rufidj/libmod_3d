@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_mesh.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +69,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     /* Calculate bounds */
     g3d_mesh_calculate_bounds(mesh);
 
-    printf("G3D: Mesh created: %s (%u vertices, %u indices)\n", name,
+    g3d_log(G3D_LOG_DEBUG, "Mesh created: %s (%u vertices, %u indices)\n", name,
            vertex_count, index_count);
 
     return mesh;
@@ -138,7 +139,7 @@ void g3d_vita_sectores_fotograma(unsigned int fotograma) {
     g_fotograma = fotograma; g_presupuesto = PRESUPUESTO;
     if (fotograma % 20 == 0)
         for (int i = g_nres - 1; i >= 0; i--) if (fotograma - g_res[i]->ultimo_uso > 60) sector_soltar(i);
-    if (fotograma % 300 == 0 && g_nres) printf("G3D: sectores en la memoria grafica: %d\n", g_nres);
+    if (fotograma % 300 == 0 && g_nres) g3d_log(G3D_LOG_DEBUG, "sectors in GPU memory: %d\n", g_nres);
 }
 
 int g3d_vita_sector_pedir(G3DMesh *m, int al_lado) {
@@ -175,15 +176,15 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
         mesh->ebo = rhi_gl_buffer_id(mesh->rhi_ib);
         mesh->vao = rhi_gl_geometry_vao(mesh->rhi_geo);
     }
-    { static int n = 0; if (n++ < 12) printf("G3D: PROF upload#%d v=%u i=%u: vbo=%.1f ebo=%.1f geometry=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2]); }
+    { static int n = 0; if (n++ < 12) g3d_log(G3D_LOG_DEBUG, "PROF upload#%d v=%u i=%u: vbo=%.1f ebo=%.1f geometry=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2]); }
 
     mesh->gpu_uploaded = 1;
     if (mesh->sector) return 1;             /* se suben cientos mientras se conduce: sin registro */
 
-    printf("G3D: TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
+    g3d_log(G3D_LOG_DEBUG, "TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
            (unsigned)(mesh->vertex_count * sizeof(G3DVertex) + mesh->index_count * sizeof(uint32_t)),
            (unsigned)(SDL_GetTicks() - up_t0));
-    printf("G3D: Mesh uploaded to GPU (VAO=%u, VBO=%u, EBO=%u)\n", mesh->vao,
+    g3d_log(G3D_LOG_DEBUG, "Mesh uploaded to GPU (VAO=%u, VBO=%u, EBO=%u)\n", mesh->vao,
            mesh->vbo, mesh->ebo);
 
     return 1;

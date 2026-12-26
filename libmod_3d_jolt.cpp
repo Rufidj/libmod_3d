@@ -39,6 +39,7 @@
    quaternion->Euler conversion we need is reimplemented below to match. */
 extern "C" {
 #include "libmod_3d_physics.h"
+#include "libmod_3d_log.h"
 int g3d_scene_heightfield(const float **H, int *side, float *world_size);
 }
 #include <vector>
@@ -286,7 +287,7 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     static void *g_mapa_modelo = nullptr; static float g_mapa_escala = 0.0f; static Ref<Shape> g_mapa_forma;
     if (model == g_mapa_modelo && scale == g_mapa_escala) {
         forma = g_mapa_forma;
-        printf("G3D: colision del mapa reutilizada\n");
+        g3d_log(G3D_LOG_INFO, "map collision reused\n");
     }
 #endif
     if (forma == nullptr) {
@@ -391,7 +392,7 @@ int g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, f
     int stride = 0, icount = 0;
     int vcount = g3d_physics_submesh_geom(model, submesh, &pos, &stride, &idx, &icount);
     if (vcount < 3 || icount < 3 || !pos || !idx) {
-        printf("G3D jolt: add_mesh submesh %d FALLA (v=%d i=%d pos=%p idx=%p)\n",
+        g3d_log(G3D_LOG_ERROR, "jolt: add_mesh submesh %d FAILED (v=%d i=%d pos=%p idx=%p)\n",
                submesh, vcount, icount, (void*)pos, (void*)idx);
         return -1;
     }

@@ -20,6 +20,7 @@ static void fog_apply_sky(void);
 static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3d_rt.c): 1 = sombras, 2 = y reflejos */
 static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de sombras del sol */
 #include "libmod_3d_renderer.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_shader.h"
@@ -110,8 +111,8 @@ static void skin_shaders_try(void) {
         if (g_skin_phong) g3d_shader_free(g_skin_phong);
         if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
         g_skin_phong = g_skin_shadow = NULL;
-        fprintf(stderr, "G3D: sin shaders de skinning por GPU: las mallas con piel se mueven en la CPU\n");
-    } else printf("G3D: skinning por GPU listo (hasta %d huesos)\n", G3D_SKIN_MAX_BONES);
+        g3d_log(G3D_LOG_WARN, "no GPU skinning shaders: skinned meshes are animated on the CPU\n");
+    } else g3d_log(G3D_LOG_INFO, "GPU skinning ready (up to %d bones)\n", G3D_SKIN_MAX_BONES);
 #endif
 }
 /* La malla se dibuja deformada en la GPU: devuelve su modelo (huesos) o NULL */
@@ -170,7 +171,7 @@ static void create_spot_shadow_targets(void) {
         td.width = td.height = sz; td.color_format = RHI_FMT_D32F;
         td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_BORDER_WHITE;
         g_renderer.spot_rt[sc] = rhi_target_create(&td);
-        if (!g_renderer.spot_rt[sc]) { fprintf(stderr, "G3D: Spot shadow framebuffer %d incomplete\n", sc); continue; }
+        if (!g_renderer.spot_rt[sc]) { g3d_log(G3D_LOG_ERROR, "Spot shadow framebuffer %d incomplete\n", sc); continue; }
         g_renderer.spot_shadow_framebuffer[sc] = rhi_gl_target_fbo(g_renderer.spot_rt[sc]);
         g_renderer.spot_shadow_texture[sc] = rhi_gl_texture_id(rhi_target_color(g_renderer.spot_rt[sc]));
     }
@@ -186,11 +187,11 @@ static void destroy_spot_shadow_targets(void) {
 int g3d_renderer_init(uint32_t width, uint32_t height) {
     g3d_probe_variants("renderer_init");
     if (g_renderer.initialized) {
-        fprintf(stderr, "G3D: Renderer already initialized\n");
+        g3d_log(G3D_LOG_WARN, "Renderer already initialized\n");
         return 0;
     }
 
-    printf("G3D: Initializing renderer: %ux%u\n", width, height);
+    g3d_log(G3D_LOG_INFO, "Initializing renderer: %ux%u\n", width, height);
 
 #if defined(_WIN32) && !defined(VITA)
     /* Carga las entradas GL modernas (el contexto ya es actual en este punto). */
@@ -200,12 +201,12 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         SDL_Window *gw = SDL_CreateWindow("g3d-gl", 0, 0, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
         SDL_GLContext gc = gw ? SDL_GL_CreateContext(gw) : NULL;
         if (gc) SDL_GL_MakeCurrent(gw, gc);
-        else fprintf(stderr, "G3D: sin contexto GL de apoyo: %s\n", SDL_GetError());
+        else g3d_log(G3D_LOG_WARN, "no shared GL context: %s\n", SDL_GetError());
     }
     glewExperimental = GL_TRUE;
     GLenum gerr = glewInit();
     if (gerr != GLEW_OK)
-        fprintf(stderr, "G3D: glewInit fallo: %s\n", glewGetErrorString(gerr));
+        g3d_log(G3D_LOG_ERROR, "glewInit failed: %s\n", glewGetErrorString(gerr));
 #endif
 
     memset(&g_renderer, 0, sizeof(G3DRenderer));
@@ -228,7 +229,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
 #endif
 
     if (!g_renderer.phong_shader || !g_renderer.shadow_shader) {
-        fprintf(stderr, "G3D: Failed to load shaders\n");
+        g3d_log(G3D_LOG_ERROR, "Failed to load shaders\n");
         return 0;
     }
 
@@ -258,7 +259,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, VITA_SHADOW_SIZE, VITA_SHADOW_SIZE);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
         GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        fprintf(stderr, "G3D: Vita shadow framebuffer %s (0x%x)\n", st == GL_FRAMEBUFFER_COMPLETE ? "ok" : "INCOMPLETO", st);
+        g3d_log(G3D_LOG_DEBUG, "Vita shadow framebuffer %s (0x%x)\n", st == GL_FRAMEBUFFER_COMPLETE ? "ok" : "INCOMPLETE", st);
         rhi_gl_target_bind_raw((uint32_t)(0));
     }
 #else
@@ -269,7 +270,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         td.color_format = RHI_FMT_D32F;
         td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_BORDER_WHITE;     /* fuera del frustum de luz: profundidad 1.0 (iluminado) */
         g_renderer.shadow_rt = rhi_target_create(&td);
-        if (!g_renderer.shadow_rt) fprintf(stderr, "G3D: Shadow framebuffer incomplete\n");
+        if (!g_renderer.shadow_rt) g3d_log(G3D_LOG_ERROR, "Shadow framebuffer incomplete\n");
         else {
             g_renderer.shadow_framebuffer = rhi_gl_target_fbo(g_renderer.shadow_rt);
             g_renderer.shadow_texture = rhi_gl_texture_id(rhi_target_color(g_renderer.shadow_rt));
@@ -287,7 +288,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         td.width = width; td.height = height; td.color_format = RHI_FMT_RGBA8; td.has_depth = 1;
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
         g_renderer.refl_rt = rhi_target_create(&td);
-        if (!g_renderer.refl_rt) fprintf(stderr, "G3D: Reflection framebuffer incomplete\n");
+        if (!g_renderer.refl_rt) g3d_log(G3D_LOG_ERROR, "Reflection framebuffer incomplete\n");
         else {
             g_renderer.refl_framebuffer = rhi_gl_target_fbo(g_renderer.refl_rt);
             g_renderer.refl_texture = rhi_gl_texture_id(rhi_target_color(g_renderer.refl_rt));
@@ -350,7 +351,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
                if (strstr(o, "bloom")) g3d_renderer_set_bloom(0, 0, 1); if (strstr(o, "shadow")) g3d_renderer_set_shadows(0);
                if (strstr(o, "ibl")) g3d_ibl_set_enabled(0); if (strstr(o, "occl")) g3d_occlusion_set_enabled(0); } }
 #endif
-    printf("G3D: Renderer initialized\n");
+    g3d_log(G3D_LOG_INFO, "Renderer initialized\n");
 
     return 1;
 }
@@ -359,7 +360,7 @@ void g3d_renderer_shutdown(void) {
     if (!g_renderer.initialized)
         return;
 
-    printf("G3D: Shutting down renderer\n");
+    g3d_log(G3D_LOG_INFO, "Shutting down renderer\n");
 
 #ifndef VITA
     if (g_renderer.shadow_rt) { rhi_target_destroy(g_renderer.shadow_rt); g_renderer.shadow_rt = NULL; }
@@ -503,7 +504,7 @@ static int g3d_dev_cfg(const char *key, int def) {
                 *eq = 0;
                 snprintf(keys[n], sizeof keys[n], "%s", line);
                 vals[n] = atoi(eq + 1);
-                printf("G3D: cfg %s=%d\n", keys[n], vals[n]);
+                g3d_log(G3D_LOG_INFO, "cfg %s=%d\n", keys[n], vals[n]);
                 n++;
             }
             fclose(f);
@@ -1321,7 +1322,7 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
         td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F; td.depth_sampled = 1;   /* la profundidad la lee SSAO */
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
         g_renderer.hdr_rt = rhi_target_create(&td);
-        if (!g_renderer.hdr_rt) fprintf(stderr, "G3D: HDR framebuffer incomplete\n");
+        if (!g_renderer.hdr_rt) g3d_log(G3D_LOG_ERROR, "HDR framebuffer incomplete\n");
         uint32_t bw = w / 2 ? w / 2 : 1, bh = h / 2 ? h / 2 : 1;
         td.width = bw; td.height = bh; td.depth_sampled = 0;
         for (int i = 0; i < 2; i++) g_renderer.bloom_rt[i] = rhi_target_create(&td);
@@ -1844,7 +1845,7 @@ void g3d_renderer_rt_refl_pass(void) {
         sh = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
         csh = g3d_shader_create(post_vert, cloud_composite_frag);
         ensure_fs_quad();
-        if (!sh || !csh) { fallo = 1; fprintf(stderr, "G3D: sin el pase de reflejos por rayos\n"); return; }
+        if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no ray-traced reflection pass\n"); return; }
     }
     if (!escala) { const char *e = getenv("G3D_RT_REFL_ESCALA"); escala = e ? atoi(e) : g3d_dev_cfg("raytracing_refl_scale",
 #ifdef __PROSPERO__
@@ -2702,7 +2703,7 @@ static void g_stg_hitch(void) {
     if (umbral > 0.0) {
         double tot = 0.0; for (int i = 0; i < g_stg_n; i++) tot += g_stg_fr[i];
         if (tot > umbral) {
-            fprintf(stderr, "G3D-TIRON f%d %.1f ms:", g_stg_frame, tot);
+            fprintf(stderr, "G3D-HITCH f%d %.1f ms:", g_stg_frame, tot);
             for (int i = 0; i < g_stg_n; i++) if (g_stg_fr[i] >= 1.0) fprintf(stderr, " %s=%.1f", g_stg_name[i], g_stg_fr[i]);
             fprintf(stderr, "\n");
         }
@@ -2711,6 +2712,11 @@ static void g_stg_hitch(void) {
 }
 static void g_stg_report(void) {
     double now = g_stg_now(), el = now - g_stg_t0;
+    if (!g3d_log_on(G3D_LOG_DEBUG)) {           /* the PERF line is a debug trace: G3D_LOG=debug */
+        for (int i = 0; i < g_stg_n; i++) g_stg_acc[i] = 0;
+        g_wv_in = g_wv_out = 0; g_stg_t0 = now;
+        return;
+    }
     printf("G3D: PERF %.1f fps (%.1f ms/frame) |", 120000.0 / el, el / 120.0);
     for (int i = 0; i < g_stg_n; i++) { if (g_stg_acc[i] / 120.0 >= 0.05) printf(" %s=%.2f", g_stg_name[i], g_stg_acc[i] / 120.0); g_stg_acc[i] = 0; }
     { static unsigned int last_ = 0;
@@ -2815,7 +2821,7 @@ void g3d_renderer_render(void) {
         if (rt != g_renderer_phong_rt) {
             G3DShaderProgram *np = rt ? g3d_shader_load_phong_rt(rt == 2) : g3d_shader_load_builtin(G3D_SHADER_PHONG);
             if (np) { g3d_shader_free((G3DShaderProgram *)g_renderer.phong_shader); g_renderer.phong_shader = np; g_renderer_phong_rt = rt; }
-            else if (rt) { fprintf(stderr, "G3D: sin el PBR con trazado de rayos: se apaga\n"); g3d_rt_set(0); }
+            else if (rt) { g3d_log(G3D_LOG_WARN, "no ray-traced PBR: ray tracing turned off\n"); g3d_rt_set(0); }
         }
 #ifndef VITA
         if (g_renderer_phong_rt != g_skin_phong_rt_modo) {   /* y la de las mallas con piel en la GPU */
@@ -2823,7 +2829,7 @@ void g3d_renderer_render(void) {
             g_skin_phong_rt_modo = g_renderer_phong_rt;
             if (g_renderer_phong_rt && g_skin_state == 1) {
                 g_skin_phong_rt = g3d_shader_load_skinned_phong_rt(g_renderer_phong_rt == 2);
-                if (!g_skin_phong_rt) fprintf(stderr, "G3D: sin el PBR con piel y trazado de rayos: las mallas con piel se mueven en la CPU\n");
+                if (!g_skin_phong_rt) g3d_log(G3D_LOG_WARN, "no ray-traced skinned PBR: skinned meshes are animated on the CPU\n");
             }
         }
 #endif
@@ -3387,9 +3393,9 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         npl_total = npl;
         {   static int dbg = -1, n_ = 0; if (dbg < 0) dbg = getenv("G3D_LIGHTS_DEBUG") != NULL;
             if (dbg && (n_++ % 3000) == 0) {
-                fprintf(stderr, "G3D-LUCES: total=%d npl=%d\n", light_count, npl);
+                fprintf(stderr, "G3D-LIGHTS: total=%d npl=%d\n", light_count, npl);
                 for (int i = 0; i < light_count; i++) { G3DLight *l = g3d_light_impl_get(light_ids[i]);
-                    if (l) fprintf(stderr, "  luz %d tipo=%d activa=%d int=%.2f rango=%.1f pos=%.1f,%.1f,%.1f\n", light_ids[i], (int)l->type, (int)l->active, l->intensity, l->range, l->position.x, l->position.y, l->position.z); }
+                    if (l) fprintf(stderr, "  light %d type=%d active=%d int=%.2f range=%.1f pos=%.1f,%.1f,%.1f\n", light_ids[i], (int)l->type, (int)l->active, l->intensity, l->range, l->position.x, l->position.y, l->position.z); }
             } }
     }
 

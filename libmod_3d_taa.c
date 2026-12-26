@@ -12,6 +12,7 @@
  * Todo se hace sobre el color comprimido c / (1 + max(c)), para que un brillo HDR suelto no domine la mezcla.
  */
 #include "libmod_3d_taa.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_mesh.h"
@@ -235,7 +236,7 @@ static int vel_init(void) {
         snprintf(src, sizeof src, vel_skin_vert, G3D_SKIN_MAX_BONES * 3);
         g_taa.vel_skin_sh = g3d_shader_create(src, vel_frag);
     }
-    if (!g_taa.vel_sh) { fprintf(stderr, "G3D: TAA: sin pasada de velocidad (solo el movimiento de la camara)\n"); g_taa.vel_failed = 1; return 0; }
+    if (!g_taa.vel_sh) { g3d_log(G3D_LOG_WARN, "TAA: no velocity pass (camera motion only)\n"); g_taa.vel_failed = 1; return 0; }
     return 1;
 }
 
@@ -373,7 +374,7 @@ static int taa_init(void) {
     if (g_taa.sh) return 1;
     if (g_taa.failed) return 0;
     g_taa.sh = g3d_shader_create(taa_vert, taa_frag);
-    if (!g_taa.sh) { fprintf(stderr, "G3D: TAA: no se pudo crear el shader, se desactiva\n"); g_taa.failed = 1; return 0; }
+    if (!g_taa.sh) { g3d_log(G3D_LOG_WARN, "TAA: cannot create the shader, disabled\n"); g_taa.failed = 1; return 0; }
     static const float TRI[] = { -1, -1, 3, -1, -1, 3 };
     int c2[1] = { 2 };
     g_taa.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, TRI, sizeof(TRI), 1, c2, &g_taa.vb);

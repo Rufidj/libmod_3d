@@ -346,6 +346,16 @@ int   rhi_vk_texture_native(rhi_texture *t, uint64_t *image, uint64_t *view, uin
 void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite);   /* VkCommandBuffer fuera de pasadas */
 void  rhi_vk_external_end(void);
 
+/* Console messages of the RHI, by level: 1 errors, 2 warnings (default), 3 info, 4 debug; 0 silent.
+   The first call reads the G3D_LOG environment variable (0-4 or off, error, warn, info, debug). */
+int   rhi_log_level(void);
+int   rhi_set_log_level(int level);         /* returns the previous one */
+void  rhi_log(int level, const char *fmt, ...)
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
 #ifdef __cplusplus
 }
 #endif

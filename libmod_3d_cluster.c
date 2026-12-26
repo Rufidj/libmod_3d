@@ -210,7 +210,7 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
     {   static int dbg = -1; static unsigned fr = 0; if (dbg < 0) dbg = getenv("G3D_CLUSTERS_DEBUG") != NULL;
         if (dbg && (fr++ % 120) == 0) {
             int mx = 0, used = 0; for (int k = 0; k < NCL; k++) { int c = (int)C.gbuf[k * 4 + 1]; if (c > mx) mx = c; if (c) used++; }
-            fprintf(stderr, "G3D-CLUSTERS: luces=%d apuntes=%d celdas_con_luz=%d/%d max_por_celda=%d cerca=%.3f lejos=%.1f\n", nl, total, used, NCL, mx, n, f);
+            fprintf(stderr, "G3D-CLUSTERS: lights=%d refs=%d cells_with_light=%d/%d max_per_cell=%d near=%.3f far=%.1f\n", nl, total, used, NCL, mx, n, f);
         } }
 }
 

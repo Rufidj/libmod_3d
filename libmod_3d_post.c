@@ -9,6 +9,7 @@
  * asi no hacen falta texturas 3D en el RHI.
  */
 #include "libmod_3d_post.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_rhi.h"
 #include <stdio.h>
@@ -94,7 +95,7 @@ static int lut_load_cube(const char *path) {
         }
     }
     fclose(f);
-    if (n <= 0 || !px || k != n * n * n) { free(px); fprintf(stderr, "G3D: LUT .cube no valida: %s\n", path); return 0; }
+    if (n <= 0 || !px || k != n * n * n) { free(px); g3d_log(G3D_LOG_ERROR, "LUT .cube not valid: %s\n", path); return 0; }
     rhi_texture *t = lut_make(RHI_FMT_RGBA32F, n, px);
     free(px);
     if (!t) return 0;
@@ -106,14 +107,14 @@ static int lut_load_cube(const char *path) {
 static int lut_load_image(const char *path) {
 #ifndef VITA
     SDL_Surface *s0 = IMG_Load(path);
-    if (!s0) { fprintf(stderr, "G3D: LUT no se pudo leer: %s\n", path); return 0; }
+    if (!s0) { g3d_log(G3D_LOG_ERROR, "cannot read LUT: %s\n", path); return 0; }
     SDL_Surface *s = SDL_ConvertSurfaceFormat(s0, SDL_PIXELFORMAT_ABGR8888, 0);
     SDL_FreeSurface(s0);
     if (!s) return 0;
     int w = s->w, h = s->h, n = 0, vertical = 0;
     if (h > 1 && w == h * h) n = h;
     else if (w > 1 && h == w * w) { n = w; vertical = 1; }
-    if (n < 2) { fprintf(stderr, "G3D: LUT con tamano %dx%d: se espera N*N x N\n", w, h); SDL_FreeSurface(s); return 0; }
+    if (n < 2) { g3d_log(G3D_LOG_ERROR, "LUT of size %dx%d: expected N*N x N\n", w, h); SDL_FreeSurface(s); return 0; }
     unsigned char *px = (unsigned char *)malloc((size_t)n * n * n * 4);
     if (!px) { SDL_FreeSurface(s); return 0; }
     SDL_LockSurface(s);
@@ -138,7 +139,7 @@ int g3d_post_set_lut(const char *path, float strength) {
     if (!path || !*path) { lut_free(); return 1; }
     size_t l = strlen(path);
     int ok = (l > 5 && (!strcmp(path + l - 5, ".cube") || !strcmp(path + l - 5, ".CUBE"))) ? lut_load_cube(path) : lut_load_image(path);
-    if (ok) printf("G3D: LUT de color %s (%d^3)\n", path, P.lut_n);
+    if (ok) g3d_log(G3D_LOG_INFO, "color LUT %s (%d^3)\n", path, P.lut_n);
     return ok;
 }
 
@@ -188,7 +189,7 @@ static int ae_init(void) {
     for (int i = 0; i < 4; i++) P.lum[i] = ae_target(sz[i], RHI_FMT_RG16F);
     for (int i = 0; i < 2; i++) P.adapt[i] = ae_target(1, RHI_FMT_RGBA16F);
     if (!P.lum_sh || !P.down_sh || !P.adapt_sh || !P.lum[0] || !P.lum[1] || !P.lum[2] || !P.lum[3] || !P.adapt[0] || !P.adapt[1]) {
-        fprintf(stderr, "G3D: exposicion automatica no disponible\n");
+        g3d_log(G3D_LOG_WARN, "automatic exposure not available\n");
         P.failed = 1; return 0;
     }
     return 1;
@@ -386,7 +387,7 @@ static int fx_init(void) {
     D.nmax_sh = g3d_shader_create(ae_vert, nmax_frag); D.mb_sh = g3d_shader_create(ae_vert, mb_frag);
     for (int i = 0; i < 2; i++) D.focus_rt[i] = post_rt(1, 1, RHI_FMT_RGBA16F, 0);
     if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
-        fprintf(stderr, "G3D: profundidad de campo / motion blur no disponibles\n");
+        g3d_log(G3D_LOG_WARN, "depth of field / motion blur not available\n");
         D.failed = 1; return 0;
     }
     return 1;

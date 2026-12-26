@@ -4,6 +4,7 @@
 
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_sky.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_scene.h"
@@ -163,7 +164,7 @@ static int sky_init(void) {
 #ifndef VITA
     g_sky.shader = g3d_shader_create(sky_vert, sky_frag);
     if (!g_sky.shader) {
-        fprintf(stderr, "G3D: sky shader failed\n");
+        g3d_log(G3D_LOG_ERROR, "sky shader failed\n");
         return 0;
     }
     { int comps[1] = {3}; g_sky.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, CUBE, sizeof(CUBE), 1, comps, &g_sky.rvb); }

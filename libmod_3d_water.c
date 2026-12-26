@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_water.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_scenefile.h"
@@ -669,7 +670,7 @@ int g3d_water_ensure_field(void) {
         return 0;                      /* no terrain yet: try again next frame */
     if (!g3d_waterfield_init(H, side, ws))
         return 0;
-    printf("G3D: unified water field started from the scene terrain "
+    g3d_log(G3D_LOG_INFO, "unified water field started from the scene terrain "
            "(%dx%d over %.0f units; terrain %dx%d)\n", g3d_waterfield_side(), g3d_waterfield_side(), ws, side, side);
     return 1;
 }
@@ -692,7 +693,7 @@ static int water_ensure_field_or_open_sea(float level, float size) {
         if (g3d_scene_heightfield(&H2, &side2, &ws2) && side2 >= 2 && ws2 > 0.0f) {
             g3d_waterfield_shutdown();
             g_field_is_open_sea = 0;
-            printf("G3D: terrain appeared; rebuilding the water field over it\n");
+            g3d_log(G3D_LOG_INFO, "terrain appeared; rebuilding the water field over it\n");
         }
     }
     if (g3d_water_ensure_field()) { g_field_is_open_sea = 0; return 1; }
@@ -706,7 +707,7 @@ static int water_ensure_field_or_open_sea(float level, float size) {
     free(flat);
     if (ok) {
         g_field_is_open_sea = 1;
-        printf("G3D: unified water field started as open sea "
+        g3d_log(G3D_LOG_INFO, "unified water field started as open sea "
                "(no terrain; %.0f units, floor at %.1f)\n", extent, floor_y);
     }
     return ok;
@@ -742,7 +743,7 @@ int g3d_water_create(float level, float size, int subdiv) {
     if (!g_water.shader) {
         g_water.shader = g3d_shader_create(water_vert, water_frag);
         if (!g_water.shader) {
-            fprintf(stderr, "G3D: water shader failed\n");
+            g3d_log(G3D_LOG_ERROR, "water shader failed\n");
             return 0;
         }
     }
@@ -767,7 +768,7 @@ int g3d_water_create(float level, float size, int subdiv) {
     }
     g_water.enabled = 1;
     g_water.initialized = 1;
-    printf("G3D: water created (level=%.1f size=%.1f subdiv=%d)\n", level, size,
+    g3d_log(G3D_LOG_INFO, "water created (level=%.1f size=%.1f subdiv=%d)\n", level, size,
            subdiv);
     return 1;
 }

@@ -94,6 +94,14 @@ printed on stderr and the call does nothing. `0` or a negative value means "none
 Loads (`G3D_LOAD_GLTF`, `G3D_LOAD_TEXTURE`...) return `-1` when they fail; `G3D_ERROR()` gives the reason
 and `G3D_SET_STRICT(1)` makes load failures errors too.
 
+## Console messages
+
+By default the engine only prints errors and warnings, on stderr (a failed shader, a missing file, an effect the
+GPU cannot do and that is turned off). `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable chooses more or
+less: `0`/`off`, `1`/`error`, `2`/`warn` (default), `3`/`info` (what is loaded and set up) and `4`/`debug` (load
+timings and the `G3D: PERF` line every 120 frames, with the cost of each render stage). The last error is also
+what `G3D_ERROR()` returns.
+
 ## Building
 
 - **BennuGD2:** part of the normal build (`./build.sh` at the root of BennuGD2); the module is

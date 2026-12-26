@@ -8,6 +8,7 @@
 #define _GNU_SOURCE   /* dladdr */
 #endif
 #include "libmod_3d_dlss.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_rhi.h"
 #include "dlss/g3d_dlss_plugin.h"
 #include <stdio.h>
@@ -86,7 +87,7 @@ float g3d_dlss_quality_scale(int q) {
 static int try_load(void) {
     rhi_vk_native_info ni;
     if (rhi_vk_native(&ni) != 0) return 0;                       /* no es Vulkan */
-    if (!ni.upscaler_exts) { fprintf(stderr, "G3D: DLSS: el dispositivo Vulkan no tiene las extensiones que pide (no es NVIDIA?)\n"); return 0; }
+    if (!ni.upscaler_exts) { g3d_log(G3D_LOG_WARN, "DLSS: the Vulkan device lacks the extensions it needs (not NVIDIA?)\n"); return 0; }
     char path[1024] = "", dir[1024] = ".";
     const char *e = getenv("G3D_DLSS_PLUGIN");
     if (e && *e) snprintf(path, sizeof(path), "%s", e);
@@ -96,18 +97,18 @@ static int try_load(void) {
     }
     snprintf(dir, sizeof(dir), "%s", path); dl_dirname(dir);
     S.lib = dl_open(path);
-    if (!S.lib) { fprintf(stderr, "G3D: DLSS: no esta el complemento (%s)\n", dl_error()); return 0; }
+    if (!S.lib) { g3d_log(G3D_LOG_WARN, "DLSS: the plugin is missing (%s)\n", dl_error()); return 0; }
     g3d_dlssp_version_fn ver = (g3d_dlssp_version_fn)dl_sym(S.lib, "g3d_dlssp_version");
     g3d_dlssp_init_fn init = (g3d_dlssp_init_fn)dl_sym(S.lib, "g3d_dlssp_init");
     S.render_size = (g3d_dlssp_render_size_fn)dl_sym(S.lib, "g3d_dlssp_render_size");
     S.evaluate = (g3d_dlssp_evaluate_fn)dl_sym(S.lib, "g3d_dlssp_evaluate");
     S.shutdown = (g3d_dlssp_shutdown_fn)dl_sym(S.lib, "g3d_dlssp_shutdown");
     if (!ver || !init || !S.render_size || !S.evaluate || !S.shutdown || ver() != G3D_DLSS_PLUGIN_VERSION) {
-        fprintf(stderr, "G3D: DLSS: complemento de otra version\n"); dl_close(S.lib); S.lib = NULL; return 0;
+        g3d_log(G3D_LOG_WARN, "DLSS: the plugin is from another version\n"); dl_close(S.lib); S.lib = NULL; return 0;
     }
     g3d_dlssp_init_info ii = { ni.instance, ni.physical, ni.device, ni.get_instance_proc_addr, ni.get_device_proc_addr, dir, dir };
     if (init(&ii) != 0) { dl_close(S.lib); S.lib = NULL; return 0; }
-    fprintf(stderr, "G3D: DLSS listo (%s)\n", path);
+    g3d_log(G3D_LOG_INFO, "DLSS ready (%s)\n", path);
     return 1;
 }
 #endif
@@ -162,7 +163,7 @@ void *g3d_dlss_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
     S.reset_req = 0;
     int r = S.evaluate(&ev);
     rhi_vk_external_end();
-    if (r != 0) { fprintf(stderr, "G3D: DLSS: se desactiva\n"); S.state = -1; return NULL; }
+    if (r != 0) { g3d_log(G3D_LOG_WARN, "DLSS: disabled\n"); S.state = -1; return NULL; }
     return S.out;
 #else
     (void)color; (void)depth; (void)motion; (void)rw; (void)rh; (void)ow; (void)oh; (void)jx; (void)jy; (void)dt; (void)reset;

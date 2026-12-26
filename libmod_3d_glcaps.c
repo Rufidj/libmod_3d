@@ -8,6 +8,7 @@
  */
 
 #include "libmod_3d_glcaps.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_rhi.h"
 #include <stdio.h>
 #include <string.h>
@@ -271,9 +272,9 @@ const char *g3d_tier_name(int tier) {
 
 void g3d_glcaps_print(void) {
     const G3DGLCaps *c = g3d_glcaps();
-    printf("G3D: GL %d.%d%s | %s | %s\n", c->major, c->minor,
+    g3d_log(G3D_LOG_INFO, "GL %d.%d%s | %s | %s\n", c->major, c->minor,
            c->es ? " ES" : "", c->renderer, c->vendor);
-    printf("G3D: tier=%s (hardware=%s)%s  compute=%d tess=%d floatRT=%d depthTex=%d\n",
+    g3d_log(G3D_LOG_INFO, "tier=%s (hardware=%s)%s  compute=%d tess=%d floatRT=%d depthTex=%d\n",
            g3d_tier_name(c->tier), g3d_tier_name(c->native_tier),
            (c->tier != c->native_tier) ? " [capped]" : "",
            c->compute, c->tessellation, c->float_render, c->depth_texture);

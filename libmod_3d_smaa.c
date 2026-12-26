@@ -16,6 +16,7 @@
  */
 
 #include "libmod_3d_smaa.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,7 +159,7 @@ static int smaa_init(void) {
         "}\n");
 
     if (!g.sh_edge || !g.sh_weight || !g.sh_blend) {
-        fprintf(stderr, "G3D: SMAA shaders failed to build - anti-aliasing disabled\n");
+        g3d_log(G3D_LOG_WARN, "SMAA shaders failed to build - anti-aliasing disabled\n");
         g.failed = 1;
         return 0;
     }
@@ -174,7 +175,7 @@ static int smaa_init(void) {
     }
 
     g.init = 1;
-    printf("G3D: SMAA 1x ready (preset HIGH, GLSL_4)\n");
+    g3d_log(G3D_LOG_INFO, "SMAA 1x ready (preset HIGH, GLSL_4)\n");
     return 1;
 }
 

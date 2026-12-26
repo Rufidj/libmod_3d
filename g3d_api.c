@@ -9,6 +9,7 @@
  */
 
 #include "g3d.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_rhi.h"
@@ -83,21 +84,21 @@ int g3d_engine_initialized(void) { return g_3d_initialized; }
 
 int g3d_engine_init(int width, int height) {
     if (g_3d_initialized) {
-        fprintf(stderr, "G3D: Engine already initialized\n");
+        g3d_log(G3D_LOG_WARN, "Engine already initialized\n");
         return 0;
     }
 
-    printf("G3D: Initializing 3D engine\n");
-    printf("G3D: Display: %dx%d\n", width, height);
+    g3d_log(G3D_LOG_INFO, "Initializing 3D engine\n");
+    g3d_log(G3D_LOG_INFO, "Display: %dx%d\n", width, height);
 
     /* Initialize renderer */
     if (!g3d_renderer_init(width, height)) {
-        fprintf(stderr, "G3D: Renderer initialization failed\n");
+        g3d_log(G3D_LOG_ERROR, "Renderer initialization failed\n");
         return 0;
     }
 
     g_3d_initialized = 1;
-    printf("G3D: Engine initialized successfully\n");
+    g3d_log(G3D_LOG_INFO, "Engine initialized successfully\n");
     {   /* dev tuning (g3d.cfg): fsr_height=<px> renders at that height and upscales with FSR 1 */
         extern int g3d_dev_cfg_pub(const char *key, int def);
         int fh = g3d_dev_cfg_pub("fsr_height", 0);
@@ -110,7 +111,7 @@ int g3d_engine_init(int width, int height) {
                 g3d_fsr_set_enabled(1);
                 g3d_fsr_set_sharpness(sharp / 100.0f);
                 g3d_renderer_set_render_scale(sc);
-                printf("G3D: cfg FSR on: render %d of %u (scale %.3f, sharp %.2f)\n", fh, dh, sc, sharp / 100.0f);
+                g3d_log(G3D_LOG_INFO, "cfg FSR on: render %d of %u (scale %.3f, sharp %.2f)\n", fh, dh, sc, sharp / 100.0f);
             }
         }
     }
@@ -122,7 +123,7 @@ int g3d_engine_shutdown(void) {
     if (!g_3d_initialized)
         return 0;
 
-    printf("G3D: Shutting down engine\n");
+    g3d_log(G3D_LOG_INFO, "Shutting down engine\n");
 
     g3d_cloth_shutdown();
     g3d_sky_shutdown();
@@ -132,7 +133,7 @@ int g3d_engine_shutdown(void) {
     g3d_renderer_shutdown();
 
     g_3d_initialized = 0;
-    printf("G3D: Engine shutdown complete\n");
+    g3d_log(G3D_LOG_INFO, "Engine shutdown complete\n");
 
     return 1;
 }
@@ -973,7 +974,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
         g3d_entity_impl_set_parent(ent, root);               /* child of the root -> moves with it */
     }
     if (model->mesh_count > (uint32_t)key_count)
-        printf("G3D: model spawn: %u submeshes sharing %d materials\n",
+        g3d_log(G3D_LOG_DEBUG, "model spawn: %u submeshes sharing %d materials\n",
                model->mesh_count, key_count);
     free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl); free(key_hgt); free(key_par);
 

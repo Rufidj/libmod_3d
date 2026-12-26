@@ -11,6 +11,7 @@
  */
 
 #include "libmod_3d_water_spectrum.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_water_spectrum_glsl.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_shader.h"
@@ -118,7 +119,7 @@ static G3DShaderProgram *build_cs(const char *body, const char *label) {
     if (!src) return NULL;
     G3DShaderProgram *p = g3d_shader_create_compute(src);
     free(src);
-    if (!p) fprintf(stderr, "G3D: water spectrum: %s failed to build\n", label);
+    if (!p) g3d_log(G3D_LOG_ERROR, "water spectrum: %s failed to build\n", label);
     return p;
 }
 
@@ -213,7 +214,7 @@ int g3d_water_spectrum_init(int resolution) {
     build_h0();
 
     S.ready = 1;
-    printf("G3D: spectral ocean ready (%d^2, %d cascades, %d FFT stages)\n",
+    g3d_log(G3D_LOG_INFO, "spectral ocean ready (%d^2, %d cascades, %d FFT stages)\n",
            S.N, G3D_WATER_CASCADES, S.stages);
     return 1;
 }

@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_mirror.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_math.h"
@@ -73,7 +74,7 @@ static int mirror_init(void) {
 #ifndef VITA
     g_mir.shader = g3d_shader_create(mirror_vert, mirror_frag);
     if (!g_mir.shader) {
-        fprintf(stderr, "G3D: mirror shader failed\n");
+        g3d_log(G3D_LOG_ERROR, "mirror shader failed\n");
         return 0;
     }
 #endif
@@ -89,7 +90,7 @@ static void make_fbo(Mirror *mr, int w, int h) {
     mr->w = w; mr->h = h;
     rhi_target_desc d = { (uint32_t)w, (uint32_t)h, RHI_FMT_RGBA8, 1, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
     mr->rt = rhi_target_create(&d);
-    if (!mr->rt) { fprintf(stderr, "G3D: mirror framebuffer incomplete\n"); return; }
+    if (!mr->rt) { g3d_log(G3D_LOG_ERROR, "mirror framebuffer incomplete\n"); return; }
     mr->fbo = rhi_gl_target_fbo(mr->rt);
     mr->tex = rhi_gl_texture_id(rhi_target_color(mr->rt));
     /* clear to sky so a not-yet-rendered (far) mirror isn't garbage */

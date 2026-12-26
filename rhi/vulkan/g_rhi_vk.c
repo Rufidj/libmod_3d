@@ -30,12 +30,12 @@ int sceKernelGetModuleInfo(int handle, void *info);
 static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
     ucontext_t *uc = (ucontext_t *)uc_;
     unsigned long rip = (unsigned long)uc->uc_mcontext.mc_rip, rsp = (unsigned long)uc->uc_mcontext.mc_rsp;
-    fprintf(stderr, "CRASH signal %d fallo en %p rip %#lx rsp %#lx rbp %#lx rdi %#lx rsi %#lx (ref rhi_vk_init=%p)\n", sig, si ? si->si_addr : NULL, rip, rsp,
+    fprintf(stderr, "CRASH signal %d fault at %p rip %#lx rsp %#lx rbp %#lx rdi %#lx rsi %#lx (ref rhi_vk_init=%p)\n", sig, si ? si->si_addr : NULL, rip, rsp,
             (unsigned long)uc->uc_mcontext.mc_rbp, (unsigned long)uc->uc_mcontext.mc_rdi, (unsigned long)uc->uc_mcontext.mc_rsi, (void *)rhi_vk_init);
     if (rsp >= 0x100000 && (rsp & 7) == 0) {
         const unsigned long *sp = (const unsigned long *)rsp;
         for (int i = 0, n = 0; i < 2048 && n < 40; i++)
-            if (sp[i] >= 0x400000 && sp[i] < 0x8000000) { fprintf(stderr, "CRASH   pila[%d] %#lx\n", i, sp[i]); n++; }
+            if (sp[i] >= 0x400000 && sp[i] < 0x8000000) { fprintf(stderr, "CRASH   stack[%d] %#lx\n", i, sp[i]); n++; }
     }
     fflush(stderr);
     {   /* modulos cargados: a cual pertenece rip */
@@ -44,7 +44,7 @@ static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
             for (size_t i = 0; i < n; i++) {
                 static uint8_t inf[0x160]; memset(inf, 0, sizeof(inf)); *(uint64_t *)inf = sizeof(inf);
                 if (sceKernelGetModuleInfo(h[i], inf) != 0) continue;
-                fprintf(stderr, "CRASH modulo %.40s:", (const char *)inf + 8);
+                fprintf(stderr, "CRASH module %.40s:", (const char *)inf + 8);
                 for (int k = 0; k < 4; k++) { const uint8_t *sg = inf + 264 + k * 16; fprintf(stderr, " %p+%#x", *(void * const *)sg, *(const uint32_t *)(sg + 8)); }
                 fputc('\n', stderr);
             }
@@ -53,7 +53,7 @@ static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
         unsigned long bp = (unsigned long)uc->uc_mcontext.mc_rbp;
         for (int i = 0; i < 24 && bp >= 0x100000 && (bp & 7) == 0; i++) {
             const unsigned long *f = (const unsigned long *)bp;
-            fprintf(stderr, "CRASH   marco[%d] rbp %#lx ret %#lx\n", i, bp, f[1]);
+            fprintf(stderr, "CRASH   frame[%d] rbp %#lx ret %#lx\n", i, bp, f[1]);
             if (f[0] <= bp || f[0] - bp > 0x100000) break;
             bp = f[0];
         }
@@ -100,7 +100,7 @@ static void vk_ps5_crash_install(void) {
 #define MAX_PIPES 4096
 #define MAX_BIND_UNITS 32
 
-#define VKC(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr, "RHI-VK: %s -> %d (%s:%d)\n", #x, (int)r_, __FILE__, __LINE__); } } while (0)
+#define VKC(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { rhi_log(1, "VK: %s -> %d (%s:%d)\n", #x, (int)r_, __FILE__, __LINE__); } } while (0)
 
 /* ============================ Tipos ============================ */
 struct rhi_buffer { uint32_t id; VkBuffer buf; VkDeviceMemory mem; void *map; size_t size; rhi_buffer_kind kind;
@@ -337,7 +337,7 @@ static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint
             VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, F->dpool[F->cdp], 1, &l };
             VkResult r = vkAllocateDescriptorSets(V.dev, &ai, out);
             if (r == VK_SUCCESS) { F->dp_sets++; F->dp_samp += nsamp; F->dp_img += nimg; F->dp_as += nas; return 1; }
-            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) { fprintf(stderr, "RHI-VK: vkAllocateDescriptorSets -> %d\n", (int)r); return 0; }
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) { rhi_log(1, "VK: vkAllocateDescriptorSets -> %d\n", (int)r); return 0; }
         }
         /* lleno: al siguiente pool de la cadena, creandolo si hace falta */
         F->cdp++; F->dp_sets = F->dp_samp = F->dp_img = F->dp_as = 0;
@@ -346,18 +346,18 @@ static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint
             VkDescriptorPool dp = dp_create();
             if (!dp) break;
             F->dpool[F->ndp++] = dp;
-            if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: fotograma %d usa %d pools de descriptores\n", V.cur, F->ndp);
+            if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: frame %d uses %d descriptor pools\n", V.cur, F->ndp);
         }
     }
     static int warned = 0;
-    if (!warned++) fprintf(stderr, "RHI-VK: pool de descriptores agotado (%d pools)\n", F->ndp);
+    if (!warned++) rhi_log(2, "VK: descriptor pool exhausted (%d pools)\n", F->ndp);
     return 0;
 }
 /* set 0 (el bloque de uniformes) del programa p para el bloque c del anillo del fotograma f: se crea al primer uso */
 static VkDescriptorSet prog_set0(rhi_program *p, int f, int c) {
     if (p->set0[f][c]) return p->set0[f][c];
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.lpool, 1, &p->dsl0 };
-    if (vkAllocateDescriptorSets(V.dev, &ai, &p->set0[f][c]) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: sin sets de uniformes\n"); p->set0[f][c] = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
+    if (vkAllocateDescriptorSets(V.dev, &ai, &p->set0[f][c]) != VK_SUCCESS) { rhi_log(1, "VK: no uniform descriptor sets\n"); p->set0[f][c] = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
     VkDescriptorBufferInfo bi = { V.fr[f].ubo[c], 0, p->block > 0 ? (VkDeviceSize)p->block : 16 };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, p->set0[f][c], 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, NULL, &bi, NULL };
     vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
@@ -373,11 +373,11 @@ static uint32_t ubo_push(const void *src, uint32_t sz, uint32_t al) {
             if (F->cuc + 1 >= F->nuc) {
                 mk_buffer(UBO_RING, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &F->ubo[F->nuc], &F->umem[F->nuc], (void **)&F->umap[F->nuc]);
                 F->nuc++;
-                if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: bloque de uniformes %d creado\n", F->nuc);
+                if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: uniform block %d created\n", F->nuc);
             }
             F->cuc++;
         } else {
-            static int warned = 0; if (!warned++) fprintf(stderr, "RHI-VK: anillo de uniformes agotado (%u MB)\n", (UBO_RING >> 20) * UBO_CH);
+            static int warned = 0; if (!warned++) rhi_log(2, "VK: uniform ring exhausted (%u MB)\n", (UBO_RING >> 20) * UBO_CH);
             F->cuc = 0;
         }
         head = 0;
@@ -391,7 +391,7 @@ static void open_cb(void) {
     run_deferred(0);
     for (int i = 0; i < V.fr[V.cur].ndp; i++) VKC(vkResetDescriptorPool(V.dev, V.fr[V.cur].dpool[i], 0));
     V.fr[V.cur].cdp = 0; V.fr[V.cur].dp_sets = V.fr[V.cur].dp_samp = V.fr[V.cur].dp_img = V.fr[V.cur].dp_as = 0;
-    if (V.fr[V.cur].cuc > 0 && getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: el fotograma uso %d bloques de uniformes\n", V.fr[V.cur].cuc + 1);
+    if (V.fr[V.cur].cuc > 0 && getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: the frame used %d uniform blocks\n", V.fr[V.cur].cuc + 1);
     V.fr[V.cur].uhead = 0; V.fr[V.cur].cuc = 0; V.fr[V.cur].shead = 0;
     VKC(vkResetCommandBuffer(V.fr[V.cur].cb, 0));
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; VKC(vkBeginCommandBuffer(V.fr[V.cur].cb, &bi));
@@ -550,7 +550,7 @@ static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     for (int i = 0; i < n_smp_cache; i++) if (!memcmp(&smp_cache[i].ci, &si, sizeof(si))) return smp_cache[i].s;
     VkSampler out; VKC(vkCreateSampler(V.dev, &si, NULL, &out));
     if (n_smp_cache < SMP_CACHE) { smp_cache[n_smp_cache].ci = si; smp_cache[n_smp_cache].s = out; n_smp_cache++; }
-    else { static int avisado; if (!avisado++) fprintf(stderr, "RHI-VK: mas de %d samplers distintos\n", SMP_CACHE); }
+    else { static int avisado; if (!avisado++) rhi_log(2, "VK: more than %d different samplers\n", SMP_CACHE); }
     return out;
 }
 static void smp_cache_free(void) { for (int i = 0; i < n_smp_cache; i++) vkDestroySampler(V.dev, smp_cache[i].s, NULL); n_smp_cache = 0; }
@@ -874,11 +874,11 @@ static int vk_spv_autogen(const rhi_program_desc *d, const char *dir) {
 #else
     snprintf(cmd, sizeof(cmd), "python3 '%s' '%s' '%s' >/dev/null 2>&1; rm -rf '%s'", conv, tmp, dir, tmp);
 #endif
-    fprintf(stderr, "RHI-VK: convirtiendo a SPIR-V el programa %s en %s\n", key, dir);
+    rhi_log(3, "VK: compiling program %s to SPIR-V in %s\n", key, dir);
     system(cmd);
     snprintf(path, sizeof(path), "%s/%s.meta", dir, key);
     FILE *r = fopen(path, "rb");
-    if (!r) { if (nfall < 64) snprintf(fallidos[nfall++], sizeof(fallidos[0]), "%s", key); fprintf(stderr, "RHI-VK: no se pudo convertir %s\n", key); return 0; }
+    if (!r) { if (nfall < 64) snprintf(fallidos[nfall++], sizeof(fallidos[0]), "%s", key); rhi_log(1, "VK: cannot compile %s to SPIR-V\n", key); return 0; }
     fclose(r); return 1;
 }
 #endif
@@ -907,7 +907,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
         if (!code && !getenv("G3D_DUMP_SHADERS") && vk_spv_autogen(d, dir)) code = read_file(path, &n);
 #endif
         if (!code) {
-            if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: falta %s (volcado: programa vacio)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
+            if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: %s is missing (dump mode: empty program)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
             snprintf(err, errn, "RHI-VK: falta %s (compilar con tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
         if (i == 0) {   /* entradas de vertice: OpDecorate Location + OpVariable con clase Input */
@@ -1005,7 +1005,7 @@ static uentry *find_u(rhi_program *p, const char *name, int *idx) {
     static int dbg = -1; if (dbg < 0) dbg = getenv("G3D_VK_DEBUG") != NULL;
     if (dbg) { static char seen[256][48]; static int ns; char base[48]; size_t n = strcspn(name, "["); if (n > 47) n = 47; memcpy(base, name, n); base[n] = 0;
         for (int i = 0; i < ns; i++) if (!strcmp(seen[i], base)) return NULL;
-        if (ns < 256) { snprintf(seen[ns++], 48, "%s", base); fprintf(stderr, "RHI-VK: uniforme '%s' no existe en el programa\n", base); } }
+        if (ns < 256) { snprintf(seen[ns++], 48, "%s", base); rhi_log(2, "VK: uniform '%s' does not exist in the program\n", base); } }
     return NULL;
 }
 static void put(rhi_program *p, uentry *u, int idx, int comps, const float *v) {
@@ -1248,7 +1248,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     VkImageView iv[8];
     for (int i = 0; i < p->nimg; i++) {
         int u = p->img[i].unit; rhi_texture *t = (u >= 0 && u < 8) ? V.bimg[u].t : NULL;
-        if (!t) { fprintf(stderr, "RHI-VK: dispatch sin imagen en la unidad %d\n", u); return; }
+        if (!t) { rhi_log(1, "VK: dispatch without an image on unit %d\n", u); return; }
         tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_GENERAL);
         iv[i] = storage_view(t, V.bimg[u].level, V.bimg[u].layered || strstr(p->img[i].type, "Array") != NULL);
     }
@@ -1331,7 +1331,7 @@ static int create_swapchain(void) {
     uint32_t nf = 0; vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, V.surf, &nf, NULL); VkSurfaceFormatKHR fm[32]; if (nf > 32) nf = 32; vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, V.surf, &nf, fm);
     VkSurfaceFormatKHR pick = fm[0];
     for (uint32_t i = 0; i < nf; i++) if (fm[i].format == VK_FORMAT_B8G8R8A8_UNORM) pick = fm[i];
-    for (uint32_t i = 0; i < nf; i++) fprintf(stderr, "RHI-VK: formato %u: fmt=%d colorspace=%d%s\n", i, (int)fm[i].format, (int)fm[i].colorSpace, fm[i].format == pick.format && fm[i].colorSpace == pick.colorSpace ? " <- elegido" : "");
+    for (uint32_t i = 0; i < nf; i++) rhi_log(4, "VK: format %u: fmt=%d colorspace=%d%s\n", i, (int)fm[i].format, (int)fm[i].colorSpace, fm[i].format == pick.format && fm[i].colorSpace == pick.colorSpace ? " <- chosen" : "");
     V.scfmt = pick.format;
     /* sincronia vertical como en GL (bggpu_set_vsync): 1 = FIFO (a la frecuencia de la pantalla), 0 = sin esperar (MAILBOX o, si
        no hay, IMMEDIATE), -1 = adaptativa (FIFO_RELAXED: no espera si ya llega tarde). FIFO siempre existe. */
@@ -1343,7 +1343,7 @@ static int create_swapchain(void) {
       for (uint32_t i = 0; i < np; i++) { if (pms[i] == VK_PRESENT_MODE_MAILBOX_KHR) has_mb = 1; if (pms[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) has_im = 1; if (pms[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR) has_rx = 1; }
       if (V.vsync == 0) pm = has_mb ? VK_PRESENT_MODE_MAILBOX_KHR : has_im ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
       else if (V.vsync < 0 && has_rx) pm = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-      fprintf(stderr, "RHI-VK: vsync=%d -> modo de presentacion %d\n", V.vsync, (int)pm); }
+      rhi_log(3, "VK: vsync=%d -> present mode %d\n", V.vsync, (int)pm); }
 #endif
     VkSwapchainCreateInfoKHR si = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, 0, 0, V.surf, caps.minImageCount + 1 > caps.maxImageCount && caps.maxImageCount ? caps.maxImageCount : caps.minImageCount + 1,
         pick.format, pick.colorSpace, ext, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, caps.currentTransform, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, pm, VK_TRUE, V.sc };
@@ -1369,7 +1369,7 @@ static void recreate_swapchain(void) {
     for (uint32_t i = 0; i < V.scn; i++) { vkDestroyImageView(V.dev, V.scview[i], NULL); vkDestroySemaphore(V.dev, V.scdone[i], NULL); V.scview[i] = VK_NULL_HANDLE; V.scdone[i] = VK_NULL_HANDLE; }
     tex_free(&V.screen_depth); run_deferred(1);
     create_swapchain();
-    fprintf(stderr, "RHI-VK: pantalla %ux%u\n", V.scw, V.sch);
+    rhi_log(3, "VK: screen %ux%u\n", V.scw, V.sch);
 }
 void rhi_vk_resize(void) { if (V.ready) V.sc_dirty = 1; }
 /* bggpu_set_vsync en Vulkan: guarda el modo y rehace la swapchain en el siguiente fotograma si ha cambiado */
@@ -1377,7 +1377,7 @@ void rhi_vk_set_vsync(int mode) { if (mode > 1) mode = 1; if (mode == V.vsync &&
 #ifdef G3D_VK_PS5
 /* VK_KHR_display: busca una pantalla con un modo de w x h y un plano que la admita, y crea la superficie (como createDirect2DisplaySurface de la plantilla) */
 static int create_display_surface(uint32_t width, uint32_t height) {
-    uint32_t nd = 0; vkGetPhysicalDeviceDisplayPropertiesKHR(V.pd, &nd, NULL); if (!nd) { fprintf(stderr, "RHI-VK: sin pantallas KHR_display\n"); return -1; }
+    uint32_t nd = 0; vkGetPhysicalDeviceDisplayPropertiesKHR(V.pd, &nd, NULL); if (!nd) { rhi_log(1, "VK: no KHR_display screens\n"); return -1; }
     VkDisplayPropertiesKHR *dp = calloc(nd, sizeof(*dp)); vkGetPhysicalDeviceDisplayPropertiesKHR(V.pd, &nd, dp);
     uint32_t npl = 0; vkGetPhysicalDeviceDisplayPlanePropertiesKHR(V.pd, &npl, NULL); VkDisplayPlanePropertiesKHR *pp = calloc(npl ? npl : 1, sizeof(*pp)); vkGetPhysicalDeviceDisplayPlanePropertiesKHR(V.pd, &npl, pp);
     VkDisplayKHR disp = VK_NULL_HANDLE; VkDisplayModeKHR mode = VK_NULL_HANDLE; int found = 0;
@@ -1386,7 +1386,7 @@ static int create_display_surface(uint32_t width, uint32_t height) {
     uint32_t want_hz = 60; { const char *h = getenv("G3D_PS5_HZ"); if (h && atoi(h) > 0) want_hz = (uint32_t)atoi(h); }
     for (uint32_t i = 0; i < nd && !found; i++) {
         uint32_t nm = 0; vkGetDisplayModePropertiesKHR(V.pd, dp[i].display, &nm, NULL); VkDisplayModePropertiesKHR *mp = calloc(nm ? nm : 1, sizeof(*mp)); vkGetDisplayModePropertiesKHR(V.pd, dp[i].display, &nm, mp);
-        fprintf(stderr, "RHI-VK: pantalla %u, %u modos:", i, nm);
+        fprintf(stderr, "RHI-VK: screen %u, %u modes:", i, nm);
         for (uint32_t j = 0; j < nm; j++) fprintf(stderr, " %ux%u@%u", mp[j].parameters.visibleRegion.width, mp[j].parameters.visibleRegion.height, mp[j].parameters.refreshRate);
         fprintf(stderr, "\n");
         int any = -1, exact = -1;
@@ -1396,8 +1396,8 @@ static int create_display_surface(uint32_t width, uint32_t height) {
         }
         int pickj = exact >= 0 ? exact : any;
         if (pickj >= 0) { disp = dp[i].display; mode = mp[pickj].displayMode; found = 1;
-            fprintf(stderr, "RHI-VK: modo elegido %ux%u@%u mHz%s\n", width, height, mp[pickj].parameters.refreshRate, (want_hz && exact < 0) ? " (no hay la frecuencia pedida)" : ""); }
-        if (!found && nm) { fprintf(stderr, "RHI-VK: %ux%u no esta; modos de la pantalla %u:", width, height, i); for (uint32_t j = 0; j < nm && j < 8; j++) fprintf(stderr, " %ux%u", mp[j].parameters.visibleRegion.width, mp[j].parameters.visibleRegion.height); fprintf(stderr, "\n"); }
+            rhi_log(3, "VK: chosen mode %ux%u@%u mHz%s\n", width, height, mp[pickj].parameters.refreshRate, (want_hz && exact < 0) ? " (the requested rate is not available)" : ""); }
+        if (!found && nm) { fprintf(stderr, "RHI-VK: %ux%u not available; modes of screen %u:", width, height, i); for (uint32_t j = 0; j < nm && j < 8; j++) fprintf(stderr, " %ux%u", mp[j].parameters.visibleRegion.width, mp[j].parameters.visibleRegion.height); fprintf(stderr, "\n"); }
         free(mp);
     }
     if (!found) return -1;
@@ -1407,7 +1407,7 @@ static int create_display_surface(uint32_t width, uint32_t height) {
         for (uint32_t j = 0; j < ndp; j++) if (ds[j] == disp) { best = i; break; }
         free(ds);
     }
-    if (best == UINT32_MAX) { fprintf(stderr, "RHI-VK: sin plano para la pantalla\n"); return -1; }
+    if (best == UINT32_MAX) { rhi_log(1, "VK: no plane for the screen\n"); return -1; }
     VkDisplayPlaneCapabilitiesKHR pc; vkGetDisplayPlaneCapabilitiesKHR(V.pd, mode, best, &pc);
     VkDisplayPlaneAlphaFlagBitsKHR am = (VkDisplayPlaneAlphaFlagBitsKHR)0;
     if (pc.supportedAlpha & VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_PREMULTIPLIED_BIT_KHR) am = VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_PREMULTIPLIED_BIT_KHR;
@@ -1417,7 +1417,7 @@ static int create_display_surface(uint32_t width, uint32_t height) {
     VkDisplaySurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR, 0, 0, mode, best, pp[best].currentStackIndex, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, 1.0f, am, { width, height } };
     VkResult r = vkCreateDisplayPlaneSurfaceKHR(V.inst, &si, NULL, &V.surf);
     free(dp); free(pp);
-    if (r != VK_SUCCESS) { fprintf(stderr, "RHI-VK: vkCreateDisplayPlaneSurfaceKHR = %d\n", (int)r); return -1; }
+    if (r != VK_SUCCESS) { rhi_log(1, "VK: vkCreateDisplayPlaneSurfaceKHR = %d\n", (int)r); return -1; }
     V.ps5_w = width; V.ps5_h = height; return 0;
 }
 #endif
@@ -1464,7 +1464,7 @@ int rhi_vk_device_type(void) { return V.ready ? (int)V.props.deviceType : -1; }
 static int init_rest(uint32_t host_w, uint32_t host_h);
 static void host_screen_create(uint32_t w, uint32_t h);
 static int init_fail(const char *why) {
-    fprintf(stderr, "RHI-VK: %s\n", why);
+    rhi_log(1, "VK: %s\n", why);
     if (V.dev) { vkDeviceWaitIdle(V.dev); smp_cache_free(); vkDestroyDevice(V.dev, NULL); V.dev = VK_NULL_HANDLE; }
     if (V.surf) { vkDestroySurfaceKHR(V.inst, V.surf, NULL); V.surf = VK_NULL_HANDLE; }
     if (V.inst) { vkDestroyInstance(V.inst, NULL); V.inst = VK_NULL_HANDLE; }
@@ -1477,7 +1477,7 @@ int rhi_vk_init(void *sdl_window) {
     if (volkInitializeCustom) volkInitializeCustom(vk_icdGetInstanceProcAddr);
     const char *ext[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME }; unsigned ne = 2;
 #else
-    { void *gipa = SDL_Vulkan_GetVkGetInstanceProcAddr(); if (!gipa) return init_fail("no hay cargador de Vulkan");
+    { void *gipa = SDL_Vulkan_GetVkGetInstanceProcAddr(); if (!gipa) return init_fail("no Vulkan loader");
       volkInitializeCustom((PFN_vkGetInstanceProcAddr)gipa); }
     unsigned ne = 0; SDL_Vulkan_GetInstanceExtensions(V.win, &ne, NULL); const char **ext = malloc(sizeof(char *) * (ne + 1)); SDL_Vulkan_GetInstanceExtensions(V.win, &ne, ext);
 #endif
@@ -1487,7 +1487,7 @@ int rhi_vk_init(void *sdl_window) {
 #ifndef G3D_VK_PS5
     free(ext);
 #endif
-    if (ir != VK_SUCCESS) return init_fail("vkCreateInstance fallo (driver sin Vulkan 1.3?)");
+    if (ir != VK_SUCCESS) return init_fail("vkCreateInstance failed (driver without Vulkan 1.3?)");
     volkLoadInstance(V.inst);
 #ifndef G3D_VK_PS5
     if (!SDL_Vulkan_CreateSurface(V.win, V.inst, &V.surf)) return init_fail(SDL_GetError());
@@ -1503,14 +1503,14 @@ int rhi_vk_init(void *sdl_window) {
         int score = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         if (score > best) { best = score; V.pd = pds[i]; }
     }
-    if (!V.pd) return init_fail("ninguna GPU con Vulkan 1.3");
+    if (!V.pd) return init_fail("no GPU with Vulkan 1.3");
 #ifdef G3D_VK_PS5
-    { uint32_t w = 1920, h = 1080; const char *r = getenv("G3D_PS5_RES"); if (r) sscanf(r, "%ux%u", &w, &h); if (create_display_surface(w, h)) return init_fail("sin superficie de pantalla"); }
+    { uint32_t w = 1920, h = 1080; const char *r = getenv("G3D_PS5_RES"); if (r) sscanf(r, "%ux%u", &w, &h); if (create_display_surface(w, h)) return init_fail("no screen surface"); }
 #endif
     vkGetPhysicalDeviceProperties(V.pd, &V.props); vkGetPhysicalDeviceMemoryProperties(V.pd, &V.mp);
     uint32_t nq = 0; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, NULL); VkQueueFamilyProperties qf[16]; if (nq > 16) nq = 16; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, qf);
     { int qok = 0; for (uint32_t i = 0; i < nq; i++) { VkBool32 ok = 0; vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, i, V.surf, &ok); if (ok && (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { V.qfam = i; qok = 1; break; } }
-      if (!qok) return init_fail("la GPU no puede presentar en esta ventana"); }
+      if (!qok) return init_fail("the GPU cannot present to this window"); }
     VkPhysicalDeviceFeatures pf; vkGetPhysicalDeviceFeatures(V.pd, &pf); V.has_wire = pf.fillModeNonSolid; V.has_tess = pf.tessellationShader;
     float prio = 1.0f; VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, V.qfam, 1, &prio };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES }; f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
@@ -1519,7 +1519,7 @@ int rhi_vk_init(void *sdl_window) {
     const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
     { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* trazado de rayos (g_rhi_vk_rt.c) y reescaladores, si los hay */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
-    if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice fallo"); }
+    if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice failed"); }
     if (pf.samplerAnisotropy) {
         const char *ea = getenv("G3D_ANISO"); float a = ea ? (float)atof(ea) : 16.0f;
         if (a > V.props.limits.maxSamplerAnisotropy) a = V.props.limits.maxSamplerAnisotropy;
@@ -1560,7 +1560,7 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
     }
     V.st = (rhi_state){ 0 }; V.ready = 1;
     rt_after_init();
-    fprintf(stderr, "RHI-VK: %s, %ux%u%s\n", V.props.deviceName, V.scw, V.sch, V.host ? " (dispositivo del anfitrion)" : "");
+    rhi_log(3, "VK: %s, %ux%u%s\n", V.props.deviceName, V.scw, V.sch, V.host ? " (host device)" : "");
     return 0;
 }
 
@@ -1573,14 +1573,14 @@ static struct { VkPhysicalDeviceVulkan13Features f13; VkPhysicalDeviceFeatures2 
 int rhi_vk_host_device_request(void *instance, void *physical, void *get_instance_proc_addr, uint32_t api_version, void *device_create_info) {
     VkDeviceCreateInfo *di = (VkDeviceCreateInfo *)device_create_info;
     H.ok = 0;
-    if (api_version < VK_API_VERSION_1_3) { fprintf(stderr, "RHI-VK: el anfitrion da Vulkan %u.%u, el 3D necesita 1.3\n", VK_API_VERSION_MAJOR(api_version), VK_API_VERSION_MINOR(api_version)); return -1; }
-    if (di->enabledExtensionCount > 8 || di->pEnabledFeatures) { fprintf(stderr, "RHI-VK: peticion del anfitrion inesperada\n"); return -1; }
+    if (api_version < VK_API_VERSION_1_3) { rhi_log(1, "VK: the host gives Vulkan %u.%u, the 3D needs 1.3\n", VK_API_VERSION_MAJOR(api_version), VK_API_VERSION_MINOR(api_version)); return -1; }
+    if (di->enabledExtensionCount > 8 || di->pEnabledFeatures) { rhi_log(1, "VK: unexpected request from the host\n"); return -1; }
     volkInitializeCustom((PFN_vkGetInstanceProcAddr)get_instance_proc_addr); volkLoadInstance((VkInstance)instance);
     V.pd = (VkPhysicalDevice)physical;
     VkPhysicalDeviceVulkan13Features q13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkPhysicalDeviceFeatures2 q2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q13 };
     vkGetPhysicalDeviceFeatures2(V.pd, &q2);
-    if (!q13.dynamicRendering || !q13.synchronization2) { fprintf(stderr, "RHI-VK: la GPU no tiene dynamicRendering/synchronization2\n"); return -1; }
+    if (!q13.dynamicRendering || !q13.synchronization2) { rhi_log(1, "VK: the GPU lacks dynamicRendering/synchronization2\n"); return -1; }
     memset(&H.f13, 0, sizeof(H.f13)); H.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     H.f13.dynamicRendering = VK_TRUE; H.f13.synchronization2 = VK_TRUE; H.f13.pNext = (void *)di->pNext;
     memset(&H.f2, 0, sizeof(H.f2)); H.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; H.f2.pNext = &H.f13;
@@ -1605,7 +1605,7 @@ static void host_screen_create(uint32_t w, uint32_t h) {
 }
 /* 0 = listo. Los punteros son los objetos de Vulkan del anfitrion (VkInstance, VkPhysicalDevice, VkDevice, VkQueue). */
 int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, uint32_t queue_family, void *get_instance_proc_addr, int w, int h) {
-    if (!H.ok) { fprintf(stderr, "RHI-VK: el dispositivo del anfitrion se creo sin lo que pide el 3D\n"); return -1; }
+    if (!H.ok) { rhi_log(1, "VK: the host device was created without what the 3D needs\n"); return -1; }
     if (w <= 0 || h <= 0) return -1;
     memset(&V, 0, sizeof(V)); V.host = 1;
     V.inst = (VkInstance)instance; V.pd = (VkPhysicalDevice)physical; V.dev = (VkDevice)device; V.q = (VkQueue)queue; V.qfam = queue_family;
@@ -1620,7 +1620,7 @@ void rhi_vk_host_resize(int w, int h) {
     tex_free(&V.screen_tex[0]); tex_free(&V.screen_depth); run_deferred(1);
     if (V.last) { tex_free(V.last); free(V.last); V.last = NULL; }
     host_screen_create((uint32_t)w, (uint32_t)h);
-    fprintf(stderr, "RHI-VK: pantalla %ux%u\n", V.scw, V.sch);
+    rhi_log(3, "VK: screen %ux%u\n", V.scw, V.sch);
 }
 /* La imagen que el anfitrion dibuja: VkImage, VkImageView y tamano (0 = aun no hay) */
 int rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h) {
@@ -1747,8 +1747,8 @@ void rhi_vk_debug_texel(const char *name, rhi_texture *t, uint32_t level, uint32
     br.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; br.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; br.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; br.newLayout = old;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &br);
     one_end(cb); const uint16_t *hv = (const uint16_t *)map;
-    if (t->depth) { fprintf(stderr, "IBL-TEXEL %s (profundidad) %g\n", name, ((const float *)map)[0]); vkDestroyBuffer(V.dev, b, NULL); vkFreeMemory(V.dev, m, NULL); return; }
-    fprintf(stderr, "IBL-TEXEL %s nivel=%u capa=%u layout=%d: %g %g %g %g\n", name, level, layer, (int)old, half2f(hv[0]), half2f(hv[1]), half2f(hv[2]), half2f(hv[3]));
+    if (t->depth) { fprintf(stderr, "IBL-TEXEL %s (depth) %g\n", name, ((const float *)map)[0]); vkDestroyBuffer(V.dev, b, NULL); vkFreeMemory(V.dev, m, NULL); return; }
+    fprintf(stderr, "IBL-TEXEL %s level=%u layer=%u layout=%d: %g %g %g %g\n", name, level, layer, (int)old, half2f(hv[0]), half2f(hv[1]), half2f(hv[2]), half2f(hv[3]));
     vkDestroyBuffer(V.dev, b, NULL); vkFreeMemory(V.dev, m, NULL);
 }
 void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* escribe (1,2,3,4) por transferencia en el nivel 0 de una capa (se rehace en el siguiente bake) */
@@ -1764,7 +1764,7 @@ void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* escribe (1,2
 /* G3D_VK_FPS: cada 2 s, lo que costo cada fotograma en la CPU y en la GPU (tambien con el dispositivo del anfitrion) */
 static void vk_fps_stats(void) {
     static int fps_on = -1; if (fps_on < 0) fps_on = getenv("G3D_VK_FPS") != NULL;
-    if (fps_on) { static Uint32 t0; static int n; Uint32 t = SDL_GetTicks(); n++; if (t - t0 >= 2000) { fprintf(stderr, "VK-FPS %.1f | por fotograma: draws=%d espera_fence=%.1fms pipelines=%.1fms nuevas=%d do_draw=%.1fms adquirir=%.1fms enviar+presentar=%.1fms buffers_nuevos=%d act_gpu=%d rehechos=%d | GPU=%.2fms pasadas=%d barreras=%d\n", n * 1000.0 / (t - t0), dbg_draws / n, dbg_ms_wait / n, dbg_ms_pipe / n, dbg_pipes_new, dbg_ms_draw / n, dbg_ms_acq / n, dbg_ms_sub / n, dbg_alloc_n / n, dbg_upd_dev / n, dbg_respec / n, dbg_gpu_n ? dbg_ms_gpu / dbg_gpu_n : 0.0, dbg_passes / n, dbg_barriers / n); dbg_alloc_n = dbg_upd_dev = dbg_respec = 0; dbg_ms_gpu = 0; dbg_gpu_n = dbg_passes = dbg_barriers = 0; pq_print = 1; dbg_draws = 0; dbg_ms_wait = dbg_ms_pipe = dbg_ms_draw = dbg_ms_acq = dbg_ms_sub = 0; t0 = t; n = 0; } }
+    if (fps_on) { static Uint32 t0; static int n; Uint32 t = SDL_GetTicks(); n++; if (t - t0 >= 2000) { fprintf(stderr, "VK-FPS %.1f | per frame: draws=%d fence_wait=%.1fms pipelines=%.1fms new=%d do_draw=%.1fms acquire=%.1fms submit+present=%.1fms new_buffers=%d gpu_updates=%d rebuilt=%d | GPU=%.2fms passes=%d barriers=%d\n", n * 1000.0 / (t - t0), dbg_draws / n, dbg_ms_wait / n, dbg_ms_pipe / n, dbg_pipes_new, dbg_ms_draw / n, dbg_ms_acq / n, dbg_ms_sub / n, dbg_alloc_n / n, dbg_upd_dev / n, dbg_respec / n, dbg_gpu_n ? dbg_ms_gpu / dbg_gpu_n : 0.0, dbg_passes / n, dbg_barriers / n); dbg_alloc_n = dbg_upd_dev = dbg_respec = 0; dbg_ms_gpu = 0; dbg_gpu_n = dbg_passes = dbg_barriers = 0; pq_print = 1; dbg_draws = 0; dbg_ms_wait = dbg_ms_pipe = dbg_ms_draw = dbg_ms_acq = dbg_ms_sub = 0; t0 = t; n = 0; } }
 }
 void rhi_vk_present(void) {
     open_cb(); end_pass();

@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_material.h"
+#include "libmod_3d_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,7 @@ int g3d_material_impl_create(void) {
     }
     if (material_id < 0) {
         if (g_material_count >= G3D_MAX_MATERIALS) {
-            fprintf(stderr, "G3D: Max materials reached\n");
+            g3d_log(G3D_LOG_ERROR, "Max materials reached\n");
             return -1;
         }
         material_id = g_material_count++;
@@ -181,5 +182,5 @@ void g3d_material_impl_shutdown(void) {
         g_materials[i].active = 0;
     }
     g_material_count = 0;
-    printf("G3D: Material system shut down\n");
+    g3d_log(G3D_LOG_INFO, "Material system shut down\n");
 }

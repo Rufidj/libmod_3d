@@ -79,7 +79,7 @@ static rt_mem rt_sub_alloc(VkDeviceSize size, VkDeviceSize al, uint32_t type, in
         VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
         VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, bs, type };
         VkDeviceMemory m;
-        if (vkAllocateMemory(V.dev, &ai, NULL, &m) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: RT sin memoria (bloque de %.0f MB, ya hay %.0f MB)\n", bs / 1048576.0, RTM.reservado / 1048576.0); return 0; }
+        if (vkAllocateMemory(V.dev, &ai, NULL, &m) != VK_SUCCESS) { rhi_log(1, "VK: ray tracing out of memory (block of %.0f MB, %.0f MB already)\n", bs / 1048576.0, RTM.reservado / 1048576.0); return 0; }
         rtb = realloc(rtb, (nrtb + 1) * sizeof(*rtb)); bi = nrtb++;
         memset(&rtb[bi], 0, sizeof(rtb[bi])); rtb[bi].mem = m; rtb[bi].size = bs; rtb[bi].type = type; rtb[bi].host = host;
         if (host) VKC(vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, (void **)&rtb[bi].map));
@@ -192,10 +192,10 @@ rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, u
     VkDeviceSize ouv = (oidx + (VkDeviceSize)nidx * 4 + 15) & ~(VkDeviceSize)15, gsz = ouv + (uv ? (VkDeviceSize)nv * 8 : 0);
     VkBuffer st, vb = VK_NULL_HANDLE, sb; rt_mem stm, vm = 0, sm; void *stmap, *vmap = NULL; VkDeviceAddress sta, va = 0, sa;
     VkDeviceSize scr = (dynamic && sz.updateScratchSize > sz.buildScratchSize ? sz.updateScratchSize : sz.buildScratchSize) + RT.scratch_align;
-    if (rt_buf(gsz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1, &st, &stm, &stmap, &sta)) { fprintf(stderr, "RHI-VK: sin memoria para una BLAS\n"); return b; }
+    if (rt_buf(gsz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1, &st, &stm, &stmap, &sta)) { rhi_log(1, "VK: out of memory for a BLAS\n"); return b; }
     if (rt_buf(gsz, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, &b->gb, &b->gm, NULL, &b->gpos)
         || (dynamic && rt_buf((VkDeviceSize)nv * 12, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1, &vb, &vm, &vmap, &va))
-        || rt_buf(scr, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, &sb, &sm, NULL, &sa)) { rt_buf_defer(&st, &stm, &stmap); fprintf(stderr, "RHI-VK: sin memoria para una BLAS\n"); return b; }
+        || rt_buf(scr, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, &sb, &sm, NULL, &sa)) { rt_buf_defer(&st, &stm, &stmap); rhi_log(1, "VK: out of memory for a BLAS\n"); return b; }
     char *g = (char *)stmap;
     if (!dynamic) rt_pack((float *)(g + opos), pos, stride, nv);
     memcpy(g + oidx, idx, (size_t)b->ntri * 12);
@@ -335,7 +335,7 @@ void rhi_vk_tlas_build(void) {
     if (!rhi_vk_rt_supported()) return;
     rt_tlas_build_cb(VK_NULL_HANDLE);
     static int fps = -1, k; if (fps < 0) fps = getenv("G3D_VK_FPS") != NULL;
-    if (fps && k++ % 300 == 0) fprintf(stderr, "RT-MEM: %d trozos, %.1f MB en uso, %.0f MB en %d bloques, %u instancias\n", RTM.n, RTM.bytes / 1048576.0, RTM.reservado / 1048576.0, nrtb, RT.ninst);
+    if (fps && k++ % 300 == 0) fprintf(stderr, "RT-MEM: %d chunks, %.1f MB in use, %.0f MB in %d blocks, %u instances\n", RTM.n, RTM.bytes / 1048576.0, RTM.reservado / 1048576.0, nrtb, RT.ninst);
 }
 int rhi_vk_rt_stats(int *blas_built, int *refits) { if (blas_built) *blas_built = RT.nbuild_blas; if (refits) *refits = RT.nrefit; int n = (int)RT.ninst; RT.nbuild_blas = RT.nrefit = 0; return n; }
 
@@ -356,13 +356,13 @@ static int rt_device_ext(const char **dext, int n, void **next) {
         else if (!strcmp(ep[i].extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) has_dho = 1;
     }
     free(ep);
-    if (!has_as || !has_rq || !has_dho) { fprintf(stderr, "RHI-VK: sin trazado de rayos (ray_query=%d acceleration_structure=%d)\n", has_rq, has_as); return n; }
+    if (!has_as || !has_rq || !has_dho) { rhi_log(3, "VK: no ray tracing (ray_query=%d acceleration_structure=%d)\n", has_rq, has_as); return n; }
     VkPhysicalDeviceRayQueryFeaturesKHR q_rq = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
     VkPhysicalDeviceAccelerationStructureFeaturesKHR q_as = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &q_rq };
     VkPhysicalDeviceVulkan12Features q12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &q_as };
     VkPhysicalDeviceFeatures2 q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q12 };
     vkGetPhysicalDeviceFeatures2(V.pd, &q);
-    if (!q12.bufferDeviceAddress || !q_as.accelerationStructure || !q_rq.rayQuery) { fprintf(stderr, "RHI-VK: sin trazado de rayos (caracteristicas)\n"); return n; }
+    if (!q12.bufferDeviceAddress || !q_as.accelerationStructure || !q_rq.rayQuery) { rhi_log(3, "VK: no ray tracing (features)\n"); return n; }
     VkPhysicalDeviceVulkan12Properties p12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, &p12 };
     VkPhysicalDeviceProperties2 pp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &asp };
@@ -377,7 +377,7 @@ static int rt_device_ext(const char **dext, int n, void **next) {
     RT.refl = q12.shaderSampledImageArrayNonUniformIndexing && q12.descriptorBindingSampledImageUpdateAfterBind && q12.descriptorBindingPartiallyBound
               && RT.maxtex >= 4096 && !getenv("G3D_VK_NOREFL");
     if (RT.refl) { rt_f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE; rt_f12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE; rt_f12.descriptorBindingPartiallyBound = VK_TRUE; }
-    else fprintf(stderr, "RHI-VK: trazado de rayos sin reflejos (indexado de descriptores: %d %d %d, limite %u)\n", q12.shaderSampledImageArrayNonUniformIndexing, q12.descriptorBindingSampledImageUpdateAfterBind, q12.descriptorBindingPartiallyBound, lim);
+    else rhi_log(3, "VK: ray tracing without reflections (descriptor indexing: %d %d %d, limit %u)\n", q12.shaderSampledImageArrayNonUniformIndexing, q12.descriptorBindingSampledImageUpdateAfterBind, q12.descriptorBindingPartiallyBound, lim);
     *next = &rt_f12;
     dext[n++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME; dext[n++] = VK_KHR_RAY_QUERY_EXTENSION_NAME; dext[n++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
     RT.on = 1;
@@ -390,7 +390,7 @@ static void rt_after_init(void) {
     VkCommandBuffer cb = one_begin();
     rt_tlas_build_cb(cb);
     one_end(cb);
-    if (!RT.tlas) { RT.on = 0; fprintf(stderr, "RHI-VK: no se pudo crear la TLAS: sin trazado de rayos\n"); return; }
+    if (!RT.tlas) { RT.on = 0; rhi_log(2, "VK: cannot create the TLAS: no ray tracing\n"); return; }
     if (RT.refl) {   /* set 2: tabla de instancias (por fotograma) + array de texturas */
         VkDescriptorSetLayoutBinding lb[2] = {
             { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL },
@@ -412,8 +412,8 @@ static void rt_after_init(void) {
             VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, RT.set2[f], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi, NULL };
             vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
         }
-        if (!ok) { RT.refl = 0; fprintf(stderr, "RHI-VK: no se pudo preparar la tabla de los reflejos: sin reflejos\n"); }
+        if (!ok) { RT.refl = 0; rhi_log(2, "VK: cannot prepare the reflection table: no reflections\n"); }
     }
-    fprintf(stderr, "RHI-VK: trazado de rayos disponible (ray_query%s)\n", RT.refl ? ", reflejos" : "");
+    rhi_log(3, "VK: ray tracing available (ray_query%s)\n", RT.refl ? ", reflections" : "");
 }
 static VkAccelerationStructureKHR rt_current_tlas(void) { return RT.tlas; }

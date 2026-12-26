@@ -4,6 +4,7 @@
  * Designed for Mixamo-style exports (one skinned mesh + skeleton + animation stacks).
  */
 #include "libmod_3d_fbx.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
@@ -167,7 +168,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     opts.generate_missing_normals = true;
     ufbx_error err;
     ufbx_scene *scene = ufbx_load_file(filepath, &opts, &err);
-    if (!scene) { fprintf(stderr, "G3D: FBX load failed: %s (%s)\n", filepath, err.description.data); return NULL; }
+    if (!scene) { g3d_log(G3D_LOG_ERROR, "FBX load failed: %s (%s)\n", filepath, err.description.data); return NULL; }
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     g3d_handle_add(G3D_HT_G3DModel, model);
@@ -340,7 +341,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     }
     free(node_to_joint);
 
-    if (scount == 0) { fprintf(stderr, "G3D: FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); g3d_handle_del(model); free(model); return NULL; }
+    if (scount == 0) { g3d_log(G3D_LOG_ERROR, "FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); g3d_handle_del(model); free(model); return NULL; }
 
     /* Recenter: rest the bottom on Y=0 and centre on X/Z (like the glTF loader), so
        placing at terrain height sits the model ON the ground instead of half-buried.
@@ -417,7 +418,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     }
 
     g3d_model_calculate_bounds(model);
-    printf("G3D: FBX loaded: %s (%d submeshes, %d joints, %d anims, skinned=%d)\n",
+    g3d_log(G3D_LOG_INFO, "FBX loaded: %s (%d submeshes, %d joints, %d anims, skinned=%d)\n",
            filepath, scount, jc, ac, any_skin);
     ufbx_free_scene(scene);
     return model;

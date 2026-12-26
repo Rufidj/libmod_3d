@@ -10,6 +10,7 @@
  */
 
 #include "libmod_3d_cascade.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
 #include "libmod_3d_renderer.h"
@@ -417,7 +418,7 @@ static int ca_begin(G3DCamera *camera, int flip_y, CaFrame *F) {
         CA.curtain = g3d_shader_create(ca_vert, ca_curtain_frag);
         CA.mist = g3d_shader_create(ca_mist_vert, ca_mist_frag);
         CA.foam = g3d_shader_create(ca_vert, ca_foam_frag);
-        if (!CA.curtain || !CA.mist || !CA.foam) { CA.failed = 1; printf("G3D cascade: shader failed\n"); return 0; }
+        if (!CA.curtain || !CA.mist || !CA.foam) { CA.failed = 1; g3d_log(G3D_LOG_ERROR, "cascade: shader failed\n"); return 0; }
         CA.inited = 1;
     }
     F->view = g3d_camera_get_view(camera);

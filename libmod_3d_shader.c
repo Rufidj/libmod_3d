@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_shader.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
 #include "libmod_3d_cluster.h"   /* G3D_CLUSTER_GLSL */
@@ -56,7 +57,7 @@ static G3DShaderProgram *program_from_rhi(const rhi_program_desc *d, const char 
     if (!program) return NULL;
     program->rhi = rhi_program_create(d, program->error_log, sizeof(program->error_log));
     if (!program->rhi) {
-        fprintf(stderr, "G3D: %s compilation/link failed\n%s\n", what, program->error_log);
+        g3d_log(G3D_LOG_ERROR, "%s compilation/link failed\n%s\n", what, program->error_log);
         free(program);
         return NULL;
     }
@@ -92,7 +93,7 @@ G3DShaderProgram *g3d_shader_create(const char *vert_source, const char *frag_so
 #endif
     Uint32 sp_t0 = SDL_GetTicks();
     G3DShaderProgram *prog = g3d_shader_create_uncached(vert_source, frag_source);
-    printf("G3D: TIMING shader %ums frag=\"%.40s\"\n", (unsigned)(SDL_GetTicks() - sp_t0),
+    g3d_log(G3D_LOG_DEBUG, "TIMING shader %ums frag=\"%.40s\"\n", (unsigned)(SDL_GetTicks() - sp_t0),
            frag_source ? frag_source : "?");
 #if defined(__PROSPERO__)
     if (prog && g3d_shader_cache_count < G3D_SHADER_CACHE_MAX) {
@@ -108,7 +109,7 @@ G3DShaderProgram *g3d_shader_create(const char *vert_source, const char *frag_so
 static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source) {
     rhi_program_desc d = { .vertex = vert_source, .fragment = frag_source };
     G3DShaderProgram *program = program_from_rhi(&d, "shader program");
-    if (program) printf("G3D: Shader program linked successfully (id=%d)\n", program->id);
+    if (program) g3d_log(G3D_LOG_DEBUG, "Shader program linked successfully (id=%d)\n", program->id);
     return program;
 }
 
@@ -119,19 +120,19 @@ G3DShaderProgram *g3d_shader_create_tess(const char *vert_source, const char *tc
                                          const char *tes_source, const char *frag_source) {
     rhi_program_desc d = { .vertex = vert_source, .tess_control = tcs_source, .tess_eval = tes_source, .fragment = frag_source };
     G3DShaderProgram *program = program_from_rhi(&d, "tess shader program");
-    if (program) printf("G3D: Tess shader program linked (id=%d)\n", program->id);
+    if (program) g3d_log(G3D_LOG_DEBUG, "Tess shader program linked (id=%d)\n", program->id);
     return program;
 }
 
 /* Compute program. */
 G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) {
     if (!g3d_glcaps()->compute) {
-        fprintf(stderr, "G3D: compute shaders unavailable on this GL context\n");
+        g3d_log(G3D_LOG_WARN, "compute shaders unavailable on this GL context\n");
         return NULL;
     }
     rhi_program_desc d = { .compute = comp_source };
     G3DShaderProgram *program = program_from_rhi(&d, "compute shader program");
-    if (program) printf("G3D: Compute shader program linked (id=%d)\n", program->id);
+    if (program) g3d_log(G3D_LOG_DEBUG, "Compute shader program linked (id=%d)\n", program->id);
     return program;
 }
 
@@ -1191,7 +1192,7 @@ static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     /* todos los parches tienen que haber encontrado su sitio */
     int falta = 0;
     for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++)
-        if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { fprintf(stderr, "G3D: el shader PBR ha cambiado: falta el ancla %d de la variante con trazado de rayos\n", (int)i); falta = 1; }
+        if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { g3d_log(G3D_LOG_ERROR, "the PBR shader changed: anchor %d of the ray-traced variant is missing\n", (int)i); falta = 1; }
     G3DShaderProgram *p = falta ? NULL : g3d_shader_create(vert, f);
     free(f);
     return p;
