@@ -1,5 +1,5 @@
 /*
- * fsr_shader.h - GENERATED from fsr/ffx_a.h and fsr/ffx_fsr1.h. Do not edit.
+ * fsr_shader.h - GENERATED from third_party/fsr/ffx_a.h and third_party/fsr/ffx_fsr1.h. Do not edit.
  *
  * AMD FidelityFX Super Resolution 1 (MIT, (c) 2021 AMD), embedded as GLSL
  * source. Only the float32 path is used (FSR_EASU_F / FSR_RCAS_F): the packed

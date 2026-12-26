@@ -14,7 +14,7 @@ Uso: gen_fsr3.py  (desde cualquier carpeta; escribe ../libmod_3d_fsr3_shaders.h)
 import os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FFX = os.path.join(HERE, 'ffx')
+FFX = os.path.join(os.path.dirname(HERE), 'third_party', 'fsr3')
 OUT = os.path.join(os.path.dirname(HERE), 'libmod_3d_fsr3_shaders.h')
 
 # pasada -> (fichero, definiciones extra, mips de SPD que usa)
@@ -105,9 +105,9 @@ def main():
     cb = transform_callbacks(open(os.path.join(FFX, 'gpu', 'fsr3upscaler', 'ffx_fsr3upscaler_callbacks_glsl.h')).read())
     open(os.path.join(inc, 'fsr3upscaler', 'ffx_fsr3upscaler_callbacks_glsl.h'), 'w').write(cb)
     srv_names, uav_names = table(cb)
-    out = ['/* libmod_3d_fsr3_shaders.h - GENERADO por fsr3/gen_fsr3.py: no editar.',
+    out = ['/* libmod_3d_fsr3_shaders.h - GENERADO por tools/gen_fsr3.py: no editar.',
            '   AMD FidelityFX Super Resolution 3.1 (FidelityFX SDK v1.1.4), Copyright (C) 2024 Advanced Micro Devices, Inc.,',
-           '   licencia MIT (fsr3/ffx/LICENSE.txt). Pasadas reescritas al GLSL del RHI de libmod_3d. */',
+           '   licencia MIT (third_party/fsr3/LICENSE.txt). Pasadas reescritas al GLSL del RHI de libmod_3d. */',
            '#ifndef LIBMOD_3D_FSR3_SHADERS_H', '#define LIBMOD_3D_FSR3_SHADERS_H', '',
            'typedef struct { const char *glsl, *res; int unit, level; } G3DFsr3Bind;   /* level: mip de SPD (imagenes) */',
            'typedef struct { const char *name; const char *src; int ntex, nimg; G3DFsr3Bind tex[16], img[8]; int lx, ly; } G3DFsr3Pass;', '']

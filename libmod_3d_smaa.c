@@ -25,8 +25,8 @@
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
 #include <GL/glext.h>
-#include "smaa/AreaTex.h"
-#include "smaa/SearchTex.h"
+#include "third_party/smaa/AreaTex.h"
+#include "third_party/smaa/SearchTex.h"
 #include "smaa_shader.h"
 #endif
 

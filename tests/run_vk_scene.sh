@@ -1,7 +1,7 @@
 #!/bin/bash
 # Renderer completo sobre GL y sobre Vulkan (escena minima). Compila todo libmod_3d salvo el envoltorio de BennuGD.
 cd "$(dirname "$0")/.."; T=${TMPDIR:-/tmp}/vk_scene; mkdir -p $T/obj $T/dump $T/spv
-SRCS=$(ls libmod_3d_*.c ufbx.c | grep -v "libmod_3d_rhi_vk.c")
+SRCS=$(ls libmod_3d_*.c third_party/ufbx.c | grep -v "libmod_3d_rhi_vk.c")
 CF="-g -O1 -DG3D_HAVE_VULKAN -I. $(sdl2-config --cflags) -w"
 for f in $SRCS libmod_3d_rhi_vk.c; do o=$T/obj/${f%.c}.o; [ $o -nt $f ] || echo "cc $f"; done | head -0
 printf '%s\n' $SRCS libmod_3d_rhi_vk.c | xargs -P8 -I{} sh -c 'o='$T'/obj/$(basename {} .c).o; [ "$o" -nt {} ] || cc -c {} '"$CF"' -o $o' 

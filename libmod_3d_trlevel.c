@@ -21,7 +21,7 @@
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
-#include "ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
+#include "third_party/ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
