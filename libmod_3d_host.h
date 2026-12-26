@@ -3,7 +3,7 @@
  * El motor (g3d.h, g3d_api.c y el resto de .c) no conoce a ninguno de los dos. Solo el modulo
  * habla con el interprete, y lo hace con los mismos nombres en los dos: aqui se traducen los de
  * BennuGD2 a la API publica de libbgd3core (bgc_*). En BennuGD3 no se toca nada de su nucleo:
- * el modulo se compila aparte como libmod3_3d (ver bgd3/CMakeLists.txt).
+ * el modulo se compila aparte como libmod3_3d (bgdmodules/libmod_3d/CMakeLists.txt del fork de BennuGD3).
  */
 #ifndef LIBMOD_3D_HOST_H
 #define LIBMOD_3D_HOST_H

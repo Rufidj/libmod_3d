@@ -1,4 +1,4 @@
-# Fuentes de libmod_3d: las usan el build de BennuGD2 (CMakeLists.txt) y el de BennuGD3 (bgd3/CMakeLists.txt).
+# Fuentes de libmod_3d: las usan el build de BennuGD2 (CMakeLists.txt) y el de BennuGD3 (bgdmodules/libmod_3d/CMakeLists.txt del fork).
 # libmod_3d.c es el modulo (envolturas para el interprete); todo lo demas es el motor (g3d).
 set(SOURCES_LIBMOD_3D
     libmod_3d.c

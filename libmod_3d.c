@@ -3,7 +3,7 @@
    milesimas de grado) a la API en C (g3d.h), mas los enganches con los procesos
    (locales x/y/z/angle..., C_3D) y con el dibujado de BennuGD. Todo el motor esta
    en los demas .c. El mismo archivo sirve para BennuGD3: lo que cambia de anfitrion
-   esta en libmod_3d_host.h y se compila con bgd3/CMakeLists.txt. */
+   esta en libmod_3d_host.h y se compila con bgdmodules/libmod_3d/CMakeLists.txt del fork de BennuGD3. */
 
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "g3d.h"

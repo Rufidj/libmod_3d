@@ -129,7 +129,7 @@ The sources are in `tests/`. `tools/validate_water_glsl.py` checks the water sha
 |---|---|
 | `libmod_3d_*.c/h`, `g3d_api.c`, `g3d.h` | the engine and its C API |
 | `libmod_3d.c`, `libmod_3d_exports.h` | the BennuGD module: wrappers and the exported names |
-| `bgd3/` | BennuGD3 integration (`.bgdn` generator, CMake) |
+| `bgd3/` | BennuGD3 integration: the `.bgdn` generator (the build is `bgdmodules/libmod_3d/CMakeLists.txt` of the BennuGD3 fork) |
 | `jolt/`, `recast/`, `fsr/`, `fsr3/`, `smaa/`, `cgltf.h`, `ufbx.*`, `dlss/` | third-party code and plugins, see `THIRD_PARTY.md` |
 | `tests/`, `TEST/`, `examples/` | C tests, BennuGD test programs, examples |
 | `tools/` | generators and checkers |
