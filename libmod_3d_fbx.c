@@ -4,6 +4,7 @@
  * Designed for Mixamo-style exports (one skinned mesh + skeleton + animation stacks).
  */
 #include "libmod_3d_fbx.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include "ufbx.h"
@@ -213,7 +214,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                 if (!cl->bone_node) continue;
                 int bn = (int)cl->bone_node->typed_id;
                 if (node_to_joint[bn] >= 0) continue;
-                if (jc >= jcap) { jcap *= 2; joint_node = realloc(joint_node, jcap*sizeof(int)); inv_bind = realloc(inv_bind, jcap*sizeof(Mat4)); }
+                if (jc >= jcap) { jcap *= 2; joint_node = G3D_XREALLOC(joint_node, jcap*sizeof(int)); inv_bind = G3D_XREALLOC(inv_bind, jcap*sizeof(Mat4)); }
                 node_to_joint[bn] = jc;
                 joint_node[jc] = bn;
                 inv_bind[jc] = mat_from_ufbx(cl->geometry_to_bone);
@@ -284,8 +285,8 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                     }
                     v.texcoord[0]=(float)uv.x; v.texcoord[1]=1.0f-(float)uv.y;   /* FBX V is bottom-left; engine samples top-left */
                     if (vn >= vcap) { vcap = vcap ? vcap*2 : 512;
-                        verts = realloc(verts, (size_t)vcap*sizeof(G3DVertex));
-                        if (sk) { vj = realloc(vj, (size_t)vcap*4*sizeof(uint16_t)); vw = realloc(vw, (size_t)vcap*4*sizeof(float)); } }
+                        verts = G3D_XREALLOC(verts, (size_t)vcap*sizeof(G3DVertex));
+                        if (sk) { vj = G3D_XREALLOC(vj, (size_t)vcap*4*sizeof(uint16_t)); vw = G3D_XREALLOC(vw, (size_t)vcap*4*sizeof(float)); } }
                     if (sk) {
                         uint32_t vtx = mesh->vertex_indices.data[ix];   /* control point */
                         ufbx_skin_vertex sv = sk->vertices.data[vtx];
@@ -322,9 +323,9 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                 }
                 m->vjoints = vj; m->vweights = vw;
             } else { free(vj); free(vw); }
-            if (scount >= scap) { scap*=2; meshes=realloc(meshes,scap*sizeof(G3DMesh));
-                textures=realloc(textures,scap*sizeof(void*)); normals=realloc(normals,scap*sizeof(void*));
-                metals=realloc(metals,scap*sizeof(void*)); roughs=realloc(roughs,scap*sizeof(void*)); }
+            if (scount >= scap) { scap*=2; meshes=G3D_XREALLOC(meshes,scap*sizeof(G3DMesh));
+                textures=G3D_XREALLOC(textures,scap*sizeof(void*)); normals=G3D_XREALLOC(normals,scap*sizeof(void*));
+                metals=G3D_XREALLOC(metals,scap*sizeof(void*)); roughs=G3D_XREALLOC(roughs,scap*sizeof(void*)); }
             meshes[scount] = *m; g3d_handle_del(m); free(m);   /* upload happens after recentering */
             textures[scount] = normals[scount] = metals[scount] = roughs[scount] = NULL;
             if ((int)mesh->materials.count > matg) {

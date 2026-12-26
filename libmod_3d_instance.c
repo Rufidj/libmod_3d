@@ -513,17 +513,28 @@ int g3d_instances_add(int group, float x, float y, float z,
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return -1;
     Group *gr = &g_inst.g[group];
     if (gr->count >= gr->cap) {
-        gr->cap *= 2;
-        gr->mats = (float *)realloc(gr->mats, (size_t)gr->cap * 16 * sizeof(float));
-        gr->visible = (float *)realloc(gr->visible, (size_t)gr->cap * 16 * sizeof(float));
+        /* Se crece con temporales y la capacidad solo sube si crecen todos: sin memoria, la copia no se
+           anade (-1) y el grupo sigue como estaba (antes: punteros a NULL y fuga). Un buffer que ya ha
+           crecido y otro que no es valido: los dos tienen al menos la capacidad vieja. */
+        int ncap = gr->cap * 2;
+        size_t nbytes = (size_t)ncap * 16 * sizeof(float);
+        float *nm = (float *)realloc(gr->mats, nbytes);
+        if (!nm) return -1;
+        gr->mats = nm;
+        float *nv = (float *)realloc(gr->visible, nbytes);
+        if (!nv) return -1;
+        gr->visible = nv;
         /* El buffer del LOD crece con los otros dos. Se quedaba en la capacidad
            inicial (256) mientras el grupo seguia creciendo, y al dibujar se
            escribia fuera: con mas de 256 copias y el LOD encendido, el juego se
            cerraba. Estuvo latente porque el LOD venia apagado de fabrica y nada
            lo encendia. */
-        if (gr->lod_visible)
-            gr->lod_visible = (float *)realloc(gr->lod_visible,
-                                               (size_t)gr->cap * 16 * sizeof(float));
+        if (gr->lod_visible) {
+            float *nl = (float *)realloc(gr->lod_visible, nbytes);
+            if (!nl) return -1;
+            gr->lod_visible = nl;
+        }
+        gr->cap = ncap;
     }
     Mat4 m = mat4_trs(vec3_make(x, y, z),
                       quat_from_euler(0.0f, yaw_deg * 3.14159265f / 180.0f, 0.0f),
@@ -711,10 +722,14 @@ void g3d_instances_render_depth(Mat4 light_space) {
         if (!gr->active || gr->count == 0) continue;
         if (!gr->skinned) {
             if (gr->sh_cap < gr->count) {
+                /* igual que al anadir: sh_cap solo sube si crecen los tres; si no, este grupo no da sombra este
+                   fotograma (y se reintenta el siguiente) */
+                size_t nb = (size_t)gr->cap * 64;
+                float *a = (float *)realloc(gr->sh_near, nb); if (a) gr->sh_near = a;
+                float *b = a ? (float *)realloc(gr->sh_far, nb) : NULL; if (b) gr->sh_far = b;
+                float *d = b ? (float *)realloc(gr->sh_ffar, nb) : NULL; if (d) gr->sh_ffar = d;
+                if (!d) continue;
                 gr->sh_cap = gr->cap;
-                gr->sh_near = (float *)realloc(gr->sh_near, (size_t)gr->sh_cap * 64);
-                gr->sh_far  = (float *)realloc(gr->sh_far,  (size_t)gr->sh_cap * 64);
-                gr->sh_ffar = (float *)realloc(gr->sh_ffar, (size_t)gr->sh_cap * 64);
             }
             if (!gr->vao_sh[c]) {
                 gr->sh_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);

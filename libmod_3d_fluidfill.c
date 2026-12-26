@@ -9,6 +9,7 @@
  */
 
 #include "libmod_3d_water.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_chunkterrain.h"   /* g3d_heightfield_height */
 #include "libmod_3d_scenefile.h"      /* g3d_scene_heightfield */
@@ -30,7 +31,7 @@ typedef struct { float key; int cell; } HNode;
 typedef struct { HNode *a; int n, cap; } Heap;
 
 static void heap_push(Heap *h, float key, int cell) {
-    if (h->n >= h->cap) { h->cap = h->cap ? h->cap * 2 : 1024; h->a = (HNode *)realloc(h->a, h->cap * sizeof(HNode)); }
+    if (h->n >= h->cap) { h->cap = h->cap ? h->cap * 2 : 1024; h->a = (HNode *)G3D_XREALLOC(h->a, h->cap * sizeof(HNode)); }
     int i = h->n++;
     h->a[i].key = key; h->a[i].cell = cell;
     while (i > 0) {
@@ -277,7 +278,7 @@ G3DMesh *g3d_fluid_build_river(const float *pts, int n, const float *H,
         int sub = (int)(L3 / STEP); if (sub < 1) sub = 1;
         for (int k = 0; k < sub; k++) {
             float u = (float)k / (float)sub;
-            if (nrows >= cap) { cap *= 2; rc = (float *)realloc(rc, (size_t)cap * 5 * sizeof(float)); }
+            if (nrows >= cap) { cap *= 2; rc = (float *)G3D_XREALLOC(rc, (size_t)cap * 5 * sizeof(float)); }
             rc[nrows * 5 + 0] = ax + dx * u;
             rc[nrows * 5 + 1] = az + dz * u;
             rc[nrows * 5 + 2] = ay + (by - ay) * u;
@@ -287,7 +288,7 @@ G3DMesh *g3d_fluid_build_river(const float *pts, int n, const float *H,
         }
     }
     /* final row = last point, with the last segment's direction */
-    if (nrows >= cap) { cap *= 2; rc = (float *)realloc(rc, (size_t)cap * 5 * sizeof(float)); }
+    if (nrows >= cap) { cap *= 2; rc = (float *)G3D_XREALLOC(rc, (size_t)cap * 5 * sizeof(float)); }
     {
         float ax = pts[(n - 2) * 3], az = pts[(n - 2) * 3 + 2];
         float bx = pts[(n - 1) * 3], bz = pts[(n - 1) * 3 + 2];

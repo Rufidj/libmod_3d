@@ -2,6 +2,7 @@
  * libmod_3d_obj.c - Wavefront .obj loader (static meshes, one submesh per material).
  */
 #include "libmod_3d_obj.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include <stdio.h>
@@ -12,12 +13,12 @@
 /* ---- tiny growable vectors -------------------------------------------- */
 typedef struct { float *d; int n, cap; } Vf;
 static void vf_push(Vf *v, float x) {
-    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = realloc(v->d, (size_t)v->cap * sizeof(float)); }
+    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = G3D_XREALLOC(v->d, (size_t)v->cap * sizeof(float)); }
     v->d[v->n++] = x;
 }
 typedef struct { G3DVertex *d; int n, cap; } Vv;
 static void vv_push(Vv *v, G3DVertex vert) {
-    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = realloc(v->d, (size_t)v->cap * sizeof(G3DVertex)); }
+    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = G3D_XREALLOC(v->d, (size_t)v->cap * sizeof(G3DVertex)); }
     v->d[v->n++] = vert;
 }
 
