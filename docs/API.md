@@ -6,9 +6,10 @@ Angles are in millidegrees, like the rest of BennuGD, unless the guide says othe
 
 Functions: **577** (322 explained in [DOCUMENTACION_MOTOR_3D.md](../DOCUMENTACION_MOTOR_3D.md), marked with a dot below; the others only have their signature here). Constants: **17**.
 
-Object identifiers (models, meshes, textures, levels, paint canvases) are checked: an identifier that was
+Object identifiers (models, meshes, textures, cameras, levels, paint canvases) are checked: an identifier that was
 freed, belongs to another type or was never returned by the module raises an error (`ON ERROR` in
-BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none".
+BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none". Scenes, entities, materials and
+lights are slot numbers instead: a wrong one is not an error, the call does nothing and returns `0`.
 
 Loading from a file returns an identifier, or this value when it fails (`G3D_ERROR()` gives the reason;
 with `G3D_SET_STRICT(1)` the failure is also an error that goes to `ON ERROR`):

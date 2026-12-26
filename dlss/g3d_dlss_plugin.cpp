@@ -70,7 +70,7 @@ G3D_EXPORT int g3d_dlssp_init(const g3d_dlssp_init_info *in) {
     p->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &avail);
     p->Get(NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &upd);
     if (!avail) {
-        fprintf(stderr, "G3D: DLSS no disponible en esta GPU%s\n", upd ? " (hace falta un driver mas nuevo)" : "");
+        fprintf(stderr, "G3D: DLSS is not available on this GPU%s\n", upd ? " (a newer driver is needed)" : "");
         NVSDK_NGX_VULKAN_DestroyParameters(p); NVSDK_NGX_VULKAN_Shutdown1(dev); return -1;
     }
     D.dev = dev; D.params = p; D.wait_idle = (PFN_vkDeviceWaitIdle)gdpa(dev, "vkDeviceWaitIdle");
@@ -121,7 +121,7 @@ G3D_EXPORT int g3d_dlssp_evaluate(const g3d_dlssp_eval *e) {
             for (int i = 0; i < 6; i++) D.params->Set(names[i], pv);
         }
         NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(cb, 1, 1, &D.feature, D.params, &cp);
-        if (NVSDK_NGX_FAILED(r) || !D.feature) { fprintf(stderr, "G3D: DLSS: no se pudo crear (0x%x)\n", (unsigned)r); D.feature = NULL; return -1; }
+        if (NVSDK_NGX_FAILED(r) || !D.feature) { fprintf(stderr, "G3D: DLSS: cannot create the feature (0x%x)\n", (unsigned)r); D.feature = NULL; return -1; }
         D.rw = e->render_w; D.rh = e->render_h; D.ow = e->out_w; D.oh = e->out_h; D.quality = e->quality; D.inverted = e->depth_inverted; D.model = e->model;
         fprintf(stderr, "G3D: DLSS %dx%d -> %dx%d (calidad %d, modelo %d)\n", D.rw, D.rh, D.ow, D.oh, D.quality, D.model);
         reset = 1;
@@ -137,7 +137,7 @@ G3D_EXPORT int g3d_dlssp_evaluate(const g3d_dlssp_eval *e) {
     ep.InPreExposure = 1.0f; ep.InExposureScale = 1.0f;
     ep.InFrameTimeDeltaInMsec = e->dt_ms;
     NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(cb, D.feature, D.params, &ep);
-    if (NVSDK_NGX_FAILED(r)) { fprintf(stderr, "G3D: DLSS: fallo al evaluar (0x%x)\n", (unsigned)r); return -1; }
+    if (NVSDK_NGX_FAILED(r)) { fprintf(stderr, "G3D: DLSS: evaluate failed (0x%x)\n", (unsigned)r); return -1; }
     return 0;
 }
 

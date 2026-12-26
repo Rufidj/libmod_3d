@@ -914,7 +914,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
 #endif
         if (!code) {
             if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: %s is missing (dump mode: empty program)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
-            snprintf(err, errn, "RHI-VK: falta %s (compilar con tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
+            snprintf(err, errn, "RHI-VK: missing %s (build it with tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
         if (i == 0) {   /* entradas de vertice: OpDecorate Location + OpVariable con clase Input */
             const uint32_t *w = (const uint32_t *)code; size_t nw = n / 4; uint32_t loc_of[4096]; memset(loc_of, 0xff, sizeof(loc_of));
@@ -972,7 +972,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
         sb[ns].binding = (uint32_t)p->img[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
     }
-    if (p->as_b1 && !rhi_vk_rt_supported()) { snprintf(err, errn, "RHI-VK: el programa usa trazado de rayos y no esta disponible"); return NULL; }
+    if (p->as_b1 && !rhi_vk_rt_supported()) { snprintf(err, errn, "RHI-VK: the program uses ray tracing, which is not available"); return NULL; }
     if (p->as_b1) { sb[ns].binding = (uint32_t)(p->as_b1 - 1); sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++; }
     VkDescriptorSetLayoutCreateInfo l1 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, (uint32_t)ns, sb };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l1, NULL, &p->dsl1));
