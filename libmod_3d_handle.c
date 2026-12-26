@@ -149,11 +149,16 @@ static const char *type_name(int type) {
 /* Name for the message: the C function without the "_bgd" of the wrapper (g3d_model_mesh_bgd -> g3d_model_mesh).
    It is not always the program's name (G3D_LOAD_GLTF is g3d_model_load_gltf), but it is never a made-up one. */
 static void program_name(const char *fn, char *out, size_t n) {
+    size_t k = 0;
+    if (!strncmp(fn, "g3dn_", 5)) {             /* typed function of native C (bgd3/gen_native.py) */
+        if (n > 4) { memcpy(out, "g3d_", 4); k = 4; }
+        fn += 5;
+    }
     const char *end = strstr(fn, "_bgd");
     size_t len = end ? (size_t)(end - fn) : strlen(fn);
-    if (len >= n) len = n - 1;
-    memcpy(out, fn, len);
-    out[len] = 0;
+    if (k + len >= n) len = n - 1 - k;
+    memcpy(out + k, fn, len);
+    out[k + len] = 0;
 }
 
 void *g3d_handle_get(int type, int64_t value, const char *fn) {
