@@ -8,8 +8,22 @@ Functions: **578** (322 explained in [DOCUMENTACION_MOTOR_3D.md](../DOCUMENTACIO
 
 Object identifiers (models, meshes, textures, levels, paint canvases) are checked: an identifier that was
 freed, belongs to another type or was never returned by the module raises an error (`ON ERROR` in
-BennuGD3; a message on stderr in BennuGD2). `0` or a negative value means "none". Loads return `-1` on
-failure; `G3D_ERROR()` gives the reason and `G3D_SET_STRICT(1)` turns load failures into errors too.
+BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none".
+
+Loading from a file returns an identifier, or this value when it fails (`G3D_ERROR()` gives the reason;
+with `G3D_SET_STRICT(1)` the failure is also an error that goes to `ON ERROR`):
+
+| Function | On failure |
+|---|---|
+| `G3D_LOAD_GLTF` | `-1` |
+| `G3D_LOAD_GLTF_FRACTURED` | `-1` |
+| `G3D_LOAD_FBX` | `-1` |
+| `G3D_LOAD_OBJ` | `-1` |
+| `G3D_LOAD_MD3` | `-1` |
+| `G3D_LOAD_TR` | `-1` |
+| `G3D_LOAD_TEXTURE` | `-1` |
+| `G3D_LVL_LOAD` | `0` |
+
 Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (0 off ... 4 debug; default 2, errors and warnings).
 
 ## Contents

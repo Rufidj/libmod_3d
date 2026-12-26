@@ -13,6 +13,9 @@
 #include <math.h>
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_splash.h"
+#include "libmod_3d_scene.h"
+#include "libmod_3d_entity.h"
+#include "libmod_3d_mesh.h"
 
 #define S  129
 #define WS 128.0f
@@ -25,15 +28,44 @@ static void check(const char *w, int ok, const char *d) {
     if (!ok) fails++;
 }
 
-/* El test corre sin escena ni GL: se sustituyen las piezas que el modulo usa
-   para preguntar por las rocas y para soltar gotas, y se cuenta. */
-int   g_rock_active = 0;
+/* The test runs on the real engine: the rock is a scene entity with a solid collider and a 2x2x2 mesh (only its
+   bounding box is used: nothing is drawn, no GL). The drops are counted by intercepting the particle system: the test
+   links with -Wl,--wrap=g3d_particles_burst, so the engine's calls land in __wrap_g3d_particles_burst. */
+static G3DMesh rock_mesh = { .aabb_min = { -1.0f, -1.0f, -1.0f }, .aabb_max = { 1.0f, 1.0f, 1.0f } };
+static int   g_rock = 0;
 float g_rock_pos[3] = { 0, 0, 0 };
-float g_rock_half[3] = { 1.0f, 1.0f, 1.0f };
 
 int   g_bursts = 0;
 int   g_droplets = 0;
 float g_last_burst[3];
+
+void __wrap_g3d_particles_burst(float x, float y, float z, int count, float speed,
+                                float size, float life, float r, float g, float b) {
+    (void)speed; (void)size; (void)life; (void)r; (void)g; (void)b;
+    g_bursts++; g_droplets += count;
+    g_last_burst[0] = x; g_last_burst[1] = y; g_last_burst[2] = z;
+}
+
+/* puts the rock at g_rock_pos (creating it, and the scene, the first time) */
+static void place_rock(void) {
+    if (!g_rock) {
+        int sc = g3d_scene_impl_create("splash");
+        g3d_scene_impl_set_active(sc);
+        g_rock = g3d_entity_impl_spawn(sc, 0, 0.0f, 0.0f, 0.0f);
+        G3DEntity *e = g3d_entity_impl_get(g_rock);
+        e->mesh = &rock_mesh;
+        g3d_entity_impl_set_collider(g_rock, 1);
+    }
+    g3d_entity_impl_set_position(g_rock, g_rock_pos[0], g_rock_pos[1], g_rock_pos[2]);
+}
+
+/* moves the rock and lets the water settle around it, as it does in a game over a few frames: the first tick (1/30 s)
+   registers the rock as an obstacle, and the water it displaces is piled on the cells next to it until the field steps */
+static void move_rock_and_settle(void) {
+    place_rock();
+    g3d_water_splash_tick(1.0f / 30.0f);       /* the scene is scanned for obstacles every 1/30 s */
+    g3d_waterfield_settle(5.0f);
+}
 
 int main(void) {
     /* Cauce en pendiente que baja de x=-64 a x=+64, con un escalon al final
@@ -62,9 +94,9 @@ int main(void) {
     snprintf(buf, sizeof buf, "corriente=%.2f u/s  profundidad=%.2f", speed, depth);
     check("hay corriente donde se pone la roca", speed > 0.8f && depth > 0.02f, buf);
 
-    g_rock_active = 1;
     g_rock_pos[0] = -20.0f; g_rock_pos[2] = 0.0f;
     g_rock_pos[1] = g3d_waterfield_level_at(-20.0f, 0.0f);   /* asoma */
+    place_rock();
     g_bursts = 0; g_droplets = 0;
     for (int f = 0; f < 60; f++) g3d_water_splash_tick(1.0f / 60.0f);
     int moving = g_droplets;
@@ -94,6 +126,7 @@ int main(void) {
 
     g_rock_pos[0] = 0.0f; g_rock_pos[2] = 0.0f;
     g_rock_pos[1] = g3d_waterfield_level_at(0.0f, 0.0f);
+    move_rock_and_settle();
     g3d_waterfield_flow_at(0.0f, 0.0f, &vx, &vz);
     g_droplets = 0;
     for (int f = 0; f < 60; f++) g3d_water_splash_tick(1.0f / 60.0f);
@@ -105,6 +138,7 @@ int main(void) {
     printf("3. una roca en seco no salpica\n");
     g_rock_pos[0] = 60.0f; g_rock_pos[2] = 60.0f;    /* fuera de la balsa */
     g_rock_pos[1] = 12.0f;
+    move_rock_and_settle();
     g_droplets = 0;
     for (int f = 0; f < 60; f++) g3d_water_splash_tick(1.0f / 60.0f);
     snprintf(buf, sizeof buf, "%d gotas", g_droplets);

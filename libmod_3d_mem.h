@@ -10,16 +10,15 @@
 #ifndef LIBMOD_3D_MEM_H
 #define LIBMOD_3D_MEM_H
 
-#include <stdio.h>
 #include <stdlib.h>
+
+/* Out of memory in the middle of a load: says so through the log (also the last error) and ends the program, as the
+   BennuGD3 runtime itself does when it runs out of memory (bgdcore nstring.c). Defined in libmod_3d_handle.c. */
+void g3d_out_of_memory(unsigned long bytes, const char *file, int line);
 
 static inline void *g3d_xrealloc(void *p, size_t n, const char *file, int line) {
     void *q = realloc(p, n);
-    if (!q && n) {
-        /* no %zu: some targets (Vita) do not support it */
-        fprintf(stderr, "G3D: out of memory (%lu bytes) at %s:%d\n", (unsigned long)n, file, line);
-        abort();
-    }
+    if (!q && n) g3d_out_of_memory((unsigned long)n, file, line);   /* no %zu: some targets (Vita) lack it */
     return q;
 }
 

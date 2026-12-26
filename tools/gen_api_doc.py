@@ -41,6 +41,9 @@ for k, v in groups.items():
 if other: merged['Other'] = sorted(other)
 
 documented = sum(1 for f in funcs if re.search(r'\b' + f[0] + r'\b', guide))
+# what each load returns when it fails (g3d_api.c / libmod_3d.c; they also call g3d_load_failed)
+LOADS = [('G3D_LOAD_GLTF', '-1'), ('G3D_LOAD_GLTF_FRACTURED', '-1'), ('G3D_LOAD_FBX', '-1'), ('G3D_LOAD_OBJ', '-1'),
+         ('G3D_LOAD_MD3', '-1'), ('G3D_LOAD_TR', '-1'), ('G3D_LOAD_TEXTURE', '-1'), ('G3D_LVL_LOAD', '0')]
 out = []
 w = out.append
 w('# libmod_3d API reference')
@@ -55,8 +58,16 @@ w('Functions: **%d** (%d explained in [DOCUMENTACION_MOTOR_3D.md](../DOCUMENTACI
 w('')
 w('Object identifiers (models, meshes, textures, levels, paint canvases) are checked: an identifier that was')
 w('freed, belongs to another type or was never returned by the module raises an error (`ON ERROR` in')
-w('BennuGD3; a message on stderr in BennuGD2). `0` or a negative value means "none". Loads return `-1` on')
-w('failure; `G3D_ERROR()` gives the reason and `G3D_SET_STRICT(1)` turns load failures into errors too.')
+w('BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none".')
+w('')
+w('Loading from a file returns an identifier, or this value when it fails (`G3D_ERROR()` gives the reason;')
+w('with `G3D_SET_STRICT(1)` the failure is also an error that goes to `ON ERROR`):')
+w('')
+w('| Function | On failure |')
+w('|---|---|')
+for n in LOADS:
+    w('| `%s` | `%s` |' % n)
+w('')
 w('Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (0 off ... 4 debug; default 2, errors and warnings).')
 w('')
 w('## Contents')

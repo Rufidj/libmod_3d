@@ -89,9 +89,10 @@ bgd3c quickstart.prg && bgd3i quickstart.dcb3         # BennuGD3 (bgd3c -t c ...
 Object identifiers (models, meshes, textures, levels, paint canvases) are checked. An identifier that was
 freed, is of another type or was never returned by the module is an error: in BennuGD3 it goes to
 `ON ERROR` (and is fatal without a handler, like a process id that does not exist); in BennuGD2 it is
-printed on stderr and the call does nothing. `0` or a negative value means "none".
+printed on stderr and the call does nothing. `0` and `-1` mean "none".
 
-Loads (`G3D_LOAD_GLTF`, `G3D_LOAD_TEXTURE`...) return `-1` when they fail; `G3D_ERROR()` gives the reason
+Loads (`G3D_LOAD_GLTF`, `G3D_LOAD_TEXTURE`...) return `-1` when they fail (`G3D_LVL_LOAD` returns `0`; the table
+is in `docs/API.md`); `G3D_ERROR()` gives the reason
 and `G3D_SET_STRICT(1)` makes load failures errors too.
 
 ## Console messages

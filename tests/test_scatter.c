@@ -15,7 +15,7 @@
 extern void g3d_scatter_set_kind_solid(const char*,int);
 extern int  g3d_scatter_get_kind_solid(int);
 
-#define PATH "/tmp/_scatter_test.bin"
+#define PATH "_scatter_test.bin"
 
 static int fails = 0;
 static void check(const char *w, int ok, const char *d) {
@@ -144,14 +144,14 @@ int main(void) {
     printf("4. una siembra del formato anterior sigue abriendo\n");
     {
         /* Fichero del formato viejo, escrito a mano: sin viento por especie. */
-        FILE *o = fopen("/tmp/_scatter_v1.bin", "wb");
+        FILE *o = fopen("_scatter_v1.bin", "wb");
         unsigned int nk = 1, len = 15, cnt = 2;
         fwrite("G3DSCAT1", 1, 8, o); fwrite(&nk, 4, 1, o);
         fwrite(&len, 4, 1, o); fwrite("Assets/pino.glb", 1, 15, o); fwrite(&cnt, 4, 1, o);
         float pl[10] = { 1,2,3,4,5,  6,7,8,9,10 };
         fwrite(pl, sizeof(float), 10, o); fclose(o);
     }
-    int old = g3d_scatter_load("/tmp/_scatter_v1.bin", 1.0f);
+    int old = g3d_scatter_load("_scatter_v1.bin", 1.0f);
     snprintf(buf, sizeof buf, "%d leidos, %d especies", old, g3d_scatter_kinds());
     check("el formato anterior no se rompe", old == 2 && g3d_scatter_kinds() == 1, buf);
 

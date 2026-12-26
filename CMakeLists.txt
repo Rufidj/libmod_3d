@@ -206,8 +206,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L cpu      (no window needed)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L gpu      (open a window: needs a display)
     # ------------------------------------------------------------------------
-    # Not registered (their stubs clash with the engine they now need; to update): test_water_falls_rock,
-    # test_water_falls_spray. tests/test_rhi_*.c, test_vk_scene.c and test_gpu2d.c have their own scripts (tests/run_*.sh).
+    # tests/test_rhi_*.c, test_vk_scene.c and test_gpu2d.c have their own scripts (tests/run_*.sh).
     option(G3D_TESTS "libmod_3d: build the tests in tests/ and register them in ctest" OFF)
     if(G3D_TESTS)
         enable_testing()
@@ -219,7 +218,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
             test_water_falls_scale test_water_fft test_water_foam_excess
             test_water_foam_persist test_water_gl test_water_legacy_off test_water_no_wall
             test_water_plain_foam test_water_shore_visible test_water_splash test_water_underwater
-            test_water_wave_dir)
+            test_water_wave_dir test_water_falls_rock test_water_falls_spray)
         add_custom_target(g3d_tests)
         foreach(t ${G3D_TESTS_CPU} ${G3D_TESTS_GPU})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
@@ -228,6 +227,9 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
             add_dependencies(g3d_tests ${t})
             add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests)
         endforeach()
+        # counts the drops by intercepting the particle system (see the test)
+        target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
+        target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
         set_tests_properties(${G3D_TESTS_CPU} PROPERTIES LABELS cpu TIMEOUT 120)
         set_tests_properties(${G3D_TESTS_GPU} PROPERTIES LABELS gpu TIMEOUT 300)
     endif()

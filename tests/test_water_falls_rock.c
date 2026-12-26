@@ -26,21 +26,7 @@
 static float terr[S*S];
 static int fails = 0;
 
-/* El modulo de cascadas llama al de particulas para la niebla del pie. */
-void g3d_particles_burst(float x, float y, float z, int count, float speed,
-                         float size, float life, float r, float g, float b) {
-    (void)x; (void)y; (void)z; (void)count; (void)speed;
-    (void)size; (void)life; (void)r; (void)g; (void)b;
-}
-
-/* Lo que el modulo pide para PINTAR. Aqui no se pinta -- se mide la geometria --
-   asi que basta con que existan: enlazar el render entero arrastraria medio
-   motor a una prueba que no lo necesita. */
-Mat4 g3d_camera_get_view(G3DCamera *c) { (void)c; return mat4_identity(); }
-Mat4 g3d_camera_get_projection(G3DCamera *c) { (void)c; return mat4_identity(); }
-void g3d_renderer_get_fog(float *a, float *b2, float *c) { (void)a; (void)b2; (void)c; }
-float g3d_sky_get_ambient(void) { return 0.4f; }
-void g3d_sky_get_sun(float *d, float *c) { (void)d; (void)c; }
+/* Linked against the whole engine (g3d): the particles, camera, fog and sky functions are the real ones. */
 
 static void check(const char *w, int ok, const char *d) {
     printf("  [%s] %s%s%s\n", ok ? "PASS" : "FAIL", w, d && *d ? " -- " : "", d ? d : "");

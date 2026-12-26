@@ -190,6 +190,8 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n);
 
 /* Is (x,z) inside a registered obstacle? */
 int g3d_waterfield_obstacle_at(float x, float z);
+/* The obstacle mask, one byte per cell (1 = blocked), or NULL when there are none. Same layout as the depth array. */
+const unsigned char *g3d_waterfield_obstacle_array(void);
 
 /* Horizontal flow velocity at (x,z) in units/second. Drives buoyant objects
    downstream, particle spawn direction and the shader's flow-map scroll. */

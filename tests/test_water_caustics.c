@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include "g_rhi.h"   /* rhi_viewport: the RHI keeps its own copy of the viewport, which the captures use */
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_renderer.h"
@@ -52,7 +53,7 @@ int main(void){
     cam->far_plane=600; cam->aspect_ratio=(float)VW/VH;
     g3d_camera_look_at_impl(cam,vec3_make(0,-0.4f,0),vec3_make(0,1,0));
     g3d_camera_update(cam);
-    glViewport(0,0,VW,VH);
+    rhi_viewport(0,0,VW,VH);
     /* --- fondo marino opaco --- */
     GLuint p=glCreateProgram(),vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(vs,1,&qv,0); glCompileShader(vs); glShaderSource(fs,1,&qf,0); glCompileShader(fs);
@@ -75,7 +76,7 @@ int main(void){
         g3d_water_render(cam,0);
         glReadPixels(0,0,VW,VH,GL_RGBA,GL_UNSIGNED_BYTE,px);
         lum[pass]=luma(px);
-        if(pass==1){ FILE*f=fopen("/tmp/caust.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
+        if(pass==1){ FILE*f=fopen("caust.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f); }
     }
     /* EL FALLO REAL: las causticas SOLO SUMAN luz, asi que si su patron se
