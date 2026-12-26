@@ -56,9 +56,10 @@ w('Functions: **%d** (%d explained in [DOCUMENTACION_MOTOR_3D.md](../DOCUMENTACI
   'marked with a dot below; the others only have their signature here). Constants: **%d**.'
   % (len(funcs), documented, len(consts)))
 w('')
-w('Object identifiers (models, meshes, textures, levels, paint canvases) are checked: an identifier that was')
+w('Object identifiers (models, meshes, textures, cameras, levels, paint canvases) are checked: an identifier that was')
 w('freed, belongs to another type or was never returned by the module raises an error (`ON ERROR` in')
-w('BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none".')
+w('BennuGD3; a message on stderr in BennuGD2). `0` and `-1` mean "none". Scenes, entities, materials and')
+w('lights are slot numbers instead: a wrong one is not an error, the call does nothing and returns `0`.')
 w('')
 w('Loading from a file returns an identifier, or this value when it fails (`G3D_ERROR()` gives the reason;')
 w('with `G3D_SET_STRICT(1)` the failure is also an error that goes to `ON ERROR`):')
