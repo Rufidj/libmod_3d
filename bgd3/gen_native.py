@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Genera lo que hace falta para usar libmod_3d desde BennuGD3 en C nativo (bgd3c -t c), sin tocar BennuGD3:
 
-  libmod_3d.bgdn       manifiesto: cada funcion va por `@wrap` al envoltorio del modulo (el mismo de bgd3i),
-                       el @init rellena los desplazamientos de las locales con $loc() y arranca el modulo.
+  libmod_3d.bgdn       manifiesto: cada funcion llama a `g3dn_<funcion>( $0, $1, $s2 ... )`, con firma C (ver
+                       typed() mas abajo); solo las que devuelven cadena van por `@wrap`. El @init rellena los
+                       desplazamientos de las locales con $loc() y arranca el modulo.
   g3d_native_wrap.c    compila libmod_3d.c tal cual (G3D_NATIVE: INSTANCE = bgc_instance, cadenas = punteros)
-                       y da un punto de entrada publico `bgdn_w_<envoltorio>` por cada funcion.
+                       y define las g3dn_* (los cuerpos de los envoltorios reescritos) y los `bgdn_w_*` que quedan.
 
 Uso: gen_native.py <carpeta de salida> <carpeta de libg3dnative para @libdir: ruta, o '${DIR}/..' si va junto al bin>"""
 import os, re, sys
@@ -38,8 +39,9 @@ syms = sorted({f[3] for f in funcs})
 #   *(float *)&params[k] -> pk   string_get(params[k]) -> pk   string_discard(params[k]); -> (lo hace bgd3c)
 #   params[k] -> pk              retorno float empaquetado (G3D_RF, *(int32_t *)&v) -> float de verdad
 # La plantilla del .bgdn llama a g3dn_x( [me, ]$0, $1, $s2 ): el C generado pasa argumentos con su tipo, sin
-# array. Lo que no se puede reescribir con seguridad (devuelve cadena, pasa `params` entero, un envoltorio para
-# varias firmas, ...) sigue por @wrap y se cuenta al final. El cuerpo es el mismo texto que usa el interprete.
+# array. Lo que no se puede reescribir con seguridad (pasa `params` entero, varias firmas, definido dos veces bajo
+# #ifdef) va por un adaptador con firma C (abajo); lo que devuelve cadena, por @wrap. El cuerpo es el mismo texto
+# que usa el interprete.
 # ---------------------------------------------------------------------------------------------------------------
 def wrapper_bodies(text):
     bodies = {}; seen = {}
