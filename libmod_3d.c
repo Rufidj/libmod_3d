@@ -1287,6 +1287,9 @@ int64_t g3d_water_wake_push_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_water_wake_impulse_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_wake_impulse(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); return 1;
 }
+int64_t g3d_entity_set_wake_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_entity_set_wake((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+}
 int64_t g3d_water_wake_height_bgd(INSTANCE *my, int64_t *params) {
     float v = g3d_water_wake_height(*(float *)&params[0], *(float *)&params[1]);
     return (int64_t) * (int32_t *)&v;

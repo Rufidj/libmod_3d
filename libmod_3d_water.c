@@ -16,6 +16,7 @@
 #include "libmod_3d_particles.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 #include <SDL.h>
@@ -1509,4 +1510,75 @@ void g3d_water_shutdown(void) {
     }
     g_water.enabled = 0;
     g_water.initialized = 0;
+}
+
+/* ===================================================================================================================
+   ESTELA AUTOMATICA: lo que se mueve por el agua la deforma solo (g3d_entity_set_wake)
+   Cada fotograma (g3d_water_wake_auto, desde el render) mira las entidades marcadas: si tocan el agua empujan la
+   estela (la ola de proa y la V detras, en la direccion en que se mueven) y, al caer de golpe o salir de un salto, dan
+   el golpe con su onda. El origen de la entidad se toma como su base (como lo deja g3d_load_gltf: la quilla en y = 0).
+   =================================================================================================================== */
+#include "libmod_3d_entity.h"
+#include "libmod_3d_water_wake.h"
+#define WKT_MAX 128
+typedef struct { int ent; float len, wid, alto; float px, py, pz; int prev, wet; } WkTrack;
+static WkTrack g_wkt[WKT_MAX];
+static int g_wkt_n;
+
+int g3d_entity_set_wake(int ent, float length, float width, float height) {
+    int i;
+    for (i = 0; i < g_wkt_n; i++) if (g_wkt[i].ent == ent) break;
+    if (length <= 0.0f || width <= 0.0f) {                 /* quitarla */
+        if (i < g_wkt_n) g_wkt[i] = g_wkt[--g_wkt_n];
+        return 1;
+    }
+    if (!g3d_entity_impl_get(ent)) return 0;
+    if (i == g_wkt_n) { if (g_wkt_n >= WKT_MAX) return 0; g_wkt_n++; memset(&g_wkt[i], 0, sizeof(g_wkt[i])); g_wkt[i].ent = ent; }
+    g_wkt[i].len = length; g_wkt[i].wid = width;
+    g_wkt[i].alto = height > 0.0f ? height : (length > width ? length : width) * 0.5f;
+    if (!g3d_water_wake_active()) g3d_water_wake_enable(160.0f, 320);     /* la primera: la zona de olas, 160 m */
+    return 1;
+}
+
+int g3d_water_wake_tracked(void) { return g_wkt_n; }
+
+void g3d_water_wake_auto(float dt, float cam_x, float cam_z) {
+    if (!g3d_water_wake_active()) return;
+    g3d_water_wake_center_auto(cam_x, cam_z);              /* si el juego no la coloca, va con la camara */
+    if (dt <= 0.0f) return;
+    for (int i = 0; i < g_wkt_n; i++) {
+        WkTrack *t = &g_wkt[i];
+        G3DEntity *e = g3d_entity_impl_get(t->ent);
+        if (!e || !e->active) { g_wkt[i--] = g_wkt[--g_wkt_n]; continue; }   /* destruida: fuera */
+        float x = e->position.x, y = e->position.y, z = e->position.z;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        if (t->prev) {
+            vx = (x - t->px) / dt; vy = (y - t->py) / dt; vz = (z - t->pz) / dt;
+            if (vx * vx + vy * vy + vz * vz > 300.0f * 300.0f) vx = vy = vz = 0.0f;   /* teletransporte / origen flotante */
+        }
+        t->px = x; t->py = y; t->pz = z; t->prev = 1;
+        float lvl = g3d_water_level_at(x, z);
+        if (lvl < G3D_NO_WATER_TEST) { t->wet = 0; continue; }
+        float sub = lvl - y;                                 /* cuanto esta metida la base */
+        int wet = sub > -0.05f && sub < t->alto + 0.3f;      /* toca la superficie (ni en el aire ni hundida del todo) */
+        float r = 0.5f * (t->len > t->wid ? t->len : t->wid);
+        if (wet && !t->wet && vy < -1.5f) {                  /* cae al agua: el golpe */
+            float s = -vy * 0.10f * (0.5f + 0.5f * r); if (s > 3.0f) s = 3.0f;
+            g3d_water_wake_impulse(x, z, r * 1.2f + 0.5f, s);
+        }
+        if (!wet && t->wet && vy > 2.0f && sub < 0.0f)       /* sale de un salto: el agua se levanta un poco */
+            g3d_water_wake_impulse(x, z, r, -0.15f * (vy < 8.0f ? vy : 8.0f) * 0.2f);
+        t->wet = wet;
+        if (!wet) continue;
+        float sp = sqrtf(vx * vx + vz * vz), dx, dz;
+        if (sp > 0.3f) { dx = vx / sp; dz = vz / sp; }
+        else {                                               /* parada: hacia donde mira */
+            Quat q = e->rotation;
+            dx = 2.0f * (q.x * q.z + q.w * q.y); dz = 1.0f - 2.0f * (q.x * q.x + q.y * q.y);
+        }
+        float hondo = sub < t->alto ? sub : t->alto;
+        float dep = 0.25f + 0.35f * hondo; if (dep > 1.0f) dep = 1.0f;
+        if (sp < 0.3f) dep *= 0.4f;                          /* flotando quieta: apenas hunde */
+        g3d_water_wake_push(x, z, dx, dz, t->len, t->wid, dep);
+    }
 }

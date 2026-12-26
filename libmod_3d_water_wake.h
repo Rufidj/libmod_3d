@@ -20,6 +20,8 @@ int   g3d_water_wake_enable(float size, int cells);
 int   g3d_water_wake_active(void);
 /* el centro de la zona simulada (se desplaza por celdas enteras: lo que sale se pierde, lo que entra esta en calma) */
 void  g3d_water_wake_center(float x, float z);
+/* lo mismo, pero solo si el juego no la ha colocado en el ultimo medio segundo (el render la lleva con la camara) */
+void  g3d_water_wake_center_auto(float x, float z);
 /* un casco en el agua ESTE fotograma: centro, direccion de avance (dx, dz), eslora, manga y cuanto hunde el agua.
    Hay que llamarlo en cada fotograma mientras flote */
 void  g3d_water_wake_push(float x, float z, float dx, float dz, float length, float width, float depth);
@@ -38,6 +40,14 @@ void  g3d_water_wake_step(float dt);
 int   g3d_water_wake_layout(float *ox, float *oz, float *size, int *cells);
 const float *g3d_water_wake_texels(unsigned int *revision);
 void  g3d_water_wake_shutdown(void);
+
+/* ESTELA AUTOMATICA (libmod_3d_water.c): la entidad deforma el agua sola mientras la toque. Eslora y manga en metros,
+   alto = lo que mide sobre su origen (que se toma como su base); eslora <= 0 la quita. Enciende la zona de olas si
+   hacia falta (160 m que siguen a la camara si el juego no llama a g3d_water_wake_center). */
+int   g3d_entity_set_wake(int entity, float length, float width, float height);
+int   g3d_water_wake_tracked(void);
+/* cada fotograma, desde el render: empuja la estela de las entidades marcadas */
+void  g3d_water_wake_auto(float dt, float cam_x, float cam_z);
 
 #ifdef __cplusplus
 }

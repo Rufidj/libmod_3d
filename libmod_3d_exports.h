@@ -257,6 +257,7 @@ int64_t g3d_water_wake_enable_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_center_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_push_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_impulse_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_wake_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_foam_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_wake_set_style_bgd(INSTANCE *my, int64_t *params);
@@ -1051,6 +1052,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATER_WAKE_CENTER", "FF", TYPE_INT, g3d_water_wake_center_bgd),
     FUNC("G3D_WATER_WAKE_PUSH", "FFFFFFF", TYPE_INT, g3d_water_wake_push_bgd),
     FUNC("G3D_WATER_WAKE_IMPULSE", "FFFF", TYPE_INT, g3d_water_wake_impulse_bgd),
+    FUNC("G3D_ENTITY_SET_WAKE", "IFFF", TYPE_INT, g3d_entity_set_wake_bgd),
     FUNC("G3D_WATER_WAKE_HEIGHT", "FF", TYPE_FLOAT, g3d_water_wake_height_bgd),
     FUNC("G3D_WATER_WAKE_FOAM", "FF", TYPE_FLOAT, g3d_water_wake_foam_bgd),
     FUNC("G3D_WATER_WAKE_SET_STYLE", "FFF", TYPE_INT, g3d_water_wake_set_style_bgd),

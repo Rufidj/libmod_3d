@@ -2736,6 +2736,8 @@ void g3d_renderer_render(void) {
         unsigned int now = g3d_ticks();
         float dt = wk_last ? (now - wk_last) / 1000.0f : 0.016f;
         wk_last = now;
+        if (g_renderer.active_camera)               /* lo marcado con g3d_entity_set_wake empuja el agua solo */
+            g3d_water_wake_auto(dt, g_renderer.active_camera->position.x, g_renderer.active_camera->position.z);
         g3d_water_wake_step(dt);
     }
 #ifndef G3D_STAGE_TRACE
