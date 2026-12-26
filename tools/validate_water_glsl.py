@@ -3,7 +3,7 @@
 stage exactly as the engine will, and run glslangValidator over it."""
 import re, subprocess, sys, os, tempfile
 
-HDR = "/home/ruben/BennuGD2/modules/libmod_3d/libmod_3d_water_shaders.h"
+HDR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "libmod_3d_water_shaders.h")
 
 def strip_comments(src):
     """Remove C block comments, but never inside a string literal.
