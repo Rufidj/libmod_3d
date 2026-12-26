@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_mesh.h"
+#include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     G3DMesh *mesh = (G3DMesh *)malloc(sizeof(G3DMesh));
     if (!mesh)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DMesh, mesh);
 
     memset(mesh, 0, sizeof(G3DMesh));
 
@@ -41,6 +43,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     /* Copy vertex data */
     mesh->vertices = (G3DVertex *)malloc(vertex_count * sizeof(G3DVertex));
     if (!mesh->vertices) {
+        g3d_handle_del(mesh);
         free(mesh);
         return NULL;
     }
@@ -51,6 +54,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     mesh->indices = (uint32_t *)malloc(index_count * sizeof(uint32_t));
     if (!mesh->indices) {
         free(mesh->vertices);
+        g3d_handle_del(mesh);
         free(mesh);
         return NULL;
     }
@@ -397,6 +401,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh->phys_pos);
     free(mesh->auto_l);
 
+    g3d_handle_del(mesh);
     free(mesh);
 }
 
@@ -423,6 +428,7 @@ G3DModel *g3d_model_create(const char *name, const char *filepath) {
     G3DModel *model = (G3DModel *)malloc(sizeof(G3DModel));
     if (!model)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DModel, model);
 
     memset(model, 0, sizeof(G3DModel));
 
@@ -486,8 +492,9 @@ void g3d_model_free(G3DModel *model) {
         return;
     {   extern void g3d_animator_destroy_model(G3DModel *m); g3d_animator_destroy_model(model); }
 
+    g3d_handle_del(model);
     for (uint32_t i = 0; i < model->mesh_count; i++) {
-        g3d_mesh_free(&model->meshes[i]);
+        g3d_mesh_release(&model->meshes[i]);
     }
 
     if (model->meshes)

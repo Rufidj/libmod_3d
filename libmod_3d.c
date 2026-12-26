@@ -7,6 +7,7 @@
 
 unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "g3d.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_water_wake.h"
 #include "libmod_3d_rhi.h"
@@ -322,7 +323,7 @@ int64_t g3d_camera_update_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_entity_set_mesh_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_entity_set_mesh((int)params[0], (G3DMesh *)(intptr_t)params[1]);
+    int64_t __r = g3d_entity_set_mesh((int)params[0], G3D_AS(G3DMesh, params[1]));
     return __r;
 }
 int64_t g3d_primitive_cube_bgd(INSTANCE *my, int64_t *params) {
@@ -336,10 +337,19 @@ int64_t g3d_primitive_column_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_lvl_load_bgd(INSTANCE *my, int64_t *params) {
     const char *path = (const char *)string_get(params[0]);
     G3DLvl *l = g3d_lvl_load(path);
+    if (!l) g3d_load_failed(__func__, path);
     string_discard(params[0]);
     return l ? (int64_t)(intptr_t)l : 0;
 }
-int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params) { g3d_lvl_free((G3DLvl *)(intptr_t)params[0]); return 1; }
+/* Errores para el programa (libmod_3d_handle.c): G3D_ERROR() = ultimo mensaje; G3D_SET_STRICT(1) = una carga
+   fallida tambien es un error (en BennuGD3 va a ONERROR), no solo un -1. */
+int64_t g3d_error_bgd(INSTANCE *my, int64_t *params) {
+    int64_t str = string_new(g3d_last_error());
+    string_use(str);
+    return str;
+}
+int64_t g3d_set_strict_bgd(INSTANCE *my, int64_t *params) { g3d_set_strict((int)params[0]); return 1; }
+int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params) { g3d_lvl_free(G3D_AS(G3DLvl, params[0])); return 1; }
 int64_t g3d_lvl_planes_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_lvl_planes(params[0]);
     return __r;
@@ -353,10 +363,10 @@ int64_t g3d_lvl_h_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_lvl_cell_bgd(INSTANCE *my, int64_t *params) {
-    return g3d_lvl_cell((G3DLvl *)(intptr_t)params[0], (int)params[1], (int)params[2], (int)params[3], (int)params[4]);
+    return g3d_lvl_cell(G3D_AS(G3DLvl, params[0]), (int)params[1], (int)params[2], (int)params[3], (int)params[4]);
 }
 int64_t g3d_lvl_links_bgd(INSTANCE *my, int64_t *params) {
-    int64_t str = string_new(g3d_lvl_links((G3DLvl *)(intptr_t)params[0]));
+    int64_t str = string_new(g3d_lvl_links(G3D_AS(G3DLvl, params[0])));
     string_use(str);
     return str;
 }
@@ -381,14 +391,14 @@ int64_t g3d_primitive_terrain_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_terrain_get_height_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     float x = *(float *)&params[1];
     float z = *(float *)&params[2];
     float h = g3d_terrain_get_height(mesh, x, z);
     return (int64_t) * (int32_t *)&h;
 }
 int64_t g3d_terrain_raise_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     float x = *(float *)&params[1];
     float z = *(float *)&params[2];
     float radius = *(float *)&params[3];
@@ -396,11 +406,11 @@ int64_t g3d_terrain_raise_bgd(INSTANCE *my, int64_t *params) {
     return g3d_terrain_raise(mesh, x, z, radius, strength);
 }
 int64_t g3d_terrain_hole_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_terrain_hole((G3DMesh *)(intptr_t)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], params[4]);
+    int64_t __r = g3d_terrain_hole(G3D_AS(G3DMesh, params[0]), *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], params[4]);
     return __r;
 }
 int64_t g3d_terrain_smooth_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     float x = *(float *)&params[1];
     float z = *(float *)&params[2];
     float radius = *(float *)&params[3];
@@ -408,7 +418,7 @@ int64_t g3d_terrain_smooth_bgd(INSTANCE *my, int64_t *params) {
     return g3d_terrain_smooth(mesh, x, z, radius, amount);
 }
 int64_t g3d_terrain_flatten_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     float x = *(float *)&params[1];
     float z = *(float *)&params[2];
     float radius = *(float *)&params[3];
@@ -417,14 +427,14 @@ int64_t g3d_terrain_flatten_bgd(INSTANCE *my, int64_t *params) {
     return g3d_terrain_flatten(mesh, x, z, radius, target, amount);
 }
 int64_t g3d_terrain_load_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     const char *path = (const char *)string_get(params[1]);
     int r = g3d_terrain_load(mesh, path);
     string_discard(params[1]);
     return r;
 }
 int64_t g3d_scene_set_terrain_collider_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *mesh = (G3DMesh *)(intptr_t)params[0];
+    G3DMesh *mesh = G3D_AS(G3DMesh, params[0]);
     return g3d_scene_set_terrain_collider(mesh);
 }
 int64_t g3d_zone_init_bgd(INSTANCE *my, int64_t *params) {
@@ -449,7 +459,7 @@ int64_t g3d_primitive_mountain_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_material_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_material_set_texture((int)params[0], (int)params[1], (G3DTexture *)(intptr_t)params[2]);
+    int64_t __r = g3d_material_set_texture((int)params[0], (int)params[1], G3D_AS(G3DTexture, params[2]));
     return __r;
 }
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params) {
@@ -465,6 +475,7 @@ int64_t g3d_texture_load_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_texture_load(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -472,6 +483,7 @@ int64_t g3d_load_tr_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_load_tr(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -485,6 +497,7 @@ int64_t g3d_model_load_gltf_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_gltf(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -508,6 +521,7 @@ int64_t g3d_model_load_gltf_fractured_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_gltf_fractured(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -515,6 +529,7 @@ int64_t g3d_model_load_obj_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_obj(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -522,19 +537,20 @@ int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_fbx(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
 int64_t g3d_model_mesh_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_mesh((G3DModel *)(intptr_t)params[0]);
+    int64_t __r = g3d_model_mesh(G3D_AS(G3DModel, params[0]));
     return __r;
 }
 int64_t g3d_model_texture_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_texture((G3DModel *)(intptr_t)params[0]);
+    int64_t __r = g3d_model_texture(G3D_AS(G3DModel, params[0]));
     return __r;
 }
 int64_t g3d_model_orient_bgd(INSTANCE *my, int64_t *params) {
-    G3DModel *model = (G3DModel *)(intptr_t)params[0];
+    G3DModel *model = G3D_AS(G3DModel, params[0]);
     float rx = *(float *)&params[1];
     float ry = *(float *)&params[2];
     float rz = *(float *)&params[3];
@@ -542,23 +558,23 @@ int64_t g3d_model_orient_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_model_submesh_count_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh_count((G3DModel *)(intptr_t)params[0]);
+    int64_t __r = g3d_model_submesh_count(G3D_AS(G3DModel, params[0]));
     return __r;
 }
 int64_t g3d_model_submesh_lod_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh_lod((G3DModel *)(intptr_t)params[0], (int)params[1], (int)params[2]);
+    int64_t __r = g3d_model_submesh_lod(G3D_AS(G3DModel, params[0]), (int)params[1], (int)params[2]);
     return __r;
 }
 int64_t g3d_model_anim_count_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_anim_count((G3DModel *)(intptr_t)params[0]);
+    int64_t __r = g3d_model_anim_count(G3D_AS(G3DModel, params[0]));
     return __r;
 }
 int64_t g3d_model_anim_duration_bgd(INSTANCE *my, int64_t *params) {
-    float __r = g3d_model_anim_duration((G3DModel *)(intptr_t)params[0], (int)params[1]);
+    float __r = g3d_model_anim_duration(G3D_AS(G3DModel, params[0]), (int)params[1]);
     return (int64_t) * (int32_t *)&__r;
 }
 int64_t g3d_model_animate_bgd(INSTANCE *my, int64_t *params) {
-    G3DModel *model = (G3DModel *)(intptr_t)params[0];
+    G3DModel *model = G3D_AS(G3DModel, params[0]);
     int anim = (int)params[1];
     float time = *(float *)&params[2];
     int loop = (int)params[3];
@@ -566,38 +582,38 @@ int64_t g3d_model_animate_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_model_animate_blend_bgd(INSTANCE *my, int64_t *params) {
-    G3DModel *model = (G3DModel *)(intptr_t)params[0];
+    G3DModel *model = G3D_AS(G3DModel, params[0]);
     g3d_model_animate_blend(model, (int)params[1], *(float *)&params[2],
                             (int)params[3], *(float *)&params[4],
                             *(float *)&params[5], (int)params[6]);
     return 1;
 }
 int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params) {
-    G3DModel *model = (G3DModel *)(intptr_t)params[0];
+    G3DModel *model = G3D_AS(G3DModel, params[0]);
     float time = *(float *)&params[1];
     int loop = (int)params[2];
     g3d_model_animate_all(model, time, loop);
     return 1;
 }
 int64_t g3d_model_pose_begin_bgd(INSTANCE *my, int64_t *params) {
-    g3d_model_pose_begin((G3DModel *)(intptr_t)params[0]);
+    g3d_model_pose_begin(G3D_AS(G3DModel, params[0]));
     return 1;
 }
 int64_t g3d_model_pose_add_bgd(INSTANCE *my, int64_t *params) {
-    g3d_model_pose_add((G3DModel *)(intptr_t)params[0], (int)params[1], *(float *)&params[2], (int)params[3]);
+    g3d_model_pose_add(G3D_AS(G3DModel, params[0]), (int)params[1], *(float *)&params[2], (int)params[3]);
     return 1;
 }
 int64_t g3d_model_pose_apply_bgd(INSTANCE *my, int64_t *params) {
-    g3d_model_pose_apply((G3DModel *)(intptr_t)params[0]);
+    g3d_model_pose_apply(G3D_AS(G3DModel, params[0]));
     return 1;
 }
 int64_t g3d_model_rest_pose_bgd(INSTANCE *my, int64_t *params) {
-    G3DModel *model = (G3DModel *)(intptr_t)params[0];
+    G3DModel *model = G3D_AS(G3DModel, params[0]);
     g3d_model_rest_pose(model);
     return 1;
 }
 int64_t g3d_model_lock_root_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_lock_root((G3DModel *)(intptr_t)params[0], params[1]);
+    int64_t __r = g3d_model_lock_root(G3D_AS(G3DModel, params[0]), params[1]);
     return __r;
 }
 int64_t g3d_entity_set_collider_bgd(INSTANCE *my, int64_t *params) {
@@ -645,56 +661,56 @@ int64_t g3d_ray_entity_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_model_height_bgd(INSTANCE *my, int64_t *params) {
-    float __r = g3d_model_height((G3DModel *)(intptr_t)params[0]);
+    float __r = g3d_model_height(G3D_AS(G3DModel, params[0]));
     return (int64_t) * (int32_t *)&__r;
 }
 int64_t g3d_model_size_bgd(INSTANCE *my, int64_t *params) {
-    float __r = g3d_model_size((G3DModel *)(intptr_t)params[0]);
+    float __r = g3d_model_size(G3D_AS(G3DModel, params[0]));
     return (int64_t) * (int32_t *)&__r;
 }
 int64_t g3d_model_submesh_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh((G3DModel *)(intptr_t)params[0], (int)params[1]);
+    int64_t __r = g3d_model_submesh(G3D_AS(G3DModel, params[0]), (int)params[1]);
     return __r;
 }
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh_map((G3DModel *)(intptr_t)params[0], params[1], params[2]);
+    int64_t __r = g3d_model_submesh_map(G3D_AS(G3DModel, params[0]), params[1], params[2]);
     return __r;
 }
 int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
-    int64_t __r = g3d_model_set_material_map((G3DModel *)(intptr_t)params[0], __S1, (int)params[2], params[3]);
+    int64_t __r = g3d_model_set_material_map(G3D_AS(G3DModel, params[0]), __S1, (int)params[2], params[3]);
     string_discard(params[1]);
     return __r;
 }
 int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
-    int64_t __r = g3d_model_set_material_parallax((G3DModel *)(intptr_t)params[0], __S1, *(float *)&params[2]);
+    int64_t __r = g3d_model_set_material_parallax(G3D_AS(G3DModel, params[0]), __S1, *(float *)&params[2]);
     string_discard(params[1]);
     return __r;
 }
 int64_t g3d_model_set_material_splat_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
-    int64_t __r = g3d_model_set_material_splat((G3DModel *)(intptr_t)params[0], __S1, params[2], params[3], params[4],
+    int64_t __r = g3d_model_set_material_splat(G3D_AS(G3DModel, params[0]), __S1, params[2], params[3], params[4],
                                                params[5], params[6], *(float *)&params[7]);
     string_discard(params[1]);
     return __r;
 }
 int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params) {
-    int64_t str = string_new(g3d_model_submesh_material_name((G3DModel *)(intptr_t)params[0], (int)params[1]));
+    int64_t str = string_new(g3d_model_submesh_material_name(G3D_AS(G3DModel, params[0]), (int)params[1]));
     string_use(str);
     return str;
 }
 int64_t g3d_model_submesh_texture_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh_texture((G3DModel *)(intptr_t)params[0], (int)params[1]);
+    int64_t __r = g3d_model_submesh_texture(G3D_AS(G3DModel, params[0]), (int)params[1]);
     return __r;
 }
 int64_t g3d_model_submesh_is_water_bgd(INSTANCE *my, int64_t *params) {
-    int64_t __r = g3d_model_submesh_is_water((G3DModel *)(intptr_t)params[0], (int)params[1]);
+    int64_t __r = g3d_model_submesh_is_water(G3D_AS(G3DModel, params[0]), (int)params[1]);
     return __r;
 }
 int64_t g3d_model_node_find_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
-    int64_t __r = g3d_model_node_find_ci((G3DModel *)(intptr_t)params[0], __S1);
+    int64_t __r = g3d_model_node_find_ci(G3D_AS(G3DModel, params[0]), __S1);
     string_discard(params[1]);
     return __r;
 }
@@ -753,7 +769,7 @@ int64_t g3d_screen_create_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_model_spawn_bgd(INSTANCE *my, int64_t *params) {
     int scene_id = (int)params[0];
-    void *model = (void *)(intptr_t)params[1];
+    void *model = G3D_AS(G3DModel, params[1]);
     return g3d_model_spawn(scene_id, model, *(float *)&params[2], *(float *)&params[3],
                            *(float *)&params[4], *(float *)&params[5], G3D_MD2RAD(*(float *)&params[6]));
 }
@@ -761,6 +777,7 @@ int64_t g3d_model_load_md3_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_md3(__S0);
+    if (__r <= 0) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -840,7 +857,7 @@ int64_t g3d_physics_step_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_renderer_set_camera_bgd(INSTANCE *my, int64_t *params) {
-    G3DCamera *cam = (G3DCamera *)(intptr_t)params[0];
+    G3DCamera *cam = G3D_AS(G3DCamera, params[0]);
     g3d_renderer_set_camera(cam);
     return 1;
 }
@@ -879,7 +896,7 @@ int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_sky_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *tex = (G3DTexture *)(intptr_t)params[0];
+    G3DTexture *tex = G3D_AS(G3DTexture, params[0]);
     g3d_sky_set_texture(tex ? tex->gl_handle : 0);
     return 1;
 }
@@ -1337,12 +1354,12 @@ int64_t g3d_water_set_enabled_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_water_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *tex = (G3DTexture *)(intptr_t)params[0];
+    G3DTexture *tex = G3D_AS(G3DTexture, params[0]);
     g3d_water_set_texture(tex ? tex->gl_handle : 0);
     return 1;
 }
 int64_t g3d_fluid_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *tex = (G3DTexture *)(intptr_t)params[0];
+    G3DTexture *tex = G3D_AS(G3DTexture, params[0]);
     g3d_fluid_set_texture(tex ? tex->gl_handle : 0);
     return 1;
 }
@@ -1415,8 +1432,8 @@ int64_t g3d_mirror_set_distance_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_instances_create_bgd(INSTANCE *my, int64_t *params) {
-    void *mesh = (params[0] > 0) ? (void *)(intptr_t)params[0] : NULL;
-    void *tex = (params[1] > 0) ? (void *)(intptr_t)params[1] : NULL;
+    void *mesh = (params[0] > 0) ? G3D_AS(G3DMesh, params[0]) : NULL;
+    void *tex = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
     return (int64_t)g3d_instances_create(mesh, tex);
 }
 int64_t g3d_instances_add_bgd(INSTANCE *my, int64_t *params) {
@@ -1435,12 +1452,12 @@ int64_t g3d_instances_set_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_instances_create_skinned_bgd(INSTANCE *my, int64_t *params) {
-    return (int64_t)g3d_instances_create_skinned((void *)(intptr_t)params[0],
-                                                 (void *)(intptr_t)params[1],
-                                                 (void *)(intptr_t)params[2]);
+    return (int64_t)g3d_instances_create_skinned(G3D_AS(G3DMesh, params[0]),
+                                                 G3D_AS(G3DTexture, params[1]),
+                                                 G3D_AS(G3DModel, params[2]));
 }
 int64_t g3d_model_set_gpu_skin_bgd(INSTANCE *my, int64_t *params) {
-    g3d_model_set_gpu_skin((G3DModel *)(intptr_t)params[0], (int)params[1]);
+    g3d_model_set_gpu_skin(G3D_AS(G3DModel, params[0]), (int)params[1]);
     return 1;
 }
 int64_t g3d_instances_set_wind_bgd(INSTANCE *my, int64_t *params) {
@@ -1492,7 +1509,7 @@ int64_t g3d_worldgen_tile_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)g3d_worldgen_tile((int)params[0], (int)params[1], (int)params[2],
                                       *(float *)&params[3], (int)params[4],
                                       *(float *)&params[5], *(float *)&params[6],
-                                      (void *)(intptr_t)params[7]);
+                                      G3D_AS(G3DTexture, params[7]));
 }
 int64_t g3d_worldgen_tile_free_bgd(INSTANCE *my, int64_t *params) {
     g3d_worldgen_tile_free((int)params[0]); return 1;
@@ -1501,8 +1518,8 @@ int64_t g3d_worldgen_set_water_depth_bgd(INSTANCE *my, int64_t *params) {
     g3d_worldgen_set_water_depth(*(float *)&params[0]); return 1;
 }
 int64_t g3d_worldgen_set_biome_textures_bgd(INSTANCE *my, int64_t *params) {
-    g3d_worldgen_set_biome_textures((void *)(intptr_t)params[0], (void *)(intptr_t)params[1],
-                                    (void *)(intptr_t)params[2], (void *)(intptr_t)params[3],
+    g3d_worldgen_set_biome_textures(G3D_AS(G3DTexture, params[0]), G3D_AS(G3DTexture, params[1]),
+                                    G3D_AS(G3DTexture, params[2]), G3D_AS(G3DTexture, params[3]),
                                     *(float *)&params[4]);
     return 1;
 }
@@ -1522,8 +1539,8 @@ int64_t g3d_instances_count_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)g3d_instances_count((int)params[0]);
 }
 int64_t g3d_scatter_model_bgd(INSTANCE *my, int64_t *params) {
-    void *model = (params[0] > 0) ? (void *)(intptr_t)params[0] : NULL;
-    void *terrain = (params[1] > 0) ? (void *)(intptr_t)params[1] : NULL;
+    void *model = (params[0] > 0) ? G3D_AS(G3DModel, params[0]) : NULL;
+    void *terrain = (params[1] > 0) ? G3D_AS(G3DMesh, params[1]) : NULL;
     int count = (int)params[2];
     float area = *(float *)&params[3];
     float target_h = *(float *)&params[4];
@@ -1630,7 +1647,7 @@ int64_t g3d_pick_terrain_bgd(INSTANCE *my, int64_t *params) {
     float sy = *(float *)&params[2];
     float w = *(float *)&params[3];
     float h = *(float *)&params[4];
-    G3DMesh *terrain = (params[5] > 0) ? (G3DMesh *)(intptr_t)params[5] : NULL;
+    G3DMesh *terrain = (params[5] > 0) ? G3D_AS(G3DMesh, params[5]) : NULL;
     return g3d_pick_terrain(cam, sx, sy, w, h, terrain);
 }
 int64_t g3d_pick_entity_bgd(INSTANCE *my, int64_t *params) {
@@ -1656,17 +1673,17 @@ int64_t g3d_paint_create_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(intptr_t)c;
 }
 int64_t g3d_paint_fill_bgd(INSTANCE *my, int64_t *params) {
-    G3DPaintCanvas *c = (G3DPaintCanvas *)(intptr_t)params[0];
-    G3DTexture *src = (params[1] > 0) ? (G3DTexture *)(intptr_t)params[1] : NULL;
+    G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[0]);
+    G3DTexture *src = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
     float tiling = *(float *)&params[2];
     g3d_paint_fill(c, src, tiling);
     g3d_paint_upload(c);
     return 1;
 }
 int64_t g3d_terrain_paint_bgd(INSTANCE *my, int64_t *params) {
-    G3DMesh *terrain = (G3DMesh *)(intptr_t)params[0];
-    G3DPaintCanvas *c = (G3DPaintCanvas *)(intptr_t)params[1];
-    G3DTexture *src = (params[2] > 0) ? (G3DTexture *)(intptr_t)params[2] : NULL;
+    G3DMesh *terrain = G3D_AS(G3DMesh, params[0]);
+    G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[1]);
+    G3DTexture *src = (params[2] > 0) ? G3D_AS(G3DTexture, params[2]) : NULL;
     float st = *(float *)&params[3];
     float wx = *(float *)&params[4];
     float wz = *(float *)&params[5];
@@ -1675,11 +1692,11 @@ int64_t g3d_terrain_paint_bgd(INSTANCE *my, int64_t *params) {
     return g3d_terrain_paint(terrain, c, src, st, wx, wz, radius, opacity);
 }
 int64_t g3d_paint_get_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DPaintCanvas *c = (G3DPaintCanvas *)(intptr_t)params[0];
+    G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[0]);
     return (int64_t)(intptr_t)g3d_paint_get_texture(c);
 }
 int64_t g3d_paint_save_bgd(INSTANCE *my, int64_t *params) {
-    G3DPaintCanvas *c = (G3DPaintCanvas *)(intptr_t)params[0];
+    G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[0]);
     const char *file = (const char *)string_get(params[1]);
     int r = g3d_paint_save(c, file);
     string_discard(params[1]);
@@ -1715,7 +1732,7 @@ int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_clear_collider((int)params[0]); return 1;
 }
 int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *t = (params[1] > 0) ? (G3DTexture *)(intptr_t)params[1] : NULL;
+    G3DTexture *t = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
     g3d_cloth_set_texture((int)params[0], t ? t->gl_handle : 0);
     return 1;
 }
@@ -1782,9 +1799,9 @@ int64_t g3d_cloth_update_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_update((int)params[0], *(float *)&params[1]); return 1;
 }
 int64_t g3d_scatter_mesh_bgd(INSTANCE *my, int64_t *params) {
-    void *mesh = (params[0] > 0) ? (void *)(intptr_t)params[0] : NULL;
-    void *tex = (params[1] > 0) ? (void *)(intptr_t)params[1] : NULL;
-    void *terrain = (params[2] > 0) ? (void *)(intptr_t)params[2] : NULL;
+    void *mesh = (params[0] > 0) ? G3D_AS(G3DMesh, params[0]) : NULL;
+    void *tex = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
+    void *terrain = (params[2] > 0) ? G3D_AS(G3DMesh, params[2]) : NULL;
     int count = (int)params[3];
     float area = *(float *)&params[4];
     float smin = *(float *)&params[5];
@@ -1825,7 +1842,7 @@ int64_t g3d_flow_add_bgd(INSTANCE *my, int64_t *params) {
     return g3d_flow_add(tx, ty, tz, bx, by, bz, width, speed, tiling);
 }
 int64_t g3d_flow_add_river_bgd(INSTANCE *my, int64_t *params) {
-    void *terrain = (void *)(intptr_t)params[0];
+    void *terrain = G3D_AS(G3DMesh, params[0]);
     float x0 = *(float *)&params[1];
     float z0 = *(float *)&params[2];
     float x1 = *(float *)&params[3];
@@ -1838,7 +1855,7 @@ int64_t g3d_flow_add_river_bgd(INSTANCE *my, int64_t *params) {
                               tiling);
 }
 int64_t g3d_flow_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *tex = (G3DTexture *)(intptr_t)params[0];
+    G3DTexture *tex = G3D_AS(G3DTexture, params[0]);
     g3d_flow_set_texture(tex ? tex->gl_handle : 0);
     return 1;
 }
@@ -2035,16 +2052,16 @@ int64_t g3d_wall_ray_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t) * (int32_t *)&v;
 }
 int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params) {
-    return g3d_collider_add_model((void*)(intptr_t)params[0], *(float*)&params[1],
+    return g3d_collider_add_model(G3D_AS(G3DModel, params[0]), *(float*)&params[1],
                                   *(float*)&params[2], *(float*)&params[3], *(float*)&params[4]);
 }
 int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params) {
-    return g3d_collider_add_model_yaw((void*)(intptr_t)params[0], *(float*)&params[1], *(float*)&params[2],
+    return g3d_collider_add_model_yaw(G3D_AS(G3DModel, params[0]), *(float*)&params[1], *(float*)&params[2],
                                       *(float*)&params[3], *(float*)&params[4], *(float*)&params[5]);
 }
 int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params) {
     return g3d_rigidbody_create_convex_model(*(float*)&params[0], *(float*)&params[1],
-                                             *(float*)&params[2], (void*)(intptr_t)params[3],
+                                             *(float*)&params[2], G3D_AS(G3DModel, params[3]),
                                              *(float*)&params[4], *(float*)&params[5]);
 }
 #else
@@ -2103,14 +2120,14 @@ int64_t g3d_rigidbody_create_cylinder_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_rigidbody_create_convex_bgd(INSTANCE *my, int64_t *params) {
     return g3d_rigidbody_create_convex(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
-                                       (void *)(intptr_t)params[3], (int)params[4],
+                                       G3D_AS(G3DModel, params[3]), (int)params[4],
                                        *(float *)&params[5], *(float *)&params[6]);
 }
 int64_t g3d_rigidbody_set_ccd_bgd(INSTANCE *my, int64_t *params) {
     g3d_rigidbody_set_ccd((int)params[0], (int)params[1]); return 1;
 }
 int64_t g3d_collider_add_mesh_bgd(INSTANCE *my, int64_t *params) {
-    return g3d_collider_add_mesh((void *)(intptr_t)params[0], (int)params[1],
+    return g3d_collider_add_mesh(G3D_AS(G3DModel, params[0]), (int)params[1],
                                  *(float *)&params[2], *(float *)&params[3],
                                  *(float *)&params[4], *(float *)&params[5]);
 }
@@ -2579,7 +2596,7 @@ void __bgdexport( libmod_3d, module_finalize )() {
 #include "libmod_3d_animator.h"
 #define F(i) (*(float *)&params[i])
 int64_t g3d_animator_create_bgd(INSTANCE *my, int64_t *params) {
-    return (int64_t)g3d_animator_create((G3DModel *)(intptr_t)params[0]);
+    return (int64_t)g3d_animator_create(G3D_AS(G3DModel, params[0]));
 }
 int64_t g3d_animator_destroy_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(g3d_animator_destroy((int)params[0]), 0);

@@ -9,6 +9,7 @@
  */
 
 #include "g3d.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_scene.h"
@@ -342,9 +343,9 @@ int64_t g3d_primitive_column(int64_t blocks) {
 /* ---- Niveles binarios (.lvl): ver libmod_3d_lvl.h ---- */
 
 
-int64_t g3d_lvl_planes(int64_t l) { return g3d_lvl_plane_count((G3DLvl *)(intptr_t)l); }
-int64_t g3d_lvl_w(int64_t l, int64_t plane) { return g3d_lvl_width((G3DLvl *)(intptr_t)l, (int)plane); }
-int64_t g3d_lvl_h(int64_t l, int64_t plane) { return g3d_lvl_height((G3DLvl *)(intptr_t)l, (int)plane); }
+int64_t g3d_lvl_planes(int64_t l) { return g3d_lvl_plane_count(G3D_AS(G3DLvl, l)); }
+int64_t g3d_lvl_w(int64_t l, int64_t plane) { return g3d_lvl_width(G3D_AS(G3DLvl, l), (int)plane); }
+int64_t g3d_lvl_h(int64_t l, int64_t plane) { return g3d_lvl_height(G3D_AS(G3DLvl, l), (int)plane); }
 
 
 /* Padre de creacion: lo que se cree despues cuelga de esa entidad (-1 = nada). Ver g3d_entity_impl_set_spawn_parent. */
@@ -439,7 +440,7 @@ int64_t g3d_material_set_parallax(int64_t material_id, float depth) {
 }
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
     /* (material, type 1=normal/2=metallic/3=roughness/4=alturas (relieve), texture handle) */
-    g3d_material_impl_set_map((int)material_id, (int)map_type, (void *)(intptr_t)map_texture);
+    g3d_material_impl_set_map((int)material_id, (int)map_type, G3D_AS(G3DTexture, map_texture));
     return 1;
 }
 
@@ -476,7 +477,7 @@ int64_t g3d_model_load_gltf(const char *filename) {
 /* G3D_MODEL_UNLOAD(model): libera el modelo, sus mallas y sus texturas. Antes: destruir la escena y las colisiones que lo usan. */
 int64_t g3d_model_unload(int64_t model) {
     if (model == 0 || model == -1) return 0;
-    g3d_gltf_unload((G3DModel *)(intptr_t)model);
+    g3d_gltf_unload(G3D_AS(G3DModel, model));
     return 1;
 }
 
@@ -653,7 +654,7 @@ int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, 
     for (uint32_t i = 0; i < model->mesh_count; i++) {
         if (!name_starts_ci(model->meshes[i].name, name)) continue;
         if (model->mesh_outline && model->mesh_outline[i]) continue;
-        void *t = texture > 0 ? (void *)(intptr_t)texture : NULL;
+        void *t = texture > 0 ? G3D_AS(G3DTexture, texture) : NULL;
         if (!t && type == 4 && model->mesh_textures && model->mesh_textures[i]) t = g3d_texture_auto_height((G3DTexture *)model->mesh_textures[i]);
         if (!t && texture > 0) continue;
         if (!*arr) { *arr = (void **)calloc(model->mesh_count, sizeof(void *)); if (!*arr) return n; }
@@ -674,9 +675,10 @@ int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t 
     if (!model || model->mesh_count == 0 || map <= 0) return 0;
     G3DSplatSet *set = (G3DSplatSet *)calloc(1, sizeof(G3DSplatSet));
     if (!set) return 0;
-    set->map = (void *)(intptr_t)map;
+    set->map = G3D_AS(G3DTexture, map);
+    if (!set->map) { free(set); return 0; }
     int64_t L[4] = { sand, grass, rock, snow };
-    for (int k = 0; k < 4; k++) set->layer[k] = L[k] > 0 ? (void *)(intptr_t)L[k] : NULL;
+    for (int k = 0; k < 4; k++) set->layer[k] = L[k] > 0 ? G3D_AS(G3DTexture, L[k]) : NULL;
     set->scale = scale > 0.0f ? scale : 0.1f;
     if (!model->mesh_splat) model->mesh_splat = (void **)calloc(model->mesh_count, sizeof(void *));
     if (!model->mesh_splat) { free(set); return 0; }
@@ -751,15 +753,15 @@ static float g3d_node_axis(void *mp, int node, int comp) {
     return m->node_global[node].m[12 + comp] + m->skin_offset[comp];
 }
 float g3d_model_node_x(int64_t model, int64_t node) {
-    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 0);
+    float v = g3d_node_axis(G3D_AS(G3DModel, model), (int)node, 0);
     return v;
 }
 float g3d_model_node_y(int64_t model, int64_t node) {
-    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 1);
+    float v = g3d_node_axis(G3D_AS(G3DModel, model), (int)node, 1);
     return v;
 }
 float g3d_model_node_z(int64_t model, int64_t node) {
-    float v = g3d_node_axis((void *)(intptr_t)model, (int)node, 2);
+    float v = g3d_node_axis(G3D_AS(G3DModel, model), (int)node, 2);
     return v;
 }
 
@@ -814,12 +816,12 @@ int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_flo
     return (int)mesh->vertex_count;
 }
 
-float g3d_model_submesh_cx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 0, 0); return v; }
-float g3d_model_submesh_cy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 1, 0); return v; }
-float g3d_model_submesh_cz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 2, 0); return v; }
-float g3d_model_submesh_hx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 0, 1); return v; }
-float g3d_model_submesh_hy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 1, 1); return v; }
-float g3d_model_submesh_hz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb((void*)(intptr_t)model, (int)submesh, 2, 1); return v; }
+float g3d_model_submesh_cx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 0, 0); return v; }
+float g3d_model_submesh_cy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 1, 0); return v; }
+float g3d_model_submesh_cz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 2, 0); return v; }
+float g3d_model_submesh_hx(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 0, 1); return v; }
+float g3d_model_submesh_hy(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 1, 1); return v; }
+float g3d_model_submesh_hz(int64_t model, int64_t submesh) { float v = g3d_submesh_aabb(G3D_AS(G3DModel, model), (int)submesh, 2, 1); return v; }
 
 
 /* Merge ALL of a model's submeshes into one mesh (positions scaled by s), then
@@ -1129,6 +1131,7 @@ int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, flo
     G3DEntity *e = g3d_entity_impl_get(ent);
     if (!e) { g3d_material_impl_destroy(mat); return -1; }
     G3DTexture *t = &screen_tex[m->id];
+    g3d_handle_add(G3D_HT_G3DTexture, t);
     t->gl_handle = (uint32_t)gl_texture;
     t->width = (uint32_t)tex_w; t->height = (uint32_t)tex_h; t->channels = 4; t->gpu_uploaded = 1;
     m->from_spawn = 1; m->screen = 1; m->roughness = 1.0f;

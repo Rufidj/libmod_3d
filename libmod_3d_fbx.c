@@ -4,6 +4,7 @@
  * Designed for Mixamo-style exports (one skinned mesh + skeleton + animation stacks).
  */
 #include "libmod_3d_fbx.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include "ufbx.h"
 #include <stdio.h>
@@ -168,6 +169,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     if (!scene) { fprintf(stderr, "G3D: FBX load failed: %s (%s)\n", filepath, err.description.data); return NULL; }
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
+    g3d_handle_add(G3D_HT_G3DModel, model);
 
     /* ---- node hierarchy ---- */
     int nc = (int)scene->nodes.count;
@@ -323,7 +325,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
             if (scount >= scap) { scap*=2; meshes=realloc(meshes,scap*sizeof(G3DMesh));
                 textures=realloc(textures,scap*sizeof(void*)); normals=realloc(normals,scap*sizeof(void*));
                 metals=realloc(metals,scap*sizeof(void*)); roughs=realloc(roughs,scap*sizeof(void*)); }
-            meshes[scount] = *m; free(m);   /* upload happens after recentering */
+            meshes[scount] = *m; g3d_handle_del(m); free(m);   /* upload happens after recentering */
             textures[scount] = normals[scount] = metals[scount] = roughs[scount] = NULL;
             if ((int)mesh->materials.count > matg) {
                 ufbx_material *mat = mesh->materials.data[matg];
@@ -337,7 +339,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     }
     free(node_to_joint);
 
-    if (scount == 0) { fprintf(stderr, "G3D: FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); free(model); return NULL; }
+    if (scount == 0) { fprintf(stderr, "G3D: FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); g3d_handle_del(model); free(model); return NULL; }
 
     /* Recenter: rest the bottom on Y=0 and centre on X/Z (like the glTF loader), so
        placing at terrain height sits the model ON the ground instead of half-buried.

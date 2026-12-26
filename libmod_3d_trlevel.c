@@ -18,6 +18,7 @@
  */
 
 #include "libmod_3d_trlevel.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include "ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
 #include <stdio.h>
@@ -172,6 +173,8 @@ static G3DTexture *tr1_build_atlas(const unsigned char *tiles, int ntiles,
     }
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     if (!tex) { free(rgba); return NULL; }
     tex->width = w;
     tex->height = h;
@@ -630,7 +633,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
         TRRoom *rm = &rooms[i];
         if (rm->nidx == 0 || rm->nverts == 0) continue;
         G3DMesh *m = g3d_mesh_create("TRroom", rm->verts, rm->nverts, rm->idx, rm->nidx);
-        if (m) { meshes[sub] = *m; free(m); texs[sub] = atlas;
+        if (m) { meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas;
                  if (swater) swater[sub] = (unsigned char)rm->water; sub++; }
     }
 
@@ -657,7 +660,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             for (uint32_t k = 0; k < svn; k++) sidx[k] = k;
             G3DMesh *m = g3d_mesh_create("TRstatic", sv, svn, sidx, svn);
             free(sv); free(sidx);
-            if (m) { meshes[sub] = *m; free(m); texs[sub] = atlas;
+            if (m) { meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas;
                      if (swater) swater[sub] = 0; sub++; nstatic_built++; }
         }
     }
@@ -681,6 +684,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(texs); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = texs;
@@ -749,6 +753,7 @@ static G3DTexture *tr4_build_atlas(const unsigned char *t32, int ntiles) {
         rgba[i*4+3] = t32[i*4+3];
     }
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     if (!tex) { free(rgba); return NULL; }
     tex->width = w; tex->height = h; tex->channels = 4;
     tex->data = rgba; tex->data_size = (size_t)w * h * 4;
@@ -965,7 +970,7 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
         }
         G3DMesh *m = g3d_mesh_create("TR5room", fv, o2, fi, o2);
         free(fv); free(fi);
-        if (m) { g3d_mesh_upload_gpu(m); meshes[sub] = *m; free(m); texs[sub] = atlas; sub++; }
+        if (m) { g3d_mesh_upload_gpu(m); meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas; sub++; }
 
         ro = rend;
     }
@@ -974,6 +979,7 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
     if (sub == 0) { free(meshes); free(texs); return NULL; }
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(texs); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes; model->mesh_count = (uint32_t)sub;
     model->mesh_textures = texs; model->albedo_texture = atlas;
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
