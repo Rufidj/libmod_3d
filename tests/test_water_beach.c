@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include "g_rhi.h"   /* rhi_viewport: the RHI keeps its own copy of the viewport, which the captures use */
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_renderer.h"
@@ -81,7 +82,7 @@ int main(void){
     cam->far_plane=800; cam->aspect_ratio=(float)VW/VH;
     g3d_camera_look_at_impl(cam,vec3_make(10.0f,0.0f,0.0f),vec3_make(0,1,0));
     g3d_camera_update(cam);
-    glViewport(0,0,VW,VH);
+    rhi_viewport(0,0,VW,VH);
     Mat4 vp=mat4_multiply(g3d_camera_get_projection(cam),g3d_camera_get_view(cam));
     unsigned char*px=malloc(VW*VH*4);
     unsigned char*ref=malloc(VW*VH*4);
@@ -112,7 +113,7 @@ int main(void){
                 if(dr+dg+db>30) changed++;
             }
         }
-        if(pass==1){FILE*ff=fopen("/tmp/beach.ppm","wb"); fprintf(ff,"P6\n%d %d\n255\n",VW,VH);
+        if(pass==1){FILE*ff=fopen("beach.ppm","wb"); fprintf(ff,"P6\n%d %d\n255\n",VW,VH);
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,ff); fclose(ff);}
     }
     printf("2. el swash moja la arena\n");

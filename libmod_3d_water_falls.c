@@ -298,6 +298,9 @@ static void falls_build(void) {
     float ws = g3d_waterfield_world_size();
     const float *d = g3d_waterfield_depth_array();
     const float *t = g3d_waterfield_terrain_array();
+    /* Cells under an obstacle have no water (it was displaced) and their terrain is the river bed: seen as a cell like
+       any other, the water around a rock standing in a still lake "fell" into the hole down to the bed. They are solid. */
+    const unsigned char *ob = g3d_waterfield_obstacle_array();
     int i0, j0, i1, j1;
     if (!g3d_waterfield_wet_bounds(&i0, &j0, &i1, &j1)) return;
 
@@ -348,6 +351,7 @@ static void falls_build(void) {
                     int ni = ci + di[k], nj = cj + dj[k];
                     if (ni < 0 || nj < 0 || ni >= S || nj >= S) continue;
                     int nc = nj * S + ni;
+                    if (ob && ob[nc]) continue;          /* into a rock: not a fall */
                     float below = (d[nc] > 0.01f) ? (t[nc] + d[nc]) : t[nc];
                     float drop = surf - below;
                     if (drop > bestDrop) { bestDrop = drop; best = k; }

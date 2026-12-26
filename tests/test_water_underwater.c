@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include "g_rhi.h"   /* rhi_viewport: the RHI keeps its own copy of the viewport, which the captures use */
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_renderer.h"
@@ -65,7 +66,7 @@ int main(void){
         cam->aspect_ratio=(float)VW/VH;
         g3d_camera_look_at_impl(cam,vec3_make(0,-12,0),vec3_make(0,1,0));
         g3d_camera_update(cam);
-        glViewport(0,0,VW,VH);
+        rhi_viewport(0,0,VW,VH);
         glClearColor(0.45f,0.62f,0.85f,1.0f);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
@@ -78,7 +79,7 @@ int main(void){
         double r=0,g=0,b=0;
         for(int i=0;i<VW*VH;i++){r+=px[i*4];g+=px[i*4+1];b+=px[i*4+2];}
         R_[pass]=r/(VW*VH); G_[pass]=g/(VW*VH); B_[pass]=b/(VW*VH);
-        if(pass==1){FILE*f=fopen("/tmp/under.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
+        if(pass==1){FILE*f=fopen("under.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f);}
     }
     char b[200];

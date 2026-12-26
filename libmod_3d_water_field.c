@@ -782,6 +782,21 @@ static float wf_stable_step(float maxd) {
    mask actually CHANGED, so a rock that has not moved does not force everything
    keyed on the field (waterfall geometry, GPU uploads) to rebuild 30 times a
    second. */
+const unsigned char *g3d_waterfield_obstacle_array(void) { return W.active ? W.obst : NULL; }
+
+/* A cell an obstacle no longer covers gets back the water of a placed body (fill_basin, add_lake...): held cells only
+   give away what is ABOVE their level, so the hole left by a rock taken out of a still lake never refilled and the
+   water around it kept "falling" into it. */
+static void wf_refill_freed(const unsigned char *old_mask, const unsigned char *new_mask) {
+    if (!W.hold || !W.d) return;
+    for (int c = 0, N = W.side * W.side; c < N; c++) {
+        if (!old_mask[c] || (new_mask && new_mask[c])) continue;
+        if (W.hold[c] <= G3D_NO_WATER_TEST) continue;
+        float keep = W.hold[c] - W.terr[c];
+        if (W.d[c] < keep) W.d[c] = keep;
+    }
+}
+
 int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
     if (!W.active) return 0;
     int S = W.side, N = S * S;
@@ -790,6 +805,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
 
     if (n <= 0 || !boxes) {
         if (!W.obst) return 0;
+        wf_refill_freed(W.obst, NULL);
         free(W.obst); W.obst = NULL;
         W.revision = ++g_wf_revision_seq;
         return 0;
@@ -834,6 +850,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
             }
     }
 
+    if (W.obst) wf_refill_freed(W.obst, mask);
     free(W.obst);
     W.obst = mask;
     W.revision = ++g_wf_revision_seq;

@@ -67,7 +67,7 @@ int main(void){
     snprintf(b,sizeof b,"%.1f%% del frame",pct);
     printf("1. charcas entre colinas\n");
     check("el agua entre relieve se sigue viendo", pct > 8.0, b);
-    FILE*f=fopen("/tmp/shore.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
+    FILE*f=fopen("shore.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
     for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f);
     printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
     return fails?1:0;

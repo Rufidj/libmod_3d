@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <math.h>
 
+#include "g_rhi.h"   /* rhi_viewport: the RHI keeps its own copy of the viewport, which the captures use */
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_render.h"
@@ -123,7 +124,7 @@ int main(void) {
     g3d_camera_look_at_impl(cam, vec3_make(0.0f, 0.0f, 0.0f), vec3_make(0, 1, 0));
     g3d_camera_update(cam);
 
-    glViewport(0, 0, VW, VH);
+    rhi_viewport(0, 0, VW, VH);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 
     printf("3. tessellated path (ultra)\n");
@@ -155,7 +156,7 @@ int main(void) {
     check("fallback water rasterised", lit > 2000, buf);
 
     /* Save both for eyeballing. */
-    FILE *f = fopen("/tmp/water_flat.ppm", "wb");
+    FILE *f = fopen("water_flat.ppm", "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", VW, VH);
         for (int y = VH - 1; y >= 0; y--)
@@ -167,7 +168,7 @@ int main(void) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     g3d_water_render(cam, 0);
     glReadPixels(0, 0, VW, VH, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    f = fopen("/tmp/water_tess.ppm", "wb");
+    f = fopen("water_tess.ppm", "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", VW, VH);
         for (int y = VH - 1; y >= 0; y--)
@@ -258,7 +259,7 @@ int main(void) {
     printf("7. the scene capture follows the actual viewport\n");
     {
         int vw = VW / 2, vh = VH / 3;
-        glViewport(0, 0, vw, vh);
+        rhi_viewport(0, 0, vw, vh);
         unsigned int cap = g3d_renderer_capture_scene();
         check("capture returned a texture", cap != 0, "");
         GLint gw = 0, gh = 0;
@@ -276,7 +277,7 @@ int main(void) {
         snprintf(buf, sizeof(buf), "captured %dx%d, viewport %dx%d", gw, gh, vw, vh);
         check("depth capture size matches the viewport", gw == vw && gh == vh, buf);
         glBindTexture(GL_TEXTURE_2D, 0);
-        glViewport(0, 0, VW, VH);
+        rhi_viewport(0, 0, VW, VH);
     }
 
     /* Falls must appear where the field really drops and nowhere else. */

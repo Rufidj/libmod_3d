@@ -722,8 +722,8 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
         cv = (G3DVertex *)G3D_XREALLOC(cv, (size_t)vc * sizeof(G3DVertex));
         if (*count >= *cap) {
             *cap = *cap ? *cap * 2 : 64;
-            *list = (G3DMesh *)realloc(*list, (size_t)*cap * sizeof(G3DMesh));
-            *tlist = (void **)realloc(*tlist, (size_t)*cap * sizeof(void *));
+            *list = (G3DMesh *)G3D_XREALLOC(*list, (size_t)*cap * sizeof(G3DMesh));
+            *tlist = (void **)G3D_XREALLOC(*tlist, (size_t)*cap * sizeof(void *));
         }
         mesh_own_buffers(&(*list)[*count], src->name, cv, vc, ci, ic);   /* conserva el nombre del material */
         memcpy((*list)[*count].emissive, src->emissive, sizeof(src->emissive));

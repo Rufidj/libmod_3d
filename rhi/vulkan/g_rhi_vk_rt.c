@@ -52,8 +52,15 @@ static struct rt_sub { int blk; VkDeviceSize off, size; } *rts;
 static uint32_t nrts, caprts, *rts_libres, nlibres;
 static struct { long long bytes, reservado; int n; } RTM;   /* estadistica (G3D_VK_FPS / RT-MEM) */
 
+/* p = realloc(p, n) loses p when memory runs out and the next write crashes far away: stop here and say why. */
+static void *rt_xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n);
+    if (!q && n) { rhi_log(1, "VK: out of memory (%lu bytes) in the ray tracing tables", (unsigned long)n); abort(); }
+    return q;
+}
+
 static void rt_fr_insert(struct rt_blk *k, int at, VkDeviceSize off, VkDeviceSize size) {
-    if (k->nfr == k->capfr) { k->capfr = k->capfr ? k->capfr * 2 : 16; k->fr = realloc(k->fr, k->capfr * sizeof(rt_range)); }
+    if (k->nfr == k->capfr) { k->capfr = k->capfr ? k->capfr * 2 : 16; k->fr = rt_xrealloc(k->fr, k->capfr * sizeof(rt_range)); }
     memmove(k->fr + at + 1, k->fr + at, (k->nfr - at) * sizeof(rt_range)); k->fr[at].off = off; k->fr[at].size = size; k->nfr++;
 }
 static void rt_fr_remove(struct rt_blk *k, int at) { memmove(k->fr + at, k->fr + at + 1, (k->nfr - at - 1) * sizeof(rt_range)); k->nfr--; }
@@ -80,7 +87,7 @@ static rt_mem rt_sub_alloc(VkDeviceSize size, VkDeviceSize al, uint32_t type, in
         VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, bs, type };
         VkDeviceMemory m;
         if (vkAllocateMemory(V.dev, &ai, NULL, &m) != VK_SUCCESS) { rhi_log(1, "VK: ray tracing out of memory (block of %.0f MB, %.0f MB already)\n", bs / 1048576.0, RTM.reservado / 1048576.0); return 0; }
-        rtb = realloc(rtb, (nrtb + 1) * sizeof(*rtb)); bi = nrtb++;
+        rtb = rt_xrealloc(rtb, (nrtb + 1) * sizeof(*rtb)); bi = nrtb++;
         memset(&rtb[bi], 0, sizeof(rtb[bi])); rtb[bi].mem = m; rtb[bi].size = bs; rtb[bi].type = type; rtb[bi].host = host;
         if (host) VKC(vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, (void **)&rtb[bi].map));
         rt_fr_insert(&rtb[bi], 0, 0, bs); RTM.reservado += (long long)bs;
@@ -88,7 +95,7 @@ static rt_mem rt_sub_alloc(VkDeviceSize size, VkDeviceSize al, uint32_t type, in
     }
     uint32_t id;
     if (nlibres) id = rts_libres[--nlibres];
-    else { if (nrts == caprts) { caprts = caprts ? caprts * 2 : 256; rts = realloc(rts, caprts * sizeof(*rts)); rts_libres = realloc(rts_libres, caprts * sizeof(uint32_t)); } id = nrts++; }
+    else { if (nrts == caprts) { caprts = caprts ? caprts * 2 : 256; rts = rt_xrealloc(rts, caprts * sizeof(*rts)); rts_libres = rt_xrealloc(rts_libres, caprts * sizeof(uint32_t)); } id = nrts++; }
     rts[id].blk = bi; rts[id].off = off; rts[id].size = size; RTM.bytes += (long long)size; RTM.n++;
     return id + 1;
 }
@@ -235,7 +242,7 @@ void rhi_vk_blas_destroy(rhi_blas *b) {
    instancia). Un hueco liberado no se reusa hasta que la GPU ha acabado los fotogramas que podian leerlo. */
 static void rt_tex_forget(rhi_texture *t) {
     if (!t || !t->rt_slot) return;
-    if (RT.ntpend == RT.captpend) { RT.captpend = RT.captpend ? RT.captpend * 2 : 64; RT.tpend = realloc(RT.tpend, RT.captpend * sizeof(*RT.tpend)); }
+    if (RT.ntpend == RT.captpend) { RT.captpend = RT.captpend ? RT.captpend * 2 : 64; RT.tpend = rt_xrealloc(RT.tpend, RT.captpend * sizeof(*RT.tpend)); }
     RT.tpend[RT.ntpend].slot = (uint32_t)t->rt_slot - 1; RT.tpend[RT.ntpend].frame = V.frame_no; RT.ntpend++;
     t->rt_slot = 0;
 }
@@ -243,7 +250,7 @@ int rhi_vk_rt_texture_slot(rhi_texture *t) {
     if (!RT.refl || !t || !t->view || t->cube || t->depth || t->layers > 1) return -1;
     if (t->rt_slot) return t->rt_slot - 1;
     for (uint32_t i = 0; i < RT.ntpend; ) {    /* huecos ya fuera de uso */
-        if (RT.tpend[i].frame + FRAMES < V.frame_no) { RT.tfree = realloc(RT.tfree, (RT.ntfree + 1) * sizeof(uint32_t)); RT.tfree[RT.ntfree++] = RT.tpend[i].slot; RT.tpend[i] = RT.tpend[--RT.ntpend]; }
+        if (RT.tpend[i].frame + FRAMES < V.frame_no) { RT.tfree = rt_xrealloc(RT.tfree, (RT.ntfree + 1) * sizeof(uint32_t)); RT.tfree[RT.ntfree++] = RT.tpend[i].slot; RT.tpend[i] = RT.tpend[--RT.ntpend]; }
         else i++;
     }
     uint32_t slot;
@@ -275,7 +282,7 @@ static uint16_t rt_half(float f) {   /* float -> half (sin NaN; satura a 65504) 
    tex: hueco de rhi_vk_rt_texture_slot (-1 = sin textura); rgba: color del material (canales en raiz cuadrada); flags: 1 = emisivo */
 void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis) {
     if (!b || !b->built || RT.ninst >= RT_MAXINST) return;
-    if (RT.ninst == RT.capinst) { RT.capinst = RT.capinst ? RT.capinst * 2 : 1024; RT.inst = realloc(RT.inst, RT.capinst * sizeof(*RT.inst)); }
+    if (RT.ninst == RT.capinst) { RT.capinst = RT.capinst ? RT.capinst * 2 : 1024; RT.inst = rt_xrealloc(RT.inst, RT.capinst * sizeof(*RT.inst)); }
     uint32_t k = RT.ninst++;
     VkAccelerationStructureInstanceKHR *in = &RT.inst[k]; memset(in, 0, sizeof(*in));
     for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) in->transform.matrix[r][c] = m[c * 4 + r];

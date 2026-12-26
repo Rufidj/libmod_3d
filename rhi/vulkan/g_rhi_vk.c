@@ -66,9 +66,15 @@ static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
     }
     fflush(stderr); signal(sig, SIG_DFL); raise(sig);
 }
+/* Only in the PS5 build (G3D_VK_PS5), and only for signals nobody handles yet: a handler the program installed wins. */
 static void vk_ps5_crash_install(void) {
     struct sigaction sa; memset(&sa, 0, sizeof(sa)); sa.sa_sigaction = vk_ps5_crash; sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+    const int sigs[] = { SIGSEGV, SIGBUS, SIGILL };
+    for (int i = 0; i < 3; i++) {
+        struct sigaction old;
+        if (sigaction(sigs[i], NULL, &old) == 0 && !(old.sa_flags & SA_SIGINFO) && old.sa_handler == SIG_DFL)
+            sigaction(sigs[i], &sa, NULL);
+    }
 }
 #else
 /* PC: Vulkan se carga en ejecucion (volk, con el vkGetInstanceProcAddr del cargador que abre SDL): si el equipo no tiene

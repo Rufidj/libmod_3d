@@ -19,10 +19,11 @@
 static float terr[S*S];
 static int fails = 0;
 
-/* Se cuentan las gotas sustituyendo la salida del sistema de particulas. */
+/* Drops are counted by intercepting the particle system: the test links with -Wl,--wrap=g3d_particles_burst, so the
+   engine's calls land here instead of in libmod_3d_particles.c. */
 int   g_bursts = 0, g_droplets = 0;
 float g_low = 1e9f, g_high = -1e9f;
-void g3d_particles_burst(float x, float y, float z, int count, float speed,
+void __wrap_g3d_particles_burst(float x, float y, float z, int count, float speed,
                          float size, float life, float r, float g, float b) {
     (void)x; (void)z; (void)speed; (void)size; (void)life; (void)r; (void)g; (void)b;
     g_bursts++; g_droplets += count;

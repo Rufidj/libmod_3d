@@ -8,13 +8,18 @@
  *
  * Every object is registered when it is allocated and removed when it is
  * freed. G3D_AS(type, value) turns a value from the program into a pointer:
- *   - 0 or a negative value gives NULL without error (the program's "none";
- *     loads return -1 when they fail, and that failure is reported there);
+ *   - 0 or -1 gives NULL without error (the program's "none"; loads return -1
+ *     when they fail, and that failure is reported there). Other negative
+ *     values are checked like any other: on Android arm64 heap pointers carry a
+ *     tag in the top byte and are negative as an int64;
  *   - an object of that type that is alive gives its pointer;
  *   - anything else gives NULL and raises an error (g3d_raise): in BennuGD3 it
  *     goes to ONERROR (fatal without a handler, as a wrong process id); in
  *     BennuGD2 it is printed once per function and the call does nothing.
  * A mesh is also valid when it lies inside the mesh array of a live model.
+ *
+ * Limitation: identifiers are addresses. If an object is freed and a new one of the same type is allocated at the same
+ * address, the old identifier is accepted and names the new object (it no longer crashes, but it is not detected).
  */
 #ifndef LIBMOD_3D_HANDLE_H
 #define LIBMOD_3D_HANDLE_H
@@ -32,9 +37,15 @@ enum {
     G3D_HT_COUNT
 };
 
-/* Error codes for ERROR_CODE() (BennuGD3). 5 = BGC_ERR_OTHER of bgdcore. */
+/* Error codes for ERROR_CODE() (BennuGD3): BGC_ERR_OTHER of bgdcore (rterror.h). */
+#ifdef __BGD3__
+#include <bgdcore/rterror.h>
+#define G3D_ERR_INVALID_HANDLE BGC_ERR_OTHER
+#define G3D_ERR_LOAD           BGC_ERR_OTHER
+#else
 #define G3D_ERR_INVALID_HANDLE 5
 #define G3D_ERR_LOAD           5
+#endif
 
 void  g3d_handle_add(int type, const void *p);
 void  g3d_handle_del(const void *p);

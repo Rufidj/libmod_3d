@@ -52,7 +52,7 @@ int main(void){
     for(int i=0;i<tot;i++)
         if(px[i*4]>170&&px[i*4+1]>170&&px[i*4+2]>170) white++;
     printf("pixeles blancos (espuma): %ld de %ld = %.2f%%\n",white,tot,100.0*white/tot);
-    FILE*f=fopen("/tmp/plain.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
+    FILE*f=fopen("plain.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
     for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f);
     fclose(f);
     return white*100/tot > 5 ? 1 : 0;

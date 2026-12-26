@@ -164,7 +164,7 @@ static void program_name(const char *fn, char *out, size_t n) {
 }
 
 void *g3d_handle_get(int type, int64_t value, const char *fn) {
-    if (value <= 0) return NULL;                /* 0 and the -1 of a failed load: "none" */
+    if (value == 0 || value == -1) return NULL; /* "none" and the -1 of a failed load (tagged pointers are < 0) */
     void *p = (void *)(intptr_t)value;
     if (g3d_handle_valid(type, p)) return p;
     char name[96];
@@ -176,9 +176,7 @@ void *g3d_handle_get(int type, int64_t value, const char *fn) {
 
 /* ---------------------------------------------------------------- errors */
 
-#ifdef __BGD3__
-extern int bgc_rt_error_raise(int64_t code, const char *message);
-#endif
+/* bgc_rt_error_raise: bgdcore/rterror.h, included by libmod_3d_handle.h in BennuGD3 */
 
 static char g_last_error[256];
 static int  g_strict;
@@ -266,4 +264,10 @@ void g3d_log(int level, const char *fmt, ...) {
     size_t n = strlen(line);
     while (n && line[n - 1] == '\n') line[--n] = 0;  /* the old messages carried their own newline */
     fprintf(out, "%s%s\n", prefix[level], line);
+}
+
+void g3d_out_of_memory(unsigned long bytes, const char *file, int line) {
+    g3d_log(G3D_LOG_ERROR, "out of memory (%lu bytes) at %s:%d", bytes, file, line);
+    if (!g3d_log_on(G3D_LOG_ERROR)) fprintf(stderr, "G3D error: out of memory (%lu bytes) at %s:%d\n", bytes, file, line);
+    abort();
 }
