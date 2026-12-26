@@ -101,11 +101,12 @@ void test_matrix() {
     }
 
     /* Transpose */
-    Mat4 m = mat4_make(1, 2, 3, 4,    /* Col 0 */
-                       5, 6, 7, 8,    /* Col 1 */
-                       9, 10, 11, 12, /* Col 2 */
-                       13, 14, 15, 16); /* Col 3 */
-    // (This syntax doesn't exist, just conceptual)
+    Mat4 m;
+    for (int i = 0; i < 16; i++) m.m[i] = (float)(i + 1);
+    Mat4 mt = mat4_transpose(m);
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++)
+            assert(mt.m[k * 4 + r] == m.m[r * 4 + k]);
 
     /* TRS composition */
     Vec3 translation = vec3_make(1, 2, 3);
