@@ -1269,6 +1269,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_SKY_OCCLUSION", "F", TYPE_INT, g3d_set_sky_occlusion_bgd),
     FUNC(NULL, NULL, 0, NULL)};
 
+#ifdef __BGD3__
+/* En BennuGD3 las locales de los procesos 3D (x, y, z, graph, file, alpha, flags...) las define libmod_gfx:
+   al importar libmod_3d se carga tambien, como en el interprete. Sin esto, bgd3c -t c fallaba con
+   "la variable local 'x' no existe en el programa" si el juego no importaba libmod_gfx. */
+char * __bgdexport( libmod_3d, modules_dependency )[] = {
+    "libmod_gfx",
+    NULL
+};
+#endif
+
 /* Hooks del módulo */
 void __bgdexport( libmod_3d, module_initialize )();
 void __bgdexport( libmod_3d, module_finalize )();

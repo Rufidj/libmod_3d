@@ -49,7 +49,8 @@ void g3d_native_fini( void ) { libmod_3d_module_finalize(); }
 
 with open(os.path.join(out, 'libmod_3d.bgdn'), 'w') as f:
     f.write('# libmod_3d.bgdn - generado por bgd3/gen_native.py: no editar\n')
-    f.write('@libdir %s\n@lib g3dnative\n@ldflags -Wl,-rpath,%s\n\n' % (libdir, libdir))
+    # -rpath solo fuera de Windows (alli las DLL se buscan junto al .exe), como los modulos oficiales
+    f.write('@libdir %s\n@lib g3dnative\n@ldflags[!windows] -Wl,-rpath,%s\n\n' % (libdir, libdir))
     f.write('@init\n    { void g3d_native_init( const int64_t * ); static const int64_t o[] = { %s }; g3d_native_init( o ); }\n@end\n\n' %
             ', '.join('$loc(%s)' % l for l in locs))
     f.write('@fini\n    { void g3d_native_fini( void ); g3d_native_fini(); }\n@end\n\n')
