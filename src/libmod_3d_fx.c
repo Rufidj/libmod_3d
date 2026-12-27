@@ -7,6 +7,8 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_math.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_heat.h"
+#include "libmod_3d_light.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -24,7 +26,9 @@ static FxP g_fx[FX_MAX];
 static int g_fx_head = 0;
 static int g_fx_act[FX_MAX], g_fx_nact = 0;      /* slots with a live particle: the 6144 are not walked every frame */
 static unsigned int g_fx_seed = 987654321u;
-static float fxr(void) { g_fx_seed = g_fx_seed * 1103515245u + 12345u; return (float)((g_fx_seed >> 8) & 0xFFFF) / 65535.0f; }
+/* xorshift32: an LCG's consecutive values are correlated, and directions drawn from them fell on a few
+   planes (an explosion's smoke split into two balls) */
+static float fxr(void) { g_fx_seed ^= g_fx_seed << 13; g_fx_seed ^= g_fx_seed >> 17; g_fx_seed ^= g_fx_seed << 5; return (float)(g_fx_seed >> 8) / 16777215.0f; }
 
 void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float vy, float vz,
                  float life, float size0, float size1, float alpha, float stretch, float rvx, float rvy, float rvz) {
@@ -34,6 +38,75 @@ void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float v
     p->age = 0; p->life = life > 0.02f ? life : 0.02f; p->s0 = size0; p->s1 = size1; p->alpha = alpha; p->stretch = stretch;
     p->rx = rvx; p->ry = rvy; p->rz = rvz; p->seed = fxr(); p->kind = kind; p->pal = pal; p->alive = 1;
 }
+/* ---- explosions: one call emits the whole effect; the engine keeps the flash light and the hot air ---- */
+#define FX_BOOM_MAX 16
+typedef struct { float x, y, z, size; unsigned int t0; int alive; } FxBoom;
+static FxBoom g_boom[FX_BOOM_MAX];
+static int g_boom_head = 0;
+#define BOOM_LIFE 1.6f   /* seconds of light and heat */
+
+static void rnd_dir(float *dx, float *dy, float *dz, float up_bias) {
+    float x, y, z, l;
+    do { x = fxr() * 2.0f - 1.0f; y = fxr() * 2.0f - 1.0f; z = fxr() * 2.0f - 1.0f; l = x*x + y*y + z*z; } while (l > 1.0f || l < 0.01f);
+    l = 1.0f / sqrtf(l); x *= l; y *= l; z *= l;
+    y = fabsf(y) * (1.0f - up_bias) + up_bias * (0.4f + 0.6f * fabsf(y));   /* mostly upwards: the ground stops the rest */
+    l = 1.0f / sqrtf(x*x + y*y + z*z); *dx = x * l; *dy = y * l; *dz = z * l;
+}
+
+void g3d_fx_explosion(float x, float y, float z, float size) {
+    float S = size > 0.05f ? size : 1.0f, dx, dy, dz, sp;
+    FxBoom *b = &g_boom[g_boom_head]; g_boom_head = (g_boom_head + 1) % FX_BOOM_MAX;
+    b->x = x; b->y = y; b->z = z; b->size = S; b->t0 = g3d_ticks(); b->alive = 1;
+    for (int i = 0; i < 4; i++)                                   /* white-hot flash */
+        g3d_fx_emit(5, 0, x + (fxr() - 0.5f) * 0.2f * S, y + (fxr() - 0.5f) * 0.2f * S, z + (fxr() - 0.5f) * 0.2f * S,
+                    0, S * 0.8f, 0, 0.20f + fxr() * 0.08f, S * 1.3f, S * 2.4f, 1.0f, 0.0f, 0, 0, 0);
+    for (int i = 0; i < 22; i++) {                                /* fireball */
+        rnd_dir(&dx, &dy, &dz, 0.35f); sp = S * (2.5f + fxr() * 4.5f);
+        g3d_fx_emit(5, 0, x + dx * 0.3f * S, y + dy * 0.3f * S, z + dz * 0.3f * S, dx * sp, dy * sp, dz * sp,
+                    0.45f + fxr() * 0.5f, S * (0.6f + fxr() * 0.3f), S * (1.3f + fxr() * 0.5f), 1.0f, 0.0f, 0, 0, 0);
+    }
+    for (int i = 0; i < 30; i++) {                                /* soot that rises out of the fireball as a column */
+        rnd_dir(&dx, &dy, &dz, 0.6f); sp = S * (0.8f + fxr() * 2.8f);
+        float lift = S * (0.6f + fxr() * 2.6f);                   /* each puff its own rise: a column, not a ball */
+        g3d_fx_emit(0, 1, x + dx * 0.5f * S, y + dy * 0.5f * S, z + dz * 0.5f * S, dx * sp * 0.7f, dy * sp + lift, dz * sp * 0.7f,
+                    3.5f + fxr() * 3.5f, S * (0.5f + fxr() * 0.4f), S * (2.0f + fxr() * 1.6f), 0.72f, 0.0f, 0, 0, 0);
+    }
+    for (int i = 0; i < 12; i++) {                                /* dust pushed along the ground */
+        float a = fxr() * 6.2832f; sp = S * (4.0f + fxr() * 4.0f);
+        g3d_fx_emit(0, 2, x + cosf(a) * 0.4f * S, y + 0.1f * S, z + sinf(a) * 0.4f * S, cosf(a) * sp, 0.3f * S, sinf(a) * sp,
+                    1.8f + fxr() * 1.5f, S * 0.7f, S * (3.0f + fxr() * 1.5f), 0.28f, 0.0f, 0, 0, 0);
+    }
+    for (int i = 0; i < 45; i++) {                                /* sparks */
+        rnd_dir(&dx, &dy, &dz, 0.2f); sp = sqrtf(S) * (8.0f + fxr() * 12.0f);
+        g3d_fx_emit(2, fxr() < 0.7f ? 2 : 0, x, y + 0.2f * S, z, dx * sp, dy * sp, dz * sp,
+                    0.6f + fxr() * 1.0f, 0.05f + 0.02f * S, 0.02f, 1.0f, 4.0f, 0, 0, 0);
+    }
+    for (int i = 0; i < 25; i++) {                                /* embers floating down the smoke */
+        rnd_dir(&dx, &dy, &dz, 0.4f); sp = S * (1.5f + fxr() * 4.0f);
+        g3d_fx_emit(4, 2, x, y + 0.3f * S, z, dx * sp, dy * sp, dz * sp,
+                    1.5f + fxr() * 1.8f, 0.04f * S + 0.02f, 0.02f, 1.0f, 0.6f, 0, 0, 0);
+    }
+}
+
+/* the flash lights the surroundings and fades in a second (frame lights, like the fires) */
+void g3d_fx_frame_lights(Vec3 cam) {
+    unsigned int now = g3d_ticks();
+    for (int i = 0; i < FX_BOOM_MAX; i++) {
+        FxBoom *b = &g_boom[i]; if (!b->alive) continue;
+        float age = (float)(now - b->t0) / 1000.0f;
+        if (age > BOOM_LIFE) { b->alive = 0; continue; }
+        float dx = b->x - cam.x, dy = b->y - cam.y, dz = b->z - cam.z;
+        if (dx*dx + dy*dy + dz*dz > 250.0f * 250.0f) continue;
+        G3DFrameLight *L = g3d_frame_light_add(); if (!L) return;
+        L->type = G3D_LIGHT_TYPE_POINT; L->lid = -1;
+        L->pos = vec3_make(b->x, b->y + b->size * (0.6f + age), b->z);
+        L->dir = vec3_make(0, -1, 0);
+        L->col[0] = 1.0f; L->col[1] = 0.62f - 0.2f * age / BOOM_LIFE; L->col[2] = 0.28f - 0.15f * age / BOOM_LIFE;
+        L->intensity = 12.0f * b->size * expf(-age * 5.0f) + 1.5f * b->size * (1.0f - age / BOOM_LIFE);
+        L->range = 10.0f + 12.0f * b->size; L->cone = 0.0f;
+    }
+}
+
 void g3d_fx_clear(void) { memset(g_fx, 0, sizeof(g_fx)); g_fx_head = 0; g_fx_nact = 0; }
 
 #ifndef VITA
@@ -59,7 +132,7 @@ static const char *fx_frag =
     "in vec2 vUV; in vec4 vP; in vec3 vA; in vec3 vW; in vec4 vClip; out vec4 F;\n"
     "uniform sampler2D uNoise; uniform sampler2D uDepthTex; uniform int uHasDepth; uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
     "uniform vec3 uSunV; uniform vec3 uUpV; uniform vec3 uSunColor; uniform vec3 uAmbient; uniform float uFlipY;\n"
-    "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+    "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd; uniform float uTime;\n"
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
     "float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
     "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
@@ -97,7 +170,7 @@ static const char *fx_frag =
     "    float rd = sqrt(r2) * 1.18 + (w.x - 0.5)*0.55;\n"
     "    float sph = sqrt(max(1.0 - rd*rd, 0.0));\n"
     "    float dens = sph*(0.50 + 0.95*n) - age*0.42 - 0.10;\n"   /* erodes with age */
-    "    float a = smoothstep(0.0, 0.30, dens);\n"
+    "    float a = smoothstep(0.0, 0.50, dens);\n"
     "    if (a < 0.004) discard;\n"
     /* relief of the puff (sphere + low-frequency billows), its gradient by finite differences in the
        billboard plane, turned by the puff's own rotation (the same angle the CPU used) into view space */
@@ -128,13 +201,23 @@ static const char *fx_frag =
     "    col *= clamp(uAmbient*0.8 + uSunColor*0.6, 0.0, 1.3);\n"
     "    col = mix(col, uFogColor, fogf());\n"
     "    F = vec4(col, a*alpha*(pal==1 ? 0.55 : 0.9) * soft(max(size*0.4, 0.1)));\n"
-    "  } else if (kind==1) {\n"                            /* ---- flame ---- */
-    "    float body;\n"
+    "  } else if (kind==1 || kind==5) {\n"                 /* ---- flame (1) / fireball (5) ---- */
+    "    float body; float T;\n"
     "    vec2 q = p*1.6 + vec2(seed*23.0, seed*5.0 - age*3.4);\n"
     "    vec4 wz = NZ(q*0.7 + vec2(age, -age));\n"
     "    float n = NZ(q + 0.8*wz.gb).r;\n"
     "    float n2 = NZ(p*5.5 + vec2(seed*41.0, -age*7.0)).a;\n"
-    "    if (stretched > 0.5) {\n"                         /* tongue: wide at the origin (x=0), thin at the tip (x=1) */
+    "    if (kind==1 && stretched < 0.5) {\n"              /* upright flame, as the campfire: a narrowing column lifted into tongues */
+    "      float cx = vUV.x - 0.5, v = vUV.y, t = uTime*(0.9 + seed*0.3) + seed*10.0;\n"
+    "      vec2 fq = vec2(cx*2.6 + seed*7.0, v*2.0 - t*1.9);\n"
+    "      fq += 1.2*(NZ(fq*0.8 + vec2(0.0, -t*0.5)).gb - 0.5);\n"
+    "      float fn = NZ(fq*1.5).r;\n"
+    "      float sway = (NZ(vec2(v*1.5 - t*1.2, seed*3.0)).r - 0.5)*0.45*v;\n"
+    "      float wd = mix(0.42, 0.06, pow(v, 0.8));\n"
+    "      float shape = 1.0 - smoothstep(0.0, 1.0, abs(cx - sway)/wd);\n"
+    "      T = clamp(shape*1.3 - v*0.95 + (fn - 0.5)*1.6, 0.0, 1.0) * smoothstep(0.0, 0.12, v) * clamp(1.2 - age*1.1, 0.0, 1.0);\n"
+    "      body = -1.0;\n"
+    "    } else if (stretched > 0.5) {\n"                  /* tongue: wide at the origin (x=0), thin at the tip (x=1) */
     "      float t = vUV.x; float wd = pow(max(1.0-t,0.0),0.7)*0.95 + 0.04;\n"
     "      body = (1.0 - smoothstep(0.2, 1.0, abs(p.y)/wd + (n-0.5)*0.8)) * smoothstep(0.0,0.07,t) * (1.0 - smoothstep(0.5,1.0,t));\n"
     "    } else {\n"
@@ -142,14 +225,14 @@ static const char *fx_frag =
     "      body = 1.0 - smoothstep(0.1, 1.0, length(vec2(p.x / mix(1.05, 0.40, wy), p.y)) + (n-0.5)*1.1);\n"
     "      body *= 1.0;\n"
     "    }\n"
-    "    float T = clamp(body * (1.15 - age*1.05) * (0.65 + 0.7*n) + (n2-0.5)*0.12, 0.0, 1.0);\n"
+    "    if (body >= 0.0) T = clamp(body * (1.15 - age*1.05) * (0.65 + 0.7*n) + (n2-0.5)*0.12, 0.0, 1.0);\n"
     "    float a = smoothstep(0.03, 0.35, T) * alpha;\n"
     "    if (a < 0.003) discard;\n"
     "    vec3 em;\n"
     "    if (pal==1) em = mix(vec3(0.05,0.15,1.0), vec3(0.75,0.92,1.0), smoothstep(0.4,1.0,T));\n"
     "    else if (pal==2) em = mix(vec3(0.40,0.04,0.9), vec3(1.0,0.85,1.0), smoothstep(0.4,1.0,T));\n"
     "    else em = vec3(smoothstep(0.0,0.30,T), 0.88*smoothstep(0.18,0.72,T), 0.70*smoothstep(0.55,1.0,T));\n"   /* blackbody */
-    "    em *= 0.35 + 1.4*T*T;\n"                          /* HDR: the hot core blooms */
+    "    em *= 0.32 + 1.15*T*T;\n"                          /* HDR: the hot core blooms */
     "    float fg = fogf(); em *= 1.0 - fg*0.85;\n"
     "    a *= soft(max(size*0.35, 0.1));\n"
     "    float occ = 0.18 + 0.55*(1.0 - T)*age;\n"         /* cooled tips darken what is behind */
@@ -193,7 +276,7 @@ static const char *fx_brillo_vita =
     "in vec2 vUV; in vec4 vP; in vec2 vA; out vec4 F; uniform sampler2D uRuido;\n"
     "void main(){\n"
     "  float age = vP.x; float seed = vP.y; float pal = vP.w; vec2 p = vUV*2.0-1.0;\n"
-    "  if (vP.z < 1.5) {\n"
+    "  if (vP.z < 1.5 || vP.z > 4.5) {\n"
     "    float n = texture(uRuido, vUV*0.55 + vec2(seed*11.0 - age*1.6, seed*5.0)).r;\n"
     "    float body;\n"
     "    if (vA.y > 0.5) { float t = vUV.x; float w = (1.0-t)*0.95 + 0.04; body = (1.0 - smoothstep(0.25, 1.0, abs(p.y)/w + (n-0.5)*0.7)) * smoothstep(0.0,0.07,t) * (1.0 - smoothstep(0.55,1.0,t)); }\n"
@@ -287,6 +370,11 @@ static void fx_bake_noise(void) {
 }
 #endif
 
+#ifndef __vita__
+/* the baked noise, for other effects (heat haze) */
+struct rhi_texture *g3d_fx_noise_texture(void) { if (!g_fx_noise) fx_bake_noise(); return g_fx_noise; }
+#endif
+
 static void ensure_fx_gl(void) {
     if (g_fx_shader) return;
 #ifdef __vita__
@@ -297,7 +385,7 @@ static void ensure_fx_gl(void) {
     (void)fx_frag;
 #else
     g_fx_shader = g3d_shader_create(fx_vert, fx_frag);
-    fx_bake_noise();
+    if (!g_fx_noise) fx_bake_noise();
 #endif
     g_fx_buf = (float *)malloc(sizeof(float) * VF * 6 * FX_MAX);
     { int comps[4] = {3, 2, 4, 3}; g_fx_geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, sizeof(float) * VF * 6 * FX_MAX, 4, comps, &g_fx_rvb); }
@@ -313,7 +401,7 @@ static int cmp_depth(const void *a, const void *b) {   /* far to near */
 static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, Vec3 cU) {
     float u = p->age / p->life;
     Vec3 A = cR, B = cU; float la = size, lb = size; float st = 0.0f;
-    if ((p->kind == 1 || p->kind == 2 || p->kind == 4) && p->stretch > 0.01f) {
+    if ((p->kind == 1 || p->kind == 2 || p->kind == 4 || p->kind == 5) && p->stretch > 0.01f) {
         float sp = sqrtf(p->vx * p->vx + p->vy * p->vy + p->vz * p->vz);
         if (sp > 0.05f) {
             Vec3 v = vec3_make(p->vx / sp, p->vy / sp, p->vz / sp);
@@ -324,6 +412,12 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
                 la = size * (1.0f + p->stretch); lb = size; st = 1.0f;
             }
         }
+    }
+    float lift = 0.0f;
+    if (st < 0.5f && p->kind == 1) {                      /* flame: upright and taller than wide, anchored near its base */
+        float hl = sqrtf(cR.x * cR.x + cR.z * cR.z);
+        if (hl > 0.05f) A = vec3_make(cR.x / hl, 0.0f, cR.z / hl);
+        B = vec3_make(0.0f, 1.0f, 0.0f); lb = size * (1.3f + 1.4f * p->seed); la = size * (1.1f - 0.3f * p->seed); lift = lb * 0.35f;
     }
     if (st < 0.5f && p->kind == 0) {                      /* smoke turns slowly */
         float ang = p->seed * 6.2832f + u * (p->seed - 0.5f) * 3.0f, c = cosf(ang), s = sinf(ang);
@@ -336,7 +430,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
         float ox = cx[k], oy = cy[k];
         /* when stretched, the quad center moves forward half a length: the flame origin stays at x=0 */
         float px = p->x + A.x * ox * la + B.x * oy * lb + (st > 0.5f ? A.x * la * 0.5f : 0.0f);
-        float py = p->y + A.y * ox * la + B.y * oy * lb + (st > 0.5f ? A.y * la * 0.5f : 0.0f);
+        float py = p->y + A.y * ox * la + B.y * oy * lb + (st > 0.5f ? A.y * la * 0.5f : 0.0f) + lift;
         float pz = p->z + A.z * ox * la + B.z * oy * lb + (st > 0.5f ? A.z * la * 0.5f : 0.0f);
         o[0] = px; o[1] = py; o[2] = pz; o[3] = ox + 0.5f; o[4] = oy + 0.5f;
         o[5] = u; o[6] = p->seed; o[7] = (float)p->kind; o[8] = (float)p->pal; o[9] = alpha; o[10] = st; o[11] = size;
@@ -359,7 +453,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         p->age += dt; if (p->age >= p->life) { p->alive = 0; continue; }
         g_fx_act[live++] = g_fx_act[a];
         if (p->kind == 0)      { float d = 1.0f - 1.3f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 0.5f * dt; }
-        else if (p->kind == 1) { float d = 1.0f - 2.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.6f * dt; }
+        else if (p->kind == 1 || p->kind == 5) { float d = 1.0f - 2.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.6f * dt; }
         else if (p->kind == 3) {                          /* water: falls (pal 1 = mist, floats and slows down) */
             if (p->pal == 1) { float d = 1.0f - 1.4f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy -= 0.4f * dt; }
             else { float d = 1.0f - 0.35f * dt; p->vx *= d; p->vz *= d; p->vy -= 9.8f * dt; }
@@ -373,6 +467,11 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         p->x += (p->vx + p->rx) * dt; p->y += (p->vy + p->ry) * dt; p->z += (p->vz + p->rz) * dt;
     }
     g_fx_nact = live;
+    for (int i = 0; i < FX_BOOM_MAX; i++) {                /* the air over an explosion shimmers while it cools */
+        FxBoom *b = &g_boom[i]; if (!b->alive) continue;
+        float age = (float)(now - b->t0) / 1000.0f;
+        if (age < BOOM_LIFE) g3d_heat_source(b->x, b->y, b->z, b->size * 3.0f, b->size * (3.0f + 2.0f * age), 1.0f - age / BOOM_LIFE);
+    }
     if (!live) return;
 
     ensure_fx_gl();
@@ -419,6 +518,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(sh, "uSunColor", vec3_make(sc[0], sc[1], sc[2]));
         g3d_shader_set_vec3(sh, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
         g3d_shader_set_float(sh, "uFlipY", flip_y ? -1.0f : 1.0f);
+        g3d_shader_set_float(sh, "uTime", (float)now / 1000.0f);
         int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
         g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
         g3d_shader_set_int(sh, "uFogEnabled", fen);
@@ -457,6 +557,8 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
             float u = p->age / p->life;
             float env = (u < 0.06f ? u / 0.06f : 1.0f);
             if (p->kind == 2 || p->kind == 4) env = 1.0f;
+            if (p->kind == 1 && p->seed < 0.2f && p->s0 >= 0.3f)      /* the big flames heat the air above them */
+                g3d_heat_source(p->x, p->y, p->z, p->s0 * 1.8f, p->s0 * 3.5f, 0.7f * p->alpha * env * (1.0f - u));
             o += emit_quad(o, p, p->s0 + (p->s1 - p->s0) * u, p->alpha * env, cR, cU); n++;
         }
         if (n) {

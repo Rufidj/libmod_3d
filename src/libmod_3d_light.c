@@ -8,6 +8,7 @@
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_fire.h"
+#include "libmod_3d_fx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,6 +300,7 @@ void g3d_frame_lights_build(Vec3 cam) {
     }
     g_fl_ngame = g_fl_n;
     g3d_fire_frame_lights(cam);   /* torches and bonfires: always, also by day */
+    g3d_fx_frame_lights(cam);     /* explosion flashes */
     static float env_k = 1.0f;
     if (g_auto_on < 0) { const char *e = getenv("G3D_AUTO_LIGHTS"); g_auto_on = e ? atof(e) > 0.0 : 1; if (e && atof(e) > 0.0) env_k = (float)atof(e); }   /* G3D_AUTO_LIGHTS=0 removes them; =2 doubles their strength (testing) */
     if (!g_auto_on || g_auto_k <= 0.001f) return;

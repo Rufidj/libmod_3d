@@ -9,6 +9,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_entity.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_fx.h"
+#include "libmod_3d_heat.h"
 #include "libmod_3d_renderer.h"
 #include <SDL.h>
 #include <math.h>
@@ -224,6 +225,7 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
         Fire *f = &g_fires[i];
         if (!vis[i]) continue;
         g3d_shader_set_float(sh, "uSize", f->size);
+        if (vis[i] == 2) g3d_heat_source(wp[i].x, wp[i].y + f->size * 0.5f, wp[i].z, f->size * 1.5f, f->size * 3.4f, 0.85f);
 #ifdef __vita__
         for (int l = 0; l >= 0; l--) {                              /* PS Vita: just the main column (fill rate) */
 #else

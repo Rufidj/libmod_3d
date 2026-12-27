@@ -32,6 +32,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_particles.c
     src/libmod_3d_fire.c
     src/libmod_3d_fx.c
+    src/libmod_3d_heat.c
     src/libmod_3d_decal.c
     src/libmod_3d_weather.c
     src/libmod_3d_replay.c

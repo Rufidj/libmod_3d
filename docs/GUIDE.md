@@ -617,6 +617,8 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_PARTICLES_CLEAR` | (—)→I | Removes all emitters. |
 | `G3D_FX_EMIT` | `IIFFFFFFFFFFFFFF`→I | Emits one effect particle: `(type, palette, x, y, z, vx, vy, vz, life, size0, size1, alpha, stretch, rvx, rvy, rvz)`. |
 | `G3D_FX_CLEAR` | (—)→I | Removes all effect particles. |
+| `G3D_FX_EXPLOSION` | `FFFF`→I | Explosion at `(x, y, z, size)`: flash of light, fireball, soot column, dust, sparks, embers and hot air. `size` 1 = a car, 0.3 = a grenade, 4 = a fuel depot. |
+| `G3D_SET_HEAT_HAZE` | `I`→I | 0 turns off the shimmering of hot air over fires, big flames and explosions (on by default; off on Vita). |
 
 **Effect particles** (`G3D_FX_EMIT`, `libmod_3d_fx.c`). The game emits them and the engine moves, grows, colours and
 fades them, all in one draw call. `(rvx, rvy, rvz)` is the velocity of whatever carries them (a kart): they move
@@ -625,13 +627,16 @@ with `v + rv` but are oriented and stretched only by `v`.
 | Type | Palette | What it is |
 |---|---|---|
 | 0 smoke | 0 white/dust, 1 black soot, 2 grey (wood) | Lit by the sun and the sky (it has relief, a bright side and a shadow side), breaks into wisps as it ages; young soot glows with the fire under it. |
-| 1 flame | 0 orange, 1 blue, 2 purple | Blackbody colour in HDR (the hot core blooms); `stretch > 0` makes a tongue along `v`. |
+| 1 flame | 0 orange, 1 blue, 2 purple | An upright tongue of fire anchored near its base, like the campfire's; blackbody colour in HDR (the hot core blooms). `stretch > 0` makes instead a jet along `v` (a burner, a kart's exhaust). |
 | 2 spark | 0 yellow, 1 blue, 2 orange, 3 purple, 4 red, 5 green, 6 white | Bright point stretched along its velocity; falls with gravity. |
 | 3 water | 0 spray, 1 mist | See 6.32. |
 | 4 ember | as the spark | Carried up by hot air, swirling and flickering. |
+| 5 fireball | as the flame | A billowing ball of fire (what explosions use). |
 
 Smoke, flames and water fade where they meet the ground or a wall (soft particles, from the depth of the
-scene) and go into the fog. On the PS5 the depth copy for this is off unless the water already made one (it costs ~2 ms there); a line
+scene) and go into the fog. The air above fires, big flames and explosions shimmers (heat haze: one copy of the
+scene per frame while one of them is in view). [`examples/effects.prg`](../examples/effects.prg) shows all of it:
+a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the depth copy for this is off unless the water already made one (it costs ~2 ms there); a line
 `fx_depth=1` in `/app0/data/g3d.cfg` turns it on.
 
 ### 6.13 Mirrors
