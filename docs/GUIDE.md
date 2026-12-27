@@ -616,7 +616,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 
 | Function | Signature | Description |
 |---|---|---|
-| `G3D_FIRE_ADD` | `FFFF`→I | Adds a fire at `(x, y, z, size)`: three layers of flame with tongues, a flickering warm light, grey smoke and embers. |
+| `G3D_FIRE_ADD` | `FFFF`→I | Adds a fire at `(x, y, z, size)`: volumetric flame tongues (raymarched; billboards on PS Vita or with `G3D_FIRE_FLAT=1`), a flickering warm light, grey smoke and embers. |
 | `G3D_FIRE_CLEAR` | (—)→I | Removes all fires. |
 | `G3D_PARTICLES_CREATE` | `FFFFFFFFFFFFFI`→I | Emitter: `(x, y, z, ext_x, ext_y, ext_z, vel_x, vel_y, vel_z, spread, gravity, size, life, count)`. |
 | `G3D_PARTICLES_SET_COLOR` | `IFFF`→I | Particle color. |
