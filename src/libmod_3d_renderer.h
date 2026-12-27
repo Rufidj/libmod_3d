@@ -241,6 +241,7 @@ void g3d_renderer_bind_reflection(int unit);
 void g3d_renderer_bind_shadow(int unit);
 uint32_t g3d_renderer_capture_depth(void);         /* copy scene depth (for water SSR) */
 uint32_t g3d_renderer_scene_depth_texture(void);
+int g3d_renderer_fresh_scene_depth(void);         /* this frame's opaque depth for soft particles (1 = bound-able) */
 
 /* Underwater screen effect: when `on`, the frame is tinted toward (r,g,b) and
    wobble-distorted. strength ~1 is normal. */

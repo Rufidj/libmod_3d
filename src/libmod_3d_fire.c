@@ -8,6 +8,8 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_math.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_scene.h"
+#include "libmod_3d_fx.h"
+#include "libmod_3d_renderer.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -44,72 +46,62 @@ static Vec3 fire_pos(const Fire *f) {
 static Fire g_fires[FIRE_MAX];
 static int  g_nfire = 0;
 
-/* smoke + spark particles (shared pool) */
-typedef struct { float x, y, z, vx, vy, vz, age, life, s0, s1; int kind; int alive; } FPart; /* kind 0=smoke 1=spark */
-#define FPART_MAX 4096
-static FPart g_fp[FPART_MAX];
-static int   g_fp_head = 0;
 static unsigned int g_fp_seed = 12345;
 static float frnd(void) { g_fp_seed = g_fp_seed * 1103515245u + 12345u; return (float)((g_fp_seed >> 8) & 0xFFFF) / 65535.0f; }
-static void fp_spawn(int kind, float x, float y, float z, float vx, float vy, float vz, float life, float s0, float s1) {
-    FPart *p = &g_fp[g_fp_head]; g_fp_head = (g_fp_head + 1) % FPART_MAX;
-    p->x=x; p->y=y; p->z=z; p->vx=vx; p->vy=vy; p->vz=vz; p->age=0; p->life=life; p->s0=s0; p->s1=s1; p->kind=kind; p->alive=1;
-}
 
 #ifndef VITA
 static G3DShaderProgram *g_fire_shader = NULL;
 static rhi_geometry *g_fire_geo = NULL;
-static G3DShaderProgram *g_part_shader = NULL;
-static rhi_geometry *g_part_geo = NULL;
-
-static const char *part_vert =
-    "#version 330 core\n"
-    "layout(location=0) in vec2 aCorner;\n"       /* centred quad [-0.5,0.5]^2 */
-    "uniform vec3 uCenter; uniform vec3 uRight; uniform vec3 uUp;\n"
-    "uniform float uSize; uniform mat4 uViewProj;\n"
-    "out vec2 vUV;\n"
-    "void main(){ vUV = aCorner + 0.5;\n"
-    "  vec3 wp = uCenter + uRight*(aCorner.x*uSize) + uUp*(aCorner.y*uSize);\n"
-    "  gl_Position = uViewProj * vec4(wp, 1.0); }\n";
-static const char *part_frag =
-    "#version 330 core\n"
-    "in vec2 vUV; out vec4 F; uniform vec3 uColor; uniform float uAlpha; uniform float uSoft;\n"
-    "void main(){ float d = length(vUV-0.5)*2.0; float a = smoothstep(1.0, uSoft, d); F = vec4(uColor, a*uAlpha); }\n";
 
 static const char *fire_vert =
     "#version 330 core\n"
     "layout(location=0) in vec2 aCorner;\n"       /* x in [-0.5,0.5], y in [0,1] */
     "uniform vec3 uCenter; uniform vec3 uRight; uniform vec3 uUp;\n"
     "uniform float uW; uniform float uH; uniform mat4 uViewProj;\n"
-    "out vec2 vUV;\n"
+    "out vec2 vUV; out vec3 vW; out vec4 vClip;\n"
     "void main(){\n"
     "  vUV = vec2(aCorner.x + 0.5, aCorner.y);\n"
-    "  vec3 wp = uCenter + uRight * (aCorner.x * uW) + uUp * (aCorner.y * uH);\n"
-    "  gl_Position = uViewProj * vec4(wp, 1.0);\n"
+    "  vW = uCenter + uRight * (aCorner.x * uW) + uUp * (aCorner.y * uH);\n"
+    "  vClip = uViewProj * vec4(vW, 1.0); gl_Position = vClip;\n"
     "}\n";
 
+/* A flame is a temperature field: a narrowing column, lifted into tongues by domain-warped noise that
+   rises with time. The temperature goes through a blackbody ramp in HDR (the core blooms), the root is
+   bluish, and it fades where it meets the logs and the ground (soft) and into the fog. */
 static const char *fire_frag =
     "#version 330 core\n"
-    "in vec2 vUV; out vec4 F;\n"
-    "uniform float uTime; uniform float uSeed;\n"
+    "in vec2 vUV; in vec3 vW; in vec4 vClip; out vec4 F;\n"
+    "uniform float uTime; uniform float uSeed; uniform float uSize;\n"
+    "uniform sampler2D uDepthTex; uniform int uHasDepth; uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
+    "uniform int uFogEnabled; uniform float uFogStart; uniform float uFogEnd;\n"
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
     "float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
     "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
-    "float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<5;i++){ s+=a*vn(p); p=p*2.02; a*=0.5; } return s; }\n"
+    "float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<4;i++){ s+=a*vn(p); p=p*2.02+vec2(1.7,9.2); a*=0.5; } return s; }\n"
     "void main(){\n"
     "  vec2 uv = vUV; float cx = uv.x - 0.5; float t = uTime + uSeed * 10.0;\n"
-    "  float n = fbm(vec2(uv.x*3.0 + uSeed*7.0, uv.y*4.0 - t*3.2));\n"        /* rising turbulence */
-    "  float sway = (fbm(vec2(uv.y*2.0 - t*2.0, uSeed*3.0)) - 0.5) * 0.30 * uv.y;\n"
-    "  float d = abs(cx - sway);\n"
-    "  float width = mix(0.42, 0.015, uv.y) * (0.7 + 0.6*n);\n"              /* narrows toward the top */
-    "  float body = smoothstep(width, width*0.3, d);\n"
-    "  float vfall = smoothstep(1.05, 0.30, uv.y) * smoothstep(0.0, 0.12, uv.y);\n"
-    "  float flame = clamp(body * vfall * (0.7 + 0.7*n), 0.0, 1.0);\n"
-    /* colour ramp: red/orange -> yellow -> white-hot core (HDR > 1 so it blooms) */
-    "  vec3 col = vec3(1.5, 0.20, 0.03) * smoothstep(0.05, 0.45, flame);\n"
-    "  col += vec3(1.7, 1.10, 0.15) * smoothstep(0.35, 0.78, flame);\n"
-    "  col += vec3(2.4, 2.1, 1.4) * smoothstep(0.72, 1.0, flame);\n"
-    "  F = vec4(col, flame);\n"
+    "  vec2 q = vec2(cx*2.6 + uSeed*7.0, uv.y*2.0 - t*1.9);\n"
+#ifndef __vita__   /* the Vita GPU cannot afford the warp: plain rising noise there */
+    "  q += 0.6 * vec2(fbm(q*0.8 + vec2(0.0, -t*0.5)), fbm(q*0.8 + vec2(3.1, -t*0.7)));\n"
+#endif
+    "  float n = fbm(q*1.5);\n"
+    "  float sway = (fbm(vec2(uv.y*1.5 - t*1.2, uSeed*3.0)) - 0.5) * 0.35 * uv.y;\n"
+    "  float w = mix(0.40, 0.05, pow(uv.y, 0.8));\n"
+    "  float shape = 1.0 - smoothstep(0.0, 1.0, abs(cx - sway) / w);\n"
+    "  float T = shape*1.3 - uv.y*0.95 + (n - 0.5)*1.3;\n"
+    "  T = clamp(T, 0.0, 1.0) * smoothstep(0.0, 0.10, uv.y);\n"
+    "  float a = smoothstep(0.04, 0.30, T);\n"
+    "  if (a < 0.003) discard;\n"
+    "  vec3 em = vec3(smoothstep(0.0,0.30,T), 0.88*smoothstep(0.18,0.72,T), 0.70*smoothstep(0.55,1.0,T));\n"
+    "  em *= 0.5 + 1.9*T*T;\n"
+    "  em += vec3(0.10,0.25,0.95) * (1.0 - smoothstep(0.02, 0.20, uv.y)) * shape * 0.7;\n"   /* blue root */
+    "  if (uHasDepth == 1) {\n"
+    "    vec2 su = vClip.xy / vClip.w * 0.5 + 0.5;\n"
+    "    vec4 sw = uInvViewProj * vec4(su * 2.0 - 1.0, texture(uDepthTex, su).r * 2.0 - 1.0, 1.0);\n"
+    "    a *= clamp((length(sw.xyz / sw.w - uCamPos) - length(vW - uCamPos)) / max(uSize*0.25, 0.05), 0.0, 1.0);\n"
+    "  }\n"
+    "  if (uFogEnabled == 1) em *= 1.0 - 0.85*clamp((length(vW - uCamPos) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "  F = vec4(em * a, a * 0.22);\n"                  /* premultiplied: glows, and the cool tips veil a little */
     "}\n";
 
 static void ensure_fire_gl(void) {
@@ -117,11 +109,6 @@ static void ensure_fire_gl(void) {
     g_fire_shader = g3d_shader_create(fire_vert, fire_frag);
     float quad[8] = { -0.5f,0.0f,  0.5f,0.0f,  -0.5f,1.0f,  0.5f,1.0f };
     { int comps[1] = {2}; g_fire_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 1, comps, NULL); }
-
-    /* centred quad for smoke/spark particles */
-    g_part_shader = g3d_shader_create(part_vert, part_frag);
-    float cq[8] = { -0.5f,-0.5f,  0.5f,-0.5f,  -0.5f,0.5f,  0.5f,0.5f };
-    { int comps[1] = {2}; g_part_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, cq, sizeof(cq), 1, comps, NULL); }
 }
 #endif
 
@@ -207,82 +194,74 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     /* cylindrical billboard: horizontal right, vertical up (flames stand upright) */
     Vec3 right = vec3_normalize(vec3_cross(up, fwd));
 
-    g3d_shader_use(g_fire_shader);
-    g3d_shader_set_mat4(g_fire_shader, "uViewProj", vp);
-    g3d_shader_set_vec3(g_fire_shader, "uRight", right);
-    g3d_shader_set_vec3(g_fire_shader, "uUp", up);
-    g3d_shader_set_float(g_fire_shader, "uTime", t);
+    G3DShaderProgram *sh = g_fire_shader;
+    g3d_shader_use(sh);
+    g3d_shader_set_mat4(sh, "uViewProj", vp);
+    g3d_shader_set_vec3(sh, "uRight", right);
+    g3d_shader_set_vec3(sh, "uUp", up);
+    g3d_shader_set_float(sh, "uTime", t);
+    if (nvis) {
+        int has_depth = g3d_renderer_fresh_scene_depth();
+        g3d_shader_set_int(sh, "uHasDepth", has_depth);
+        if (has_depth) { g3d_renderer_bind_scene_depth(2); g3d_shader_set_int(sh, "uDepthTex", 2); }
+        g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(vp));
+        g3d_shader_set_vec3(sh, "uCamPos", cp);
+        int fen = 0; Vec3 fcol; float fst = 0.0f, fnd = 1.0f;
+        g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+        g3d_shader_set_int(sh, "uFogEnabled", fen);
+        g3d_shader_set_float(sh, "uFogStart", fst);
+        g3d_shader_set_float(sh, "uFogEnd", fnd);
+    }
 
-    rhi_set_blend(RHI_BLEND_ADD);      /* additive -> glowing fire */
+    rhi_set_blend(RHI_BLEND_PREMUL);
     rhi_set_depth_test(1);
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
+    /* three layers: the main column and two smaller ones to the sides, each with its own noise */
+    static const float lay_off[3] = { 0.0f, -0.22f, 0.24f }, lay_w[3] = { 0.95f, 0.62f, 0.58f },
+                       lay_h[3] = { 1.9f, 1.25f, 1.15f }, lay_seed[3] = { 0.0f, 0.37f, 0.71f };
     for (int i = 0; i < g_nfire && nvis; i++) {
         Fire *f = &g_fires[i];
         if (!vis[i]) continue;
-        g3d_shader_set_vec3(g_fire_shader, "uCenter", wp[i]);
-        g3d_shader_set_float(g_fire_shader, "uW", f->size * 0.9f);
-        g3d_shader_set_float(g_fire_shader, "uH", f->size * 1.7f);
-        g3d_shader_set_float(g_fire_shader, "uSeed", f->seed);
-        rhi_draw(g_fire_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
+        g3d_shader_set_float(sh, "uSize", f->size);
+#ifdef __vita__
+        for (int l = 0; l >= 0; l--) {                              /* PS Vita: just the main column (fill rate) */
+#else
+        for (int l = (vis[i] == 2 ? 2 : 0); l >= 0; l--) {        /* far: just the main column */
+#endif
+            Vec3 c = vec3_make(wp[i].x + right.x * lay_off[l] * f->size, wp[i].y, wp[i].z + right.z * lay_off[l] * f->size);
+            g3d_shader_set_vec3(sh, "uCenter", c);
+            g3d_shader_set_float(sh, "uW", f->size * lay_w[l]);
+            g3d_shader_set_float(sh, "uH", f->size * lay_h[l]);
+            g3d_shader_set_float(sh, "uSeed", f->seed + lay_seed[l]);
+            rhi_draw(g_fire_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
+        }
     }
     rhi_geometry_unbind();
 
-    /* ---- smoke + sparks ---- */
+    /* ---- smoke, embers and licking flames: emitted into the effects system (lit smoke, soft) ---- */
     static float last_t = 0.0f;
     float dt = (last_t > 0.0f) ? (t - last_t) : 0.016f; last_t = t;
     if (dt > 0.1f) dt = 0.1f; if (dt < 0.0f) dt = 0.0f;
-
-    for (int i = 0; i < g_nfire; i++) {          /* emit from each fire */
+    for (int i = 0; i < g_nfire; i++) {
         Fire *f = &g_fires[i]; if (vis[i] != 2) { f->smoke_acc = f->spark_acc = 0.0f; continue; }
-        float top = wp[i].y + f->size * 1.3f, fx = wp[i].x, fz = wp[i].z;
-        for (f->smoke_acc += dt; f->smoke_acc > 0.10f; f->smoke_acc -= 0.10f)
-            fp_spawn(0, fx + (frnd()-0.5f)*f->size*0.3f, top, fz + (frnd()-0.5f)*f->size*0.3f,
-                     (frnd()-0.5f)*0.3f, 1.2f + frnd()*0.6f, (frnd()-0.5f)*0.3f,
-                     2.0f + frnd()*1.5f, f->size*0.5f, f->size*2.0f);
-        for (f->spark_acc += dt; f->spark_acc > 0.05f; f->spark_acc -= 0.05f)
-            if (frnd() < 0.6f)
-                fp_spawn(1, fx + (frnd()-0.5f)*f->size*0.2f, top - f->size*0.4f, fz + (frnd()-0.5f)*f->size*0.2f,
-                         (frnd()-0.5f)*1.5f, 2.5f + frnd()*2.5f, (frnd()-0.5f)*1.5f,
-                         0.5f + frnd()*0.5f, f->size*0.06f, f->size*0.02f);
+        float S = f->size, fx = wp[i].x, fy = wp[i].y, fz = wp[i].z;
+        for (f->smoke_acc += dt; f->smoke_acc > 0.11f; f->smoke_acc -= 0.11f) {
+            g3d_fx_emit(0, 2, fx + (frnd()-0.5f)*S*0.3f, fy + S*1.25f, fz + (frnd()-0.5f)*S*0.3f,
+                        (frnd()-0.5f)*0.25f, 0.9f + frnd()*0.5f, (frnd()-0.5f)*0.25f,
+                        3.5f + frnd()*1.5f, S*0.45f, S*2.4f, 0.32f, 0.0f, 0.0f, 0.0f, 0.0f);
+            /* a licking tongue at the base gives the fire body and movement */
+            float a = frnd() * 6.2832f, r = frnd() * S * 0.22f;
+            g3d_fx_emit(1, 0, fx + cosf(a)*r, fy + S*0.15f, fz + sinf(a)*r,
+                        (frnd()-0.5f)*0.2f, S*(1.1f + frnd()*0.6f), (frnd()-0.5f)*0.2f,
+                        0.45f + frnd()*0.25f, S*0.30f, S*0.12f, 0.55f, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        for (f->spark_acc += dt; f->spark_acc > 0.06f; f->spark_acc -= 0.06f)
+            if (frnd() < 0.55f)
+                g3d_fx_emit(4, 2, fx + (frnd()-0.5f)*S*0.4f, fy + S*0.3f, fz + (frnd()-0.5f)*S*0.4f,
+                            (frnd()-0.5f)*0.8f, S*(1.4f + frnd()*1.8f), (frnd()-0.5f)*0.8f,
+                            1.2f + frnd()*1.2f, S*0.035f, S*0.02f, 1.0f, 0.8f, 0.0f, 0.0f, 0.0f);
     }
-    for (int i = 0; i < FPART_MAX; i++) {        /* update */
-        FPart *p = &g_fp[i]; if (!p->alive) continue;
-        p->age += dt; if (p->age >= p->life) { p->alive = 0; continue; }
-        if (p->kind == 0) { p->vy *= (1.0f - 0.4f*dt); p->vx += (frnd()-0.5f)*0.3f*dt; p->vz += (frnd()-0.5f)*0.3f*dt; }
-        else p->vy -= 9.0f * dt;
-        p->x += p->vx*dt; p->y += p->vy*dt; p->z += p->vz*dt;
-    }
-
-    Vec3 cR = g3d_camera_get_right(camera), cU = g3d_camera_get_up(camera);
-    g3d_shader_use(g_part_shader);
-    g3d_shader_set_mat4(g_part_shader, "uViewProj", vp);
-    g3d_shader_set_vec3(g_part_shader, "uRight", cR);
-    g3d_shader_set_vec3(g_part_shader, "uUp", cU);
-    rhi_set_blend(RHI_BLEND_ALPHA);   /* smoke: soft grey */
-    g3d_shader_set_float(g_part_shader, "uSoft", 0.0f);
-    g3d_shader_set_vec3(g_part_shader, "uColor", vec3_make(0.18f, 0.18f, 0.20f));
-    for (int i = 0; i < FPART_MAX; i++) {
-        FPart *p = &g_fp[i]; if (!p->alive || p->kind != 0) continue;
-        float u = p->age / p->life;
-        float a = (u < 0.15f ? u/0.15f : 1.0f - (u-0.15f)/0.85f) * 0.22f;
-        g3d_shader_set_vec3(g_part_shader, "uCenter", vec3_make(p->x, p->y, p->z));
-        g3d_shader_set_float(g_part_shader, "uSize", p->s0 + (p->s1-p->s0)*u);
-        g3d_shader_set_float(g_part_shader, "uAlpha", a);
-        rhi_draw(g_part_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
-    }
-    rhi_set_blend(RHI_BLEND_ADD);                   /* sparks: additive HDR */
-    g3d_shader_set_float(g_part_shader, "uSoft", 0.35f);
-    g3d_shader_set_vec3(g_part_shader, "uColor", vec3_make(2.4f, 1.1f, 0.25f));
-    for (int i = 0; i < FPART_MAX; i++) {
-        FPart *p = &g_fp[i]; if (!p->alive || p->kind != 1) continue;
-        float u = p->age / p->life;
-        g3d_shader_set_vec3(g_part_shader, "uCenter", vec3_make(p->x, p->y, p->z));
-        g3d_shader_set_float(g_part_shader, "uSize", p->s0 + (p->s1-p->s0)*u);
-        g3d_shader_set_float(g_part_shader, "uAlpha", 1.0f - u);
-        rhi_draw(g_part_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
-    }
-    rhi_geometry_unbind();
     rhi_set_depth_write(1);
     rhi_set_blend(RHI_BLEND_ALPHA);
     rhi_set_blend(RHI_BLEND_NONE);

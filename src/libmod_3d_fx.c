@@ -5,6 +5,8 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_fx.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_renderer.h"
+#include "libmod_3d_sky.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -35,71 +37,132 @@ void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float v
 void g3d_fx_clear(void) { memset(g_fx, 0, sizeof(g_fx)); g_fx_head = 0; g_fx_nact = 0; }
 
 #ifndef VITA
-#define VF 11   /* floats per vertex: pos3 uv2 p4 a2 */
+#define VF 12   /* floats per vertex: pos3 uv2 p4 a3 (alpha, stretched, size) */
 static G3DShaderProgram *g_fx_shader = NULL;
 static rhi_geometry *g_fx_geo = NULL; static rhi_buffer *g_fx_rvb = NULL;
 static float *g_fx_buf = NULL;
 
 static const char *fx_vert =
     "#version 330 core\n"
-    "layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aP; layout(location=3) in vec2 aA;\n"
-    "uniform mat4 uVP; out vec2 vUV; out vec4 vP; out vec2 vA;\n"
-    "void main(){ vUV=aUV; vP=aP; vA=aA; gl_Position = uVP * vec4(aPos,1.0); }\n";
+    "layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aP; layout(location=3) in vec3 aA;\n"
+    "uniform mat4 uVP; out vec2 vUV; out vec4 vP; out vec3 vA; out vec3 vW; out vec4 vClip;\n"
+    "void main(){ vUV=aUV; vP=aP; vA=aA; vW=aPos; vClip = uVP * vec4(aPos,1.0); gl_Position = vClip; }\n";
 
+/* Smoke is LIT: a normal is made from the puff's own density (sphere + domain-warped noise, through the
+   screen derivatives) and lit by the sun with wrap lighting, the sky ambient from above, and light that
+   comes through the thin edges against the sun. It erodes as it ages (breaks into wisps instead of fading
+   as a disc). Young soot glows with the fire under it. Flames use a blackbody ramp in HDR (they bloom) and
+   their cooled tips darken what is behind. Everything fades where it meets the opaque scene (soft
+   particles) and goes into the fog. */
 static const char *fx_frag =
     "#version 330 core\n"
-    "in vec2 vUV; in vec4 vP; in vec2 vA; out vec4 F;\n"
+    "in vec2 vUV; in vec4 vP; in vec3 vA; in vec3 vW; in vec4 vClip; out vec4 F;\n"
+    "uniform sampler2D uNoise; uniform sampler2D uDepthTex; uniform int uHasDepth; uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
+    "uniform vec3 uSunV; uniform vec3 uUpV; uniform vec3 uSunColor; uniform vec3 uAmbient; uniform float uFlipY;\n"
+    "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
     "float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
     "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
     "float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<4;i++){ s+=a*vn(p); p=p*2.03+vec2(1.7,9.2); a*=0.5; } return s; }\n"
+    /* uNoise: baked tileable gradient-noise fbm (r = detail, g/b = warp, a = low-frequency relief); one
+       texture read instead of dozens of noise evaluations per pixel. 8 noise cells per texture repeat. */
+    "vec4 NZ(vec2 q){ return texture(uNoise, q * 0.125); }\n"
+    "float billow(vec2 p, float seed, float age){\n"
+    "  float r2 = dot(p,p); vec2 q = p*1.3 + vec2(seed*17.0, seed*9.0 + age*0.6);\n"
+    "  return sqrt(max(1.0 - r2, 0.0))*0.9 + NZ(q).a*1.3;\n"
+    "}\n"
+    "float soft(float range){\n"
+    "  if (uHasDepth == 0) return 1.0;\n"
+    "  vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;\n"
+    "  float d = texture(uDepthTex, uv).r;\n"
+    "  vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);\n"
+    "  return clamp((length(w.xyz / w.w - uCamPos) - length(vW - uCamPos)) / range, 0.0, 1.0);\n"
+    "}\n"
+    "float fogf(){ if (uFogEnabled == 0) return 0.0;\n"
+    "  return clamp((length(vW - uCamPos) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0); }\n"
+    "vec3 pal3(int pal){\n"
+    "  if (pal==1) return vec3(0.30,0.60,1.0); if (pal==2) return vec3(1.0,0.55,0.10); if (pal==3) return vec3(0.85,0.35,1.0);\n"
+    "  if (pal==4) return vec3(1.0,0.18,0.12); if (pal==5) return vec3(0.25,1.0,0.35); if (pal==6) return vec3(1.0); return vec3(1.0,0.92,0.55); }\n"
     "void main(){\n"
     "  float age=vP.x, seed=vP.y; int kind=int(vP.z+0.5); int pal=int(vP.w+0.5);\n"
-    "  float alpha=vA.x; float stretched=vA.y;\n"
+    "  float alpha=vA.x; float stretched=vA.y; float size=vA.z;\n"
     "  vec2 p = vUV*2.0-1.0;\n"
-    "  if (kind==0) {\n"                                   /* ---- humo ---- */
-    "    float r = length(p);\n"
-    "    float n = fbm(p*1.7 + vec2(seed*17.0, seed*9.0 + age*1.2));\n"
-    "    float a = smoothstep(1.0, 0.10, r + (n-0.5)*0.95);\n"
-    "    vec3 base = (pal==1) ? vec3(0.12,0.115,0.12) : vec3(0.70,0.70,0.72);\n"
-    "    vec3 col = base * (0.78 + 0.34*n) * (1.0 - 0.18*smoothstep(-0.6,0.9,p.y));\n"   /* darker at the bottom */
-    "    F = vec4(col, a*alpha);\n"
+    "  if (kind==0) {\n"                                   /* ---- smoke ---- */
+    "    float r2 = dot(p,p);\n"
+    "    vec2 q = p*1.25 + vec2(seed*17.0, seed*9.0);\n"
+    "    vec2 w = vec2(NZ(q + vec2(0.0, age*0.9)).g, NZ(q + vec2(5.2, 1.3 - age*0.7)).b);\n"
+    "    float n = NZ(q*1.1 + 1.7*w).r;\n"
+    "    if (r2 > 1.0) discard;\n"
+    /* the outline is noise too: no puff shows its disc, not even a young one */
+    "    float rd = sqrt(r2) * 1.18 + (w.x - 0.5)*0.55;\n"
+    "    float sph = sqrt(max(1.0 - rd*rd, 0.0));\n"
+    "    float dens = sph*(0.50 + 0.95*n) - age*0.42 - 0.10;\n"   /* erodes with age */
+    "    float a = smoothstep(0.0, 0.30, dens);\n"
+    "    if (a < 0.004) discard;\n"
+    /* relief of the puff (sphere + low-frequency billows), its gradient by finite differences in the
+       billboard plane, turned by the puff's own rotation (the same angle the CPU used) into view space */
+    "    vec2 e = vec2(0.06, 0.0);\n"
+    "    float h0 = billow(p, seed, age), hx = billow(p + e.xy, seed, age), hy = billow(p + e.yx, seed, age);\n"
+    "    vec2 g = vec2(hx - h0, hy - h0) / e.x;\n"
+    "    float ang = seed*6.2832 + age*(seed - 0.5)*3.0; float c = cos(ang), sn = sin(ang);\n"
+    "    vec2 gs = vec2(g.x*c - g.y*sn, g.x*sn + g.y*c);\n"
+    "    vec3 N = normalize(vec3(-gs*0.55, 1.0));\n"
+
+    "    float diff = pow(clamp(dot(N, uSunV)*0.5 + 0.5, 0.0, 1.0), 1.7);\n"
+    "    float thru = pow(clamp(-uSunV.z, 0.0, 1.0), 3.0) * (1.0 - a) * 0.9;\n"   /* sun behind the smoke: bright edges */
+    "    float up = dot(N, uUpV)*0.5 + 0.5;\n"
+    "    vec3 alb = (pal==1) ? vec3(0.15,0.145,0.14) : (pal==2 ? vec3(0.34,0.33,0.32) : vec3(0.62,0.62,0.64));\n"
+    "    vec3 col = alb * (uAmbient*(0.45 + 0.75*up) + uSunColor*(diff*0.95 + thru));\n"
+    "    col *= 0.75 + 0.35*n;\n"
+    "    if (pal != 0) col += vec3(1.0,0.30,0.06) * pow(max(1.0 - age*3.2, 0.0), 2.0) * (1.0 - smoothstep(-0.9, 0.5, p.y)) * (pal==1 ? 1.2 : 0.8) * (0.4 + n);\n"
+    "    col = mix(col, uFogColor, fogf());\n"
+    "    F = vec4(col, a * alpha * soft(max(size*0.45, 0.15)));\n"
     "  } else if (kind==3) {\n"                            /* ---- water spray ---- */
     "    float r = length(p);\n"
     "    float n = fbm(p*2.4 + vec2(seed*13.0, seed*7.0 - age*0.8));\n"
     "    float gotas = smoothstep(0.62, 0.95, vn(p*9.0 + seed*31.0));\n"      /* loose drops at the edge */
-    "    float a = smoothstep(1.0, 0.15, r + (n-0.5)*1.2);\n"
-    "    a = max(a * (0.55 + 0.6*n), gotas * smoothstep(1.0, 0.5, r) * 0.8);\n"
+    "    float a = 1.0 - smoothstep(0.15, 1.0, r + (n-0.5)*1.2);\n"
+    "    a = max(a * (0.55 + 0.6*n), gotas * (1.0 - smoothstep(0.5, 1.0, r)) * 0.8);\n"
     "    vec3 col = (pal==1) ? vec3(0.80,0.86,0.92) : vec3(0.93,0.97,1.0);\n"
     "    col *= (0.86 + 0.24*n) * (1.0 - 0.12*smoothstep(-0.5,0.9,p.y));\n"
-    "    F = vec4(col, a*alpha*(pal==1 ? 0.55 : 0.9));\n"
-    "  } else if (kind==1) {\n"                            /* ---- llama ---- */
+    "    col *= clamp(uAmbient*0.8 + uSunColor*0.6, 0.0, 1.3);\n"
+    "    col = mix(col, uFogColor, fogf());\n"
+    "    F = vec4(col, a*alpha*(pal==1 ? 0.55 : 0.9) * soft(max(size*0.4, 0.1)));\n"
+    "  } else if (kind==1) {\n"                            /* ---- flame ---- */
     "    float body;\n"
-    "    float n = fbm(p*2.2 + vec2(seed*23.0 - age*3.5, seed*5.0));\n"
+    "    vec2 q = p*1.6 + vec2(seed*23.0, seed*5.0 - age*3.4);\n"
+    "    vec4 wz = NZ(q*0.7 + vec2(age, -age));\n"
+    "    float n = NZ(q + 0.8*wz.gb).r;\n"
+    "    float n2 = NZ(p*5.5 + vec2(seed*41.0, -age*7.0)).a;\n"
     "    if (stretched > 0.5) {\n"                         /* tongue: wide at the origin (x=0), thin at the tip (x=1) */
-    "      float t = vUV.x; float w = pow(max(1.0-t,0.0),0.7)*0.95 + 0.04;\n"
-    "      float dd = abs(p.y)/w;\n"
-    "      body = smoothstep(1.0, 0.25, dd + (n-0.5)*0.7) * smoothstep(0.0,0.07,t) * smoothstep(1.0,0.55,t);\n"
+    "      float t = vUV.x; float wd = pow(max(1.0-t,0.0),0.7)*0.95 + 0.04;\n"
+    "      body = (1.0 - smoothstep(0.2, 1.0, abs(p.y)/wd + (n-0.5)*0.8)) * smoothstep(0.0,0.07,t) * (1.0 - smoothstep(0.5,1.0,t));\n"
     "    } else {\n"
-    "      body = smoothstep(1.0, 0.2, length(p) + (n-0.5)*0.8);\n"
+    "      float wy = clamp((p.y + 1.0)*0.5, 0.0, 1.0);\n"
+    "      body = 1.0 - smoothstep(0.1, 1.0, length(vec2(p.x / mix(1.05, 0.40, wy), p.y)) + (n-0.5)*1.1);\n"
+    "      body *= 1.0;\n"
     "    }\n"
-    "    float T = clamp(body * (1.05 - age*0.9) * (0.75 + 0.5*n), 0.0, 1.0);\n"
-    "    vec3 c0, c1, c2;\n"
-    "    if (pal==1) { c0=vec3(0.05,0.18,1.0); c1=vec3(0.15,0.65,1.0); c2=vec3(0.85,0.95,1.0); }\n"
-    "    else if (pal==2) { c0=vec3(0.45,0.05,0.9); c1=vec3(0.85,0.30,1.0); c2=vec3(1.0,0.88,1.0); }\n"
-    "    else { c0=vec3(1.0,0.10,0.02); c1=vec3(1.0,0.62,0.05); c2=vec3(1.0,0.96,0.72); }\n"
-    "    vec3 col = mix(c0, c1, smoothstep(0.12,0.50,T));\n"
-    "    col = mix(col, c2, smoothstep(0.62,1.0,T));\n"
-    "    float a = clamp(T*1.5,0.0,1.0) * alpha;\n"
-    "    F = vec4(col*a*1.25, a*0.50);\n"                  /* ONE, ONE_MINUS_SRC_ALPHA: glows but does not burn to white */
-    "  } else {\n"                                         /* ---- chispa ---- */
+    "    float T = clamp(body * (1.15 - age*1.05) * (0.65 + 0.7*n) + (n2-0.5)*0.12, 0.0, 1.0);\n"
+    "    float a = smoothstep(0.03, 0.35, T) * alpha;\n"
+    "    if (a < 0.003) discard;\n"
+    "    vec3 em;\n"
+    "    if (pal==1) em = mix(vec3(0.05,0.15,1.0), vec3(0.75,0.92,1.0), smoothstep(0.4,1.0,T));\n"
+    "    else if (pal==2) em = mix(vec3(0.40,0.04,0.9), vec3(1.0,0.85,1.0), smoothstep(0.4,1.0,T));\n"
+    "    else em = vec3(smoothstep(0.0,0.30,T), 0.88*smoothstep(0.18,0.72,T), 0.70*smoothstep(0.55,1.0,T));\n"   /* blackbody */
+    "    em *= 0.35 + 1.4*T*T;\n"                          /* HDR: the hot core blooms */
+    "    float fg = fogf(); em *= 1.0 - fg*0.85;\n"
+    "    a *= soft(max(size*0.35, 0.1));\n"
+    "    float occ = 0.18 + 0.55*(1.0 - T)*age;\n"         /* cooled tips darken what is behind */
+    "    F = vec4(em*a, a*occ);\n"
+    "  } else {\n"                                         /* ---- spark (2) / ember (4) ---- */
     "    float r = (stretched > 0.5) ? length(vec2(p.x*0.9, p.y*2.2)) : length(p);\n"
     "    float core = clamp(1.0 - r, 0.0, 1.0);\n"
-    "    vec3 c;\n"
-    "    if (pal==1) c=vec3(0.30,0.60,1.0); else if (pal==2) c=vec3(1.0,0.55,0.10); else if (pal==3) c=vec3(0.85,0.35,1.0); else if (pal==4) c=vec3(1.0,0.18,0.12); else if (pal==5) c=vec3(0.25,1.0,0.35); else if (pal==6) c=vec3(1.0,1.0,1.0); else c=vec3(1.0,0.92,0.55);\n"
-    "    vec3 col = mix(c, vec3(1.0), core*core*0.7);\n"
+    "    vec3 c = pal3(pal);\n"
+    "    float fl = (kind==4) ? 0.45 + 0.55*abs(sin(age*(26.0 + seed*30.0) + seed*60.0)) : 1.0;\n"
+    "    vec3 col = mix(c, vec3(1.0), core*core*0.6) * 2.6 * fl;\n"
     "    float a = core*core * alpha * (1.0-age*0.6);\n"
-    "    F = vec4(col*a*1.4, a*0.55);\n"
+    "    col *= 1.0 - fogf()*0.85;\n"
+    "    F = vec4(col*a, a*0.4);\n"
     "  }\n"
     "}\n";
 
@@ -108,6 +171,11 @@ static const char *fx_frag =
    drifting karts gathered: the puffs are big and pile up. Here the noise comes precomputed from a texture (a single
    read per pixel) and smoke and glowing effects each have their own shader, without choosing per pixel. */
 static G3DShaderProgram *g_fx_humo = NULL;
+static const char *fx_vert_vita =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aP; layout(location=3) in vec3 aA;\n"
+    "uniform mat4 uVP; out vec2 vUV; out vec4 vP; out vec2 vA;\n"
+    "void main(){ vUV=aUV; vP=aP; vA=aA.xy; gl_Position = uVP * vec4(aPos,1.0); }\n";
 static GLuint g_fx_ruido = 0;
 static const char *fx_humo_vita =
     "#version 330 core\n"
@@ -174,18 +242,65 @@ static void fx_crear_ruido(void) {
 }
 #endif
 
+#ifndef __vita__
+/* Tileable gradient-noise fbm baked into an RGBA8 texture (period = the texture): r = 4-octave detail,
+   g/b = 3-octave warp fields, a = 2-octave low-frequency relief. */
+static rhi_texture *g_fx_noise = NULL;
+static float bake_grad(int ix, int iy, int per, unsigned salt, float fx, float fy) {
+    unsigned h = (unsigned)((ix % per + per) % per) * 374761393u + (unsigned)((iy % per + per) % per) * 668265263u + salt * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16;
+    float a = (float)(h & 0xFFFF) / 65535.0f * 6.2831853f;
+    return cosf(a) * fx + sinf(a) * fy;
+}
+static float bake_gn(float x, float y, int per, unsigned salt) {
+    int ix = (int)floorf(x), iy = (int)floorf(y); float fx = x - ix, fy = y - iy;
+    float ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    float a = bake_grad(ix, iy, per, salt, fx, fy), b = bake_grad(ix + 1, iy, per, salt, fx - 1, fy);
+    float c = bake_grad(ix, iy + 1, per, salt, fx, fy - 1), d = bake_grad(ix + 1, iy + 1, per, salt, fx - 1, fy - 1);
+    return (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy;
+}
+static float bake_fbm(float x, float y, int oct, unsigned salt) {   /* x, y in cells over a period of 8 */
+    float s = 0.5f, amp = 0.6f; int per = 8;
+    for (int o = 0; o < oct; o++, amp *= 0.5f, per *= 2, x *= 2.0f, y *= 2.0f) s += amp * bake_gn(x, y, per, salt + (unsigned)o * 7u);
+    return s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+}
+static void fx_bake_noise(void) {
+    enum { N = 128 };
+    unsigned char *px = (unsigned char *)malloc(N * N * 4);
+    if (!px) return;
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            float u = x * 8.0f / N, v = y * 8.0f / N;
+            unsigned char *d = &px[(y * N + x) * 4];
+            d[0] = (unsigned char)(bake_fbm(u, v, 4, 11u) * 255.0f + 0.5f);
+            d[1] = (unsigned char)(bake_fbm(u, v, 3, 101u) * 255.0f + 0.5f);
+            d[2] = (unsigned char)(bake_fbm(u, v, 3, 211u) * 255.0f + 0.5f);
+            d[3] = (unsigned char)(bake_fbm(u, v, 2, 307u) * 255.0f + 0.5f);
+        }
+    rhi_texture_desc td; memset(&td, 0, sizeof(td));
+    td.format = RHI_FMT_RGBA8; td.width = N; td.height = N; td.mip_levels = 0;
+    td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.mip_mode = RHI_MIP_LINEAR;
+    td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_REPEAT;
+    g_fx_noise = rhi_texture_create(&td);
+    if (g_fx_noise) { rhi_texture_upload_level(g_fx_noise, 0, N, N, px, (size_t)N * N * 4); rhi_texture_generate_mips(g_fx_noise); }
+    free(px);
+}
+#endif
+
 static void ensure_fx_gl(void) {
     if (g_fx_shader) return;
 #ifdef __vita__
-    g_fx_humo = g3d_shader_create(fx_vert, fx_humo_vita);
-    g_fx_shader = g3d_shader_create(fx_vert, fx_brillo_vita);
+    g_fx_humo = g3d_shader_create(fx_vert_vita, fx_humo_vita);
+    g_fx_shader = g3d_shader_create(fx_vert_vita, fx_brillo_vita);
+    (void)fx_vert;
     fx_crear_ruido();
     (void)fx_frag;
 #else
     g_fx_shader = g3d_shader_create(fx_vert, fx_frag);
+    fx_bake_noise();
 #endif
     g_fx_buf = (float *)malloc(sizeof(float) * VF * 6 * FX_MAX);
-    { int comps[4] = {3, 2, 4, 2}; g_fx_geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, sizeof(float) * VF * 6 * FX_MAX, 4, comps, &g_fx_rvb); }
+    { int comps[4] = {3, 2, 4, 3}; g_fx_geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, sizeof(float) * VF * 6 * FX_MAX, 4, comps, &g_fx_rvb); }
 }
 
 static float *g_depth_ref;
@@ -198,7 +313,7 @@ static int cmp_depth(const void *a, const void *b) {   /* far to near */
 static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, Vec3 cU) {
     float u = p->age / p->life;
     Vec3 A = cR, B = cU; float la = size, lb = size; float st = 0.0f;
-    if ((p->kind == 1 && p->stretch > 0.01f) || (p->kind == 2 && p->stretch > 0.01f)) {
+    if ((p->kind == 1 || p->kind == 2 || p->kind == 4) && p->stretch > 0.01f) {
         float sp = sqrtf(p->vx * p->vx + p->vy * p->vy + p->vz * p->vz);
         if (sp > 0.05f) {
             Vec3 v = vec3_make(p->vx / sp, p->vy / sp, p->vz / sp);
@@ -224,7 +339,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
         float py = p->y + A.y * ox * la + B.y * oy * lb + (st > 0.5f ? A.y * la * 0.5f : 0.0f);
         float pz = p->z + A.z * ox * la + B.z * oy * lb + (st > 0.5f ? A.z * la * 0.5f : 0.0f);
         o[0] = px; o[1] = py; o[2] = pz; o[3] = ox + 0.5f; o[4] = oy + 0.5f;
-        o[5] = u; o[6] = p->seed; o[7] = (float)p->kind; o[8] = (float)p->pal; o[9] = alpha; o[10] = st;
+        o[5] = u; o[6] = p->seed; o[7] = (float)p->kind; o[8] = (float)p->pal; o[9] = alpha; o[10] = st; o[11] = size;
         o += VF;
     }
     return VF * 6;
@@ -249,6 +364,11 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
             if (p->pal == 1) { float d = 1.0f - 1.4f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy -= 0.4f * dt; }
             else { float d = 1.0f - 0.35f * dt; p->vx *= d; p->vz *= d; p->vy -= 9.8f * dt; }
         }
+        else if (p->kind == 4) {                          /* ember: carried up by the hot air, swirling */
+            float d = 1.0f - 1.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.1f * dt;
+            float ph = p->age * (3.0f + p->seed * 4.0f) + p->seed * 40.0f;
+            p->vx += sinf(ph) * 3.2f * dt; p->vz += cosf(ph * 1.3f) * 3.2f * dt;
+        }
         else                   { p->vy -= 9.8f * dt; }
         p->x += (p->vx + p->rx) * dt; p->y += (p->vy + p->ry) * dt; p->z += (p->vz + p->rz) * dt;
     }
@@ -272,6 +392,40 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
 #else
     g3d_shader_use(g_fx_shader);
     g3d_shader_set_mat4(g_fx_shader, "uVP", vp);
+    {
+        G3DShaderProgram *sh = g_fx_shader;
+        if (g_fx_noise) rhi_texture_bind(g_fx_noise, 3);
+        g3d_shader_set_int(sh, "uNoise", 3);
+        int has_depth = g3d_renderer_fresh_scene_depth();
+        g3d_shader_set_int(sh, "uHasDepth", has_depth);
+        if (has_depth) { g3d_renderer_bind_scene_depth(2); g3d_shader_set_int(sh, "uDepthTex", 2); }
+        g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(vp));
+        g3d_shader_set_vec3(sh, "uCamPos", camera->position);
+        float sd[3] = { 0 }, sc[3] = { 0 }, amb[3] = { 0 };
+        g3d_sky_get_sun(sd, sc);
+        g3d_sky_get_ambient(amb);
+        if (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2] < 1e-6f) { sd[0] = 0.35f; sd[1] = 0.82f; sd[2] = 0.45f; }
+        if (sc[0] + sc[1] + sc[2] < 1e-4f && amb[0] + amb[1] + amb[2] < 1e-4f) {
+            sc[0] = 1.0f; sc[1] = 0.97f; sc[2] = 0.92f; amb[0] = 0.22f; amb[1] = 0.27f; amb[2] = 0.33f;
+        }
+        float il = 1.0f / sqrtf(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]);
+        sd[0] *= il; sd[1] *= il; sd[2] *= il;
+        /* directions in view space: the smoke normal is built in screen space */
+        const float *m = view.m;
+        Vec3 sv = vec3_make(m[0] * sd[0] + m[4] * sd[1] + m[8] * sd[2], m[1] * sd[0] + m[5] * sd[1] + m[9] * sd[2], m[2] * sd[0] + m[6] * sd[1] + m[10] * sd[2]);
+        Vec3 uv = vec3_make(m[4], m[5], m[6]);
+        g3d_shader_set_vec3(sh, "uSunV", sv);
+        g3d_shader_set_vec3(sh, "uUpV", uv);
+        g3d_shader_set_vec3(sh, "uSunColor", vec3_make(sc[0], sc[1], sc[2]));
+        g3d_shader_set_vec3(sh, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
+        g3d_shader_set_float(sh, "uFlipY", flip_y ? -1.0f : 1.0f);
+        int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
+        g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+        g3d_shader_set_int(sh, "uFogEnabled", fen);
+        g3d_shader_set_vec3(sh, "uFogColor", fcol);
+        g3d_shader_set_float(sh, "uFogStart", fst);
+        g3d_shader_set_float(sh, "uFogEnd", fnd);
+    }
 #endif
     rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
 
@@ -283,7 +437,8 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         float *o = g_fx_buf;
         for (int k = 0; k < n; k++) {
             FxP *p = &g_fx[idx[k]]; float u = p->age / p->life;
-            float env = (u < 0.12f ? u / 0.12f : 1.0f - (u - 0.12f) / 0.88f);
+            float env = p->kind == 0 ? (u < 0.10f ? u / 0.10f : 1.0f) * (1.0f - u * u * u)   /* the shader erodes it as it ages */
+                                     : (u < 0.12f ? u / 0.12f : 1.0f - (u - 0.12f) / 0.88f);
             o += emit_quad(o, p, p->s0 + (p->s1 - p->s0) * u, p->alpha * env, cR, cU);
         }
         rhi_buffer_respecify(g_fx_rvb, (size_t)((char *)o - (char *)g_fx_buf), g_fx_buf);
@@ -301,7 +456,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
             FxP *p = &g_fx[g_fx_act[a]]; if (p->kind == 0 || p->kind == 3) continue;
             float u = p->age / p->life;
             float env = (u < 0.06f ? u / 0.06f : 1.0f);
-            if (p->kind == 2) env = 1.0f;
+            if (p->kind == 2 || p->kind == 4) env = 1.0f;
             o += emit_quad(o, p, p->s0 + (p->s1 - p->s0) * u, p->alpha * env, cR, cU); n++;
         }
         if (n) {
