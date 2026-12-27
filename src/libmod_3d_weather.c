@@ -141,8 +141,17 @@ static float  g_roof_shelter = 0.0f;
 static GLuint g_roof_tex = 0; static rhi_texture *g_roof_rhi = NULL;
 
 static int roof_mod(int a) { a %= ROOF_N; return a < 0 ? a + ROOF_N : a; }
+/* Sky occlusion: under a roof (tunnel, bridge, arcade, cave) the ambient light and the sky's light (IBL) go down. It uses this same
+   map, so while it is on the map is kept up to date even when it does not rain. 0 = off; 1 = nothing of the sky reaches under a roof.
+   G3D_SKY_OCC=<0..1> sets it (tests). */
+static float g_sky_occ = -1.0f;
+float g3d_weather_sky_occlusion(void) {
+    if (g_sky_occ < 0.0f) { const char *e = getenv("G3D_SKY_OCC"); g_sky_occ = e ? (float)atof(e) : 0.75f; }
+    return g_sky_occ;
+}
+void g3d_weather_set_sky_occlusion(float k) { g_sky_occ = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k); }
 float g3d_weather_get_snow(void);
-static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f || g3d_weather_get_snow() > 0.001f; }
+static int roof_activo(void) { return (g_w_type != 0 && g_w_int > 0.001f) || g_wet > 0.001f || g_puddle > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f; }
 
 /* height of what is above world cell (X, Z); ROOF_NADA if unknown */
 static float roof_celda(int X, int Z) {
@@ -234,6 +243,7 @@ void g3d_weather_roof_bind(G3DShaderProgram *sh, int unit) {
     g3d_shader_set_float(sh, "uRoofN", (float)ROOF_N);
     g3d_shader_set_vec2(sh, "uRoofCtr", ((float)g_roof_ccx + 0.5f) * ROOF_CS, ((float)g_roof_ccz + 0.5f) * ROOF_CS);
     g3d_shader_set_float(sh, "uRoofHalf", (float)(ROOF_N / 2 - 2) * ROOF_CS);
+    g3d_shader_set_float(sh, "uSkyOcc", g3d_weather_sky_occlusion());
 }
 
 float g3d_weather_cover(float x, float y, float z) {

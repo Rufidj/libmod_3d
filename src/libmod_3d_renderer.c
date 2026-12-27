@@ -21,7 +21,6 @@ static int g_renderer_phong_rt;   /* phong_shader with ray tracing (libmod_3d_rt
 static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shadow map */
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_log.h"
-#include "libmod_3d_water_wake.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_shader.h"
@@ -40,6 +39,7 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include <SDL.h>
 #include "libmod_3d_particles.h"
 #include "libmod_3d_water_splash.h"
+#include "libmod_3d_water_wake.h"
 #include "libmod_3d_fire.h"
 #include "libmod_3d_fx.h"
 #include "libmod_3d_weather.h"
@@ -2551,6 +2551,8 @@ void g3d_renderer_forward_pass(void) {
 
     G3DCamera *camera = g_renderer.active_camera;
     g3d_camera_update(camera);
+    {   static int nof = -1; if (nof < 0) nof = getenv("G3D_NOFRUSTUM") != NULL;   /* tests: no view frustum culling */
+        if (nof) g_renderer.frustum_culling_enabled = 0; }
     if (g_renderer.frustum_culling_enabled)
         g3d_camera_update_frustum(camera);
 
@@ -3306,7 +3308,9 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
         }
-        if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f) g3d_weather_roof_bind(shader, 18);   /* bajo techo, seco */
+        {   extern float g3d_weather_sky_occlusion(void);   /* under a roof: dry and without the sky's light */
+            if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
+            else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }
     g3d_shader_set_vec3(shader, "uEntityColor",
                         vec3_make(g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]));

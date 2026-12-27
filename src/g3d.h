@@ -214,11 +214,11 @@ int64_t g3d_ibl_refresh(void);
 int64_t g3d_set_exposure(float exposure);
 int64_t g3d_set_bloom(int64_t enabled, float amount, float threshold);
 int64_t g3d_set_raytracing(int64_t enabled);
-int64_t g3d_gpu_integrated(void);              /* 1 = integrated or software GPU (to choose low quality) */
-int64_t g3d_set_detail_cull(float px);           /* do not draw what covers less than px pixels (at 1080 lines); 0 = everything */
 int64_t g3d_set_auto_lights(float k);
 int64_t g3d_set_sky_occlusion(float k);
 int64_t g3d_raytracing_available(void);
+int64_t g3d_gpu_integrated(void);              /* 1 = integrated or software GPU (to choose low quality) */
+int64_t g3d_set_detail_cull(float px);           /* do not draw what covers less than px pixels (at 1080 lines); 0 = everything */
 int64_t g3d_set_tonemap(int64_t mode);                       /* 0 clip, 1 ACES, 2 AgX, 3 Khronos PBR Neutral */
 int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed);
 int64_t g3d_set_exposure_range(float min_ev, float max_ev);

@@ -304,6 +304,14 @@ float roofCover(vec3 p) {   // 0..1: under a roof (tunnel, bridge, cave) it does
                   mix(roofCell(i + vec2(0.0, 1.0), p.y), roofCell(i + vec2(1.0, 1.0), p.y), f.x), f.y);
     return c * (1.0 - smoothstep(uRoofHalf * 0.85, uRoofHalf, d));
 }
+// Sky occlusion: how much of the sky is hidden from a surface by what is above it. It looks 2 m in front of it (along its
+// normal): open air ground looks up (nothing above), a tunnel ceiling looks down (inside the tunnel) and the
+// wall towards the tunnel's hollow; a building's facade, towards the street.
+uniform float uSkyOcc;
+float skyOcclusion(vec3 p, vec3 gn) {
+    if (uSkyOcc <= 0.001) return 1.0;
+    return 1.0 - uSkyOcc * roofCover(p + gn * 2.0);
+}
 float wetHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wetCell(vec2 c) {   // integer hash: g3d_weather_puddle_at() repeats it on the CPU
     uint h = uint(int(c.x)) * 374761393u + uint(int(c.y)) * 668265263u;
@@ -890,6 +898,9 @@ void main() {
         iblDiff = uAmbientLight * uAmbientIntensity * albedo * kdA;
         iblSpec = skyEnv(R) * Fenv * (1.0 - rough * 0.6);
     }
+    {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;
+        float occS = skyOcclusion(fs_in.position, gnO);
+        iblDiff *= occS; iblSpec *= occS; }
     vec3 result = iblDiff + iblSpec + Lo;
 
     // a puddle mirrors the sky, more the flatter you look at it

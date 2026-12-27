@@ -310,14 +310,15 @@ int64_t g3d_ibl_refresh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_exposure_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_gpu_integrated_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_set_detail_cull_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_gpu_integrated_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_detail_cull_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_auto_lights_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_error_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_strict_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_sky_occlusion_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_log_level_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_underwater_bgd(INSTANCE *my, int64_t *params);
@@ -1271,6 +1272,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_AUTO_LIGHTS", "F", TYPE_INT, g3d_set_auto_lights_bgd),
     FUNC("G3D_ERROR", "", TYPE_STRING, g3d_error_bgd),
     FUNC("G3D_SET_STRICT", "I", TYPE_INT, g3d_set_strict_bgd),
+    FUNC("G3D_SET_SKY_OCCLUSION", "F", TYPE_INT, g3d_set_sky_occlusion_bgd),
     FUNC("G3D_SET_LOG_LEVEL", "I", TYPE_INT, g3d_set_log_level_bgd),     /* 0 off, 1 errors, 2 + warnings (default), 3 + info, 4 + debug (PERF, TIMING); returns the previous one */
     FUNC(NULL, NULL, 0, NULL)};
 
