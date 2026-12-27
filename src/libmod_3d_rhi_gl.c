@@ -568,6 +568,7 @@ static GLuint gl_compile(GLenum type, const char *src, const char *label, char *
     return sh;
 }
 
+static void gl_park_samplers(GLuint prog);
 static rhi_program *gl_program_create(const rhi_program_desc *d, char *err, size_t errn) {
     GLuint st[5]; int n = 0, i;
     const struct { GLenum t; const char *src, *label; } stages[5] = {
@@ -598,9 +599,67 @@ static rhi_program *gl_program_create(const rhi_program_desc *d, char *err, size
         free(p);
         p = NULL;
     }
+    if (p) gl_park_samplers(p->id);
     /* The shader objects are no longer needed once linked (or failed): they are deleted. */
     for (i = 0; i < n; i++) { if (p) glDetachShader(p->id, st[i]); glDeleteShader(st[i]); }
     return p;
+}
+
+/* Mesa (AMD/Intel) refuses a draw when two samplers of different types share a
+ * texture unit, and every sampler uniform starts on unit 0. A shader that never
+ * gets an explicit unit for an optional sampler (e.g. a samplerCube that is only
+ * set when IBL is on) would then collide with a sampler2D on unit 0. After
+ * linking, each sampler is parked on a high unit reserved for its type; the
+ * explicit units set later override this. NVIDIA tolerated the collision. */
+static void gl_park_samplers(GLuint prog) {
+#ifndef VITA
+    GLint maxu = 0, cur = 0, nu = 0, i;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxu);
+    if (maxu < 32) return;                 /* the engine uses units up to ~22: no room to park safely */
+    glGetProgramiv(prog, GL_ACTIVE_UNIFORMS, &nu);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
+    if (cur) {                             /* a program deleted while current dies once unbound: do not restore it */
+        GLint del = 0; glGetProgramiv((GLuint)cur, GL_DELETE_STATUS, &del);
+        if (del) cur = 0;
+    }
+    glUseProgram(prog);
+    for (i = 0; i < nu; i++) {
+        char nm[128]; GLsizei l = 0; GLint sz = 0; GLenum ty = 0; int slot = -1;
+        glGetActiveUniform(prog, (GLuint)i, sizeof(nm), &l, &sz, &ty, nm);
+        switch (ty) {
+            case GL_SAMPLER_2D:                slot = 0; break;
+            case GL_SAMPLER_CUBE:              slot = 1; break;
+#ifdef GL_SAMPLER_2D_ARRAY
+            case GL_SAMPLER_2D_ARRAY:          slot = 2; break;
+#endif
+#ifdef GL_SAMPLER_3D
+            case GL_SAMPLER_3D:                slot = 3; break;
+#endif
+#ifdef GL_SAMPLER_2D_SHADOW
+            case GL_SAMPLER_2D_SHADOW:         slot = 4; break;
+#endif
+#ifdef GL_SAMPLER_2D_ARRAY_SHADOW
+            case GL_SAMPLER_2D_ARRAY_SHADOW:   slot = 5; break;
+#endif
+#ifdef GL_INT_SAMPLER_2D
+            case GL_INT_SAMPLER_2D:            slot = 6; break;
+#endif
+#ifdef GL_UNSIGNED_INT_SAMPLER_2D
+            case GL_UNSIGNED_INT_SAMPLER_2D:   slot = 7; break;
+#endif
+            default: break;
+        }
+        if (slot < 0) continue;
+        GLint loc = glGetUniformLocation(prog, nm);
+        if (loc < 0) continue;
+        GLint units[32], k, n = sz < 1 ? 1 : (sz > 32 ? 32 : sz);
+        for (k = 0; k < n; k++) units[k] = maxu - 1 - slot;
+        glUniform1iv(loc, n, units);
+    }
+    glUseProgram((GLuint)cur);
+#else
+    (void)prog;
+#endif
 }
 
 static void gl_program_destroy(rhi_program *p) { if (p->id) glDeleteProgram(p->id); free(p); }

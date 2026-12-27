@@ -134,7 +134,9 @@ int main(void) {
 
     /* --- 3. and it dissolves gradually ------------------------------------ */
     printf("3. and it dissolves in seconds, not frames\n");
-    for (int f = 0; f < 60; f++) {
+    /* About one second of wall clock, not 60 frames: the decay follows the
+       clock, and on a software rasterizer 60 frames take several seconds. */
+    for (Uint32 t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < 1000; ) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         g3d_water_render(cam, 0);
         SDL_Delay(16);
