@@ -462,6 +462,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | Función | Firma | Descripción |
 |---|---|---|
 | `G3D_WATER_CREATE` | `FFI`→I | Crea una superficie de agua `(nivel, tamaño, resolución)`. |
+| `G3D_WATER_DESTROY` | ``→I | Elimina toda el agua, incluido el campo calculado sobre el terreno. Después, `G3D_WATER_CREATE` la crea desde cero sobre el terreno actual. |
 | `G3D_WATER_SET_WAVES` | `FFF`→I | Parámetros de olas `(amplitud, frecuencia, velocidad)`. |
 | `G3D_WATER_SET_COLOR` | `FFFFFF`→I | Color del agua (poco/mucho fondo). |
 | `G3D_WATER_SET_ENABLED` | `I`→I | Activa/desactiva el agua. |

@@ -336,6 +336,7 @@ int64_t g3d_primitive_column_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_lvl_load_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();   /* bind the host's device before creating any GPU resource */
     const char *path = (const char *)string_get(params[0]);
     G3DLvl *l = g3d_lvl_load(path);
     if (!l) g3d_load_failed(__func__, path);
@@ -1354,6 +1355,11 @@ int64_t g3d_water_set_color_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_color(dr, dg, db, sr, sg, sb);
     return 1;
 }
+int64_t g3d_water_destroy_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_destroy();
+    return 1;
+}
+
 int64_t g3d_water_set_enabled_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_enabled((int)params[0]);
     return 1;
@@ -1601,6 +1607,7 @@ int64_t g3d_prefab_count_bgd(INSTANCE *my, int64_t *params) {
     return g3d_prefab_count((int)params[0]);
 }
 int64_t g3d_scene_load_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();   /* bind the host's device before creating any GPU resource */
     const char *file = (const char *)string_get(params[0]);
     int id = g3d_scene_load(file);
     string_discard(params[0]);
@@ -2256,6 +2263,10 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
 #ifndef G3D_HOST_NO_DEFERRED_CLEAR
 extern int gr_defer_clear;
 #endif
+#ifdef __BGD3__
+#include <bgdcore/sdl_interop.h>
+#include <GL/gl.h>
+#endif
 static void g3d_object_draw(void *what, REGION *clip) {
     g3d_prof_mark_pub("B_info_to_draw(2d_below)");
     { static int n = 0; if (n < 4) { n++; g3d_log(G3D_LOG_DEBUG, "object_draw #%d init=%d\n", n, g3d_engine_initialized()); } }
@@ -2273,6 +2284,18 @@ static void g3d_object_draw(void *what, REGION *clip) {
         /* Flush any queued 2D rendering (e.g. GPU_Clear or background map) */
         GPU_FlushBlitBuffer();
 
+#ifdef __BGD3__
+        /* BennuGD3 may be drawing into an offscreen target that it blits over the window when presenting:
+           render into the framebuffer SDL_gpu has bound, not always into the window. */
+        {
+            GLint fbo = 0;
+            glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fbo);
+            g3d_renderer_set_target((uint32_t)fbo);
+            g3d_renderer_set_flip(0);   /* SDL_gpu targets keep the GL orientation */
+            if (fbo && bgc_gfx_gRenderer)
+                g3d_renderer_set_viewport_physical(0, 0, (uint32_t)bgc_gfx_gRenderer->w, (uint32_t)bgc_gfx_gRenderer->h);
+        }
+#endif
         /* Render directly into FBO 0 */
         g3d_engine_render();
 

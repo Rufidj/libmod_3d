@@ -146,7 +146,10 @@ static const char *g3d_water_glsl_common =
     "    vec2 uv = waterFieldUV(worldXZ);\n"
     "    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {\n"
     "        if (uSeaLevel < -1.0e29) return vec4(0.0, -1.0, 0.0, 0.0);\n"
-    "        return vec4(uSeaLevel, 100.0, 0.0, 0.0);\n"
+    /* past the border the sea keeps the depth it had at the nearest cell of the field */
+    "        vec2 half_cell = 0.5 / vec2(textureSize(uFieldTex, 0));\n"
+    "        float last = texture(uFieldTex, clamp(uv, half_cell, 1.0 - half_cell)).y;\n"
+    "        return vec4(uSeaLevel, last > 0.0 ? last : 100.0, 0.0, 0.0);\n"
     "    }\n"
     "    return texture(uFieldTex, uv);\n"
     "}\n"
@@ -897,7 +900,11 @@ static const char *g3d_water_glsl_frag =
     "        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;\n"
     "        float sceneD = texture(uDepthTex, uv).r;\n"
     "        float rayD = ndc.z * 0.5 + 0.5;\n"
+    /* Covering the ray on screen is not being hit by it: something much nearer than the ray (a rock or a lamp in
+       front of the viewer) would be mirrored in water behind it. The surface found has to be where the ray is. */
     "        if (rayD > sceneD + 1.0e-5) {\n"
+    "            vec3 found = worldFromDepth(uv, sceneD);\n"
+    "            if (dot(found - origin, dir) <= 0.0 || length(found - p) > stride * 1.5 + 0.4) continue;\n"
     /*         Hit. Fade near the screen edges, or reflections pop as objects
                leave the frame. */
     "            vec2 edge = smoothstep(vec2(0.0), vec2(0.12), uv)\n"
