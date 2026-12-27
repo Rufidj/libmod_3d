@@ -5,8 +5,10 @@
  */
 
 #include "libmod_3d_shader.h"
+#include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
 #include <stdio.h>
+#include <SDL.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +27,21 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #endif
+#endif
+
+/* Compute-stage constants, guarded so this file still builds against a GLES2 or
+   GL 2.1 header set (the code using them is runtime-gated on caps->compute). */
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+#define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
+#endif
+#ifndef GL_TEXTURE_UPDATE_BARRIER_BIT
+#define GL_TEXTURE_UPDATE_BARRIER_BIT 0x00000100
 #endif
 
 /* ============================================================================
@@ -84,8 +101,47 @@ static int g3d_shader_compile(G3DShader *shader) {
 #endif
 }
 
-G3DShaderProgram *g3d_shader_create(const char *vert_source,
-                                     const char *frag_source) {
+/* PS5: the shader driver links each program slowly and modules request the
+ * same source many times (glTF submeshes, water, sky). Keep one program per
+ * distinct source pair and never free it through g3d_shader_free. */
+#if defined(__PROSPERO__)
+#define G3D_SHADER_CACHE_MAX 128
+typedef struct { char *vs; char *fs; G3DShaderProgram *prog; } G3DShaderCacheEntry;
+static G3DShaderCacheEntry g3d_shader_cache[G3D_SHADER_CACHE_MAX];
+static int g3d_shader_cache_count = 0;
+
+static int g3d_shader_is_cached(G3DShaderProgram *program) {
+    for (int i = 0; i < g3d_shader_cache_count; i++)
+        if (g3d_shader_cache[i].prog == program) return 1;
+    return 0;
+}
+#endif
+
+static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source);
+
+G3DShaderProgram *g3d_shader_create(const char *vert_source, const char *frag_source) {
+#if defined(__PROSPERO__)
+    for (int i = 0; i < g3d_shader_cache_count; i++) {
+        if (strcmp(g3d_shader_cache[i].vs, vert_source) == 0 && strcmp(g3d_shader_cache[i].fs, frag_source) == 0)
+            return g3d_shader_cache[i].prog;
+    }
+#endif
+    Uint32 sp_t0 = SDL_GetTicks();
+    G3DShaderProgram *prog = g3d_shader_create_uncached(vert_source, frag_source);
+    printf("G3D: TIMING shader %ums frag=\"%.40s\"\n", (unsigned)(SDL_GetTicks() - sp_t0),
+           frag_source ? frag_source : "?");
+#if defined(__PROSPERO__)
+    if (prog && g3d_shader_cache_count < G3D_SHADER_CACHE_MAX) {
+        g3d_shader_cache[g3d_shader_cache_count].vs = strdup(vert_source);
+        g3d_shader_cache[g3d_shader_cache_count].fs = strdup(frag_source);
+        g3d_shader_cache[g3d_shader_cache_count].prog = prog;
+        g3d_shader_cache_count++;
+    }
+#endif
+    return prog;
+}
+
+static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source) {
     G3DShaderProgram *program =
         (G3DShaderProgram *)malloc(sizeof(G3DShaderProgram));
     if (!program)
@@ -207,11 +263,71 @@ G3DShaderProgram *g3d_shader_create_tess(const char *vert_source, const char *tc
     printf("G3D: Tess shader program linked (id=%d)\n", program->id);
     return program;
 }
+
+/* Compute program. The compute stage is stored in vertex_shader so the normal
+   g3d_shader_free() path deletes it. */
+G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) {
+    if (!g3d_glcaps()->compute) {
+        fprintf(stderr, "G3D: compute shaders unavailable on this GL context\n");
+        return NULL;
+    }
+    G3DShaderProgram *program = (G3DShaderProgram *)malloc(sizeof(G3DShaderProgram));
+    if (!program) return NULL;
+    memset(program, 0, sizeof(G3DShaderProgram));
+
+    program->vertex_shader.type = GL_COMPUTE_SHADER;
+    program->vertex_shader.source = comp_source;
+    if (!g3d_shader_compile(&program->vertex_shader)) {
+        fprintf(stderr, "G3D: compute shader compile failed\n%s\n",
+                program->vertex_shader.error_log);
+        free(program); return NULL;
+    }
+
+    program->id = glCreateProgram();
+    glAttachShader(program->id, program->vertex_shader.id);
+    glLinkProgram(program->id);
+    int linked; glGetProgramiv(program->id, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[1024]; glGetProgramInfoLog(program->id, sizeof(log), NULL, log);
+        fprintf(stderr, "G3D: compute program link failed:\n%s\n", log);
+        glDeleteProgram(program->id);
+        glDeleteShader(program->vertex_shader.id);
+        free(program); return NULL;
+    }
+    program->linked = 1;
+    printf("G3D: Compute shader program linked (id=%d)\n", program->id);
+    return program;
+}
+
+void g3d_shader_dispatch(G3DShaderProgram *program, int gx, int gy, int gz) {
+    if (!program || !program->linked) return;
+    if (gx < 1) gx = 1; if (gy < 1) gy = 1; if (gz < 1) gz = 1;
+    glDispatchCompute((GLuint)gx, (GLuint)gy, (GLuint)gz);
+}
+
+void g3d_shader_image_barrier(void) {
+    /* TEXTURE_UPDATE matters as much as the other two: without it, results
+       written by imageStore are not guaranteed to be visible to glGetTexImage,
+       glTexSubImage or glGenerateMipmap. Leaving it out mostly "works" and then
+       hands back garbage on the first read after a dispatch, which reads as a
+       broken compute shader rather than as the missing barrier it is. */
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                    GL_TEXTURE_FETCH_BARRIER_BIT |
+                    GL_TEXTURE_UPDATE_BARRIER_BIT);
+}
+#else
+G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) { (void)comp_source; return NULL; }
+void g3d_shader_dispatch(G3DShaderProgram *p, int gx, int gy, int gz) { (void)p; (void)gx; (void)gy; (void)gz; }
+void g3d_shader_image_barrier(void) {}
 #endif
 
 void g3d_shader_free(G3DShaderProgram *program) {
     if (!program)
         return;
+#if defined(__PROSPERO__)
+    if (g3d_shader_is_cached(program))
+        return;
+#endif
 
 #ifndef VITA
     if (program->vertex_shader.id)
@@ -245,6 +361,7 @@ static unsigned int uniform_hash(const char *s) {
     return h;
 }
 
+unsigned int g3d_uloc_gl_calls = 0, g3d_uloc_full = 0;
 int g3d_shader_get_uniform(G3DShaderProgram *program, const char *name) {
     if (!program || !program->linked)
         return -1;
@@ -262,6 +379,7 @@ int g3d_shader_get_uniform(G3DShaderProgram *program, const char *name) {
     /* Not in cache, ask GL */
 #ifndef VITA
     int location = glGetUniformLocation(program->id, name);
+    g3d_uloc_gl_calls++;
 #else
     int location = -1;
 #endif
@@ -269,6 +387,7 @@ int g3d_shader_get_uniform(G3DShaderProgram *program, const char *name) {
     /* Cache the answer even when it's -1: a uniform the shader doesn't have
        (or that got optimised out) is asked for on every draw too, and each miss
        is a driver-side string lookup. */
+    if (program->uniform_count >= G3D_MAX_UNIFORMS) g3d_uloc_full++;
     if (program->uniform_count < G3D_MAX_UNIFORMS) {
         program->uniform_locations[program->uniform_count] = location;
         program->uniform_hashes[program->uniform_count] = h;
@@ -323,6 +442,20 @@ void g3d_shader_set_mat3(G3DShaderProgram *program, const char *name,
 
 #ifndef VITA
     glUniformMatrix3fv(loc, 1, GL_FALSE, mat3);
+#endif
+}
+
+void g3d_shader_set_vec2(G3DShaderProgram *program, const char *name,
+                         float x, float y) {
+    if (!program)
+        return;
+
+    int loc = g3d_shader_get_uniform(program, name);
+    if (loc < 0)
+        return;
+
+#ifndef VITA
+    glUniform2f(loc, x, y);
 #endif
 }
 
@@ -471,6 +604,7 @@ uniform vec3 uLightDirection;
 uniform vec3 uLightColor;
 uniform float uLightIntensity;
 uniform mat4 uLightSpaceMatrix;
+uniform mat4 uLightSpaceMatrix2;
 uniform int uCastShadow;
 
 // Fog
@@ -493,7 +627,7 @@ uniform float uPLCosOut[MAX_PL];  // cos(outer cone half-angle)
 
 // Dynamic shadow maps for up to 4 spot/point lights (torches). Each shadows the point
 // light in uPL slot uCasterSlot[k].
-#define MAX_SC 4
+)glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n" R"glsl(
 uniform sampler2D uSpotShadowMap[MAX_SC];
 uniform mat4 uSpotLightSpaceMatrix[MAX_SC];
 uniform int uCasterSlot[MAX_SC];
@@ -540,32 +674,34 @@ float biomeNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Sombra del sol en dos cascadas dentro de un atlas (ver g3d_renderer_shadow_pass): la cercana ocupa el 2/3 izquierdo del ancho; la
+// lejana, el 1/3 derecho (mitad inferior de alto). Se mezclan en el borde de la cercana y la lejana se desvanece al llegar a su limite.
+float pcfAtlas(vec2 uv, float depth, float bias) {
+    vec2 ts = 1.0 / vec2(textureSize(uShadowMap, 0));
+    float s = 0.0;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            s += depth - bias > texture(uShadowMap, uv + vec2(x, y) * ts).r ? 1.0 : 0.0;
+    return s / 9.0;
+}
+
 float calculateShadow() {
     if (uCastShadow == 0) return 0.0;
 
-    vec4 fragPosLightSpace = uLightSpaceMatrix * vec4(fs_in.position, 1.0);
-    vec3 projCoords = fragPosLightSpace.xyz / fragPosLightSpace.w;
-    projCoords = projCoords * 0.5 + 0.5;
+    vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position, 1.0);
+    vec3 nc = n4.xyz / n4.w * 0.5 + 0.5;
+    float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;        // 0 en el centro de la cascada cercana, 1 en su borde
+    float sN = 0.0;
+    if (en < 0.97 && nc.z <= 1.0) sN = pcfAtlas(vec2(nc.x * (2.0 / 3.0), nc.y), nc.z, 0.005);
+    if (en < 0.80) return sN;
 
-    if (projCoords.z > 1.0) return 0.0;
-
-    float closestDepth = texture(uShadowMap, projCoords.xy).r;
-    float currentDepth = projCoords.z;
-
-    // PCF: Percentage Closer Filtering
-    float shadow = 0.0;
-    vec2 texelSize = 1.0 / textureSize(uShadowMap, 0);
-
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            float pcfDepth = texture(uShadowMap,
-                projCoords.xy + vec2(x, y) * texelSize).r;
-            shadow += currentDepth - 0.005 > pcfDepth ? 1.0 : 0.0;
-        }
-    }
-
-    shadow /= 9.0;
-    return shadow;
+    vec4 f4 = uLightSpaceMatrix2 * vec4(fs_in.position, 1.0);
+    vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;
+    float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;
+    float sF = 0.0;
+    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.008);
+    sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // lejos: la sombra se desvanece en vez de aparecer de golpe
+    return mix(sN, sF, smoothstep(0.80, 0.96, en));
 }
 
 float calculateFog() {
@@ -781,8 +917,10 @@ void main() {
     if (uSpotShadowEnabled == 1) {
         if (0 < uNumShadowCasters) casterMul[0] = 1.0 - calcCasterShadow(uSpotShadowMap[0], uSpotLightSpaceMatrix[0]);
         if (1 < uNumShadowCasters) casterMul[1] = 1.0 - calcCasterShadow(uSpotShadowMap[1], uSpotLightSpaceMatrix[1]);
+#if MAX_SC > 2
         if (2 < uNumShadowCasters) casterMul[2] = 1.0 - calcCasterShadow(uSpotShadowMap[2], uSpotLightSpaceMatrix[2]);
         if (3 < uNumShadowCasters) casterMul[3] = 1.0 - calcCasterShadow(uSpotShadowMap[3], uSpotLightSpaceMatrix[3]);
+#endif
     }
 
     // Direct: point / spot lights

@@ -8,13 +8,22 @@
 #include "libmod_3d.h"
 #include "libmod_3d_scene.h"
 #include "libmod_3d_entity.h"
+
 #include "libmod_3d_material.h"
 #include "libmod_3d_light.h"
 #include "libmod_3d_primitives.h"
+#include "libmod_3d_lvl.h"
 #include "libmod_3d_terrain.h"
 #include "libmod_3d_zone.h"
 #include "libmod_3d_water.h"
+#include "libmod_3d_water_field.h"
+#include "libmod_3d_water_render.h"
+#include "libmod_3d_water_splash.h"
+#include "libmod_3d_scatter.h"
+#include "libmod_3d_watersim.h"
 #include "libmod_3d_fire.h"
+#include "libmod_3d_fx.h"
+#include "libmod_3d_weather.h"
 #include "libmod_3d_obj.h"
 #include "libmod_3d_fbx.h"
 #include "libmod_3d_flow.h"
@@ -34,10 +43,13 @@
 #include "libmod_3d_worldgen.h"
 #include "libmod_3d_prefab.h"
 #include "libmod_3d_scenefile.h"
+#include "libmod_3d_road.h"
 #include "libmod_3d_voxterrain.h"
 #include "libmod_3d_pick.h"
 #include "libmod_3d_paint.h"
 #include "libmod_3d_cloth.h"
+#include "libmod_3d_rope.h"
+#include "libmod_3d_sprite.h"
 
 #include <SDL.h>
 #include "SDL_gpu.h"
@@ -81,6 +93,17 @@ enum {
     LOC3D_INTENSITY,
     LOC3D_RANGE,
     LOC3D_CONE_ANGLE,
+    LOC3D_WIND,
+    LOC3D_DRAW_DIST,
+    LOC3D_SOLID,
+    LOC3D_W_WAVES,
+    LOC3D_W_LEN,
+    LOC3D_W_SPEED,
+    LOC3D_W_FOAM,
+    LOC3D_W_SURF,
+    LOC3D_W_SPLASH,
+    LOC3D_W_EVAP,
+    LOC3D_W_FLOW,
     LOC3D_ALPHA,
     LOC3D_COLORR,
     LOC3D_COLORG,
@@ -91,10 +114,16 @@ enum {
     LOC3D_BLEND_SRC_ALPHA,
     LOC3D_BLEND_DST_ALPHA,
     LOC3D_BLEND_EQ_RGB,
-    LOC3D_BLEND_EQ_ALPHA
+    LOC3D_BLEND_EQ_ALPHA,
+    LOC3D_FILE,
+    LOC3D_GRAPH,
+    LOC3D_FLAGS,
+    LOC3D_SPR_COLS,
+    LOC3D_SPR_ROWS,
+    LOC3D_SPR_FRAME
 };
 
-DLVARFIXUP __bgdexport(libmod_3d, locals_fixup)[] = {
+DLVARFIXUP __bgdexport( libmod_3d, locals_fixup )[] = {
     { "csubtype"  , NULL, -1, -1 },
     { "x"         , NULL, -1, -1 },
     { "y"         , NULL, -1, -1 },
@@ -114,6 +143,20 @@ DLVARFIXUP __bgdexport(libmod_3d, locals_fixup)[] = {
     { "intensity" , NULL, -1, -1 },
     { "range"     , NULL, -1, -1 },
     { "cone_angle", NULL, -1, -1 },
+    { "wind"      , NULL, -1, -1 },
+    { "draw_dist" , NULL, -1, -1 },
+    { "solid"     , NULL, -1, -1 },
+    { "water.waves"      , NULL, -1, -1 },
+    { "water.wave_len"   , NULL, -1, -1 },
+    { "water.wave_speed" , NULL, -1, -1 },
+    { "water.foam"       , NULL, -1, -1 },
+    { "water.surf"       , NULL, -1, -1 },
+    { "water.splash"     , NULL, -1, -1 },
+    { "water.evaporation", NULL, -1, -1 },
+    { "water.flow"       , NULL, -1, -1 },
+    /* BennuGD's per-graphic locals (declared by libbggfx) - resolved by NAME to
+       the SAME process storage, so g3d entities can obey the standard alpha /
+       color / blend locals with the normal LOCBYTE/LOCINT64 macros. */
     { "alpha"     , NULL, -1, -1 },
     { "color_r"   , NULL, -1, -1 },
     { "color_g"   , NULL, -1, -1 },
@@ -125,6 +168,17 @@ DLVARFIXUP __bgdexport(libmod_3d, locals_fixup)[] = {
     { "custom_blendmode.dst_alpha"     , NULL, -1, -1 },
     { "custom_blendmode.equation_rgb"  , NULL, -1, -1 },
     { "custom_blendmode.equation_alpha", NULL, -1, -1 },
+    /* Un sprite 3D se maneja con los locales de siempre: 'file' y 'graph' eligen
+       el grafico (animar = cambiar graph) y 'flags' el espejo. */
+    { "file"      , NULL, -1, -1 },
+    { "graph"     , NULL, -1, -1 },
+    { "flags"     , NULL, -1, -1 },
+    /* Hoja de sprites: un solo grafico partido en celdas (cols x filas) del que
+       se dibuja el fotograma 'sprite.frame'. Con 0 columnas se usa el grafico
+       entero, que es el caso del FPG. */
+    { "sprite.cols" , NULL, -1, -1 },
+    { "sprite.rows" , NULL, -1, -1 },
+    { "sprite.frame", NULL, -1, -1 },
     { NULL        , NULL, -1, -1 }
 };
 
@@ -150,6 +204,22 @@ int g3d_engine_init(int width, int height) {
 
     g_3d_initialized = 1;
     printf("G3D: Engine initialized successfully\n");
+    {   /* dev tuning (g3d.cfg): fsr_height=<px> renders at that height and upscales with FSR 1 */
+        extern int g3d_dev_cfg_pub(const char *key, int def);
+        int fh = g3d_dev_cfg_pub("fsr_height", 0);
+        if (fh > 0) {
+            int sharp = g3d_dev_cfg_pub("fsr_sharp_pct", 20);
+            uint32_t dw = 0, dh = 0;
+            g3d_renderer_get_display_size(&dw, &dh);
+            if (dh > 0) {
+                float sc = (float)fh / (float)dh; if (sc > 1.0f) sc = 1.0f;
+                g3d_fsr_set_enabled(1);
+                g3d_fsr_set_sharpness(sharp / 100.0f);
+                g3d_renderer_set_render_scale(sc);
+                printf("G3D: cfg FSR on: render %d of %u (scale %.3f, sharp %.2f)\n", fh, dh, sc, sharp / 100.0f);
+            }
+        }
+    }
 
     return 1;
 }
@@ -314,6 +384,18 @@ int64_t g3d_entity_set_blend_bgd(INSTANCE *my, int64_t *params) {
     return g3d_entity_impl_set_blend((int)params[0], (int)params[1]);
 }
 
+/* X-ray: g3d_entity_set_xray(entidad, 1) marca un muro; g3d_xray_update(camara, objetivo, radio, alfa_minimo, velocidad)
+   se llama una vez por frame y desvanece los marcados que tapan al objetivo. */
+int64_t g3d_entity_set_xray_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_entity_impl_set_xray((int)params[0], (int)params[1]);
+}
+int64_t g3d_xray_update_bgd(INSTANCE *my, int64_t *params) {
+    float v[9];
+    for (int i = 0; i < 9; i++) v[i] = *(float *)&params[i];
+    g3d_xray_update(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+    return 1;
+}
+
 int64_t g3d_entity_set_parent_bgd(INSTANCE *my, int64_t *params) {
     int entity_id = (int)params[0];
     int parent_id = (int)params[1];
@@ -443,6 +525,48 @@ int64_t g3d_entity_set_mesh_bgd(INSTANCE *my, int64_t *params) {
 /* Primitive mesh creation */
 int64_t g3d_primitive_cube_bgd(INSTANCE *my, int64_t *params) {
     G3DMesh *mesh = g3d_primitive_create_cube();
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+/* Columna de `blocks` bloques de alto con la textura repetida por bloque (ver g3d_primitive_create_column). */
+int64_t g3d_primitive_column_bgd(INSTANCE *my, int64_t *params) {
+    G3DMesh *mesh = g3d_primitive_create_column((int)params[0]);
+    if (!mesh)
+        return -1;
+    g3d_mesh_upload_gpu(mesh);
+    return (int64_t)(intptr_t)mesh;
+}
+
+/* ---- Niveles binarios (.lvl): ver libmod_3d_lvl.h ---- */
+int64_t g3d_lvl_load_bgd(INSTANCE *my, int64_t *params) {
+    const char *path = (const char *)string_get(params[0]);
+    G3DLvl *l = g3d_lvl_load(path);
+    string_discard(params[0]);
+    return l ? (int64_t)(intptr_t)l : 0;
+}
+int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params) { g3d_lvl_free((G3DLvl *)(intptr_t)params[0]); return 1; }
+int64_t g3d_lvl_planes_bgd(INSTANCE *my, int64_t *params) { return g3d_lvl_plane_count((G3DLvl *)(intptr_t)params[0]); }
+int64_t g3d_lvl_w_bgd(INSTANCE *my, int64_t *params) { return g3d_lvl_width((G3DLvl *)(intptr_t)params[0], (int)params[1]); }
+int64_t g3d_lvl_h_bgd(INSTANCE *my, int64_t *params) { return g3d_lvl_height((G3DLvl *)(intptr_t)params[0], (int)params[1]); }
+int64_t g3d_lvl_cell_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_lvl_cell((G3DLvl *)(intptr_t)params[0], (int)params[1], (int)params[2], (int)params[3], (int)params[4]);
+}
+
+int64_t g3d_lvl_links_bgd(INSTANCE *my, int64_t *params) {
+    int64_t str = string_new(g3d_lvl_links((G3DLvl *)(intptr_t)params[0]));
+    string_use(str);
+    return str;
+}
+
+/* Padre de creacion: lo que se cree despues cuelga de esa entidad (-1 = nada). Ver g3d_entity_impl_set_spawn_parent. */
+int64_t g3d_set_spawn_parent_bgd(INSTANCE *my, int64_t *params) { g3d_entity_impl_set_spawn_parent((int)params[0]); return 1; }
+
+/* Cuña / rampa que sube hacia +x (ver g3d_primitive_create_wedge). */
+int64_t g3d_primitive_wedge_bgd(INSTANCE *my, int64_t *params) {
+    G3DMesh *mesh = g3d_primitive_create_wedge();
     if (!mesh)
         return -1;
     g3d_mesh_upload_gpu(mesh);
@@ -648,7 +772,7 @@ int64_t g3d_tr_probe_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_model_load_gltf_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *filename = (const char *)string_get(params[0]);
-    G3DModel *model = g3d_gltf_load(filename);
+    G3DModel *model = g3d_gltf_load_shared(filename);   /* static props shared */
     string_discard(params[0]);
     if (!model)
         return -1;
@@ -771,6 +895,21 @@ int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params) {
     float time = *(float *)&params[1];
     int loop = (int)params[2];
     g3d_model_animate_all(model, time, loop);
+    return 1;
+}
+
+int64_t g3d_model_pose_begin_bgd(INSTANCE *my, int64_t *params) {
+    g3d_model_pose_begin((G3DModel *)(intptr_t)params[0]);
+    return 1;
+}
+
+int64_t g3d_model_pose_add_bgd(INSTANCE *my, int64_t *params) {
+    g3d_model_pose_add((G3DModel *)(intptr_t)params[0], (int)params[1], *(float *)&params[2], (int)params[3]);
+    return 1;
+}
+
+int64_t g3d_model_pose_apply_bgd(INSTANCE *my, int64_t *params) {
+    g3d_model_pose_apply((G3DModel *)(intptr_t)params[0]);
     return 1;
 }
 
@@ -984,12 +1123,30 @@ static float g3d_submesh_aabb(void *mp, int i, int comp, int half) {
    count (0 on failure); *pos -> first position, *stride_floats = floats between
    consecutive vertices. Declared in libmod_3d_physics.h and used by the Jolt
    backend. */
+/* Cuantas submallas tiene un modelo. Lo pide la fisica para montar la colision
+   del modelo ENTERO (una silla son asiento, patas y respaldo). */
+int g3d_physics_submesh_count(void *mp) {
+    G3DModel *m = (G3DModel *)mp;
+    return m ? (int)m->mesh_count : 0;
+}
+
 int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_floats,
                              const unsigned int **indices, int *icount) {
     G3DModel *m = (G3DModel *)mp;
     if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
     G3DMesh *mesh = &m->meshes[i];
     if (!mesh->vertices || mesh->vertex_count == 0) return 0;
+    if (m->mesh_outline && m->mesh_outline[i] == 2) return 0;        /* agua: no hace de suelo ni de pared */
+    if (mesh->anim_node >= 0) {
+        /* pieza animada: sus vertices estan en el espacio LOCAL del nodo; la colision (estatica) usa su pose de
+           reposo ya colocada. Sin esa copia no colisiona (antes se apilaba, invisible, en el origen del modelo). */
+        if (!mesh->phys_pos) return 0;
+        if (pos)           *pos = mesh->phys_pos;
+        if (stride_floats) *stride_floats = 3;
+        if (indices)       *indices = mesh->indices;
+        if (icount)        *icount = (int)mesh->index_count;
+        return (int)mesh->vertex_count;
+    }
     if (pos)           *pos = mesh->vertices[0].position;
     if (stride_floats) *stride_floats = (int)(sizeof(G3DVertex) / sizeof(float));
     if (indices)       *indices = mesh->indices;
@@ -1088,7 +1245,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
         /* La cascara de contorno no lleva texturas, igual que otros materiales
            planos, asi que entra en la clave: si no, se fusionarian y el contorno
            acabaria aplicandose a piezas que no lo son (o al reves). */
-        unsigned char outl = model->mesh_outline ? model->mesh_outline[j] : 0;
+        unsigned char outl = (model->mesh_outline && model->mesh_outline[j] == 1) ? 1 : 0;   /* 2 = agua (sin colision), no es contorno */
 
         int mat = -1;
         if (key_mat) {
@@ -1216,7 +1373,11 @@ int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params) {
     return g3d_material_impl_set_roughness(material_id, value);
 }
 
-/* Physics stubs */
+/* OBSOLETAS: una API de fisica antigua que quedo como stubs (no hacen nada). La
+   fisica de verdad es G3D_RIGIDBODY_*: crear -> G3D_RIGIDBODY_CREATE[_SPHERE/...],
+   velocidad -> G3D_RIGIDBODY_SET_VELOCITY, avanzar el mundo -> G3D_RIGIDBODY_STEP.
+   Se mantienen exportadas para no romper programas viejos que las nombren, pero no
+   deberian usarse. (Borrado real: cuando se cierre la fusion con BennuGD2.) */
 int64_t g3d_physics_body_create_bgd(INSTANCE *my, int64_t *params) { return -1; }
 int64_t g3d_physics_body_set_velocity_bgd(INSTANCE *my, int64_t *params) { return 1; }
 int64_t g3d_physics_step_bgd(INSTANCE *my, int64_t *params) { return 1; }
@@ -1329,6 +1490,11 @@ int64_t g3d_set_shadows_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 
+int64_t g3d_set_shadow_resolution_bgd(INSTANCE *my, int64_t *params) {
+    g3d_renderer_set_shadow_resolution((uint32_t)params[0]);
+    return 1;
+}
+
 /* HDR post pipeline */
 int64_t g3d_set_hdr_bgd(INSTANCE *my, int64_t *params) {
     g3d_renderer_set_hdr((int)params[0]);
@@ -1430,6 +1596,89 @@ int64_t g3d_water_set_ocean_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_ocean(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
     return 1;
 }
+/* Beach surf + swash, from a script. Exported mainly so a running game can be
+   tuned -- and diagnosed -- without rebuilding the engine: setting `amount` to 0
+   turns the whole shore-wave path off in one line, which is the quickest way to
+   tell whether a shoreline artefact comes from it or from somewhere else. */
+int64_t g3d_water_set_surf_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_surf(*(float *)&params[0], *(float *)&params[1],
+                              *(float *)&params[2], *(float *)&params[3]);
+    return 1;
+}
+int64_t g3d_water_set_surf_wave_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_surf_wave(*(float *)&params[0], *(float *)&params[1]);
+    return 1;
+}
+/* Espuma y salpicaduras. Existian los ajustes pero no habia por donde tocarlos:
+   el deslizador de espuma del editor iba al sistema viejo de flujo, no al agua
+   nueva, asi que el unico valor posible era el que trae por defecto. */
+int64_t g3d_water_set_foam_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_detail(*(float *)&params[0], *(float *)&params[1]);
+    return 1;
+}
+int64_t g3d_water_set_splash_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_splash_set_amount(*(float *)&params[0]);
+    g3d_water_splash_set_threshold(*(float *)&params[1]);
+    return 1;
+}
+/* La simulacion del agua tenia ajustes que NINGUN script podia tocar: existian
+   en C pero no estaban exportados. El editor los usaba (asienta 60 s al colocar
+   agua, y pone la evaporacion a 0) y el juego no, asi que lo que se componia no
+   era lo que luego se jugaba -- un rio alimentado por un manantial salia seco
+   porque en el juego empezaba de cero y tardaba minutos en bajar. */
+/* Vegetacion sembrada. Una linea carga el fichero entero y monta los grupos de
+   instancias: emitir miles de llamadas de colocacion en el codigo generado
+   haria un main.prg inmanejable. */
+/* Contadores del renderer. Existian en C pero ningun script podia leerlos, asi
+   que para saber por que un juego va lento habia que mirar la consola del
+   editor -- y el motor los imprimia en CADA frame, que ademas cuesta. */
+int64_t g3d_draw_calls_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_renderer_get_draw_calls();
+}
+int64_t g3d_triangles_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_renderer_get_triangle_count();
+}
+int64_t g3d_culled_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)g3d_renderer_get_culled_entities();
+}
+int64_t g3d_scatter_group_bgd(INSTANCE *my, int64_t *params) {
+    const char *a = string_get(params[0]);
+    int k = a ? g3d_scatter_group(a) : -1;
+    string_discard(params[0]);
+    return k;
+}
+int64_t g3d_scatter_load_bgd(INSTANCE *my, int64_t *params) {
+    const char *path = string_get(params[0]);
+    int n = path ? g3d_scatter_load(path, *(float *)&params[1]) : 0;
+    string_discard(params[0]);
+    return n;
+}
+/* Manantiales. Existian en el editor pero NO se emitian al juego: un rio nacido
+   de un manantial se veia al componer y desaparecia al jugar. */
+int64_t g3d_watersim_add_source_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_watersim_add_source(*(float *)&params[0], *(float *)&params[1],
+                                   *(float *)&params[2]);
+}
+int64_t g3d_watersim_set_viscosity_bgd(INSTANCE *my, int64_t *params) {
+    g3d_waterfield_set_viscosity(*(float *)&params[0]);
+    return 1;
+}
+int64_t g3d_watersim_settle_bgd(INSTANCE *my, int64_t *params) {
+    g3d_watersim_settle(*(float *)&params[0]);
+    return 1;
+}
+int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params) {
+    g3d_watersim_set_evaporation(*(float *)&params[0]);
+    return 1;
+}
+int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_caustics(*(float *)&params[0]);
+    return 1;
+}
+int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_underwater(*(float *)&params[0], *(float *)&params[1]);
+    return 1;
+}
 int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_tessellation((int)params[0]);
     return 1;
@@ -1438,9 +1687,99 @@ int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_fire_add_bgd(INSTANCE *my, int64_t *params) {
     return g3d_fire_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
 }
+int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params) {
+    g3d_fx_emit((int)params[0], (int)params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
+                *(float *)&params[6], *(float *)&params[7], *(float *)&params[8], *(float *)&params[9], *(float *)&params[10],
+                *(float *)&params[11], *(float *)&params[12], *(float *)&params[13], *(float *)&params[14], *(float *)&params[15]);
+    return 1;
+}
+int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params) { g3d_fx_clear(); return 1; }
+
+/* Clima: nieve y lluvia (ver libmod_3d_weather.h). */
+int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params) { g3d_weather_set((int)params[0], *(float *)&params[1]); return 1; }
+int64_t g3d_weather_wind_bgd(INSTANCE *my, int64_t *params) { g3d_weather_set_wind(*(float *)&params[0], *(float *)&params[1]); return 1; }
+int64_t g3d_weather_style_bgd(INSTANCE *my, int64_t *params) {
+    g3d_weather_set_style(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+    return 1;
+}
 int64_t g3d_fire_clear_bgd(INSTANCE *my, int64_t *params) {
     g3d_fire_clear();
     return 1;
+}
+
+int64_t g3d_collider_set_box_bgd(INSTANCE *my, int64_t *params) {
+    g3d_collider_set_box((int)params[0], *(float *)&params[1], *(float *)&params[2],
+                         *(float *)&params[3], *(float *)&params[4],
+                         *(float *)&params[5], *(float *)&params[6]);
+    return 1;
+}
+int64_t g3d_collider_remove_box_bgd(INSTANCE *my, int64_t *params) {
+    g3d_collider_remove_box((int)params[0]);
+    return 1;
+}
+
+/* ---- Sprites 2D dentro del mundo 3D (personajes estilo HD-2D) -------------
+   El sprite se dibuja solo (pase opaco con recorte alfa); lo que hace el
+   proceso de BennuGD2 es lo de siempre: poner x/y/z, angle, size, alpha y
+   sobre todo file/graph, que son los que eligen el fotograma. */
+int64_t g3d_sprite_create_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    return g3d_sprite_create((int)params[0], *(float *)&params[1],
+                             *(float *)&params[2], *(float *)&params[3]);
+}
+int64_t g3d_sprite_destroy_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_destroy((int)params[0]);
+    return 1;
+}
+int64_t g3d_sprite_set_height_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_height((int)params[0], *(float *)&params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_ppu_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_pixels_per_unit((int)params[0], *(float *)&params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_anchor_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_anchor((int)params[0], *(float *)&params[1], *(float *)&params[2]);
+    return 1;
+}
+int64_t g3d_sprite_set_billboard_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_billboard((int)params[0], (int)params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_cutout_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_cutout((int)params[0], *(float *)&params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_shadow_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_shadow((int)params[0], (int)params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_smooth_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_smooth((int)params[0], (int)params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_lit_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_lit((int)params[0], (int)params[1]);
+    return 1;
+}
+int64_t g3d_sprite_set_snap_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_snap((int)params[0], (int)params[1]);
+    return 1;
+}
+/* Recorte a mano dentro del grafico, para hojas irregulares (el editor saca
+   estas medidas al detectar los fotogramas). */
+int64_t g3d_sprite_set_cell_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sprite_set_cell((int)params[0], (int)params[1], (int)params[2],
+                        (int)params[3], (int)params[4]);
+    return 1;
+}
+/* Postura que toca dibujar (0 = de frente a la camara). El angulo va en
+   milesimas de grado, como el local 'angle'. */
+int64_t g3d_sprite_dir_bgd(INSTANCE *my, int64_t *params) {
+    float ang = G3D_MD2RAD(*(float *)&params[1]);
+    return g3d_sprite_direction((int)params[0], ang, (int)params[2],
+                                g3d_renderer_get_camera());
 }
 
 /* Water */
@@ -1466,6 +1805,44 @@ int64_t g3d_fluid_clear_bgd(INSTANCE *my, int64_t *params) {
 
 /* Estilo de TODAS las zonas de fluido: olas (amp,len,speed), color profundo (rgb)
    y de orilla (rgb), y opacidad (0=transparente..1=opaco). Sin textura. */
+int64_t g3d_river_begin_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_river_begin(*(float *)&params[0], *(float *)&params[1]);
+}
+int64_t g3d_river_point_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_river_point(*(float *)&params[0], *(float *)&params[1]);
+}
+int64_t g3d_river_end_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_river_end();
+}
+int64_t g3d_water_level_at_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_water_level_at(*(float *)&params[0], *(float *)&params[1]);
+    return (int64_t) * (int32_t *)&v;
+}
+int64_t g3d_lake_add_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_lake_add(*(float *)&params[0], *(float *)&params[1],
+                        *(float *)&params[2], *(float *)&params[3]);
+}
+int64_t g3d_lake_add_r_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_lake_add_r(*(float *)&params[0], *(float *)&params[1],
+                          *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]);
+}
+int64_t g3d_lake_spill_level_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_lake_spill_level(*(float *)&params[0], *(float *)&params[1]);
+    return (int64_t) * (int32_t *)&v;
+}
+/* Zona de fluido desde un fichero de malla (agua que sigue la orilla del terreno). */
+int64_t g3d_fluid_add_file_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *filename = (const char *)string_get(params[0]);
+    int r = g3d_fluid_add_file(filename, *(float *)&params[1]);
+    string_discard(params[0]);
+    return (int64_t)r;
+}
+/* Material de TODAS las zonas de fluido: 0 = agua, 1 = lava (brillante, espesa, opaca, sin reflejo). */
+int64_t g3d_fluid_kind_bgd(INSTANCE *my, int64_t *params) {
+    g3d_fluid_set_kind((int)params[0]);
+    return 1;
+}
 int64_t g3d_fluid_style_bgd(INSTANCE *my, int64_t *params) {
     g3d_fluid_set_style(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
                         *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
@@ -1503,6 +1880,11 @@ int64_t g3d_water_set_texture_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_texture(tex ? tex->gl_handle : 0);
     return 1;
 }
+int64_t g3d_fluid_set_texture_bgd(INSTANCE *my, int64_t *params) {
+    G3DTexture *tex = (G3DTexture *)(intptr_t)params[0];
+    g3d_fluid_set_texture(tex ? tex->gl_handle : 0);
+    return 1;
+}
 
 int64_t g3d_water_set_reflection_bgd(INSTANCE *my, int64_t *params) {
     int enable = (int)params[0];
@@ -1521,10 +1903,33 @@ int64_t g3d_water_ripple_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 
+int64_t g3d_water_add_ripple_source_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_add_ripple_source(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return 1;
+}
+
+int64_t g3d_water_clear_ripple_sources_bgd(INSTANCE *my, int64_t *params) {
+    (void)params;
+    g3d_water_clear_ripple_sources();
+    return 1;
+}
+
 int64_t g3d_water_splash_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_splash(*(float *)&params[0], *(float *)&params[1],
                      *(float *)&params[2], *(float *)&params[3]);
     return 1;
+}
+
+int64_t g3d_fluid_block_reset_bgd(INSTANCE *my, int64_t *params) {
+    (void)params; g3d_fluid_block_reset(); return 1;
+}
+
+int64_t g3d_river_block_bgd(INSTANCE *my, int64_t *params) {
+    (void)params; return g3d_river_block();
+}
+
+int64_t g3d_river_falls_bgd(INSTANCE *my, int64_t *params) {
+    (void)params; return g3d_river_falls();
 }
 
 /* Mirror */
@@ -1871,6 +2276,13 @@ int64_t g3d_cloth_create_bgd(INSTANCE *my, int64_t *params) {
     float px = *(float *)&params[4], py = *(float *)&params[5], pz = *(float *)&params[6];
     return g3d_cloth_create(w, h, nx, ny, px, py, pz);
 }
+int64_t g3d_cloth_create_oriented_bgd(INSTANCE *my, int64_t *params) {
+    float w = *(float *)&params[0], h = *(float *)&params[1];
+    int nx = (int)params[2], ny = (int)params[3];
+    float px = *(float *)&params[4], py = *(float *)&params[5], pz = *(float *)&params[6];
+    float dirx = *(float *)&params[7], dirz = *(float *)&params[8];
+    return g3d_cloth_create_oriented(w, h, nx, ny, px, py, pz, dirx, dirz);
+}
 int64_t g3d_cloth_pin_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_pin((int)params[0], (int)params[1]); return 1;
 }
@@ -1891,6 +2303,67 @@ int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params) {
     G3DTexture *t = (params[1] > 0) ? (G3DTexture *)(intptr_t)params[1] : NULL;
     g3d_cloth_set_texture((int)params[0], t ? t->gl_handle : 0);
     return 1;
+}
+int64_t g3d_rope_create_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_create(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                           *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
+                           (int)params[6], *(float *)&params[7], *(float *)&params[8]);
+}
+int64_t g3d_rope_pin_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_pin((int)params[0], (int)params[1], (int)params[2]); return 1;
+}
+int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_pin_move((int)params[0], (int)params[1],
+                      *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]);
+    return 1;
+}
+int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_set_texture((int)params[0], (unsigned int)params[1]); return 1;
+}
+int64_t g3d_rope_points_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_points((int)params[0]);
+}
+/* Donde esta un punto de la cuerda. Se devuelve un eje por llamada, que es como
+   se leen las cosas desde BennuGD2 sin punteros. */
+int64_t g3d_rope_x_bgd(INSTANCE *my, int64_t *params) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)params[0], (int)params[1], &x, &y, &z);
+    return (int64_t)*(int32_t *)&x;
+}
+int64_t g3d_rope_y_bgd(INSTANCE *my, int64_t *params) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)params[0], (int)params[1], &x, &y, &z);
+    return (int64_t)*(int32_t *)&y;
+}
+int64_t g3d_rope_z_bgd(INSTANCE *my, int64_t *params) {
+    float x = 0, y = 0, z = 0; g3d_rope_point((int)params[0], (int)params[1], &x, &y, &z);
+    return (int64_t)*(int32_t *)&z;
+}
+int64_t g3d_rope_load_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_load((int)params[0], (int)params[1], *(float *)&params[2]); return 1;
+}
+int64_t g3d_rope_update_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_update((int)params[0], *(float *)&params[1]); return 1;
+}
+int64_t g3d_rope_set_wind_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_set_wind((int)params[0], *(float *)&params[1], *(float *)&params[2],
+                      *(float *)&params[3], *(float *)&params[4]);
+    return 1;
+}
+int64_t g3d_rope_destroy_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_destroy((int)params[0]); return 1;
+}
+int64_t g3d_cloth_pin_move_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cloth_pin_move((int)params[0], (int)params[1], (int)params[2],
+                       *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+    return 1;
+}
+int64_t g3d_cloth_push_capsule_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_cloth_push_capsule(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                                  *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
+                                  *(float *)&params[6]);
+}
+int64_t g3d_cloth_push_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_cloth_push(*(float *)&params[0], *(float *)&params[1],
+                          *(float *)&params[2], *(float *)&params[3]);
 }
 int64_t g3d_cloth_update_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_update((int)params[0], *(float *)&params[1]); return 1;
@@ -1952,6 +2425,22 @@ int64_t g3d_flow_set_color_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 
+int64_t g3d_flow_set_foam_bgd(INSTANCE *my, int64_t *params) {
+    g3d_flow_set_foam(*(float *)&params[0]);
+    return 1;
+}
+
+int64_t g3d_flow_set_speed_bgd(INSTANCE *my, int64_t *params) {
+    g3d_flow_set_speed(*(float *)&params[0]);
+    return 1;
+}
+
+int64_t g3d_waterfall_add_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_waterfall_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                             *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
+                             *(float *)&params[6]);
+}
+
 int64_t g3d_flow_clear_bgd(INSTANCE *my, int64_t *params) {
     g3d_flow_clear();
     return 1;
@@ -2005,6 +2494,18 @@ int64_t g3d_particles_clear_bgd(INSTANCE *my, int64_t *params) {
 }
 
 /* Lighting wrappers */
+/* g3d_light_create(tipo) -- sin color.
+   El color de una luz llevada por un PROCESS sale de color_r/g/b, que el hook
+   vuelca cada frame: los tres flotantes de la version larga los pisaba el
+   propio hook en el primer frame, asi que eran ruido en el codigo generado.
+   La firma de cuatro sigue existiendo para quien la use. */
+int64_t g3d_light_create_type_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    /* Blanco de partida: si el proceso no toca color_r/g/b, BennuGD ya los deja
+       en 255 y el hook envia blanco de todos modos. */
+    return g3d_light_impl_create((int)params[0], 1.0f, 1.0f, 1.0f);
+}
+
 int64_t g3d_light_create_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     int type = (int)params[0];
@@ -2132,9 +2633,18 @@ int64_t g3d_light_enable_shadow_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_light_set_shadow_quality_bgd(INSTANCE *my, int64_t *params) {
     int light_id = (int)params[0];
     int resolution = (int)params[1];
-    return g3d_light_impl_set_shadow_quality(light_id, resolution);
+    /* La resolucion por-luz que guardaba esto NO la mira la pasada de sombra
+       direccional (usa la del renderer). Era un mando muerto: subias la calidad y
+       no cambiaba nada. Ahora ademas ajusta la del renderer, que es la que manda.
+       Para el caso normal (una luz de sol) hace lo que uno espera.
+       [equivale a G3D_SET_SHADOW_RESOLUTION] */
+    g3d_light_impl_set_shadow_quality(light_id, resolution);   /* se conserva por compatibilidad */
+    g3d_renderer_set_shadow_resolution((uint32_t)resolution);
+    return 1;
 }
 
+/* OBSOLETA: no hacia nada (stub). La proyeccion de la camara se controla con
+   G3D_CAMERA_SET_FOV. Se mantiene para no romper programas que la llamen. */
 int64_t g3d_camera_set_projection_bgd(INSTANCE *my, int64_t *params) { return 1; }
 int64_t g3d_camera_set_fov_bgd(INSTANCE *my, int64_t *params) {
     G3DCamera *cam = g3d_bgd_camera_get((int)params[0]);
@@ -2179,11 +2689,59 @@ int64_t g3d_char_y_bgd(INSTANCE *my, int64_t *params) { float v = g3d_char_y((in
 int64_t g3d_char_z_bgd(INSTANCE *my, int64_t *params) { float v = g3d_char_z((int)params[0]); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_char_grounded_bgd(INSTANCE *my, int64_t *params) { return g3d_char_grounded((int)params[0]); }
 int64_t g3d_physics_set_gravity_bgd(INSTANCE *my, int64_t *params) { g3d_physics_set_gravity(*(float *)&params[0]); return 1; }
+int64_t g3d_camera_safe_distance_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_camera_safe_distance(*(float *)&params[0], *(float *)&params[1],
+                                       *(float *)&params[2], *(float *)&params[3],
+                                       *(float *)&params[4], *(float *)&params[5],
+                                       *(float *)&params[6], *(float *)&params[7]);
+    return (int64_t) * (int32_t *)&v;
+}
 int64_t g3d_collider_add_box_bgd(INSTANCE *my, int64_t *params) {
     return g3d_collider_add_box(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
                                 *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
 }
 int64_t g3d_collider_clear_bgd(INSTANCE *my, int64_t *params) { g3d_collider_clear(); return 1; }
+/* La colision del modelo entero: exacta (fija) o su envolvente (se mueve).
+   Ambas son solo-Jolt (implementadas en libmod_3d_jolt.cpp); con USE_JOLT
+   apagado (hoy PS5, mientras se porta Jolt por separado) no hay a que
+   llamar, asi que degradan a "no se pudo" en vez de dejar sin definir. */
+#ifdef USE_JOLT
+extern void g3d_jolt_set_ground(int on);
+int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params) { g3d_jolt_set_ground((int)params[0]); return 1; }
+extern float g3d_jolt_ray_dist(float ox, float oy, float oz, float dx, float dy, float dz, float maxd);
+int64_t g3d_wall_ray_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_jolt_ray_dist(*(float*)&params[0], *(float*)&params[1], *(float*)&params[2], *(float*)&params[3], *(float*)&params[4], *(float*)&params[5], *(float*)&params[6]);
+    return (int64_t) * (int32_t *)&v;
+}
+int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_collider_add_model((void*)(intptr_t)params[0], *(float*)&params[1],
+                                  *(float*)&params[2], *(float*)&params[3], *(float*)&params[4]);
+}
+int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_collider_add_model_yaw((void*)(intptr_t)params[0], *(float*)&params[1], *(float*)&params[2],
+                                      *(float*)&params[3], *(float*)&params[4], *(float*)&params[5]);
+}
+int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rigidbody_create_convex_model(*(float*)&params[0], *(float*)&params[1],
+                                             *(float*)&params[2], (void*)(intptr_t)params[3],
+                                             *(float*)&params[4], *(float*)&params[5]);
+}
+#else
+int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return 0; }
+int64_t g3d_wall_ray_bgd(INSTANCE *my, int64_t *params) { (void)my; float v = *(float*)&params[6]; return (int64_t) * (int32_t *)&v; }
+int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
+int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
+int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
+#endif
+/* ---- Deshacer una escena para montar otra ----
+   Estas cuatro existian en C pero no estaban en la lista de BennuGD2, asi que un
+   juego que cambia de mapa no podia soltar la vegetacion, las zonas pintadas, los
+   manantiales ni los personajes de la anterior: se quedaban puestos encima de la
+   nueva. */
+int64_t g3d_scatter_clear_bgd(INSTANCE *my, int64_t *params) { g3d_scatter_clear(); return 1; }
+int64_t g3d_zone_clear_bgd(INSTANCE *my, int64_t *params) { g3d_zone_clear(); return 1; }
+int64_t g3d_watersim_clear_sources_bgd(INSTANCE *my, int64_t *params) { g3d_watersim_clear_sources(); return 1; }
+int64_t g3d_char_clear_all_bgd(INSTANCE *my, int64_t *params) { g3d_char_clear_all(); return 1; }
 
 /* ---- raycast vehicle ---- */
 int64_t g3d_vehicle_create_bgd(INSTANCE *my, int64_t *params) {
@@ -2291,9 +2849,12 @@ int64_t g3d_rigidbody_render_y_bgd(INSTANCE *my, int64_t *params) { float v = g3
 int64_t g3d_rigidbody_render_z_bgd(INSTANCE *my, int64_t *params) { float v = g3d_rigidbody_render_z((int)params[0]); return (int64_t) * (int32_t *)&v; }
 
 
+extern void g3d_prof_mark_pub(const char *name);
 static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *ready) {
+    g3d_prof_mark_pub("A_script_exec+frame_start");
     *key = INT64_MAX; /* Highest Z -> draws first / at the bottom */
     *ready = 1;
+    { static int n = 0; if (n < 4) { n++; printf("G3D: object_info #%d scaled=%dx%d init=%d\n", n, (int)renderer_scaled_width, (int)renderer_scaled_height, g_3d_initialized); } }
 
     if (!renderer_scaled_width || !renderer_scaled_height)
         return 0;
@@ -2310,7 +2871,10 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
     return 1;
 }
 
+extern int gr_defer_clear;
 static void g3d_object_draw(void *what, REGION *clip) {
+    g3d_prof_mark_pub("B_info_to_draw(2d_below)");
+    { static int n = 0; if (n < 4) { n++; printf("G3D: object_draw #%d init=%d\n", n, g_3d_initialized); } }
     if (g_3d_initialized) {
         /* Flush any queued 2D rendering (e.g. GPU_Clear or background map) */
         GPU_FlushBlitBuffer();
@@ -2320,7 +2884,11 @@ static void g3d_object_draw(void *what, REGION *clip) {
 
         /* Reset SDL_gpu state so 2D sprites can draw correctly on top */
         GPU_ResetRendererState();
+#ifdef __PROSPERO__
+        gr_defer_clear = 1;   /* next frame: the 3D resolve clears the screen late (see g_frame.c) */
+#endif
     }
+    g3d_prof_mark_pub("C_after_3d_reset");
 }
 
 /* ============================================================================
@@ -2333,7 +2901,12 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
     int64_t csubtype = LOCQWORD( libmod_3d, i, LOC3D_CSUBTYPE );
     int entity_id = (int) LOCQWORD( libmod_3d, i, LOC3D_ENTITY );
 
-    if ( !entity_id ) return;
+    /* La local 'entity' vale -1 mientras el proceso no ata ninguna entidad. Ojo:
+       NO se puede usar 0 como "sin atar", porque las camaras, luces y entidades
+       empiezan a numerar en 0, y la PRIMERA de cada tipo tiene id 0 legitimo. Con
+       el 0 como centinela, esa primera camara/luz no se dibujaba (pantalla negra
+       con la camara como proceso). */
+    if ( entity_id < 0 ) return;
 
     /* World-space position from standard x/y/z BGD locals */
     float px = (float) LOCDOUBLE( libmod_3d, i, LOC3D_COORDX );
@@ -2386,6 +2959,144 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
                     (int) LOCINT64( libmod_3d, i, LOC3D_BLEND_EQ_ALPHA ) );
             break;
         }
+        case 6: { /* C3D_SPRITE: un grafico 2D de BennuGD2 plantado en el mundo 3D */
+            g3d_sprite_set_position( entity_id, px, py, pz );
+            g3d_sprite_set_scale( entity_id, fsy );      /* el local 'size' */
+            g3d_sprite_set_tint( entity_id,
+                                 LOCBYTE( libmod_3d, i, LOC3D_COLORR ) / 255.0f,
+                                 LOCBYTE( libmod_3d, i, LOC3D_COLORG ) / 255.0f,
+                                 LOCBYTE( libmod_3d, i, LOC3D_COLORB ) / 255.0f,
+                                 LOCBYTE( libmod_3d, i, LOC3D_ALPHA ) / 255.0f );
+            g3d_sprite_set_flip( entity_id, ( LOCINT64( libmod_3d, i, LOC3D_FLAGS ) & 1 ) ? 1 : 0 );
+
+            g3d_sprite_set_grid( entity_id,
+                                 (int) LOCINT64( libmod_3d, i, LOC3D_SPR_COLS ),
+                                 (int) LOCINT64( libmod_3d, i, LOC3D_SPR_ROWS ) );
+            g3d_sprite_set_frame( entity_id, (int) LOCINT64( libmod_3d, i, LOC3D_SPR_FRAME ) );
+
+            /* El grafico manda, igual que en 2D: se coge el GRAPH ya cargado por
+               BennuGD2 (fpg_load/map_load) y se usa SU MISMA textura de OpenGL,
+               sin cargar nada dos veces. Cambiar 'graph' = cambiar de fotograma. */
+            int64_t gfile  = LOCINT64( libmod_3d, i, LOC3D_FILE );
+            int64_t ggraph = LOCINT64( libmod_3d, i, LOC3D_GRAPH );
+            if ( ggraph ) {
+                GRAPH * gr = bitmap_get( gfile, ggraph );
+#ifdef USE_SDL2_GPU
+                /* gr->tex is SDL_gpu's GPU_Image (w/h/texture_w/texture_h and
+                   GPU_GetTextureHandle) - only exists in that representation
+                   when BennuGD2 itself renders through SDL_gpu. On a plain
+                   USE_SDL2 build gr->tex is a different, opaque type, so this
+                   C3D_SPRITE texture bridge has nothing to attach to there;
+                   the sprite still gets position/scale/tint/frame above, it
+                   just renders untextured instead of using its 2D graphic. */
+                if ( gr && gr->tex ) {
+                    /* La textura puede ser mayor que el grafico (relleno a
+                       potencia de dos), asi que el recorte va en proporcion. */
+                    float uw = gr->tex->texture_w ? (float)gr->tex->w / (float)gr->tex->texture_w : 1.0f;
+                    float vh = gr->tex->texture_h ? (float)gr->tex->h / (float)gr->tex->texture_h : 1.0f;
+                    g3d_sprite_set_texture( entity_id,
+                                            (unsigned int) GPU_GetTextureHandle( gr->tex ),
+                                            (int) gr->width, (int) gr->height, uw, vh );
+                    /* El punto de control 0 (center_set) es el que se planta en
+                       x,y,z: si lo pones en los pies, el personaje se apoya en el
+                       suelo. Sin el, centro-abajo. */
+                    if ( gr->ncpoints > 0 && gr->cpoints &&
+                         gr->cpoints[0].x != CPOINT_UNDEFINED && gr->width && gr->height )
+                        g3d_sprite_set_anchor( entity_id,
+                                               (float) gr->cpoints[0].x / (float) gr->width,
+                                               (float) gr->cpoints[0].y / (float) gr->height );
+                }
+#else
+                (void) gr;
+#endif
+            }
+            break;
+        }
+        case 5: { /* C3D_WATER: el proceso ES el agua del mundo */
+            /* Todos estos ajustes son escrituras baratas -- guardan un valor que
+               el shader lee. Si alguno pasara a disparar trabajo pesado habria
+               que comparar antes: un local que reconstruye algo en cada frame es
+               una trampa de rendimiento (lo aprendimos con el cielo). */
+            g3d_water_render_set_waves((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_WAVES ),
+                                       (float) LOCDOUBLE( libmod_3d, i, LOC3D_W_LEN ),
+                                       (float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SPEED ),
+                                       1.0f);
+            g3d_water_render_set_detail((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_FOAM ), 1.0f);
+            g3d_water_render_set_surf_wave((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SURF ),
+                                           (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ));
+            g3d_water_splash_set_amount((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SPLASH ));
+            /* La simulacion solo si el proceso la fija: -1 significa "no toques
+               lo que la escena haya dejado puesto", para que un proceso de agua
+               no pise sin querer los ajustes con los que se compuso. */
+            double ev = LOCDOUBLE( libmod_3d, i, LOC3D_W_EVAP );
+            if ( ev >= 0.0 ) g3d_waterfield_set_evaporation( (float) ev );
+            double fl = LOCDOUBLE( libmod_3d, i, LOC3D_W_FLOW );
+            if ( fl >= 0.0 ) g3d_waterfield_set_viscosity( (float) fl );
+            break;
+        }
+
+        case 7: { /* C3D_CLOTH: el proceso ES la tela (bandera, cortina, toldo) */
+            /* El viento sale de las locales: 'wind' la fuerza y target_x/y/z la
+               direccion, igual que en la vegetacion. Cambiarlas en marcha (una
+               racha, una tormenta) se nota al frame siguiente. */
+            g3d_cloth_set_wind( entity_id,
+                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ),
+                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Y ),
+                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Z ),
+                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ) );
+            /* Y se avanza la simulacion. El paso se mide aqui porque el hook no
+               recibe el tiempo de frame: si dos telas caen en el mismo
+               milisegundo, la segunda reusa el paso de la primera (que es lo
+               correcto: es el mismo frame). Se limita a 50 ms para que un tiron
+               no reviente la tela. */
+            {
+                static Uint32 ultimo = 0;
+                static float  paso   = 1.0f / 60.0f;
+                Uint32 ahora = SDL_GetTicks();
+                if ( ahora != ultimo ) {
+                    if ( ultimo ) {
+                        paso = ( ahora - ultimo ) / 1000.0f;
+                        if ( paso > 0.05f ) paso = 0.05f;
+                        if ( paso <= 0.0f ) paso = 1.0f / 60.0f;
+                    }
+                    ultimo = ahora;
+                }
+                g3d_cloth_update( entity_id, paso );
+            }
+            break;
+        }
+
+        case 8: { /* C3D_ROPE: el proceso ES la cuerda */
+            g3d_rope_set_wind( entity_id,
+                               (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ),
+                               (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Y ),
+                               (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Z ),
+                               (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ) );
+            {   /* el mismo paso de tiempo que las telas: medido aqui, una vez por frame */
+                static Uint32 ultimo = 0;
+                static float  paso   = 1.0f / 60.0f;
+                Uint32 ahora = SDL_GetTicks();
+                if ( ahora != ultimo ) {
+                    if ( ultimo ) {
+                        paso = ( ahora - ultimo ) / 1000.0f;
+                        if ( paso > 0.05f ) paso = 0.05f;
+                        if ( paso <= 0.0f ) paso = 1.0f / 60.0f;
+                    }
+                    ultimo = ahora;
+                }
+                g3d_rope_update( entity_id, paso );
+            }
+            break;
+        }
+
+        case 4: { /* C3D_SCATTER: el proceso ES la especie sembrada entera */
+            g3d_scatter_kind_apply(entity_id,
+                                   (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ),
+                                   (float) LOCDOUBLE( libmod_3d, i, LOC3D_DRAW_DIST ),
+                                   (int)   LOCINT64(  libmod_3d, i, LOC3D_SOLID ));
+            break;
+        }
+
         case 2: { /* C3D_LIGHT */
             g3d_light_impl_set_position( entity_id, px, py, pz );
 
@@ -2438,18 +3149,56 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
 
 }
 
-void __bgdexport(libmod_3d, module_initialize)() {
+void __bgdexport( libmod_3d, module_initialize )() {
+    printf("G3D: module_initialize\n");
     g3d_engine_obj_id = gr_new_object(INT64_MAX, g3d_object_info, g3d_object_draw, NULL);
     /* Register per-process hook for all C_3D instances */
     gr_register_instance_ctype_hook( C_3D_CTYPE, g3d_process_instance_hook );
 }
 
-void __bgdexport(libmod_3d, module_finalize)() {
+void __bgdexport( libmod_3d, module_finalize )() {
     if (g3d_engine_obj_id) {
         gr_destroy_object(g3d_engine_obj_id);
         g3d_engine_obj_id = 0;
     }
     g3d_engine_shutdown();
 }
+
+
+/* ---- Carreteras (libmod_3d_road.c): solo por donde se puede circular ---- */
+#define G3D_RF(x) ({ float _v = (x); (int64_t) * (int32_t *)&_v; })
+int64_t g3d_road_create_bgd(INSTANCE *my, int64_t *params)  { return g3d_road_create((int)params[0]); }
+int64_t g3d_road_destroy_bgd(INSTANCE *my, int64_t *params) { g3d_road_destroy((int)params[0]); return 1; }
+int64_t g3d_road_clear_bgd(INSTANCE *my, int64_t *params)   { g3d_road_clear(); return 1; }
+int64_t g3d_road_add_node_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_road_add_node((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
+                             *(float *)&params[4], *(float *)&params[5], (int)params[6], *(float *)&params[7], (int)params[8]);
+}
+int64_t g3d_road_set_tangent_bgd(INSTANCE *my, int64_t *params) { g3d_road_set_tangent((int)params[0], (int)params[1], *(float *)&params[2], *(float *)&params[3]); return 1; }
+int64_t g3d_road_build_bgd(INSTANCE *my, int64_t *params)   { return g3d_road_build((int)params[0]); }
+int64_t g3d_road_count_bgd(INSTANCE *my, int64_t *params)   { return g3d_road_count(); }
+int64_t g3d_road_nodes_bgd(INSTANCE *my, int64_t *params)   { return g3d_road_nodes((int)params[0]); }
+int64_t g3d_road_closed_bgd(INSTANCE *my, int64_t *params)  { return g3d_road_closed((int)params[0]); }
+int64_t g3d_road_length_bgd(INSTANCE *my, int64_t *params)  { return G3D_RF(g3d_road_length((int)params[0])); }
+int64_t g3d_road_x_bgd(INSTANCE *my, int64_t *params)       { return G3D_RF(g3d_road_x((int)params[0], *(float *)&params[1])); }
+int64_t g3d_road_y_bgd(INSTANCE *my, int64_t *params)       { return G3D_RF(g3d_road_y((int)params[0], *(float *)&params[1])); }
+int64_t g3d_road_z_bgd(INSTANCE *my, int64_t *params)       { return G3D_RF(g3d_road_z((int)params[0], *(float *)&params[1])); }
+int64_t g3d_road_yaw_bgd(INSTANCE *my, int64_t *params)     { return G3D_RF(G3D_RAD2MD(g3d_road_yaw((int)params[0], *(float *)&params[1]))); }
+int64_t g3d_road_width_bgd(INSTANCE *my, int64_t *params)   { return G3D_RF(g3d_road_width((int)params[0], *(float *)&params[1])); }
+int64_t g3d_road_surface_bgd(INSTANCE *my, int64_t *params) { return g3d_road_surface((int)params[0], *(float *)&params[1]); }
+int64_t g3d_road_nearest_near_bgd(INSTANCE *my, int64_t *params) { return g3d_road_nearest_near((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); }
+int64_t g3d_road_nearest_bgd(INSTANCE *my, int64_t *params) { return g3d_road_nearest(*(float *)&params[0], *(float *)&params[1]); }
+int64_t g3d_road_near_dist_bgd(INSTANCE *my, int64_t *params)    { return G3D_RF(g3d_road_near_dist()); }
+int64_t g3d_road_near_offset_bgd(INSTANCE *my, int64_t *params)  { return G3D_RF(g3d_road_near_offset()); }
+int64_t g3d_road_near_y_bgd(INSTANCE *my, int64_t *params)       { return G3D_RF(g3d_road_near_y()); }
+int64_t g3d_road_near_width_bgd(INSTANCE *my, int64_t *params)   { return G3D_RF(g3d_road_near_width()); }
+int64_t g3d_road_near_surface_bgd(INSTANCE *my, int64_t *params) { return g3d_road_near_surface(); }
+int64_t g3d_road_near_on_bgd(INSTANCE *my, int64_t *params)      { return g3d_road_near_on(); }
+int64_t g3d_road_near_yaw_bgd(INSTANCE *my, int64_t *params)     { return G3D_RF(G3D_RAD2MD(g3d_road_near_yaw())); }
+int64_t g3d_road_show_bgd(INSTANCE *my, int64_t *params)       { return g3d_road_show((int)params[0], (int)params[1]); }
+int64_t g3d_road_set_ground_bgd(INSTANCE *my, int64_t *params) { g3d_road_set_ground((int)params[0], (int)params[1]); return 1; }
+int64_t g3d_road_hide_bgd(INSTANCE *my, int64_t *params)       { g3d_road_hide((int)params[0]); return 1; }
+int64_t g3d_road_entity_bgd(INSTANCE *my, int64_t *params)     { return g3d_road_entity((int)params[0], (int)params[1]); }
+int64_t g3d_road_set_color_bgd(INSTANCE *my, int64_t *params)  { g3d_road_set_color((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); return 1; }
 
 #include "libmod_3d_exports.h"

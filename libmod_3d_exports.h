@@ -15,7 +15,7 @@
 #include "libmod_3d.h"
 
 /* Constants exported */
-DLCONSTANT __bgdexport(libmod_3d, constants_def)[] = {
+DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     /* 3D */
     { "C_3D",                   TYPE_QWORD, C_3D},
 
@@ -28,6 +28,25 @@ DLCONSTANT __bgdexport(libmod_3d, constants_def)[] = {
     {"C3D_ENTITY",              TYPE_QWORD, 1},
     {"C3D_LIGHT",               TYPE_QWORD, 2},
     {"C3D_CAMERA",              TYPE_QWORD, 3},
+    /* Una ESPECIE sembrada (vegetacion instanciada). El proceso no es un arbol:
+       es el bosque entero de esa especie, que se dibuja de una vez. */
+    {"C3D_SCATTER",             TYPE_QWORD, 4},
+    /* El agua entera del mundo: mar, lagos y rios son UN campo, asi que el
+       proceso no es "un lago" sino el agua. */
+    {"C3D_WATER",               TYPE_QWORD, 5},
+
+    /* Sprite 2D en el mundo 3D (personajes/objetos dibujados, estilo HD-2D):
+       el proceso pone file/graph como en 2D y el motor lo planta en la escena
+       mirando a la camara. */
+    {"C3D_SPRITE",              TYPE_QWORD, 6},
+    /* Una TELA (bandera, cortina, toldo): el proceso ES la tela, y su viento se
+       maneja con las locales de siempre -- 'wind' la fuerza y target_x/y/z hacia
+       donde sopla, igual que la vegetacion usa 'wind'. */
+    {"C3D_CLOTH",               TYPE_QWORD, 7},
+    /* Una CUERDA: el proceso ES la cuerda, con 'wind' y target_x/y/z igual que la tela */
+    {"C3D_ROPE",                TYPE_QWORD, 8},
+    {"G3D_SPRITE_UPRIGHT",      TYPE_QWORD, 0},   /* de pie (personajes) */
+    {"G3D_SPRITE_FACING",       TYPE_QWORD, 1},   /* de cara del todo (items, efectos) */
 
     {NULL, 0, 0}
 };
@@ -35,14 +54,14 @@ DLCONSTANT __bgdexport(libmod_3d, constants_def)[] = {
 /* --------------------------------------------------------------------------- */
 /* Local variables added to every process when libmod_3d is loaded             */
 
-char * __bgdexport(libmod_3d, locals_def) =
+char * __bgdexport( libmod_3d, locals_def ) =
     "DOUBLE angle_x=0.0;\n"
     "DOUBLE angle_y=0.0;\n"
     "DOUBLE angle_z=0.0;\n"
 //    "DOUBLE size_x=100.0;\n"
 //    "DOUBLE size_y=100.0;\n"
     "DOUBLE size_z=100.0;\n"
-    "INT entity=0;\n"
+    "INT entity=-1;\n"
     "DOUBLE target_x=0.0;\n"
     "DOUBLE target_y=0.0;\n"
     "DOUBLE target_z=0.0;\n"
@@ -50,6 +69,37 @@ char * __bgdexport(libmod_3d, locals_def) =
     "DOUBLE intensity=1.0;\n"
     "DOUBLE range=100.0;\n"
     "DOUBLE cone_angle=45.0;\n"
+    /* Sembrado (C3D_SCATTER): balanceo, distancia a la que deja de dibujarse y
+       si bloquea el paso. Como cualquier otro local, cambiarlos en el LOOP se
+       aplica solo en el siguiente FRAME. */
+    "DOUBLE wind=0.0;\n"
+    "DOUBLE draw_dist=0.0;\n"
+    "INT solid=0;\n"
+    /* Agua (C3D_WATER). En estructura para no sembrar de nombres sueltos el
+       espacio de locales de TODOS los procesos -- 'foam' o 'speed' a secas
+       chocarian con cualquier cosa. */
+    "STRUCT water\n"
+    "   DOUBLE waves = 0.22;\n"
+    "   DOUBLE wave_len = 9.0;\n"
+    "   DOUBLE wave_speed = 1.1;\n"
+    "   DOUBLE foam = 0.55;\n"
+    "   DOUBLE surf = 0.9;\n"
+    "   DOUBLE splash = 1.4;\n"
+    /* La SIMULACION tambien: una sequia o una tormenta son cambiar esto en
+       marcha, no recompilar. -1 = no tocar lo que ya haya. */
+    "   DOUBLE evaporation = -1.0;\n"
+    "   DOUBLE flow = -1.0;\n"
+    "END\n"
+    /* Sprite 2D en el mundo (C3D_SPRITE). El grafico se elige como en 2D con
+       file/graph; esto es solo para las HOJAS de sprites: un unico grafico
+       partido en cols x filas del que se dibuja el fotograma 'frame'. Con
+       cols = 0 se usa el grafico entero (un FPG ya trae un grafico por
+       fotograma). */
+    "STRUCT sprite\n"
+    "   INT cols = 0;\n"
+    "   INT rows = 0;\n"
+    "   INT frame = 0;\n"
+    "END\n"
     ;
 
 #endif
@@ -73,6 +123,8 @@ int64_t g3d_entity_set_parent_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_material_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_alpha_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_xray_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_xray_update_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_blend_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_camera_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_camera_set_active_bgd(INSTANCE *my, int64_t *params);
@@ -101,6 +153,9 @@ int64_t g3d_model_animate_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_blend_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_rest_pose_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_pose_begin_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_pose_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_pose_apply_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_lock_root_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_collider_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_collide_move_bgd(INSTANCE *my, int64_t *params);
@@ -129,7 +184,23 @@ int64_t g3d_rigidbody_set_model_offset_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_spawn_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_md3_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_texture_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_collider_set_box_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_collider_remove_box_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_destroy_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_height_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_ppu_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_anchor_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_billboard_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_cutout_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_shadow_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_dir_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_smooth_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_lit_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_snap_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sprite_set_cell_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_light_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_light_create_type_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_light_set_position_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_light_set_direction_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_light_set_intensity_bgd(INSTANCE *my, int64_t *params);
@@ -160,6 +231,7 @@ int64_t g3d_mouse_dx_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mouse_dy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_wireframe_mode_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_shadows_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_shadow_resolution_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_hdr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ibl_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_occlusion_bgd(INSTANCE *my, int64_t *params);
@@ -177,20 +249,50 @@ int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_underwater_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ocean_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_surf_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_surf_wave_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_foam_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_splash_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_watersim_settle_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_watersim_add_source_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_watersim_set_viscosity_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_scatter_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_scatter_group_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_draw_calls_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_triangles_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_culled_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fire_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fluid_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fluid_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fluid_style_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fluid_kind_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fluid_add_file_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_level_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lake_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lake_add_r_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_river_begin_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_river_point_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_river_end_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lake_spill_level_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_waves_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_enabled_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_texture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fluid_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_reflection_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_reflection_flip_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_ripple_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_add_ripple_source_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_clear_ripple_sources_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_splash_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fluid_block_reset_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_river_block_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_river_falls_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mirror_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mirror_set_flip_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mirror_set_tint_bgd(INSTANCE *my, int64_t *params);
@@ -260,23 +362,58 @@ int64_t g3d_terrain_paint_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_paint_get_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_paint_save_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_create_oriented_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_pin_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_wind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_collider_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_update_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_push_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_push_capsule_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_pin_move_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_pin_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_points_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_update_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_set_wind_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_destroy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_river_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_flow_set_foam_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_flow_set_speed_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_waterfall_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_clip_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_weather_wind_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_weather_style_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_set_floor_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_particles_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_cube_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_primitive_column_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_primitive_wedge_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_spawn_parent_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_load_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_planes_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_w_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_h_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_cell_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_lvl_links_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_sphere_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_plane_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_primitive_terrain_bgd(INSTANCE *my, int64_t *params);
@@ -301,13 +438,52 @@ int64_t g3d_char_set_water_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_update_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_set_position_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_set_tuning_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_destroy_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_add_node_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_set_tangent_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_build_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_nodes_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_closed_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_length_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_yaw_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_width_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_surface_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_nearest_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_nearest_near_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_dist_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_offset_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_width_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_surface_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_on_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_near_yaw_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_show_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_set_ground_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_hide_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_entity_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_road_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_x_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_y_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_z_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_char_grounded_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_physics_set_gravity_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_collider_add_box_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_camera_safe_distance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_collider_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wall_ray_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_scatter_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_zone_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_watersim_clear_sources_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_char_clear_all_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_vehicle_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_vehicle_destroy_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_vehicle_update_bgd(INSTANCE *my, int64_t *params);
@@ -350,10 +526,24 @@ int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
 
-DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
+DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     // FUNC("G3D_INIT", "II", TYPE_INT, g3d_init_bgd),
     // FUNC("G3D_SHUTDOWN", "", TYPE_INT, g3d_shutdown_bgd),
     // FUNC("G3D_RENDER", "I", TYPE_INT, g3d_render_bgd),
+    /* Sprites 2D en el mundo 3D */
+    FUNC("G3D_SPRITE_CREATE", "IFFF", TYPE_INT, g3d_sprite_create_bgd),
+    FUNC("G3D_SPRITE_DESTROY", "I", TYPE_INT, g3d_sprite_destroy_bgd),
+    FUNC("G3D_SPRITE_SET_HEIGHT", "IF", TYPE_INT, g3d_sprite_set_height_bgd),
+    FUNC("G3D_SPRITE_SET_PIXELS_PER_UNIT", "IF", TYPE_INT, g3d_sprite_set_ppu_bgd),
+    FUNC("G3D_SPRITE_SET_ANCHOR", "IFF", TYPE_INT, g3d_sprite_set_anchor_bgd),
+    FUNC("G3D_SPRITE_SET_BILLBOARD", "II", TYPE_INT, g3d_sprite_set_billboard_bgd),
+    FUNC("G3D_SPRITE_SET_CUTOUT", "IF", TYPE_INT, g3d_sprite_set_cutout_bgd),
+    FUNC("G3D_SPRITE_SET_SHADOW", "II", TYPE_INT, g3d_sprite_set_shadow_bgd),
+    FUNC("G3D_SPRITE_DIR", "IFI", TYPE_INT, g3d_sprite_dir_bgd),
+    FUNC("G3D_SPRITE_SET_SMOOTH", "II", TYPE_INT, g3d_sprite_set_smooth_bgd),
+    FUNC("G3D_SPRITE_SET_LIT", "II", TYPE_INT, g3d_sprite_set_lit_bgd),
+    FUNC("G3D_SPRITE_SET_SNAP", "II", TYPE_INT, g3d_sprite_set_snap_bgd),
+    FUNC("G3D_SPRITE_SET_CELL", "IIIII", TYPE_INT, g3d_sprite_set_cell_bgd),
     FUNC("G3D_SCENE_CREATE", "S", TYPE_INT, g3d_scene_create_bgd),
     FUNC("G3D_SCENE_DESTROY", "I", TYPE_INT, g3d_scene_destroy_bgd),
     FUNC("G3D_SCENE_SET_ACTIVE", "I", TYPE_INT, g3d_scene_set_active_bgd),
@@ -393,6 +583,9 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_MODEL_ANIMATE_BLEND", "IIFIFFI", TYPE_INT, g3d_model_animate_blend_bgd),
     FUNC("G3D_MODEL_ANIMATE_ALL", "IFI", TYPE_INT, g3d_model_animate_all_bgd),
     FUNC("G3D_MODEL_REST_POSE", "I", TYPE_INT, g3d_model_rest_pose_bgd),
+    FUNC("G3D_MODEL_POSE_BEGIN", "I", TYPE_INT, g3d_model_pose_begin_bgd),
+    FUNC("G3D_MODEL_POSE_ADD", "IIFI", TYPE_INT, g3d_model_pose_add_bgd),
+    FUNC("G3D_MODEL_POSE_APPLY", "I", TYPE_INT, g3d_model_pose_apply_bgd),
     FUNC("G3D_MODEL_LOCK_ROOT", "II", TYPE_INT, g3d_model_lock_root_bgd),
     FUNC("G3D_ENTITY_SET_COLLIDER", "II", TYPE_INT, g3d_entity_set_collider_bgd),
     FUNC("G3D_COLLIDE_MOVE", "FFFFFFF", TYPE_INT, g3d_collide_move_bgd),
@@ -421,6 +614,8 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_LOAD_MD3", "S", TYPE_INT, g3d_model_load_md3_bgd),
     FUNC("G3D_LOAD_TEXTURE", "S", TYPE_INT, g3d_texture_load_bgd),
     FUNC("G3D_LIGHT_CREATE", "IFFF", TYPE_INT, g3d_light_create_bgd),
+    /* Sobrecarga sin color: lo pone color_r/g/b via el hook. */
+    FUNC("G3D_LIGHT_CREATE", "I", TYPE_INT, g3d_light_create_type_bgd),
     FUNC("G3D_LIGHT_SET_POSITION", "IFFF", TYPE_INT, g3d_light_set_position_bgd),
     FUNC("G3D_LIGHT_SET_DIRECTION", "IFFF", TYPE_INT, g3d_light_set_direction_bgd),
     FUNC("G3D_LIGHT_SET_INTENSITY", "IF", TYPE_INT, g3d_light_set_intensity_bgd),
@@ -456,9 +651,47 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_CHAR_Y", "I", TYPE_FLOAT, g3d_char_y_bgd),
     FUNC("G3D_CHAR_Z", "I", TYPE_FLOAT, g3d_char_z_bgd),
     FUNC("G3D_CHAR_GROUNDED", "I", TYPE_INT, g3d_char_grounded_bgd),
+    FUNC("G3D_ROAD_CREATE", "I", TYPE_INT, g3d_road_create_bgd),
+    FUNC("G3D_ROAD_DESTROY", "I", TYPE_INT, g3d_road_destroy_bgd),
+    FUNC("G3D_ROAD_CLEAR", "", TYPE_INT, g3d_road_clear_bgd),
+    FUNC("G3D_ROAD_ADD_NODE", "IFFFFFIFI", TYPE_INT, g3d_road_add_node_bgd),
+    FUNC("G3D_ROAD_SET_TANGENT", "IIFF", TYPE_INT, g3d_road_set_tangent_bgd),
+    FUNC("G3D_ROAD_BUILD", "I", TYPE_INT, g3d_road_build_bgd),
+    FUNC("G3D_ROAD_COUNT", "", TYPE_INT, g3d_road_count_bgd),
+    FUNC("G3D_ROAD_NODES", "I", TYPE_INT, g3d_road_nodes_bgd),
+    FUNC("G3D_ROAD_CLOSED", "I", TYPE_INT, g3d_road_closed_bgd),
+    FUNC("G3D_ROAD_LENGTH", "I", TYPE_FLOAT, g3d_road_length_bgd),
+    FUNC("G3D_ROAD_X", "IF", TYPE_FLOAT, g3d_road_x_bgd),
+    FUNC("G3D_ROAD_Y", "IF", TYPE_FLOAT, g3d_road_y_bgd),
+    FUNC("G3D_ROAD_Z", "IF", TYPE_FLOAT, g3d_road_z_bgd),
+    FUNC("G3D_ROAD_YAW", "IF", TYPE_FLOAT, g3d_road_yaw_bgd),
+    FUNC("G3D_ROAD_WIDTH", "IF", TYPE_FLOAT, g3d_road_width_bgd),
+    FUNC("G3D_ROAD_SURFACE", "IF", TYPE_INT, g3d_road_surface_bgd),
+    FUNC("G3D_ROAD_NEAREST", "FF", TYPE_INT, g3d_road_nearest_bgd),
+    FUNC("G3D_ROAD_NEAREST_NEAR", "IFFFF", TYPE_INT, g3d_road_nearest_near_bgd),
+    FUNC("G3D_ROAD_NEAR_DIST", "", TYPE_FLOAT, g3d_road_near_dist_bgd),
+    FUNC("G3D_ROAD_NEAR_OFFSET", "", TYPE_FLOAT, g3d_road_near_offset_bgd),
+    FUNC("G3D_ROAD_NEAR_Y", "", TYPE_FLOAT, g3d_road_near_y_bgd),
+    FUNC("G3D_ROAD_NEAR_WIDTH", "", TYPE_FLOAT, g3d_road_near_width_bgd),
+    FUNC("G3D_ROAD_NEAR_SURFACE", "", TYPE_INT, g3d_road_near_surface_bgd),
+    FUNC("G3D_ROAD_NEAR_ON", "", TYPE_INT, g3d_road_near_on_bgd),
+    FUNC("G3D_ROAD_NEAR_YAW", "", TYPE_FLOAT, g3d_road_near_yaw_bgd),
+    FUNC("G3D_ROAD_SHOW", "II", TYPE_INT, g3d_road_show_bgd),
+    FUNC("G3D_ROAD_SET_GROUND", "II", TYPE_INT, g3d_road_set_ground_bgd),
+    FUNC("G3D_ROAD_HIDE", "I", TYPE_INT, g3d_road_hide_bgd),
+    FUNC("G3D_ROAD_ENTITY", "II", TYPE_INT, g3d_road_entity_bgd),
+    FUNC("G3D_ROAD_SET_COLOR", "IFFF", TYPE_INT, g3d_road_set_color_bgd),
     FUNC("G3D_PHYSICS_SET_GRAVITY", "F", TYPE_INT, g3d_physics_set_gravity_bgd),
     FUNC("G3D_COLLIDER_ADD_BOX", "FFFFFF", TYPE_INT, g3d_collider_add_box_bgd),
+    FUNC("G3D_CAMERA_SAFE_DISTANCE", "FFFFFFFF", TYPE_FLOAT, g3d_camera_safe_distance_bgd),
     FUNC("G3D_COLLIDER_CLEAR", "", TYPE_INT, g3d_collider_clear_bgd),
+    /* deshacer lo de una escena antes de montar la siguiente */
+    FUNC("G3D_SCATTER_CLEAR", "", TYPE_INT, g3d_scatter_clear_bgd),
+    FUNC("G3D_ZONE_CLEAR", "", TYPE_INT, g3d_zone_clear_bgd),
+    FUNC("G3D_WATERSIM_CLEAR_SOURCES", "", TYPE_INT, g3d_watersim_clear_sources_bgd),
+    FUNC("G3D_CHAR_CLEAR_ALL", "", TYPE_INT, g3d_char_clear_all_bgd),
+    FUNC("G3D_COLLIDER_SET_BOX", "IFFFFFF", TYPE_INT, g3d_collider_set_box_bgd),
+    FUNC("G3D_COLLIDER_REMOVE_BOX", "I", TYPE_INT, g3d_collider_remove_box_bgd),
     FUNC("G3D_VEHICLE_CREATE", "FFFF", TYPE_INT, g3d_vehicle_create_bgd),
     FUNC("G3D_VEHICLE_DESTROY", "I", TYPE_INT, g3d_vehicle_destroy_bgd),
     FUNC("G3D_VEHICLE_UPDATE", "IFFFF", TYPE_INT, g3d_vehicle_update_bgd),
@@ -478,6 +711,11 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_RIGIDBODY_CREATE_CONVEX", "FFFIIFF", TYPE_INT, g3d_rigidbody_create_convex_bgd),
     FUNC("G3D_RIGIDBODY_SET_CCD", "II", TYPE_INT, g3d_rigidbody_set_ccd_bgd),
     FUNC("G3D_COLLIDER_ADD_MESH", "IIFFFF", TYPE_INT, g3d_collider_add_mesh_bgd),
+    /* el modelo entero de una vez: malla exacta (fija) o envolvente (se mueve) */
+    FUNC("G3D_COLLIDER_ADD_MODEL", "IFFFF", TYPE_INT, g3d_collider_add_model_bgd),
+    FUNC("G3D_COLLIDER_ADD_MODEL_YAW", "IFFFFF", TYPE_INT, g3d_collider_add_model_yaw_bgd),
+    FUNC("G3D_WALL_RAY", "FFFFFFF", TYPE_FLOAT, g3d_wall_ray_bgd),
+    FUNC("G3D_RIGIDBODY_CREATE_CONVEX_MODEL", "FFFIFF", TYPE_INT, g3d_rigidbody_create_convex_model_bgd),
     FUNC("G3D_RIGIDBODY_DESTROY", "I", TYPE_INT, g3d_rigidbody_destroy_bgd),
     FUNC("G3D_RIGIDBODY_CLEAR", "", TYPE_INT, g3d_rigidbody_clear_bgd),
     FUNC("G3D_RIGIDBODY_STEP", "F", TYPE_INT, g3d_rigidbody_step_bgd),
@@ -508,6 +746,7 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_MOUSE_DY", "", TYPE_INT, g3d_mouse_dy_bgd),
     FUNC("G3D_SET_WIREFRAME_MODE", "I", TYPE_INT, g3d_set_wireframe_mode_bgd),
     FUNC("G3D_SET_SHADOWS", "I", TYPE_INT, g3d_set_shadows_bgd),
+    FUNC("G3D_SET_SHADOW_RESOLUTION", "I", TYPE_INT, g3d_set_shadow_resolution_bgd),
     FUNC("G3D_SET_HDR", "I", TYPE_INT, g3d_set_hdr_bgd),
     FUNC("G3D_SET_IBL", "IF", TYPE_INT, g3d_set_ibl_bgd),
     FUNC("G3D_SET_OCCLUSION", "I", TYPE_INT, g3d_set_occlusion_bgd),
@@ -525,19 +764,56 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_SET_UNDERWATER", "IFFFF", TYPE_INT, g3d_set_underwater_bgd),
     FUNC("G3D_WATER_SET_OCEAN", "FFF", TYPE_INT, g3d_water_set_ocean_bgd),
     FUNC("G3D_WATER_SET_TESSELLATION", "I", TYPE_INT, g3d_water_set_tessellation_bgd),
+    /* olas de playa: intensidad, longitud (en profundidad), velocidad, subida */
+    FUNC("G3D_WATER_SET_SURF", "FFFF", TYPE_INT, g3d_water_set_surf_bgd),
+    FUNC("G3D_WATER_SET_SURF_WAVE", "FF", TYPE_INT, g3d_water_set_surf_wave_bgd),
+    FUNC("G3D_WATER_SET_FOAM", "FF", TYPE_INT, g3d_water_set_foam_bgd),
+    FUNC("G3D_WATER_SET_SPLASH", "FF", TYPE_INT, g3d_water_set_splash_bgd),
+    FUNC("G3D_WATERSIM_SETTLE", "F", TYPE_INT, g3d_watersim_settle_bgd),
+    FUNC("G3D_WATERSIM_ADD_SOURCE", "FFF", TYPE_INT, g3d_watersim_add_source_bgd),
+    FUNC("G3D_WATERSIM_SET_VISCOSITY", "F", TYPE_INT, g3d_watersim_set_viscosity_bgd),
+    FUNC("G3D_SCATTER_LOAD", "SF", TYPE_INT, g3d_scatter_load_bgd),
+    FUNC("G3D_SCATTER_GROUP", "S", TYPE_INT, g3d_scatter_group_bgd),
+    FUNC("G3D_DRAW_CALLS", "", TYPE_INT, g3d_draw_calls_bgd),
+    FUNC("G3D_TRIANGLES", "", TYPE_INT, g3d_triangles_bgd),
+    FUNC("G3D_CULLED", "", TYPE_INT, g3d_culled_bgd),
+    FUNC("G3D_WATERSIM_SET_EVAPORATION", "F", TYPE_INT, g3d_watersim_set_evaporation_bgd),
+    FUNC("G3D_WATER_SET_CAUSTICS", "F", TYPE_INT, g3d_water_set_caustics_bgd),
+    FUNC("G3D_WATER_SET_UNDERWATER_LOOK", "FF", TYPE_INT, g3d_water_set_underwater_look_bgd),
     FUNC("G3D_FIRE_ADD", "FFFF", TYPE_INT, g3d_fire_add_bgd),
     FUNC("G3D_FIRE_CLEAR", "", TYPE_INT, g3d_fire_clear_bgd),
+    FUNC("G3D_FX_EMIT", "IIFFFFFFFFFFFFFF", TYPE_INT, g3d_fx_emit_bgd),
+    FUNC("G3D_FX_CLEAR", "", TYPE_INT, g3d_fx_clear_bgd),
+    FUNC("G3D_WEATHER_SET", "IF", TYPE_INT, g3d_weather_set_bgd),
+    FUNC("G3D_WEATHER_WIND", "FF", TYPE_INT, g3d_weather_wind_bgd),
+    FUNC("G3D_WEATHER_STYLE", "FFFFFF", TYPE_INT, g3d_weather_style_bgd),
+    FUNC("G3D_JOLT_GROUND", "I", TYPE_INT, g3d_jolt_ground_bgd),
     FUNC("G3D_WATER_CREATE", "FFI", TYPE_INT, g3d_water_create_bgd),
     FUNC("G3D_FLUID_ADD", "FFFFFF", TYPE_INT, g3d_fluid_add_bgd),
     FUNC("G3D_FLUID_CLEAR", "", TYPE_INT, g3d_fluid_clear_bgd),
     FUNC("G3D_FLUID_STYLE", "FFFFFFFFFF", TYPE_INT, g3d_fluid_style_bgd),
+    FUNC("G3D_FLUID_KIND", "I", TYPE_INT, g3d_fluid_kind_bgd),
+    FUNC("G3D_FLUID_ADD_FILE", "SF", TYPE_INT, g3d_fluid_add_file_bgd),
+    FUNC("G3D_WATER_LEVEL_AT", "FF", TYPE_FLOAT, g3d_water_level_at_bgd),
+    FUNC("G3D_LAKE_ADD", "FFFF", TYPE_INT, g3d_lake_add_bgd),
+    FUNC("G3D_LAKE_ADD_R", "FFFFF", TYPE_INT, g3d_lake_add_r_bgd),
+    FUNC("G3D_LAKE_SPILL_LEVEL", "FF", TYPE_FLOAT, g3d_lake_spill_level_bgd),
+    FUNC("G3D_RIVER_BEGIN", "FF", TYPE_INT, g3d_river_begin_bgd),
+    FUNC("G3D_RIVER_POINT", "FF", TYPE_INT, g3d_river_point_bgd),
+    FUNC("G3D_FLUID_BLOCK_RESET", "", TYPE_INT, g3d_fluid_block_reset_bgd),
+    FUNC("G3D_RIVER_BLOCK", "", TYPE_INT, g3d_river_block_bgd),
+    FUNC("G3D_RIVER_FALLS", "", TYPE_INT, g3d_river_falls_bgd),
+    FUNC("G3D_RIVER_END", "", TYPE_INT, g3d_river_end_bgd),
     FUNC("G3D_WATER_SET_WAVES", "FFF", TYPE_INT, g3d_water_set_waves_bgd),
     FUNC("G3D_WATER_SET_COLOR", "FFFFFF", TYPE_INT, g3d_water_set_color_bgd),
     FUNC("G3D_WATER_SET_ENABLED", "I", TYPE_INT, g3d_water_set_enabled_bgd),
     FUNC("G3D_WATER_SET_TEXTURE", "I", TYPE_INT, g3d_water_set_texture_bgd),
+    FUNC("G3D_FLUID_SET_TEXTURE", "I", TYPE_INT, g3d_fluid_set_texture_bgd),
     FUNC("G3D_WATER_SET_REFLECTION", "IF", TYPE_INT, g3d_water_set_reflection_bgd),
     FUNC("G3D_WATER_SET_REFLECTION_FLIP", "I", TYPE_INT, g3d_water_set_reflection_flip_bgd),
     FUNC("G3D_WATER_RIPPLE", "FFF", TYPE_INT, g3d_water_ripple_bgd),
+    FUNC("G3D_WATER_ADD_RIPPLE_SOURCE", "FFF", TYPE_INT, g3d_water_add_ripple_source_bgd),
+    FUNC("G3D_WATER_CLEAR_RIPPLE_SOURCES", "", TYPE_INT, g3d_water_clear_ripple_sources_bgd),
     FUNC("G3D_WATER_SPLASH", "FFFF", TYPE_INT, g3d_water_splash_bgd),
     FUNC("G3D_MIRROR_CREATE", "FFFFFFFF", TYPE_INT, g3d_mirror_create_bgd),
     FUNC("G3D_MIRROR_SET_FLIP", "II", TYPE_INT, g3d_mirror_set_flip_bgd),
@@ -612,16 +888,37 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_PAINT_GET_TEXTURE", "I", TYPE_INT, g3d_paint_get_texture_bgd),
     FUNC("G3D_PAINT_SAVE", "IS", TYPE_INT, g3d_paint_save_bgd),
     FUNC("G3D_CLOTH_CREATE", "FFIIFFF", TYPE_INT, g3d_cloth_create_bgd),
+    FUNC("G3D_CLOTH_CREATE_ORIENTED", "FFIIFFFFF", TYPE_INT, g3d_cloth_create_oriented_bgd),
     FUNC("G3D_CLOTH_PIN", "II", TYPE_INT, g3d_cloth_pin_bgd),
     FUNC("G3D_CLOTH_SET_WIND", "IFFFF", TYPE_INT, g3d_cloth_set_wind_bgd),
     FUNC("G3D_CLOTH_SET_COLLIDER", "IFFFF", TYPE_INT, g3d_cloth_set_collider_bgd),
     FUNC("G3D_CLOTH_CLEAR_COLLIDER", "I", TYPE_INT, g3d_cloth_clear_collider_bgd),
     FUNC("G3D_CLOTH_SET_TEXTURE", "II", TYPE_INT, g3d_cloth_set_texture_bgd),
     FUNC("G3D_CLOTH_UPDATE", "IF", TYPE_INT, g3d_cloth_update_bgd),
+    /* empujon global: lo llama quien deba apartar las telas, una vez por frame */
+    FUNC("G3D_CLOTH_PUSH", "FFFF", TYPE_INT, g3d_cloth_push_bgd),
+    FUNC("G3D_CLOTH_PUSH_CAPSULE", "FFFFFFF", TYPE_INT, g3d_cloth_push_capsule_bgd),
+    FUNC("G3D_CLOTH_PIN_MOVE", "IIIFFF", TYPE_INT, g3d_cloth_pin_move_bgd),
+    /* ---- cuerdas: la tela en una dimension, dibujada como tubo ---- */
+    FUNC("G3D_ROPE_CREATE", "FFFFFFIFF", TYPE_INT, g3d_rope_create_bgd),
+    FUNC("G3D_ROPE_PIN", "III", TYPE_INT, g3d_rope_pin_bgd),
+    FUNC("G3D_ROPE_PIN_MOVE", "IIFFF", TYPE_INT, g3d_rope_pin_move_bgd),
+    FUNC("G3D_ROPE_SET_TEXTURE", "II", TYPE_INT, g3d_rope_set_texture_bgd),
+    FUNC("G3D_ROPE_POINTS", "I", TYPE_INT, g3d_rope_points_bgd),
+    FUNC("G3D_ROPE_X", "II", TYPE_FLOAT, g3d_rope_x_bgd),
+    FUNC("G3D_ROPE_Y", "II", TYPE_FLOAT, g3d_rope_y_bgd),
+    FUNC("G3D_ROPE_Z", "II", TYPE_FLOAT, g3d_rope_z_bgd),
+    FUNC("G3D_ROPE_UPDATE", "IF", TYPE_INT, g3d_rope_update_bgd),
+    FUNC("G3D_ROPE_LOAD", "IIF", TYPE_INT, g3d_rope_load_bgd),
+    FUNC("G3D_ROPE_SET_WIND", "IFFFF", TYPE_INT, g3d_rope_set_wind_bgd),
+    FUNC("G3D_ROPE_DESTROY", "I", TYPE_INT, g3d_rope_destroy_bgd),
     FUNC("G3D_FLOW_ADD", "FFFFFFFFF", TYPE_INT, g3d_flow_add_bgd),
     FUNC("G3D_FLOW_ADD_RIVER", "IFFFFFFFF", TYPE_INT, g3d_flow_add_river_bgd),
     FUNC("G3D_FLOW_SET_TEXTURE", "I", TYPE_INT, g3d_flow_set_texture_bgd),
     FUNC("G3D_FLOW_SET_COLOR", "FFF", TYPE_INT, g3d_flow_set_color_bgd),
+    FUNC("G3D_FLOW_SET_FOAM", "F", TYPE_INT, g3d_flow_set_foam_bgd),
+    FUNC("G3D_FLOW_SET_SPEED", "F", TYPE_INT, g3d_flow_set_speed_bgd),
+    FUNC("G3D_WATERFALL_ADD", "FFFFFFF", TYPE_INT, g3d_waterfall_add_bgd),
     FUNC("G3D_FLOW_CLEAR", "", TYPE_INT, g3d_flow_clear_bgd),
     FUNC("G3D_FLOW_SET_CLIP", "F", TYPE_INT, g3d_flow_set_clip_bgd),
     FUNC("G3D_PARTICLES_CREATE", "FFFFFFFFFFFFFI", TYPE_INT, g3d_particles_create_bgd),
@@ -630,6 +927,16 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_PARTICLES_CLEAR", "", TYPE_INT, g3d_particles_clear_bgd),
     FUNC("G3D_RAYCAST", "FFFFFFPPP", TYPE_INT, g3d_raycast_bgd),
     FUNC("G3D_PRIMITIVE_CUBE", "", TYPE_INT, g3d_primitive_cube_bgd),
+    FUNC("G3D_PRIMITIVE_COLUMN", "I", TYPE_INT, g3d_primitive_column_bgd),
+    FUNC("G3D_PRIMITIVE_WEDGE", "", TYPE_INT, g3d_primitive_wedge_bgd),
+    FUNC("G3D_SET_SPAWN_PARENT", "I", TYPE_INT, g3d_set_spawn_parent_bgd),
+    FUNC("G3D_LVL_LOAD", "S", TYPE_INT, g3d_lvl_load_bgd),
+    FUNC("G3D_LVL_FREE", "I", TYPE_INT, g3d_lvl_free_bgd),
+    FUNC("G3D_LVL_PLANES", "I", TYPE_INT, g3d_lvl_planes_bgd),
+    FUNC("G3D_LVL_W", "II", TYPE_INT, g3d_lvl_w_bgd),
+    FUNC("G3D_LVL_H", "II", TYPE_INT, g3d_lvl_h_bgd),
+    FUNC("G3D_LVL_CELL", "IIIII", TYPE_INT, g3d_lvl_cell_bgd),
+    FUNC("G3D_LVL_LINKS", "I", TYPE_STRING, g3d_lvl_links_bgd),
     FUNC("G3D_PRIMITIVE_SPHERE", "I", TYPE_INT, g3d_primitive_sphere_bgd),
     FUNC("G3D_PRIMITIVE_PLANE", "", TYPE_INT, g3d_primitive_plane_bgd),
     FUNC("G3D_PRIMITIVE_TERRAIN", "IFFFI", TYPE_INT, g3d_primitive_terrain_bgd),
@@ -649,6 +956,8 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC("G3D_ENTITY_SET_MATERIAL", "II", TYPE_INT, g3d_entity_set_material_bgd),
     FUNC("G3D_ENTITY_SET_ALPHA", "II", TYPE_INT, g3d_entity_set_alpha_bgd),
     FUNC("G3D_ENTITY_SET_COLOR", "IIII", TYPE_INT, g3d_entity_set_color_bgd),
+    FUNC("G3D_ENTITY_SET_XRAY", "II", TYPE_INT, g3d_entity_set_xray_bgd),
+    FUNC("G3D_XRAY_UPDATE", "FFFFFFFFF", TYPE_INT, g3d_xray_update_bgd),
     FUNC("G3D_ENTITY_SET_BLEND", "II", TYPE_INT, g3d_entity_set_blend_bgd),
     FUNC("G3D_MATERIAL_SET_TEXTURE", "III", TYPE_INT, g3d_material_set_texture_bgd),
     FUNC("G3D_MATERIAL_SET_MAP", "III", TYPE_INT, g3d_material_set_map_bgd),
@@ -657,7 +966,7 @@ DLSYSFUNCS __bgdexport(libmod_3d, functions_exports)[] = {
     FUNC(NULL, NULL, 0, NULL)};
 
 /* Hooks del módulo */
-void __bgdexport(libmod_3d, module_initialize)();
-void __bgdexport(libmod_3d, module_finalize)();
+void __bgdexport( libmod_3d, module_initialize )();
+void __bgdexport( libmod_3d, module_finalize )();
 
 #endif /* __LIBMOD_3D_EXPORTS */

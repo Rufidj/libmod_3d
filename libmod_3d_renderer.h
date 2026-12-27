@@ -77,7 +77,8 @@ typedef struct {
     float fog_end;
 
     /* Shadow mapping: light-space view-projection from the last shadow pass */
-    Mat4 light_space_matrix;
+    Mat4 light_space_matrix;      /* sombra del sol: cascada cercana (en el atlas, izquierda) */
+    Mat4 light_space_matrix2;     /* cascada lejana (arriba a la derecha del atlas); ver g3d_renderer_shadow_pass */
 
     /* Dynamic shadow maps for up to 4 spot/point lights (torches/flashlight) */
     uint32_t spot_shadow_framebuffer[4];
@@ -148,6 +149,8 @@ int g3d_renderer_init(uint32_t width, uint32_t height);
 void g3d_renderer_shutdown(void);
 
 /* Set active camera */
+G3DCamera *g3d_renderer_get_camera(void);
+void g3d_renderer_get_ambient(float *rgb, float *intensity);
 void g3d_renderer_set_camera(G3DCamera *camera);
 
 /* Set render target FBO (0 = screen). Also sets flip_y = (fbo != 0). */
@@ -177,6 +180,7 @@ void g3d_renderer_enable_shadows(int enabled, uint32_t resolution);
 
 /* Toggle shadow rendering without changing the shadow map resolution */
 void g3d_renderer_set_shadows(int enabled);
+void g3d_renderer_set_shadow_resolution(uint32_t resolution);
 
 /* Set clear color */
 void g3d_renderer_set_clear_color(float r, float g, float b, float a);
@@ -229,6 +233,7 @@ void g3d_renderer_set_underwater(int on, float r, float g, float b, float streng
 /* Shadow state (for other passes, e.g. instancing, to receive shadows). */
 uint32_t g3d_renderer_shadow_texture(void);
 Mat4 g3d_renderer_light_space(void);
+Mat4 g3d_renderer_light_space2(void);
 int g3d_renderer_shadows_on(void);
 
 /* Forward rendering pass (with lighting) */
@@ -256,6 +261,7 @@ void g3d_renderer_set_directional_light(Vec3 direction, Vec3 color,
                                         float intensity);
 
 /* Get renderer stats */
+void g3d_renderer_add_stats(uint32_t calls, uint32_t triangles);
 uint32_t g3d_renderer_get_draw_calls(void);
 uint32_t g3d_renderer_get_triangle_count(void);
 uint32_t g3d_renderer_get_culled_entities(void);

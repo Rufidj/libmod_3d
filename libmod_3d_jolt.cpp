@@ -75,6 +75,8 @@ static OvBImpl g_ovb;
 static OLPImpl g_olp;
 static bool    g_inited   = false;
 static bool    g_terrain_added = false;
+static bool    g_terrain_has = false;      /* hay un cuerpo de terreno creado */
+static BodyID  g_terrain_bid;
 static float   g_gravity  = 24.0f;
 
 struct JRBody { BodyID id; float hx, hy, hz; float ox, oy, oz; int active; float upright;
@@ -121,7 +123,8 @@ static void jolt_add_terrain() {
     BodyCreationSettings bcs(r.Get(), RVec3::sZero(), Quat::sIdentity(),
                              EMotionType::Static, Layers::NON_MOVING);
     bcs.mFriction = 0.6f;
-    g_ps->GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
+    g_terrain_bid = g_ps->GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
+    g_terrain_has = true;
     g_ps->OptimizeBroadPhase();
 }
 
@@ -130,6 +133,19 @@ static inline bool jrb_ok(int id) { return id >= 0 && id < JRB_MAX && g_rb[id].a
 
 /* ============================ C API ==================================== */
 extern "C" {
+
+/* Terreno de la escena como suelo de Jolt: on = 1 (por defecto) lo crea al primer paso; on = 0 lo quita y no lo vuelve a crear.
+   Hace falta apagarlo cuando el nivel es una malla con zonas POR DEBAJO de y = 0 (tuneles, trincheras): un terreno plano en
+   y = 0 haria de tapa sobre la carretera. */
+void g3d_jolt_set_ground(int on) {
+    if (on) { if (!g_terrain_has) g_terrain_added = false; return; }
+    g_terrain_added = true;
+    if (g_terrain_has && g_ps) {
+        BodyInterface &bi = g_ps->GetBodyInterface();
+        bi.RemoveBody(g_terrain_bid); bi.DestroyBody(g_terrain_bid);
+        g_terrain_has = false;
+    }
+}
 
 /* Called by g3d_physics_set_gravity (which lives in libmod_3d_physics.c and also
    drives the char controller / vehicle). */
@@ -239,6 +255,109 @@ void g3d_rigidbody_set_ccd(int id, int enabled) {
 }
 
 /* Static triangle-mesh collider from a model submesh (level geometry). */
+/* ---- El MODELO ENTERO, de una vez ----
+   Un objeto del editor es un modelo con sus submallas (una silla trae asiento,
+   patas y respaldo). Las dos funciones de arriba trabajan submalla a submalla,
+   asi que para poner la colision de un objeto completo habia que llamarlas en
+   bucle y salian N cuerpos. Estas dos juntan todas las submallas en UNA forma:
+   la exacta para lo que no se mueve, y la envolvente para lo que si. */
+
+/* Malla exacta (triangulo a triangulo) de todas las submallas: paredes, suelos,
+   escaleras, un nivel entero. No se mueve nunca (Jolt no admite malla movil). */
+int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float scale, float yaw_deg);
+int g3d_collider_add_model(void *model, float x, float y, float z, float scale) {
+    return g3d_collider_add_model_yaw(model, x, y, z, scale, 0.0f);
+}
+/* Igual, con la malla girada yaw_deg grados alrededor de Y (una pista importada que hay que orientar) */
+int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float scale, float yaw_deg) {
+    jolt_init();
+    int nsub = g3d_physics_submesh_count(model);
+    if (nsub <= 0) return -1;
+    if (scale <= 0.0f) scale = 1.0f;
+
+    VertexList verts;
+    IndexedTriangleList tris;
+    for (int sm = 0; sm < nsub; sm++) {
+        const float *pos = nullptr; const unsigned int *idx = nullptr;
+        int stride = 0, icount = 0;
+        int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, &idx, &icount);
+        if (vcount < 3 || icount < 3 || !pos || !idx) continue;
+        unsigned int base = (unsigned int)verts.size();
+        for (int i = 0; i < vcount; i++)
+            verts.push_back(Float3(pos[i*stride+0]*scale, pos[i*stride+1]*scale, pos[i*stride+2]*scale));
+        for (int i = 0; i + 2 < icount; i += 3)
+            tris.push_back(IndexedTriangle(base + idx[i], base + idx[i+1], base + idx[i+2], 0));
+    }
+    if (verts.size() < 3 || tris.empty()) return -1;
+
+    MeshShapeSettings ms(verts, tris);
+    ShapeSettings::ShapeResult r = ms.Create();
+    if (r.HasError()) return -1;
+
+    BodyCreationSettings bcs(r.Get(), RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw_deg * 0.017453292f),
+                             EMotionType::Static, Layers::NON_MOVING);
+    bcs.mFriction = 0.6f;
+    BodyInterface &bi = g_ps->GetBodyInterface();
+    BodyID bid = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
+    g_ps->OptimizeBroadPhase();
+    int s = jrb_slot();
+    if (s < 0) return -1;
+    g_rb[s].id = bid; g_rb[s].hx = g_rb[s].hy = g_rb[s].hz = 0.0f;
+    g_rb[s].ox = g_rb[s].oy = g_rb[s].oz = 0.0f;
+    g_rb[s].upright = 0.0f; g_rb[s].mass = 1.0f;
+    g_rb[s].buoy_dens = 0.0f; g_rb[s].buoy_y = 0.0f; g_rb[s].active = 1;
+    g_mesh_count++;
+    return s;
+}
+
+/* Envolvente convexa de TODAS las submallas: la forma del modelo, sin huecos ni
+   concavidades. Es lo que hay que usar para lo que se mueve (un barril, una
+   caja, una roca que rueda): se ajusta al modelo sin tener que dar tamanios. */
+int g3d_rigidbody_create_convex_model(float x, float y, float z,
+                                      void *model, float scale, float mass) {
+    jolt_init();
+    int nsub = g3d_physics_submesh_count(model);
+    if (nsub <= 0) return -1;
+    if (scale <= 0.0f) scale = 1.0f;
+
+    /* Una envolvente solo necesita PUNTOS, asi que juntar las submallas es tan
+       simple como amontonar sus vertices: no hay indices que rehacer. */
+    Array<Vec3> pts;
+    double cx = 0, cy = 0, cz = 0; int total = 0;
+    for (int sm = 0; sm < nsub; sm++) {
+        const float *pos = nullptr; int stride = 0;
+        int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, nullptr, nullptr);
+        if (vcount < 1 || !pos) continue;
+        for (int i = 0; i < vcount; i++) {
+            cx += pos[i*stride+0]; cy += pos[i*stride+1]; cz += pos[i*stride+2];
+            total++;
+        }
+    }
+    if (total < 4) return -1;
+    cx /= total; cy /= total; cz /= total;
+    /* el centro, para que el cuerpo gire por donde debe (igual que la caja) */
+    for (int sm = 0; sm < nsub; sm++) {
+        const float *pos = nullptr; int stride = 0;
+        int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, nullptr, nullptr);
+        if (vcount < 1 || !pos) continue;
+        for (int i = 0; i < vcount; i++)
+            pts.push_back(Vec3((float)((pos[i*stride+0]-cx)*scale),
+                               (float)((pos[i*stride+1]-cy)*scale),
+                               (float)((pos[i*stride+2]-cz)*scale)));
+    }
+    if (pts.size() < 4) return -1;
+
+    ConvexHullShapeSettings hs(pts);
+    ShapeSettings::ShapeResult r = hs.Create();
+    if (r.HasError()) return -1;
+
+    int s = jrb_add_dynamic(r.Get().GetPtr(),
+                            x + (float)cx*scale, y + (float)cy*scale, z + (float)cz*scale,
+                            mass, 0.5f, 0.5f, 0.5f, 0.0f);
+    if (s >= 0) { g_rb[s].ox = (float)cx*scale; g_rb[s].oy = (float)cy*scale; g_rb[s].oz = (float)cz*scale; }
+    return s;
+}
+
 int g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, float scale) {
     jolt_init();
     const float *pos = nullptr; const unsigned int *idx = nullptr;
@@ -276,6 +395,35 @@ int g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, f
     g_rb[s].buoy_dens = 0.0f; g_rb[s].buoy_y = 0.0f; g_rb[s].active = 1;
     g_mesh_count++;
     return s;
+}
+
+/* Malla estatica a partir de triangulos sueltos (xyz consecutivos + indices). Devuelve un
+   identificador PROPIO (no ocupa hueco de g3d_rigidbody_*, asi g3d_rigidbody_clear no lo quita
+   y nadie reutiliza su hueco) o 0xFFFFFFFF si falla. Lo usa la carretera cuando cuenta como suelo. */
+unsigned int g3d_jolt_static_mesh_add(const float *xyz, int nverts, const unsigned int *idx, int nidx) {
+    jolt_init();
+    if (!xyz || !idx || nverts < 3 || nidx < 3) return 0xFFFFFFFFu;
+    VertexList verts; verts.reserve(nverts);
+    for (int i = 0; i < nverts; i++) verts.push_back(Float3(xyz[i*3+0], xyz[i*3+1], xyz[i*3+2]));
+    IndexedTriangleList tris; tris.reserve(nidx / 3);
+    for (int i = 0; i + 2 < nidx; i += 3) tris.push_back(IndexedTriangle(idx[i], idx[i+1], idx[i+2], 0));
+    MeshShapeSettings ms(verts, tris);
+    ShapeSettings::ShapeResult r = ms.Create();
+    if (r.HasError()) return 0xFFFFFFFFu;
+    BodyCreationSettings bcs(r.Get(), RVec3(0, 0, 0), Quat::sIdentity(), EMotionType::Static, Layers::NON_MOVING);
+    bcs.mFriction = 0.8f;
+    BodyInterface &bi = g_ps->GetBodyInterface();
+    BodyID bid = bi.CreateAndAddBody(bcs, EActivation::DontActivate);
+    if (bid.IsInvalid()) return 0xFFFFFFFFu;
+    g_ps->OptimizeBroadPhase();
+    return bid.GetIndexAndSequenceNumber();
+}
+void g3d_jolt_static_mesh_remove(unsigned int handle) {
+    if (handle == 0xFFFFFFFFu || !g_ps) return;
+    BodyID bid(handle);
+    BodyInterface &bi = g_ps->GetBodyInterface();
+    if (!bi.IsAdded(bid)) return;
+    bi.RemoveBody(bid); bi.DestroyBody(bid);
 }
 
 void g3d_rigidbody_destroy(int id) {
@@ -370,6 +518,11 @@ void g3d_jolt_char_push(float *px, float py, float *pz, float radius, float heig
     for (int i = 0; i < JRB_MAX; i++) {
         JRBody &b = g_rb[i];
         if (!b.active) continue;
+        /* Las mallas estaticas del nivel (g3d_collider_add_model/mesh) tambien estan en g_rb, con tamano 0
+           y en el origen del mundo: sin este filtro actuaban como un poste invisible en (0,0) que
+           impedia al personaje pasar a menos de su radio cuando su altura era <= 0 (dependia del ruido
+           de coma flotante). El nivel ya lo resuelven el deslizamiento de la capsula y el rayo al suelo. */
+        if (bi.GetMotionType(b.id) == EMotionType::Static) continue;
         RVec3 bp = bi.GetPosition(b.id);
         float dx = (float)bp.GetX() - *px, dz = (float)bp.GetZ() - *pz;
         float br = b.hx > b.hz ? b.hx : b.hz;
@@ -531,6 +684,16 @@ float g3d_jolt_ground_below(float x, float z, float y_top, float y_min) {
     if (g_ps->GetNarrowPhaseQuery().CastRay(ray, hit))
         return (float)from.GetY() + hit.mFraction * (float)dir.GetY();
     return -1e30f;
+}
+
+/* Distance along a ray (unit dir) to the first level collider, or maxd if nothing is hit (used by the kart AI to see walls). */
+float g3d_jolt_ray_dist(float ox, float oy, float oz, float dx, float dy, float dz, float maxd) {
+    if (!g_inited || !g_ps || g_mesh_count <= 0) return maxd;
+    float l = sqrtf(dx*dx + dy*dy + dz*dz); if (l < 1e-6f) return maxd;
+    RRayCast ray{ RVec3(ox, oy, oz), Vec3(dx / l * maxd, dy / l * maxd, dz / l * maxd) };
+    RayCastResult hit;
+    if (g_ps->GetNarrowPhaseQuery().CastRay(ray, hit)) return hit.mFraction * maxd;
+    return maxd;
 }
 
 /* Push a vertical capsule (feet..feet+height, ignoring the low `step` part so

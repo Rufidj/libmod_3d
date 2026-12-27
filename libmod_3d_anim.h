@@ -25,6 +25,9 @@ int g3d_model_bounds(G3DModel *model, float *out_min, float *out_max);
 
 /* Find a node/bone by case-insensitive substring of its name (-1 if none). */
 int g3d_model_node_find(G3DModel *model, const char *name);
+/* Lista de huesos/nodos, para que el editor pueda mostrarlos. */
+int g3d_model_node_count(G3DModel *model);
+const char *g3d_model_node_name(G3DModel *model, int i);
 
 /* Animated model-space translation component (0=x,1=y,2=z) of a node/bone. */
 float g3d_model_node_axis(G3DModel *model, int node, int comp);
@@ -56,6 +59,10 @@ void g3d_model_animate_blend(G3DModel *model, int a0, float t0,
 
 /* Restore the bind pose (skin all meshes with identity joints). */
 void g3d_model_rest_pose(G3DModel *model);
+/* Capas: varias animaciones a la vez (begin -> add... -> apply). Ver libmod_3d_anim.c. */
+void g3d_model_pose_begin(G3DModel *model);
+void g3d_model_pose_add(G3DModel *model, int anim, float time, int loop);
+void g3d_model_pose_apply(G3DModel *model);
 
 /* Root-motion lock: 1 (default) keeps the character in place, 0 lets the root
    bone translate (e.g. a walk cycle that moves forward). */

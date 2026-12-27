@@ -32,10 +32,105 @@ typedef struct {
 
 static Cloth g_cloths[MAX_CLOTHS];
 
+/* ---- EMPUJONES: cualquier cosa puede apartar una tela ----
+   Un objeto (el jugador, un barril que rueda, un coche) llama a g3d_cloth_push()
+   una vez por frame con donde esta y su grosor, y TODAS las telas lo notan. Se
+   guardan con su marca de tiempo y se olvidan solos en cuanto el que empujaba
+   deja de llamar, asi que no hay que dar de baja a nadie ni saber ids. */
+#define MAX_PUSH 32
+/* Un empujon es una CAPSULA: dos puntos y un radio. Con una esfera sola, lo que
+   sobresalia de ella (la parte de arriba de un barril, la cabeza de alguien)
+   atravesaba la tela; con la capsula la tela se apoya en todo el cuerpo. Una
+   esfera es una capsula con los dos puntos iguales. */
+typedef struct { Vec3 a, b; float r; Uint32 t; } ClothPush;
+static ClothPush g_push[MAX_PUSH];
+/* cuantas particulas aparto cada empujon en el ultimo frame: es lo que devuelve
+   g3d_cloth_push(), para que quien empuja sepa que ESTA tocando tela y pueda
+   frenarse (una lona pesada no se atraviesa como una cortina) */
+static int       g_push_hit[MAX_PUSH];
+static int       g_push_n = 0;
+
+int g3d_cloth_push_capsule(float ax, float ay, float az,
+                           float bx, float by, float bz, float radius) {
+    if (radius <= 0.0f) return 0;
+    Uint32 ahora = SDL_GetTicks();
+    Vec3 a = vec3_make(ax, ay, az), b = vec3_make(bx, by, bz);
+    /* si ese mismo sitio ya estaba empujando, se refresca en vez de crecer */
+    for (int i = 0; i < g_push_n; i++) {
+        Vec3 d = vec3_sub(g_push[i].a, a);
+        if (sqrtf(d.x * d.x + d.y * d.y + d.z * d.z) < 0.001f) {
+            g_push[i].a = a; g_push[i].b = b; g_push[i].r = radius; g_push[i].t = ahora;
+            return g_push_hit[i];
+        }
+    }
+    if (g_push_n < MAX_PUSH) {
+        g_push[g_push_n].a = a;
+        g_push[g_push_n].b = b;
+        g_push[g_push_n].r = radius;
+        g_push[g_push_n].t = ahora;
+        g_push_hit[g_push_n] = 0;
+        g_push_n++;
+    }
+    return 0;
+}
+
+int g3d_cloth_push(float x, float y, float z, float radius) {
+    return g3d_cloth_push_capsule(x, y, z, x, y, z, radius);   // una esfera
+}
+
+/* Aparta un punto de todos los empujones de este frame. Devuelve 1 si lo movio.
+   Lo usan las telas y las CUERDAS: el mismo barril que abre una cortina tiene que
+   apartar una cuerda tendida, y no tiene sentido tener dos listas. */
+int g3d_push_apply(float *x, float *y, float *z) {
+    int movido = 0;
+    for (int e = 0; e < g_push_n; e++) {
+        Vec3 ab = vec3_sub(g_push[e].b, g_push[e].a);
+        float ab2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+        Vec3 p = vec3_make(*x, *y, *z);
+        Vec3 cen = g_push[e].a;
+        if (ab2 > 1e-8f) {
+            Vec3 ap = vec3_sub(p, g_push[e].a);
+            float t = (ap.x * ab.x + ap.y * ab.y + ap.z * ab.z) / ab2;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            cen = vec3_add(g_push[e].a, vec3_scale(ab, t));
+        }
+        Vec3 d = vec3_sub(p, cen);
+        float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (len < g_push[e].r && len > 1e-5f) {
+            Vec3 np2 = vec3_add(cen, vec3_scale(d, g_push[e].r / len));
+            *x = np2.x; *y = np2.y; *z = np2.z;
+            g_push_hit[e]++;
+            movido = 1;
+        }
+    }
+    return movido;
+}
+
+/* Se quedan los de este frame (60 ms de margen); los demas se caen de la lista. */
+void g3d_push_caducar(void) {
+    Uint32 ahora = SDL_GetTicks();
+    int j = 0;
+    for (int i = 0; i < g_push_n; i++)
+        if (ahora - g_push[i].t <= 60) { g_push_hit[j] = g_push_hit[i]; g_push[j++] = g_push[i]; }
+    g_push_n = j;
+}
+
 static inline int IDX(Cloth *c, int i, int j) { return i + j * c->nx; }
 
 int g3d_cloth_create(float width, float height, int nx, int ny,
                      float px, float py, float pz) {
+    return g3d_cloth_create_oriented(width, height, nx, ny, px, py, pz, 1.0f, 0.0f);
+}
+
+/* Igual que g3d_cloth_create, pero la tela no tiene por que colgar a lo largo
+   del eje X del mundo: (dirx,dirz) es hacia donde apunta su "ancho" (horizontal,
+   perpendicular a como cuelga). Es lo que hace falta para clavar una tela en una
+   pared que no mira hacia X -- una bandera en la fachada de una casa girada, por
+   ejemplo. Con (1,0) es exactamente la de siempre. */
+int g3d_cloth_create_oriented(float width, float height, int nx, int ny,
+                              float px, float py, float pz,
+                              float dirx, float dirz) {
     if (nx < 2) nx = 2; if (ny < 2) ny = 2;
     int id = -1;
     for (int k = 0; k < MAX_CLOTHS; k++) if (!g_cloths[k].active) { id = k; break; }
@@ -47,6 +142,9 @@ int g3d_cloth_create(float width, float height, int nx, int ny,
     c->diag = sqrtf(c->dx * c->dx + c->dy * c->dy);
     c->gravity = 9.8f; c->damp = 0.99f;
 
+    float dlen = sqrtf(dirx * dirx + dirz * dirz);
+    if (dlen < 1e-5f) { dirx = 1.0f; dirz = 0.0f; } else { dirx /= dlen; dirz /= dlen; }
+
     int np = nx * ny;
     c->pos = (Vec3 *)malloc(np * sizeof(Vec3));
     c->prev = (Vec3 *)malloc(np * sizeof(Vec3));
@@ -54,7 +152,8 @@ int g3d_cloth_create(float width, float height, int nx, int ny,
     c->pinned = (unsigned char *)calloc(np, 1);
     for (int j = 0; j < ny; j++)
         for (int i = 0; i < nx; i++) {
-            Vec3 p = vec3_make(px + i * c->dx, py - j * c->dy, pz);
+            float w = i * c->dx;
+            Vec3 p = vec3_make(px + w * dirx, py - j * c->dy, pz + w * dirz);
             int k = IDX(c, i, j);
             c->pos[k] = c->prev[k] = c->pinPos[k] = p;
         }
@@ -121,6 +220,13 @@ void g3d_cloth_set_collider(int cloth, float x, float y, float z, float radius) 
     Cloth *c = get(cloth); if (!c) return;
     c->colPos = vec3_make(x, y, z); c->colR = radius; c->hasCol = 1;
 }
+void g3d_cloth_pin_move(int cloth, int i, int j, float x, float y, float z) {
+    Cloth *c = get(cloth); if (!c) return;
+    if (i < 0 || j < 0 || i >= c->nx || j >= c->ny) return;
+    int k = IDX(c, i, j);
+    c->pinned[k] = 1;
+    c->pinPos[k] = vec3_make(x, y, z);
+}
 void g3d_cloth_clear_collider(int cloth) { Cloth *c = get(cloth); if (c) c->hasCol = 0; }
 
 void g3d_cloth_set_texture(int cloth, unsigned int gl_handle) {
@@ -183,6 +289,32 @@ void g3d_cloth_update(int cloth, float dt) {
     }
 
     /* Sphere collision (the character) */
+    /* los empujones de este frame: los aparta igual que el collider propio */
+    g3d_push_caducar();
+    for (int e = 0; e < g_push_n; e++) {
+        int tocadas = 0;
+        Vec3 ab = vec3_sub(g_push[e].b, g_push[e].a);
+        float ab2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+        for (int k = 0; k < np; k++) {
+            if (c->pinned[k]) continue;
+            /* el punto de la capsula mas cercano a esta particula */
+            Vec3 cen = g_push[e].a;
+            if (ab2 > 1e-8f) {
+                Vec3 ap = vec3_sub(c->pos[k], g_push[e].a);
+                float t2 = (ap.x * ab.x + ap.y * ab.y + ap.z * ab.z) / ab2;
+                if (t2 < 0.0f) t2 = 0.0f;
+                if (t2 > 1.0f) t2 = 1.0f;
+                cen = vec3_add(g_push[e].a, vec3_scale(ab, t2));
+            }
+            Vec3 d = vec3_sub(c->pos[k], cen);
+            float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (len < g_push[e].r && len > 1e-5f) {
+                c->pos[k] = vec3_add(cen, vec3_scale(d, g_push[e].r / len));
+                tocadas++;
+            }
+        }
+        g_push_hit[e] = tocadas;   // lo lee quien empuja, para saber que toca tela
+    }
     if (c->hasCol) {
         for (int k = 0; k < np; k++) {
             if (c->pinned[k]) continue;
@@ -211,11 +343,16 @@ void g3d_cloth_update(int cloth, float dt) {
     g3d_mesh_update_gpu(c->mesh);
 }
 
+/* Quita una tela del mundo: la saca de la escena (si no, se queda pintada y
+   quieta para siempre aunque el editor la de por borrada) y libera lo suyo. */
+void g3d_cloth_destroy(int cloth) {
+    Cloth *c = get(cloth); if (!c) return;
+    g3d_entity_impl_destroy(c->entity);
+    free(c->pos); free(c->prev); free(c->pinPos); free(c->pinned);
+    c->active = 0;
+}
+
 void g3d_cloth_shutdown(void) {
-    for (int k = 0; k < MAX_CLOTHS; k++) {
-        Cloth *c = &g_cloths[k];
-        if (!c->active) continue;
-        free(c->pos); free(c->prev); free(c->pinPos); free(c->pinned);
-        c->active = 0;
-    }
+    for (int k = 0; k < MAX_CLOTHS; k++)
+        if (g_cloths[k].active) g3d_cloth_destroy(k);
 }

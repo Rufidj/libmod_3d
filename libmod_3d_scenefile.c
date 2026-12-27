@@ -14,6 +14,8 @@
  *   MODEL <model> <x> <y> <z> <yaw> <scale>
  *   PREFAB_FILE <path>
  *   PREFAB_AT <x> <y> <z> <yaw>
+ *   ROAD <cerrada 0|1>                                    (abre una carretera)
+ *   ROADNODE <x> <z> <y> <ancho> <peralte> <sigue> <dy> <superficie> [<tx> <tz>]   (un nodo de la ultima ROAD)
  */
 
 #include "libmod_3d_scenefile.h"
@@ -30,15 +32,40 @@
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_water.h"
+#include "libmod_3d_water_field.h"
 #include "libmod_3d_watersim.h"
 #include "libmod_3d_voxterrain.h"
 #include "libmod_3d_flow.h"
 #include "libmod_3d_instance.h"
 #include "libmod_3d_prefab.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_road.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+
+/* Lee una linea del fichero BYTE A BYTE (fread de 1 byte), hasta '\n' o EOF, sin
+   depender de getline/fgets (portable a Windows y controlado por nosotros). Quita
+   el '\r' final (CRLF de Windows) y termina la cadena en '\0'. `*buf` se agranda
+   segun haga falta (lineas RIVER largas). Devuelve la longitud, o -1 en EOF sin
+   datos. */
+static long read_line(char **buf, size_t *cap, FILE *f) {
+    if (!*buf || *cap == 0) { *cap = 256; *buf = (char *)malloc(*cap); if (!*buf) return -1; }
+    size_t len = 0; unsigned char ch; int got = 0;
+    while (fread(&ch, 1, 1, f) == 1) {
+        got = 1;
+        if (ch == '\n') break;                         /* fin de linea */
+        if (len + 1 >= *cap) {                          /* agranda el buffer */
+            size_t nc = *cap * 2; char *p = (char *)realloc(*buf, nc);
+            if (!p) return -1; *buf = p; *cap = nc;
+        }
+        (*buf)[len++] = (char)ch;
+    }
+    if (!got && len == 0) return -1;                    /* EOF sin nada */
+    if (len > 0 && (*buf)[len - 1] == '\r') len--;      /* CRLF de Windows */
+    (*buf)[len] = '\0';
+    return (long)len;
+}
 
 #define DEG2RAD 0.01745329252f
 
@@ -51,8 +78,8 @@ static float  g_scene_ws = 0.0f;
 static float  g_scene_water = -1e30f;
 static int    g_scene_has_water = 0;
 
-/* Bilinear ground height at world (x,z) on the last-loaded scene's heightmap. */
-float g3d_scene_terrain_height(float x, float z) {
+/* Altura del RELIEVE solo (sin carreteras). La usa la propia carretera para pegarse al terreno. */
+float g3d_scene_terrain_height_raw(float x, float z) {
     /* on voxel terrain, use the live voxel surface (so characters walk the sculpted
        relief); fall back to the heightmap otherwise */
     if (g3d_voxterrain_active()) {
@@ -61,6 +88,14 @@ float g3d_scene_terrain_height(float x, float z) {
     }
     if (!g_scene_H || g_scene_side <= 0) return 0.0f;
     return g3d_heightfield_height(g_scene_H, g_scene_side, g_scene_ws, x, z);
+}
+
+/* Suelo en (x,z): la carretera si el punto cae dentro de su ancho, si no el relieve. Es lo que usan el vehiculo, el
+   personaje y las colisiones, asi que las carreteras son suelo sin hacer nada mas. */
+float g3d_scene_terrain_height(float x, float z) {
+    float h;
+    if (g3d_road_ground(x, z, &h)) return h;
+    return g3d_scene_terrain_height_raw(x, z);
 }
 
 int g3d_scene_heightfield(const float **H, int *side, float *world_size) {
@@ -127,7 +162,7 @@ static int make_mat(const char *tex, float r, float g, float b) {
 
 static void place_model(int scene, const char *path, float x, float y, float z,
                         float rx, float ry, float rz, float sx, float sy, float sz) {
-    G3DModel *model = g3d_gltf_load(path);
+    G3DModel *model = g3d_gltf_load_shared(path);
     if (!model) return;
     for (uint32_t s = 0; s < model->mesh_count; s++) {
         int ent = g3d_entity_impl_spawn(scene, 0, x, y, z);
@@ -159,6 +194,8 @@ int g3d_scene_load(const char *file) {
     G3DMesh *terrain = NULL;
     int cur_prefab = -1;
     g3d_fluid_clear();
+    g3d_road_clear();
+    int cur_road = -1;
     g3d_flow_clear();
     g3d_water_clear_ripple_sources();
     g3d_watersim_shutdown();   /* a WATERSIM line re-inits the live water sim */
@@ -185,8 +222,8 @@ int g3d_scene_load(const char *file) {
 
     /* Dynamic line buffer: RIVER lines (hundreds of points) blow past any fixed size. */
     char *line = NULL; size_t line_cap = 0;
-    while (getline(&line, &line_cap, f) != -1) {
-        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+    while (read_line(&line, &line_cap, f) != -1) {
+        if (line[0] == '#' || line[0] == '\0') continue;   /* comentario o linea vacia */
 
         if (strncmp(line, "HEIGHTMAP", 9) == 0) {
             /* HEIGHTMAP <file.g3dh> <texture|_>  -> sculpted terrain saved by the
@@ -220,6 +257,17 @@ int g3d_scene_load(const char *file) {
         } else if (strncmp(line, "SPAWN", 5) == 0) {
             if (sscanf(line, "SPAWN %f %f %f", &g_scene_spawn[0], &g_scene_spawn[1], &g_scene_spawn[2]) == 3)
                 g_scene_has_spawn = 1;
+        } else if (strncmp(line, "ROADNODE", 8) == 0) {
+            /* ROADNODE x z y ancho peralte sigue dy superficie */
+            float rx, rz, ry, rw, rb, rdy, rtx = 0, rtz = 0; int rf, rs;
+            int rn = cur_road >= 0 ? sscanf(line, "ROADNODE %f %f %f %f %f %d %f %d %f %f", &rx, &rz, &ry, &rw, &rb, &rf, &rdy, &rs, &rtx, &rtz) : 0;
+            if (rn >= 8) {
+                int ni = g3d_road_add_node(cur_road, rx, rz, ry, rw, rb, rf, rdy, rs);
+                if (rn >= 10 && ni >= 0) g3d_road_set_tangent(cur_road, ni, rtx, rtz);
+            }
+        } else if (strncmp(line, "ROAD", 4) == 0) {
+            int rc = 1; sscanf(line, "ROAD %d", &rc);          /* ROAD <cerrada 0|1> abre una carretera nueva */
+            cur_road = g3d_road_create(rc);
         } else if (strncmp(line, "VOXTERRAIN", 10) == 0) {
             sscanf(line, "VOXTERRAIN %511s %255s", vox_path, vox_wall);   /* loaded at the end */
         } else if (strncmp(line, "TERRAIN", 7) == 0) {
@@ -356,7 +404,7 @@ int g3d_scene_load(const char *file) {
             char path[256]; int count, seed; float area, th, sv, wind;
             sscanf(line, "SCATTER %255s %d %f %f %f %f %d", path, &count, &area,
                    &th, &sv, &wind, &seed);
-            G3DModel *m = g3d_gltf_load(path);
+            G3DModel *m = g3d_gltf_load_shared(path);
             if (m && terrain) g3d_scatter_model(m, terrain, count, area, th, sv, wind, (unsigned)seed);
         } else if (strncmp(line, "MODEL", 5) == 0) {
             char path[256]; float x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1;
@@ -502,8 +550,251 @@ int g3d_scene_load(const char *file) {
 
     /* retain the heightfield so the game can sample ground height to walk on it */
     if (hm_H) { g_scene_H = hm_H; g_scene_side = hm_side; g_scene_ws = hm_ws; }
+    for (int r = 0; r < G3D_ROAD_MAX; r++)       /* con el terreno ya cargado: solo se calcula (no se dibuja ni es suelo) */
+        if (g3d_road_nodes(r) > 0) g3d_road_build(r);
     free(river_mask);
     fclose(f);
     fprintf(stderr, "G3D: scene loaded: %s\n", file);
     return scene;
 }
+
+/* ---------------------------------------------------------------------------
+   Lagos por flood-fill, de alto nivel (una sola llamada, sin punteros).
+   Rellenan una depresion del terreno ACTIVO desde un punto semilla hasta un
+   nivel de agua, con la forma exacta del hueco. Lo usan el editor (vista previa)
+   y el juego generado. Necesitan que el terreno este registrado como
+   colisionador (g3d_set_terrain_collider), que es de donde sale el heightfield.
+   --------------------------------------------------------------------------- */
+/* Mascara de celdas que BLOQUEAN el flood-fill de los lagos (los cauces de los
+   rios): asi el lago no sube por el rio y el rio conserva su propia agua. La
+   rellena el llamador (editor/juego) con g3d_fluid_block_river ANTES de crear
+   los lagos. NULL = sin bloqueo (comportamiento anterior). */
+static unsigned char *g_fluid_block = NULL;
+static int g_fluid_block_side = 0;
+
+void g3d_lake_cover_reset(void);   /* definida mas abajo, junto a g_lake_cover */
+
+void g3d_fluid_block_reset(void) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2) {
+        free(g_fluid_block); g_fluid_block = NULL; g_fluid_block_side = 0; return;
+    }
+    if (g_fluid_block_side != side) {
+        free(g_fluid_block);
+        g_fluid_block = (unsigned char *)calloc((size_t)side * side, 1);
+        g_fluid_block_side = g_fluid_block ? side : 0;
+    } else if (g_fluid_block) {
+        memset(g_fluid_block, 0, (size_t)side * side);
+    }
+    /* la cobertura de lagos se rehace al crearlos; reiniciar aqui (antes de todo) */
+    g3d_lake_cover_reset();
+}
+
+/* Marca en la mascara las celdas del cauce de un rio (una banda de ancho `width`
+   a lo largo del camino de puntos x,y,z), para que los lagos no lo inunden. */
+void g3d_fluid_block_river(const float *pts_xyz, int n, float width) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2) return;
+    if (!g_fluid_block || g_fluid_block_side != side || !pts_xyz || n < 2) return;
+    int grid = side - 1;
+    float cell = ws / (float)grid;
+    /* Justo el ancho del cauce (la malla del rio lo tapa), pero al menos una celda
+       para que sea un muro continuo en rios finos. Mas ancho dejaria un borde de
+       lago escalonado sobresaliendo del rio. */
+    float r = fmaxf(width * 0.5f, cell);
+    int ir = (int)(r / cell) + 1;
+    /* Longitud total del camino, para dejar un MARGEN sin bloquear en los dos
+       extremos: asi un lago pegado a la boca puede entrar por el cauce y unirse al
+       rio (estuario), en vez de quedar un lecho seco entre ambos. El interior del
+       cauce si se bloquea, para que el lago no lo inunde entero. */
+    float total = 0.0f;
+    for (int s = 0; s < n - 1; s++) {
+        float dx = pts_xyz[(s+1)*3]-pts_xyz[s*3], dz = pts_xyz[(s+1)*3+2]-pts_xyz[s*3+2];
+        total += sqrtf(dx*dx + dz*dz);
+    }
+    float margin = fminf(width * 1.5f, total * 0.35f);   /* no comerse rios cortos */
+    float along = 0.0f;
+    for (int s = 0; s < n - 1; s++) {
+        float ax = pts_xyz[s*3], az = pts_xyz[s*3+2];
+        float bx = pts_xyz[(s+1)*3], bz = pts_xyz[(s+1)*3+2];
+        float dx = bx-ax, dz = bz-az; float L = sqrtf(dx*dx+dz*dz); if (L < 1e-4f) L = 1e-4f;
+        int steps = (int)(L / (cell*0.5f)) + 1;
+        for (int k = 0; k <= steps; k++) {
+            float t = (float)k/steps, x = ax+dx*t, z = az+dz*t;
+            float dist = along + L*t;                    /* distancia desde el inicio */
+            if (dist < margin || dist > total - margin) continue;   /* deja libre la boca */
+            int ci = (int)lrintf((x/ws + 0.5f)*grid);
+            int cj = (int)lrintf((z/ws + 0.5f)*grid);
+            for (int jj = cj-ir; jj <= cj+ir; jj++)
+            for (int ii = ci-ir; ii <= ci+ir; ii++) {
+                if (ii < 0 || jj < 0 || ii >= side || jj >= side) continue;
+                float wx = ((float)ii/grid - 0.5f)*ws, wz = ((float)jj/grid - 0.5f)*ws;
+                float ex = wx-x, ez = wz-z;
+                if (ex*ex + ez*ez <= r*r) g_fluid_block[jj*side + ii] = 1;
+            }
+        }
+        along += L;
+    }
+}
+
+/* Cobertura REAL de los lagos (union de las celdas rellenadas por el flood-fill,
+   no la caja). La usa el editor para recortar el rio EXACTAMENTE donde el lago lo
+   cubre, y unirlos sin lecho seco ni solape. Se reinicia en g3d_fluid_block_reset. */
+static unsigned char *g_lake_cover = NULL;
+static int g_lake_cover_side = 0;
+
+void g3d_lake_cover_reset(void) {
+    if (g_lake_cover) memset(g_lake_cover, 0, (size_t)g_lake_cover_side * g_lake_cover_side);
+}
+
+/* 1 si (x,z) esta cubierto por algun lago (celda rellenada por el flood-fill). */
+int g3d_lake_covers(float x, float z) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g_lake_cover || !g3d_scene_heightfield(&H, &side, &ws) || side < 2) return 0;
+    if (g_lake_cover_side != side) return 0;
+    int grid = side - 1;
+    int ci = (int)lrintf((x/ws + 0.5f)*grid);
+    int cj = (int)lrintf((z/ws + 0.5f)*grid);
+    if (ci < 0 || cj < 0 || ci >= side || cj >= side) return 0;
+    return g_lake_cover[cj * side + ci] ? 1 : 0;
+}
+
+int g3d_lake_add(float seed_x, float seed_z, float surface_y, float depth) {
+    return g3d_lake_add_r(seed_x, seed_z, surface_y, depth, 0.0f);   /* 0 = sin limite */
+}
+
+/* Como g3d_lake_add pero con RADIO MAXIMO: el agua solo llena un disco de
+   max_radius alrededor del punto. Para hoyos ABIERTOS (al borde de una montana),
+   evita que el agua se desborde y llene todo el escenario. 0 = sin limite. */
+int g3d_lake_add_r(float seed_x, float seed_z, float surface_y, float depth, float max_radius) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2) return -1;
+
+    /* With the unified field up, a lake is simply water in the field: pour it in
+       and it behaves like every other body -- it joins a river, spills over a
+       ledge as a waterfall, merges with the sea. Building a separate mesh here
+       would put a second, differently-shaded surface on top of the same water. */
+    if (g3d_water_ensure_field()) {
+        int cells = g3d_waterfield_fill_basin(seed_x, seed_z, surface_y, max_radius);
+        return cells > 0 ? 0 : -1;
+    }
+
+    unsigned char *filled = (unsigned char *)calloc((size_t)side * side, 1);
+    float d = depth;
+    const unsigned char *blk = (g_fluid_block && g_fluid_block_side == side) ? g_fluid_block : NULL;
+    /* footprint = celdas por debajo del nivel; superficie al mismo nivel. Los
+       cauces de los rios (blk) son muro. max_radius acota el llenado (0=todo). */
+    float mr = (max_radius > 0.0f) ? max_radius : ws;
+    G3DMesh *lm = g3d_fluid_build_lake(H, side, ws, seed_x, seed_z,
+                                       surface_y, surface_y, blk, filled, &d, mr);
+    /* acumula la cobertura real del lago para el recorte de rios */
+    if (filled) {
+        if (g_lake_cover_side != side) {
+            free(g_lake_cover);
+            g_lake_cover = (unsigned char *)calloc((size_t)side * side, 1);
+            g_lake_cover_side = g_lake_cover ? side : 0;
+        }
+        if (g_lake_cover)
+            for (int i = 0; i < side * side; i++) if (filled[i]) g_lake_cover[i] = 1;
+        free(filled);
+    }
+    if (!lm) return -1;
+    return g3d_fluid_add_mesh(lm, d);
+}
+
+/* Nivel al que se desbordaria una depresion desde el punto semilla (para poner
+   el agua justo por debajo y que no rebose por el borde del mapa). */
+float g3d_lake_spill_level(float seed_x, float seed_z) {
+    return g3d_lake_spill_level_r(seed_x, seed_z, 0.0f);
+}
+float g3d_lake_spill_level_r(float seed_x, float seed_z, float max_radius) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2) return 0.0f;
+    const unsigned char *blk = (g_fluid_block && g_fluid_block_side == side) ? g_fluid_block : NULL;
+    return g3d_fluid_spill_level_r(H, side, ws, seed_x, seed_z, blk, max_radius);
+}
+
+/* ---------------------------------------------------------------------------
+   Rios: agua que sigue un camino de puntos por el terreno ACTIVO, con flujo
+   animado y cascadas donde el cauce cae un desnivel. Los puntos son (x,z); la
+   altura sale del terreno. El editor llama directo a g3d_river_add con su array
+   (x,y,z); el juego, que no pasa arrays comodamente por bgd, los acumula con
+   g3d_river_begin / g3d_river_point / g3d_river_end.
+   --------------------------------------------------------------------------- */
+int g3d_river_add(const float *pts_xyz, int n, float width) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2 || n < 2) return -1;
+    if (width < 0.1f) width = 3.0f;
+
+    /* Same reasoning as lakes: pour the course into the unified field and let it
+       be water. It then reaches the sea, pools where the ground dips, and falls
+       over ledges on its own, instead of being a ribbon mesh that has to be
+       stitched to the other water by hand. */
+    if (g3d_water_ensure_field()) {
+        /* No spring at the head. A placed channel keeps its own water now (it
+           will not give away the volume it was authored with), so it stays put
+           on its own. Feeding it instead meant pouring width*0.25 units/s in
+           forever -- 2.85/s for an 11-unit river -- which is exactly how the
+           rivers overflowed once a game was left running. */
+        int cells = g3d_waterfield_add_channel(pts_xyz, n, width);
+        return cells > 0 ? 0 : -1;
+    }
+
+    float depth = 1.0f;
+    G3DMesh *rm = g3d_fluid_build_river(pts_xyz, n, H, side, ws, width, &depth);
+    if (rm) g3d_fluid_add_mesh(rm, depth);              /* superficie del cauce   */
+    /* Las CASCADAS se anaden aparte (g3d_river_add_falls) con el camino COMPLETO,
+       no el recortado: asi una caida que aterriza en un lago no desaparece al
+       recortar la superficie del rio bajo el lago. */
+    return rm ? 0 : -1;
+}
+
+/* Anade solo las cascadas (laminas de flujo) del camino dado. Se llama con el
+   camino COMPLETO del rio (sin recortar por lagos), para que las caidas que
+   terminan en un lago sigan apareciendo. */
+int g3d_river_add_falls(const float *pts_xyz, int n, float width) {
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2 || n < 2) return -1;
+    if (width < 0.1f) width = 3.0f;
+
+    /* Nothing to do with a unified field: the river's water is already IN it,
+       so wherever the course crosses a ledge a curtain appears on its own.
+       Adding the legacy ribbons here as well would hang the old flat sheets in
+       front of the new ones. */
+    if (g3d_waterfield_active()) return 0;
+    g3d_river_add_waterfalls(pts_xyz, n, H, side, ws, width);
+    return 0;
+}
+
+#define G3D_RIVER_MAXPTS 256
+static float g_river_pts[G3D_RIVER_MAXPTS * 3];
+static int   g_river_n = 0;
+static float g_river_w = 3.0f;
+static float g_river_rise = 0.0f;   /* cuanto sube el agua sobre el lecho */
+
+int g3d_river_begin(float width, float rise) {
+    g_river_n = 0;
+    g_river_w = (width > 0.1f) ? width : 3.0f;
+    g_river_rise = rise;
+    return 1;
+}
+int g3d_river_point(float x, float z) {
+    if (g_river_n >= G3D_RIVER_MAXPTS) return 0;
+    const float *H = NULL; int side = 0; float ws = 0.0f; float y = 0.0f;
+    if (g3d_scene_heightfield(&H, &side, &ws) && side >= 2)
+        y = g3d_heightfield_height(H, side, ws, x, z) + g_river_rise;   /* lecho + elevacion */
+    g_river_pts[g_river_n * 3 + 0] = x;
+    g_river_pts[g_river_n * 3 + 1] = y;
+    g_river_pts[g_river_n * 3 + 2] = z;
+    g_river_n++;
+    return 1;
+}
+int g3d_river_end(void) { return g3d_river_add(g_river_pts, g_river_n, g_river_w); }
+
+/* Marca el rio acumulado (begin/point) en la mascara de bloqueo, SIN construirlo,
+   para llamarlo antes de crear los lagos (que asi no lo inunden). */
+int g3d_river_block(void) { g3d_fluid_block_river(g_river_pts, g_river_n, g_river_w); return 1; }
+
+/* Anade las cascadas del rio acumulado (begin/point). Se llama con el camino
+   COMPLETO, tras crear la superficie (recortada) con otra secuencia. */
+int g3d_river_falls(void) { return g3d_river_add_falls(g_river_pts, g_river_n, g_river_w); }

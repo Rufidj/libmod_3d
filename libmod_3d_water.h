@@ -96,6 +96,11 @@ void g3d_fluid_set_style(float amp, float len, float speed,
 /* Add a fluid zone from a caller-built world-space mesh (e.g. a flood-filled
    lake). Engine takes ownership of the mesh. depth deepens the colour. */
 int g3d_fluid_add_mesh(G3DMesh *mesh, float depth);
+/* Zona de fluido desde un fichero binario de malla (orilla ajustada al terreno); ver libmod_3d_water.c. */
+int g3d_fluid_add_file(const char *path, float depth);
+/* Nivel del agua (mar/lago/rio) en un punto, o muy negativo si no hay. */
+float g3d_water_level_at(float x, float z);
+void g3d_fluid_set_texture(unsigned int gl_handle);
 
 /* Material kind for all fluid zones: 0 = water, 1 = lava (emissive molten glow,
    slow flowing crust, opaque, no reflection/refraction). */
@@ -118,6 +123,18 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y);
    edge). Click in a hole -> get the brim level. */
 float g3d_fluid_spill_level(const float *heights, int side, float world_size,
                             float seedX, float seedZ, const unsigned char *blocked);
+float g3d_fluid_spill_level_r(const float *heights, int side, float world_size,
+                              float seedX, float seedZ, const unsigned char *blocked,
+                              float max_radius);
+
+/* Hidrologia automatica: analiza el terreno activo y deduce lagos/rios. Luego se
+   consultan los resultados para construir el agua (el editor excava y renderiza). */
+int  g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsigned char *exclude);
+int  g3d_hydrology_lake_count(void);
+void g3d_hydrology_lake(int i, float *x, float *z, float *level);
+int  g3d_hydrology_river_count(void);
+int  g3d_hydrology_river_len(int i);
+void g3d_hydrology_river_point(int i, int k, float *x, float *z);
 
 /* Build a lake surface mesh. The FOOTPRINT (shape) is the cells connected to
    (seedX,seedZ) whose terrain is below `footprintLevel` (use the spill level so
@@ -150,6 +167,16 @@ int g3d_river_trim_count(const float *pts, int n, int side, float world_size,
 G3DMesh *g3d_fluid_build_river(const float *pts, int n, const float *heights,
                                int side, float world_size, float width,
                                float *out_depth);
+
+/* Make sure the unified water field exists, starting it from the scene's terrain
+   if it does not. Returns 1 if a field is available afterwards, 0 if the scene
+   has no terrain to build one over. Cheap and idempotent.
+
+   Every entry point that places water should call this FIRST. Merely checking
+   "is the field active?" and otherwise falling back to the old zone meshes means
+   the result depends on the order the caller happened to do things in -- generate
+   the terrain before enabling water and you silently get the legacy lakes. */
+int g3d_water_ensure_field(void);
 
 /* Free GPU resources. */
 void g3d_water_shutdown(void);

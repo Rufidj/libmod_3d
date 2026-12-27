@@ -34,6 +34,17 @@ const char *g3d_model_animation_name(G3DModel *model, int i) {
     return model->animations[i].name;
 }
 
+/* Numero de nodos/huesos y su nombre. Para que el editor pueda MOSTRAR la lista
+   de huesos de un modelo, en vez de que el usuario tenga que adivinar el nombre
+   al enganchar un arma. */
+int g3d_model_node_count(G3DModel *model) {
+    return model ? model->node_count : 0;
+}
+const char *g3d_model_node_name(G3DModel *model, int i) {
+    if (!model || !model->node_name || i < 0 || i >= model->node_count) return "";
+    return model->node_name[i] ? model->node_name[i] : "";
+}
+
 /* Find a node/bone by case-insensitive substring of its name (-1 if none).
    Same match as the BennuGD2 G3D_MODEL_NODE_FIND, exposed for the editor's
    live preview (weapon-in-hand) so it doesn't need the bgd layer. */
@@ -220,8 +231,16 @@ void g3d_model_set_lock_root(G3DModel *model, int enable) {
         model->lock_root = enable ? 1 : 0;
 }
 
+/* Un modelo se puede animar si tiene nodos con su pose: lleve esqueleto (personajes) o no (puertas, aspas, toldos: solo
+   animacion de nodos). Antes se exigia 'skinned' y los modelos sin esqueleto ignoraban animate/animate_blend/rest_pose, de modo
+   que solo g3d_model_animate_all los movia (y todas las animaciones a la vez). apply_pose() ya tolera 0 articulaciones. */
+static int model_animable(const G3DModel *model) {
+    return model && model->node_count > 0 && model->node_cur_t && model->node_cur_r && model->node_cur_s &&
+           model->node_base_t && model->node_global;
+}
+
 void g3d_model_rest_pose(G3DModel *model) {
-    if (!model || !model->skinned)
+    if (!model_animable(model))
         return;
     for (int n = 0; n < model->node_count; n++) {
         model->node_cur_t[n] = model->node_base_t[n];
@@ -264,7 +283,7 @@ static void sample_pose(G3DModel *model, int anim, float time, int loop,
 }
 
 void g3d_model_animate(G3DModel *model, int anim, float time, int loop) {
-    if (!model || !model->skinned)
+    if (!model_animable(model))
         return;
 
     sample_pose(model, anim, time, loop,
@@ -335,11 +354,57 @@ void g3d_model_animate_all(G3DModel *model, float time, int loop) {
     }
 }
 
+/* ---- Capas de animacion: varias animaciones A LA VEZ, cada una con su propio tiempo ----
+   g3d_model_animate solo reproduce una y devuelve el resto de nodos a su pose base, asi que no se puede tener un portal girando
+   (bucle) y una puerta abriendose (una vez) en el mismo modelo. Con capas:
+       g3d_model_pose_begin(m);                 // todos los nodos a su pose base
+       g3d_model_pose_add(m, portales, t1, 1);  // cada llamada escribe SOLO los nodos de esa animacion
+       g3d_model_pose_add(m, puerta, t2, 0);
+       g3d_model_pose_apply(m);                 // calcula las transformaciones finales (y el esqueleto si lo hay)
+   Si dos animaciones tocan el mismo nodo gana la ultima que se anade. */
+void g3d_model_pose_begin(G3DModel *model) {
+    if (!model_animable(model))
+        return;
+    for (int n = 0; n < model->node_count; n++) {
+        model->node_cur_t[n] = model->node_base_t[n];
+        model->node_cur_r[n] = model->node_base_r[n];
+        model->node_cur_s[n] = model->node_base_s[n];
+    }
+}
+
+void g3d_model_pose_add(G3DModel *model, int anim, float time, int loop) {
+    if (!model_animable(model) || anim < 0 || anim >= model->animation_count)
+        return;
+    G3DAnimation *A = &model->animations[anim];
+    float t = time;
+    if (A->duration > 1e-6f) {
+        if (loop)                 t = fmodf(time, A->duration);
+        else if (t > A->duration) t = A->duration;
+    }
+    if (t < 0.0f) t = 0.0f;
+    for (int c = 0; c < A->channel_count; c++) {
+        G3DAnimChannel *ch = &A->channels[c];
+        if (ch->node < 0 || ch->node >= model->node_count)
+            continue;
+        float val[4];
+        sample_channel(ch, t, val);
+        if (ch->path == 0)      model->node_cur_t[ch->node] = vec3_make(val[0], val[1], val[2]);
+        else if (ch->path == 1) model->node_cur_r[ch->node] = quat_make(val[0], val[1], val[2], val[3]);
+        else if (ch->path == 2) model->node_cur_s[ch->node] = vec3_make(val[0], val[1], val[2]);
+    }
+}
+
+void g3d_model_pose_apply(G3DModel *model) {
+    if (!model_animable(model))
+        return;
+    apply_pose(model);
+}
+
 /* Cross-fade two animations: weight 0 = a0 only, 1 = a1 only. Blends per node
    (lerp translation/scale, slerp rotation). Great for idle<->walk<->run. */
 void g3d_model_animate_blend(G3DModel *model, int a0, float t0,
                              int a1, float t1, float weight, int loop) {
-    if (!model || !model->skinned)
+    if (!model_animable(model))
         return;
     if (weight <= 0.001f) { g3d_model_animate(model, a0, t0, loop); return; }
     if (weight >= 0.999f) { g3d_model_animate(model, a1, t1, loop); return; }

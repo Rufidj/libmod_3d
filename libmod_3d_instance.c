@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_instance.h"
+#include "libmod_3d_sky.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_texture.h"
@@ -69,21 +70,33 @@ static const char *inst_frag =
     "uniform vec3 uAmbient;\n"
     "uniform sampler2D uShadowMap;\n"
     "uniform mat4 uLightSpace;\n"
+    "uniform mat4 uLightSpace2;\n"
     "uniform int uHasShadow;\n"
     "uniform int uAlphaCut;\n"       /* 1 = alpha-test (foliage); 0 = solid (creatures) */
     "out vec4 FragColor;\n"
-    "float shadowAt() {\n"
-    "    if (uHasShadow == 0) return 0.0;\n"
-    "    vec4 ls = uLightSpace * vec4(vWP, 1.0);\n"
-    "    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;\n"
-    "    if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;\n"
-    "    float cur = p.z;\n"
+    "float pcfA(vec2 uv, float cur, float bias) {\n"
     "    float sh = 0.0;\n"
-    "    vec2 ts = 1.0 / textureSize(uShadowMap, 0);\n"
+    "    vec2 ts = 1.0 / vec2(textureSize(uShadowMap, 0));\n"
     "    for (int x = -1; x <= 1; x++)\n"
     "      for (int y = -1; y <= 1; y++)\n"
-    "        sh += cur - 0.003 > texture(uShadowMap, p.xy + vec2(x,y)*ts).r ? 1.0 : 0.0;\n"
+    "        sh += cur - bias > texture(uShadowMap, uv + vec2(x,y)*ts).r ? 1.0 : 0.0;\n"
     "    return sh / 9.0;\n"
+    "}\n"
+    "float shadowAt() {\n"                       /* dos cascadas en un atlas, como el shader principal */
+    "    if (uHasShadow == 0) return 0.0;\n"
+    "    vec4 l1 = uLightSpace * vec4(vWP, 1.0);\n"
+    "    vec3 n = l1.xyz / l1.w * 0.5 + 0.5;\n"
+    "    float en = max(abs(n.x - 0.5), abs(n.y - 0.5)) * 2.0;\n"
+    "    float sN = 0.0;\n"
+    "    if (en < 0.97 && n.z <= 1.0) sN = pcfA(vec2(n.x * (2.0/3.0), n.y), n.z, 0.003);\n"
+    "    if (en < 0.80) return sN;\n"
+    "    vec4 l2 = uLightSpace2 * vec4(vWP, 1.0);\n"
+    "    vec3 f = l2.xyz / l2.w * 0.5 + 0.5;\n"
+    "    float ef = max(abs(f.x - 0.5), abs(f.y - 0.5)) * 2.0;\n"
+    "    float sF = 0.0;\n"
+    "    if (ef < 0.97 && f.z <= 1.0) sF = pcfA(vec2(2.0/3.0 + f.x / 3.0, f.y * 0.5), f.z, 0.006);\n"
+    "    sF *= 1.0 - smoothstep(0.78, 0.96, ef);\n"
+    "    return mix(sN, sF, smoothstep(0.80, 0.96, en));\n"
     "}\n"
     "void main() {\n"
     "    vec3 albedo = uHasTex == 1 ? texture(uTex, vUV).rgb : vec3(0.4, 0.6, 0.3);\n"
@@ -119,7 +132,17 @@ static const char *inst_depth_frag =
 
 /* ---- GPU-skinned instanced shaders (bind pose + per-vertex joints/weights,
    per-instance matrix in 3..6, bone matrices in uBones). Reuses inst_frag. ---- */
+/* PS5's GL caps a vertex shader at 1024 default-uniform components (256 vec4);
+   uBones is mat4[N] = 4N vec4, so it must stay well under that there. */
+#ifdef __PROSPERO__
+#define INST_MAX_BONES 60
+#else
 #define INST_MAX_BONES 100
+#endif
+#ifndef G3D_STR
+#define G3D_STR_(x) #x
+#define G3D_STR(x) G3D_STR_(x)
+#endif
 static const char *inst_skin_vert =
     "#version 330 core\n"
     "layout(location=0) in vec3 position;\n"
@@ -132,7 +155,7 @@ static const char *inst_skin_vert =
     "layout(location=7) in vec4 joints;\n"
     "layout(location=8) in vec4 weights;\n"
     "uniform mat4 uView; uniform mat4 uProjection;\n"
-    "uniform mat4 uBones[100]; uniform vec3 uSkinOffset; uniform int uBoneCount;\n"
+    "uniform mat4 uBones[" G3D_STR(INST_MAX_BONES) "]; uniform vec3 uSkinOffset; uniform int uBoneCount;\n"
     "out vec3 vN; out vec2 vUV; out vec3 vWP;\n"
     "void main(){\n"
     "  mat4 M = mat4(iM0,iM1,iM2,iM3);\n"
@@ -158,7 +181,7 @@ static const char *inst_skin_depth_vert =
     "layout(location=7) in vec4 joints;\n"
     "layout(location=8) in vec4 weights;\n"
     "uniform mat4 uLightSpace;\n"
-    "uniform mat4 uBones[100]; uniform vec3 uSkinOffset; uniform int uBoneCount;\n"
+    "uniform mat4 uBones[" G3D_STR(INST_MAX_BONES) "]; uniform vec3 uSkinOffset; uniform int uBoneCount;\n"
     "void main(){\n"
     "  mat4 M = mat4(iM0,iM1,iM2,iM3);\n"
     "  float ws = weights.x+weights.y+weights.z+weights.w;\n"
@@ -195,6 +218,23 @@ typedef struct {
     unsigned int lod_vao, lod_inst_vbo;
     int lod_gpu_cap;
     float *lod_visible;     /* far matrices this frame */
+    int vis_count, visf_count;   /* lo que sobrevivio al recorte este frame */
+    /* REJILLA ESPACIAL. Sin ella se recorren TODAS las instancias en cada
+       fotograma aunque no se vea ninguna: con 3585 palmeras de 31 piezas eran
+       111.000 iteraciones por frame, y otras tantas en la pasada de sombras.
+       Agrupadas en celdas, se descarta la celda entera de un test y el coste
+       pasa a depender de lo que se ve, que es como debe ser. */
+    int   *cells;        /* indices de instancia, ordenados por celda */
+    int   *cell_start;   /* cside*cside + 1 */
+    float *cell_y;       /* 2 por celda: y minima y maxima */
+    float  cmin[2], ccell;
+    int    cside;
+    int    grid_dirty;
+    /* Todas las piezas de un mismo modelo (tronco, hojas...) estan EN EL MISMO
+       SITIO, asi que recortarlas por separado es hacer 31 veces el mismo
+       trabajo. Con esto, las piezas 2..N reutilizan lo que calculo la primera.
+       -1 = este grupo se recorta a si mismo. */
+    int cull_src;
 } Group;
 
 static struct {
@@ -369,6 +409,9 @@ int g3d_instances_create(void *mesh, void *texture) {
     gr->count = 0;
     gr->wind = 0.0f;
     gr->max_dist = 250.0f;
+    gr->cull_src = -1;
+    gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
+    gr->cside = 0; gr->grid_dirty = 1;
     gr->alpha_cut = 1;      /* default: foliage-style alpha test */
     gr->gpu_cap = 0;
 #ifndef VITA
@@ -397,6 +440,9 @@ int g3d_instances_create_skinned(void *mesh, void *texture, void *model) {
     gr->mats = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->max_dist = 250.0f;
+    gr->cull_src = -1;
+    gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
+    gr->cside = 0; gr->grid_dirty = 1;
     gr->alpha_cut = 1;      /* creatures with alpha textures still discard transparent bg */
     gr->skinned = 1;
     gr->skin_model = mo;
@@ -408,6 +454,60 @@ int g3d_instances_create_skinned(void *mesh, void *texture, void *model) {
     return idx;
 }
 
+/* Reparte las instancias en celdas por su posicion en XZ. Conteo primero y
+   colocacion despues (ordenacion por conteo): una sola pasada de reserva en vez
+   de una lista por celda. */
+static void group_build_grid(Group *gr) {
+    free(gr->cells); free(gr->cell_start); free(gr->cell_y);
+    gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL; gr->cside = 0;
+    gr->grid_dirty = 0;
+    if (gr->count < 64) return;      /* con pocas, la rejilla cuesta mas que ahorra */
+
+    float mnx=1e30f, mnz=1e30f, mxx=-1e30f, mxz=-1e30f;
+    for (int n = 0; n < gr->count; n++) {
+        float *m = &gr->mats[n*16];
+        if (m[12]<mnx) mnx=m[12]; if (m[12]>mxx) mxx=m[12];
+        if (m[14]<mnz) mnz=m[14]; if (m[14]>mxz) mxz=m[14];
+    }
+    float w = mxx-mnx, d = mxz-mnz;
+    float ext = (w>d?w:d); if (ext < 1.0f) ext = 1.0f;
+    /* ~16 instancias por celda: bastante para que el descarte compense, no
+       tantas como para que la rejilla ocupe mas que los datos. */
+    int side = (int)sqrtf((float)gr->count / 16.0f);
+    if (side < 2) side = 2; if (side > 64) side = 64;
+
+    int nc = side*side;
+    gr->cell_start = (int*)calloc((size_t)nc+1, sizeof(int));
+    gr->cells      = (int*)malloc((size_t)gr->count * sizeof(int));
+    gr->cell_y     = (float*)malloc((size_t)nc * 2 * sizeof(float));
+    if (!gr->cell_start || !gr->cells || !gr->cell_y) {
+        free(gr->cells); free(gr->cell_start); free(gr->cell_y);
+        gr->cells=NULL; gr->cell_start=NULL; gr->cell_y=NULL; return;
+    }
+    gr->cside = side; gr->cmin[0]=mnx; gr->cmin[1]=mnz;
+    gr->ccell = ext / (float)side + 1e-4f;
+
+    for (int i = 0; i < nc; i++) { gr->cell_y[i*2]=1e30f; gr->cell_y[i*2+1]=-1e30f; }
+    #define CELL_OF(n) ({ float *mm=&gr->mats[(n)*16]; \
+        int ci=(int)((mm[12]-gr->cmin[0])/gr->ccell); \
+        int cj=(int)((mm[14]-gr->cmin[1])/gr->ccell); \
+        if(ci<0)ci=0; if(ci>=side)ci=side-1; \
+        if(cj<0)cj=0; if(cj>=side)cj=side-1; cj*side+ci; })
+    for (int n = 0; n < gr->count; n++) gr->cell_start[CELL_OF(n)+1]++;
+    for (int i = 0; i < nc; i++) gr->cell_start[i+1] += gr->cell_start[i];
+    int *fill = (int*)calloc((size_t)nc, sizeof(int));
+    if (!fill) return;
+    for (int n = 0; n < gr->count; n++) {
+        int c = CELL_OF(n);
+        gr->cells[gr->cell_start[c] + fill[c]++] = n;
+        float y = gr->mats[n*16+13];
+        if (y < gr->cell_y[c*2])   gr->cell_y[c*2]   = y;
+        if (y > gr->cell_y[c*2+1]) gr->cell_y[c*2+1] = y;
+    }
+    free(fill);
+    #undef CELL_OF
+}
+
 int g3d_instances_add(int group, float x, float y, float z,
                       float yaw_deg, float scale) {
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return -1;
@@ -416,6 +516,14 @@ int g3d_instances_add(int group, float x, float y, float z,
         gr->cap *= 2;
         gr->mats = (float *)realloc(gr->mats, (size_t)gr->cap * 16 * sizeof(float));
         gr->visible = (float *)realloc(gr->visible, (size_t)gr->cap * 16 * sizeof(float));
+        /* El buffer del LOD crece con los otros dos. Se quedaba en la capacidad
+           inicial (256) mientras el grupo seguia creciendo, y al dibujar se
+           escribia fuera: con mas de 256 copias y el LOD encendido, el juego se
+           cerraba. Estuvo latente porque el LOD venia apagado de fabrica y nada
+           lo encendia. */
+        if (gr->lod_visible)
+            gr->lod_visible = (float *)realloc(gr->lod_visible,
+                                               (size_t)gr->cap * 16 * sizeof(float));
     }
     Mat4 m = mat4_trs(vec3_make(x, y, z),
                       quat_from_euler(0.0f, yaw_deg * 3.14159265f / 180.0f, 0.0f),
@@ -424,6 +532,7 @@ int g3d_instances_add(int group, float x, float y, float z,
         gr->mats[gr->count * 16 + k] = m.m[k];
     gr->count++;
     gr->dirty = 1;
+    gr->grid_dirty = 1;
     return gr->count - 1;
 }
 
@@ -451,6 +560,15 @@ void g3d_instances_set_alpha_cut(int group, int enabled) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].alpha_cut = enabled ? 1 : 0;
 }
+/* Hace que `group` reutilice el recorte de `src` en vez de calcular el suyo.
+   Solo vale si los dos tienen exactamente las mismas transformaciones, que es
+   el caso de las piezas de un mismo modelo instanciado. */
+void g3d_instances_share_cull(int group, int src) {
+    if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return;
+    if (src < 0 || src >= MAX_GROUPS || src == group) { g_inst.g[group].cull_src = -1; return; }
+    g_inst.g[group].cull_src = src;
+}
+
 void g3d_instances_set_distance(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].max_dist = (dist > 1.0f) ? dist : 1.0f;
@@ -458,6 +576,37 @@ void g3d_instances_set_distance(int group, float dist) {
 void g3d_instances_clear(int group) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].count = 0;
+}
+/* Devolver el hueco, no solo vaciarlo.
+   El fondo de grupos es fijo (MAX_GROUPS) y _clear deja el grupo OCUPADO: sirve
+   para volver a llenarlo (pintar vegetacion es iterativo), pero quien ya no lo
+   quiera tiene que soltarlo. Sin esto, cada limpieza del sembrado -- cargar una
+   escena, abrir un proyecto -- se llevaba sus huecos para siempre, y al cabo de
+   unas cuantas cargas no quedaba ninguno: seguias sembrando y lo nuevo no
+   aparecia, sin un solo mensaje. */
+void g3d_instances_destroy(int group) {
+    if (group < 0 || group >= MAX_GROUPS) return;
+    Group *gr = &g_inst.g[group];
+    if (!gr->active) return;
+#ifndef VITA
+    if (gr->inst_vbo) { glDeleteBuffers(1, &gr->inst_vbo); gr->inst_vbo = 0; }
+    if (gr->vao) { glDeleteVertexArrays(1, &gr->vao); gr->vao = 0; }
+#endif
+    free(gr->mats);   gr->mats = NULL;
+    free(gr->visible); gr->visible = NULL;
+    free(gr->cells);      gr->cells = NULL;
+    free(gr->cell_start); gr->cell_start = NULL;
+    free(gr->cell_y);     gr->cell_y = NULL;
+    gr->count = 0; gr->cap = 0;
+    gr->mesh = NULL; gr->tex = 0;
+    gr->active = 0;
+}
+/* Cuantos huecos quedan libres. El editor lo usa para avisar antes de que
+   sembrar deje de funcionar en silencio. */
+int g3d_instances_free_slots(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_GROUPS; i++) if (!g_inst.g[i].active) n++;
+    return n;
 }
 int g3d_instances_count(int group) {
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return 0;
@@ -539,9 +688,9 @@ void g3d_instances_render_depth(Mat4 light_space) {
         ensure_all_uploaded(gr);
         if (gr->skinned && gr->skin_model) {
             g3d_shader_use(g_inst.skin_depth_shader);
-            g3d_shader_set_mat4_array(g_inst.skin_depth_shader, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count);
+            g3d_shader_set_mat4_array(g_inst.skin_depth_shader, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
             g3d_shader_set_vec3(g_inst.skin_depth_shader, "uSkinOffset", vec3_make(gr->skin_model->skin_offset[0], gr->skin_model->skin_offset[1], gr->skin_model->skin_offset[2]));
-            g3d_shader_set_int(g_inst.skin_depth_shader, "uBoneCount", gr->skin_model->joint_count);
+            g3d_shader_set_int(g_inst.skin_depth_shader, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
         } else {
             g3d_shader_use(g_inst.depth_shader);
             g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
@@ -599,10 +748,18 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sp, "uTime", now);
         g3d_shader_set_vec3(sp, "uLightDir", ldir);
         g3d_shader_set_vec3(sp, "uLightColor", lcol);
-        g3d_shader_set_vec3(sp, "uAmbient", vec3_make(0.40f, 0.42f, 0.45f));
+        /* La ambiental sale del CIELO, no de un valor fijo. Estaba clavada en
+           0.40, asi que la vegetacion conservaba el 40% de su color pasara lo
+           que pasara: de noche seguia igual de clara y parecia que el sol no le
+           afectaba. Como el cielo lo mueve el propio ciclo dia/noche, con esto
+           la vegetacion se oscurece con el resto de la escena. */
+        float amb[3] = { 0.40f, 0.42f, 0.45f };
+        g3d_sky_get_ambient(amb);
+        g3d_shader_set_vec3(sp, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
         if (shadows) {
             g3d_shader_set_int(sp, "uShadowMap", 1);
             g3d_shader_set_mat4(sp, "uLightSpace", lspace);
+            g3d_shader_set_mat4(sp, "uLightSpace2", g3d_renderer_light_space2());
             g3d_shader_set_int(sp, "uHasShadow", 1);
         } else {
             g3d_shader_set_int(sp, "uHasShadow", 0);
@@ -637,7 +794,52 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         int use_lod = (g_lod_dist > 0.0f && gr->lod_mesh && gr->lod_visible);
         float lod2 = g_lod_dist * g_lod_dist;
         int vis = 0, visf = 0;
-        for (int n = 0; n < gr->count; n++) {
+        /* Piezas hermanas: se copia el recorte ya hecho por la primera. */
+        /* Solo se comparte si esta pieza puede dibujar EXACTAMENTE lo mismo que
+           la maestra. Una pieza diminuta no genera malla de bajo poligono, y
+           heredar su recuento de lejanos la mandaba a dibujar con un buffer que
+           no existe -- el juego se cerraba. */
+        if (gr->cull_src >= 0 && g_inst.g[gr->cull_src].active &&
+            g_inst.g[gr->cull_src].count == gr->count &&
+            gr->cap >= g_inst.g[gr->cull_src].cap &&
+            (!g_inst.g[gr->cull_src].visf_count ||
+             (gr->lod_mesh && gr->lod_visible && gr->lod_vao))) {
+            Group *ms = &g_inst.g[gr->cull_src];
+            vis = ms->vis_count; visf = ms->visf_count;
+            if (vis > 0)  memcpy(gr->visible, ms->visible, (size_t)vis * 16 * sizeof(float));
+            if (visf > 0) memcpy(gr->lod_visible, ms->lod_visible, (size_t)visf * 16 * sizeof(float));
+            goto subir_al_gpu;
+        }
+        if (gr->grid_dirty) group_build_grid(gr);
+
+        /* Recorrido POR CELDAS: si una celda entera queda fuera, sus instancias
+           no se tocan. Sin esto se recorrian todas siempre, y por eso bajar la
+           distancia de dibujo no cambiaba nada. */
+        int ncells = gr->cside ? gr->cside * gr->cside : 1;
+        for (int cc = 0; cc < ncells; cc++) {
+            int t0 = 0, t1 = gr->count;
+            if (gr->cside) {
+                t0 = gr->cell_start[cc]; t1 = gr->cell_start[cc+1];
+                if (t0 >= t1) continue;
+                int ci = cc % gr->cside, cj = cc / gr->cside;
+                /* Caja de la celda, holgada con el tamano del propio modelo. */
+                float ex = (amx.x - amn.x), ey = (amx.y - amn.y), ez = (amx.z - amn.z);
+                Vec3 cmn = vec3_make(gr->cmin[0] + ci*gr->ccell - ex,
+                                     gr->cell_y[cc*2] + amn.y - ey,
+                                     gr->cmin[1] + cj*gr->ccell - ez);
+                Vec3 cmx = vec3_make(gr->cmin[0] + (ci+1)*gr->ccell + ex,
+                                     gr->cell_y[cc*2+1] + amx.y + ey,
+                                     gr->cmin[1] + (cj+1)*gr->ccell + ez);
+                /* Distancia: el punto de la caja mas cercano a la camara. */
+                float qx = cp.x < cmn.x ? cmn.x : (cp.x > cmx.x ? cmx.x : cp.x);
+                float qz = cp.z < cmn.z ? cmn.z : (cp.z > cmx.z ? cmx.z : cp.z);
+                float qy = cp.y < cmn.y ? cmn.y : (cp.y > cmx.y ? cmx.y : cp.y);
+                float ddx = qx-cp.x, ddy = qy-cp.y, ddz = qz-cp.z;
+                if (ddx*ddx + ddy*ddy + ddz*ddz > md2) continue;
+                if (!g3d_camera_frustum_contains_aabb(camera, cmn, cmx)) continue;
+            }
+        for (int t = t0; t < t1; t++) {
+            int n = gr->cside ? gr->cells[t] : t;
             float *m = &gr->mats[n * 16];
             float ix = m[12], iy = m[13], iz = m[14];
             float dx = ix - cp.x, dy = iy - cp.y, dz = iz - cp.z;
@@ -657,6 +859,11 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             }
         }
 
+        }   /* fin del bucle de celdas */
+
+        /* Lo recortado se guarda para que las piezas hermanas lo reutilicen. */
+        gr->vis_count = vis; gr->visf_count = visf;
+subir_al_gpu:
         /* NEAR batch: full mesh (skinned if the group is skinned). */
         if (vis > 0) {
             glBindVertexArray(gr->vao);
@@ -669,11 +876,12 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             if (gr->tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, gr->tex); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
             else g3d_shader_set_int(sp, "uHasTex", 0);
             if (gr->skinned && gr->skin_model) {
-                g3d_shader_set_mat4_array(sp, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count);
+                g3d_shader_set_mat4_array(sp, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
                 g3d_shader_set_vec3(sp, "uSkinOffset", vec3_make(gr->skin_model->skin_offset[0], gr->skin_model->skin_offset[1], gr->skin_model->skin_offset[2]));
-                g3d_shader_set_int(sp, "uBoneCount", gr->skin_model->joint_count);
+                g3d_shader_set_int(sp, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
             } else g3d_shader_set_float(sp, "uWind", gr->wind);
             glDrawElementsInstanced(GL_TRIANGLES, gr->mesh->index_count, GL_UNSIGNED_INT, 0, vis);
+            g3d_renderer_add_stats(1, (gr->mesh->index_count / 3) * (uint32_t)vis);
         }
 
         /* FAR batch: auto-decimated STATIC mesh (never skinned -> cheap). */
@@ -689,6 +897,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             else g3d_shader_set_int(sp, "uHasTex", 0);
             g3d_shader_set_float(sp, "uWind", 0.0f);
             glDrawElementsInstanced(GL_TRIANGLES, gr->lod_mesh->index_count, GL_UNSIGNED_INT, 0, visf);
+            g3d_renderer_add_stats(1, (gr->lod_mesh->index_count / 3) * (uint32_t)visf);
         }
     }
     glBindVertexArray(0);

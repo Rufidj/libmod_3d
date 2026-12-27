@@ -3,12 +3,16 @@
  */
 
 #include "libmod_3d_flow.h"
+#include "libmod_3d_water_field.h"
+#include "libmod_3d_water.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
 #include "libmod_3d_terrain.h"
 #include "libmod_3d_chunkterrain.h"   /* g3d_heightfield_height */
 #include "libmod_3d_scene.h"
+#include "libmod_3d_scenefile.h"   /* g3d_scene_heightfield */
 #include "libmod_3d_light.h"
+#include "libmod_3d_water.h"   /* g3d_water_add_ripple_source (salpicadura al pie) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -46,7 +50,7 @@ static const char *flow_vert =
 
 static const char *flow_frag =
     "#version 330 core\n"
-    "in vec2 vUV;\n"
+    "in vec2 vUV;\n"                  /* x across 0..1, y DOWN the fall 0..1 */
     "in float vTurb;\n"
     "in vec3 vWorldPos;\n"
     "uniform sampler2D uTex;\n"
@@ -60,36 +64,58 @@ static const char *flow_frag =
     "uniform vec3 uLightColor;\n"
     "uniform int uClipOn;\n"
     "uniform float uClipY;\n"
+    "uniform float uFoam;\n"          /* multiplicador de espuma por cascada */
     "out vec4 FragColor;\n"
+    /* --- ruido de valor procedural (no depende de textura) --- */
+    "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\n"
+    "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
+    "  float a=hash(i), b=hash(i+vec2(1,0)), c=hash(i+vec2(0,1)), d=hash(i+vec2(1,1));\n"
+    "  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }\n"
+    "float fbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<3;i++){ s+=a*vnoise(p); p*=2.0; a*=0.5;} return s; }\n"
     "void main() {\n"
     "    if (uClipOn == 1 && vWorldPos.y < uClipY) discard;\n"
-    "    /* Water surface normal (up), bumped by the scrolling texture for ripples */\n"
-    "    vec3 N = vec3(0.0, 1.0, 0.0);\n"
-    "    float detail = 0.5;\n"
+    "    float across = vUV.x;\n"
+    "    float down = vUV.y;\n"
+    "    float sc = max(uTiling, 1.0);\n"
+    "    float t = uTime * max(uSpeed, 0.5);\n"
+    // Chorros VERTICALES que caen: ruido estirado en Y, desplazandose rapido hacia abajo.
+    "    float j1 = fbm(vec2(across*7.0, down*sc*1.6 - t*3.0));\n"
+    "    float j2 = fbm(vec2(across*15.0 + 3.7, down*sc*3.0 - t*5.0));\n"
+    "    float streak = mix(j1, j2, 0.5);\n"
+    // Textura propia de la cascada (opcional): se desplaza cayendo y aporta detalle
+    "    vec3 texCol = vec3(1.0);\n"
     "    if (uHasTex == 1) {\n"
-    "        vec2 a = vec2(vUV.x * 2.0, vUV.y * uTiling - uTime * uSpeed);\n"
-    "        vec2 b = vec2(vUV.x * 2.0 + 0.3, vUV.y * uTiling * 1.7 - uTime * uSpeed * 1.5);\n"
-    "        vec3 t1 = texture(uTex, a).rgb;\n"
-    "        vec3 t2 = texture(uTex, b).rgb;\n"
-    "        detail = mix(dot(t1, vec3(0.3333)), dot(t2, vec3(0.3333)), 0.5);\n"
-    "        N = normalize(N + vec3((t1.r - 0.5) * 0.8, 0.0, (t2.b - 0.5) * 0.8));\n"
+    "        vec3 tx = texture(uTex, vec2(across*2.0, down*sc - t*2.0)).rgb;\n"
+    "        streak = mix(streak, dot(tx, vec3(0.333)), 0.5);\n"
+    "        texCol = tx;\n"
     "    }\n"
-    "    /* Sea-like shading: Fresnel + sun specular, deep->shallow by view angle */\n"
-    "    vec3 V = normalize(uCameraPos - vWorldPos);\n"
-    "    float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);\n"
-    "    vec3 L = normalize(-uLightDir);\n"
-    "    vec3 R = reflect(-L, N);\n"
-    "    float spec = pow(max(dot(R, V), 0.0), 90.0);\n"
-    "    vec3 deep = uColor;\n"
-    "    vec3 shallow = clamp(uColor * 1.6 + 0.15, 0.0, 1.0);\n"
-    "    vec3 base = mix(deep, shallow, fres) * (0.8 + 0.4 * detail);\n"
-    "    /* Whitewater foam only where it's turbulent (steep drops) */\n"
-    "    float foam = smoothstep(0.55, 1.0, vTurb) * (0.4 + 0.6 * detail);\n"
+    // Lineas verticales finas (los hilos de agua) moduladas por el ruido.
+    "    float threads = 0.5 + 0.5*sin(across*46.0 + j1*7.0);\n"
+    // --- Borde ROTO: recorta los lados con ondulacion, para que NO sea una cinta plana ---
+    "    float wob = fbm(vec2(down*sc*2.2 - t*3.5, across*3.0)) * 0.16;\n"
+    "    float ex = abs(across - 0.5) + wob;\n"
+    "    if (ex > 0.5) discard;\n"                                   // silueta irregular
+    "    float side = smoothstep(0.5, 0.4, ex);\n"                   // funde los lados
+    // --- Espuma: arriba (donde rompe el borde), abajo (impacto) y por turbulencia ---
+    "    float topFoam  = smoothstep(0.14, 0.0, down);\n"
+    "    float baseFoam = smoothstep(0.72, 1.0, down);\n"
+    "    float turbFoam = smoothstep(0.5, 1.0, vTurb) * 0.6;\n"
+    "    float foam = max(max(topFoam, baseFoam), turbFoam);\n"
+    "    foam *= (0.45 + 0.75*streak) * max(uFoam, 0.0);\n"
     "    foam = clamp(foam, 0.0, 1.0);\n"
-    "    vec3 col = mix(base, vec3(1.0), foam) + uLightColor * spec * 0.9;\n"
-    "    float edge = smoothstep(0.0, 0.08, vUV.x) * smoothstep(1.0, 0.92, vUV.x);\n"
-    "    float alpha = mix(0.6, 0.95, max(fres, foam)) * (0.5 + 0.5 * edge);\n"
-    "    FragColor = vec4(col, alpha);\n"
+    // --- Color: agua profunda -> clara, y a blanco en la espuma ---
+    "    vec3 deep = uColor;\n"
+    "    vec3 shallow = clamp(uColor*1.6 + 0.15, 0.0, 1.0);\n"
+    "    vec3 water = mix(deep, shallow, 0.35 + 0.5*streak);\n"
+    "    water *= (0.8 + 0.35*threads);\n"                           // hilos de agua
+    "    if (uHasTex == 1) water = mix(water, water * texCol * 1.6, 0.5);\n"  // tinte de la textura
+    "    vec3 col = mix(water, vec3(1.0), foam);\n"
+    // brillo del sol en las crestas de los chorros
+    "    col += uLightColor * pow(clamp(streak,0.0,1.0), 6.0) * 0.35;\n"
+    // --- Alfa: cuerpo semitransparente, opaco en la espuma, con hilos ---
+    "    float alpha = (0.5 + 0.45*streak) * side;\n"
+    "    alpha = max(alpha, foam * 0.95);\n"
+    "    FragColor = vec4(col, clamp(alpha, 0.0, 1.0));\n"
     "}\n";
 
 /* ---- state ------------------------------------------------------------- */
@@ -99,6 +125,10 @@ typedef struct {
     int index_count;
     float speed;
     float tiling;
+    /* estilo PROPIO de la cascada (capturado del global al crearla) */
+    float color[3];
+    unsigned int tex;
+    float foam;
     int active;
 } FlowQuad;
 
@@ -107,6 +137,9 @@ static struct {
     G3DShaderProgram *shader;
     unsigned int tex_handle;
     float color[3];
+    float foam;             /* multiplicador de espuma actual (para capturar) */
+    float speed_mul;        /* multiplicador de velocidad actual */
+    float arc;              /* comba hacia adelante de la proxima lamina (0 = recta) */
     int clip_on;
     float clip_y;
     FlowQuad quads[G3D_MAX_FLOWS];
@@ -123,6 +156,7 @@ static void flow_lazy_init(void) {
         return;
     g_flow.shader = g3d_shader_create(flow_vert, flow_frag);
     g_flow.color[0] = 0.6f; g_flow.color[1] = 0.78f; g_flow.color[2] = 0.85f;
+    g_flow.foam = 1.0f; g_flow.speed_mul = 1.0f;
     g_flow.initialized = 1;
 }
 
@@ -133,6 +167,12 @@ void g3d_flow_set_texture(unsigned int gl_handle) {
 void g3d_flow_set_color(float r, float g, float b) {
     g_flow.color[0] = r; g_flow.color[1] = g; g_flow.color[2] = b;
 }
+
+/* Intensidad de espuma y multiplicador de velocidad de la PROXIMA cascada. */
+void g3d_flow_set_foam(float foam) { g_flow.foam = foam; }
+void g3d_flow_set_speed(float mul) { g_flow.speed_mul = mul > 0.0f ? mul : 1.0f; }
+/* Comba hacia adelante (arco) de la PROXIMA lamina. 0 = recta. */
+void g3d_flow_set_arc(float arc) { g_flow.arc = arc; }
 
 #ifndef VITA
 /* Upload an interleaved (xyz, uv, turb) vertex grid as a flow quad. Returns id. */
@@ -182,8 +222,12 @@ static int flow_register(const float *vdata, int vcount, int cols, int rows,
     glBindVertexArray(0);
 
     q->index_count = icount;
-    q->speed = speed;
+    q->speed = speed * (g_flow.speed_mul > 0.0f ? g_flow.speed_mul : 1.0f);
     q->tiling = tiling;
+    /* captura el estilo actual como propio de esta cascada */
+    q->color[0] = g_flow.color[0]; q->color[1] = g_flow.color[1]; q->color[2] = g_flow.color[2];
+    q->tex = g_flow.tex_handle;
+    q->foam = g_flow.foam > 0.0f ? g_flow.foam : 1.0f;
     q->active = 1;
     free(idata);
     return g_flow.count++;
@@ -210,18 +254,38 @@ int g3d_flow_add(float tx, float ty, float tz, float bx, float by, float bz,
     turb = 0.35f + 0.65f * turb;
 
     float hw = width * 0.5f;
+    /* Direccion HORIZONTAL de la caida (hacia donde vuela el agua) y su
+       perpendicular (el ancho de la lamina). El ancho va perpendicular a la caida
+       (no siempre en X), y la lamina se EMPUJA hacia adelante segun baja, para que
+       cuelgue DELANTE del talud y el terreno no la tape. */
+    float dxh = bx - tx, dzh = bz - tz;
+    float hlen = sqrtf(dxh*dxh + dzh*dzh);
+    float hx, hz;
+    if (hlen > 0.05f) { hx = dxh/hlen; hz = dzh/hlen; }
+    else { hx = 0.0f; hz = 1.0f; }          /* caida vertical pura: orientacion por defecto */
+    float px = -hz, pz = hx;                  /* perpendicular en XZ = ancho */
+    /* Separacion del talud: CONSTANTE (todo el chorro delante del acantilado, no
+       solo la base) + un poco mas al caer, para que el hombro redondeado del borde
+       no tape la parte de arriba (ese era el "corte"). */
+    float fwd = width * 0.5f + 1.0f;
     int k = 0;
     for (int j = 0; j < vrows; j++) {
         float fv = (float)j / (float)rows;
         float cx = tx + (bx - tx) * fv;
         float cy = ty + (by - ty) * fv;
         float cz = tz + (bz - tz) * fv;
+        float pushf = fwd * (0.55f + 0.45f * fv);   /* algo de separacion ya arriba */
+        /* ARCO: comba en parabola (max en el centro), en la direccion de la caida,
+           para que el agua salga del borde y caiga curvandose en vez de recta. */
+        pushf += g_flow.arc * 4.0f * fv * (1.0f - fv);
+        cx += hx * pushf;
+        cz += hz * pushf;
         for (int i = 0; i < vcols; i++) {
             float fu = (float)i / (float)cols;
             float ox = (fu - 0.5f) * 2.0f * hw;
-            vdata[k++] = cx + ox;
+            vdata[k++] = cx + px * ox;
             vdata[k++] = cy;
-            vdata[k++] = cz;
+            vdata[k++] = cz + pz * ox;
             vdata[k++] = fu;
             vdata[k++] = fv;
             vdata[k++] = turb;
@@ -233,6 +297,42 @@ int g3d_flow_add(float tx, float ty, float tz, float bx, float by, float bz,
 #else
     return -1;
 #endif
+}
+
+/* Cascada COLOCADA A MANO (herramienta propia): del borde (tx,ty,tz) a la base
+   (bx,?,bz). La Y de la base se pone en la SUPERFICIE del agua si hay lago/rio
+   debajo (para fundirse con el), si no en el terreno. Pone una honda de
+   salpicadura al pie. Usa el estilo de flujo actual (color/textura/espuma/vel). */
+int g3d_waterfall_add(float tx, float ty, float tz, float bx, float bz, float width, float arc) {
+    float by = ty;
+#ifndef VITA
+    /* With the unified field, a placed waterfall becomes a SPRING at the lip:
+       water then really flows over the ledge and the curtain, the pool at the
+       bottom and the stream leaving it all follow from the simulation. A ribbon
+       mesh here would just be a flat sheet pinned in mid-air, unconnected to any
+       of the water around it. */
+    if (g3d_water_ensure_field()) {
+        /* Tagged, so g3d_flow_clear() can retire exactly these. The editor
+           rebuilds its water on every edit, and an untagged spring per rebuild
+           accumulates without bound -- which floods the whole map. */
+        float rate = width > 0.5f ? width * 0.6f : 0.6f;
+        return g3d_waterfield_add_spring_tagged(tx, tz, rate, G3D_WF_TAG_WATERFALL) >= 0 ? 0 : -1;
+    }
+
+    /* base: terreno en (bx,bz), o la superficie del agua si la hay (mas alta) */
+    const float *H = NULL; int side = 0; float ws = 0.0f;
+    if (g3d_scene_heightfield(&H, &side, &ws) && side >= 2)
+        by = g3d_heightfield_height(H, side, ws, bx, bz);
+    float wl = g3d_water_level_at(bx, bz);
+    if (wl > by) by = wl;                       /* aterriza en el agua -> se funde */
+#endif
+    float drop = ty - by; if (drop < 0.1f) drop = 0.1f;
+    float til = drop * 0.4f; if (til < 1.0f) til = 1.0f;
+    g3d_flow_set_arc(arc);
+    int id = g3d_flow_add(tx, ty + 0.3f, tz, bx, by, bz, width, 2.5f, til);
+    g3d_flow_set_arc(0.0f);                       /* no afectar a otras laminas */
+    g3d_water_add_ripple_source(bx, bz, 1.3f);   /* salpicadura en la poza */
+    return id;
 }
 
 int g3d_flow_add_river(void *terrain_mesh, float x0, float z0, float x1,
@@ -364,26 +464,107 @@ int g3d_flow_add_path(const float *pts, int n, float width, float y_offset,
 #endif
 }
 
+/* Desde el borde de una caida, sigue el terreno CUESTA ABAJO (maxima pendiente)
+   hasta la base del acantilado (donde se aplana) o hasta el agua. Asi la cascada
+   llega hasta abajo aunque el rio solo se asome al borde. Devuelve el pie. */
+static void trace_fall_base(const float *H, int side, float ws, float width,
+                            float x, float y, float z,
+                            float *ox, float *oy, float *oz) {
+    float st = width * 0.4f; if (st < 0.5f) st = 0.5f;
+    float cx = x, cy = y, cz = z;
+    int wasSteep = 0;
+    for (int k = 0; k < 200; k++) {
+        /* si hay agua por encima del terreno aqui, la caida aterriza en ella */
+        float wl = g3d_water_level_at(cx, cz);
+        if (wl > cy) { cy = wl; break; }
+        /* busca la direccion (8) que mas baja */
+        float bestDrop = 0.0f, bnx = cx, bnz = cz, bny = cy;
+        for (int d = 0; d < 8; d++) {
+            float a = (float)d * 0.7853982f;   /* 45 deg */
+            float nx = cx + cosf(a) * st, nz = cz + sinf(a) * st;
+            float ny = g3d_heightfield_height(H, side, ws, nx, nz);
+            float drop = cy - ny;
+            if (drop > bestDrop) { bestDrop = drop; bnx = nx; bnz = nz; bny = ny; }
+        }
+        float slope = bestDrop / st;                 /* ~tan(pendiente) */
+        if (slope > 0.6f) wasSteep = 1;              /* ya en el acantilado (>~30 deg) */
+        if (wasSteep && slope < 0.30f) break;        /* tras el acantilado, se aplana -> base */
+        if (slope < 0.04f) break;                    /* seguridad: terreno plano */
+        cx = bnx; cy = bny; cz = bnz;
+    }
+    *ox = cx; *oy = cy; *oz = cz;
+}
+
 void g3d_river_add_waterfalls(const float *pts, int n, const float *H,
                               int side, float ws, float width) {
     if (!pts || n < 2 || !H) return;
-    for (int i = 0; i < n - 1; i++) {
-        float tx = pts[i * 3], tz = pts[i * 3 + 2];
-        float bx = pts[(i + 1) * 3], bz = pts[(i + 1) * 3 + 2];
-        float ty = g3d_heightfield_height(H, side, ws, tx, tz);
-        float by = g3d_heightfield_height(H, side, ws, bx, bz);
-        float drop = ty - by;
-        float dx = bx - tx, dz = bz - tz;
-        float horiz = sqrtf(dx * dx + dz * dz) + 1e-4f;
-        /* steep enough to read as a fall (slope > ~45 deg and > 2 units) */
-        if (drop > 2.0f && drop > horiz) {
-            float tiling = drop * 0.4f; if (tiling < 1.0f) tiling = 1.0f;
-            g3d_flow_add(tx, ty + 0.3f, tz, bx, by - 0.3f, bz, width, 2.5f, tiling);
+    /* Muestrea DENSO a lo largo del cauce (no solo entre los puntos clicados, que
+       pueden estar lejos): asi se detecta un acantilado donde sea que el rio lo
+       cruce. En cada tramo con pendiente fuerte se anade una lamina de agua cayendo
+       (g3d_flow_add), que el paso de flujo dibuja con espuma segun la verticalidad. */
+    float step = width * 0.6f; if (step < 1.0f) step = 1.0f;
+    /* Recorre DENSO y acumula cada tramo de caida CONTIGUO en UNA sola lamina (del
+       borde superior al pie), en vez de muchos quads sueltos (que dejaban recortes).
+       El pie aterriza en la SUPERFICIE DEL AGUA si hay lago/rio abajo, para que se
+       mezcle bien; y se pone una honda de salpicadura ahi. */
+    int inRun = 0;
+    float topx = 0, topy = 0, topz = 0;         /* borde superior de la caida */
+    float px = 0, py = 0, pz = 0;               /* punto denso anterior */
+    int first = 1;
+    for (int i = 0; i < n; i++) {
+        float ax = pts[i * 3], az = pts[i * 3 + 2];
+        float bx, bz; int sub;
+        if (i < n - 1) {
+            bx = pts[(i + 1) * 3]; bz = pts[(i + 1) * 3 + 2];
+            float dx = bx - ax, dz = bz - az;
+            sub = (int)(sqrtf(dx*dx + dz*dz) / step); if (sub < 1) sub = 1;
+        } else { bx = ax; bz = az; sub = 0; }
+        for (int s = (i == 0 ? 0 : 1); s <= sub; s++) {
+            float t = (sub > 0) ? (float)s / sub : 0.0f;
+            float x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+            float y = g3d_heightfield_height(H, side, ws, x, z);
+            if (!first) {
+                float drop = py - y;
+                float horiz = sqrtf((x-px)*(x-px) + (z-pz)*(z-pz)) + 1e-4f;
+                int steep = (drop > 1.2f && drop > horiz * 0.6f);
+                if (steep && !inRun) { inRun = 1; topx = px; topy = py; topz = pz; }
+                if (!steep && inRun) {
+                    /* fin de la caida: desde el BORDE (topx) sigue el acantilado
+                       cuesta abajo hasta la BASE real y emite UNA lamina. */
+                    float bx2, by2, bz2;
+                    trace_fall_base(H, side, ws, width, topx, topy, topz, &bx2, &by2, &bz2);
+                    float dropT = topy - by2;
+                    if (dropT > 1.5f) {   /* caida de verdad, no una rampita */
+                        float til = dropT * 0.4f; if (til < 1.0f) til = 1.0f;
+                        g3d_flow_add(topx, topy + 0.3f, topz, bx2, by2, bz2, width, 2.5f, til);
+                        g3d_water_add_ripple_source(bx2, bz2, 1.3f);
+                    }
+                    inRun = 0;
+                }
+            }
+            px = x; py = y; pz = z; first = 0;
+        }
+    }
+    if (inRun) {   /* la caida sigue hasta el final del rio: traza hasta la base */
+        float bx2, by2, bz2;
+        trace_fall_base(H, side, ws, width, topx, topy, topz, &bx2, &by2, &bz2);
+        float dropT = topy - by2;
+        if (dropT > 1.5f) {
+            float til = dropT * 0.4f; if (til < 1.0f) til = 1.0f;
+            g3d_flow_add(topx, topy + 0.3f, topz, bx2, by2, bz2, width, 2.5f, til);
+            g3d_water_add_ripple_source(bx2, bz2, 1.3f);
         }
     }
 }
 
 void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
+    /* The unified field draws every fall itself (libmod_3d_water_falls.c), so
+       any legacy ribbons still registered describe water that is already on
+       screen. Drawing them too puts the old flat sheets in front of the new
+       curtains, which is exactly the "old waterfalls keep showing up" symptom. */
+    if (g3d_waterfield_active())
+        return;
+
     if (!g_flow.initialized || !g_flow.shader || g_flow.count == 0 || !camera)
         return;
 
@@ -424,15 +605,6 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(g_flow.shader, "uLightDir", ldir);
     g3d_shader_set_vec3(g_flow.shader, "uLightColor", lcol);
 
-    if (g_flow.tex_handle) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_flow.tex_handle);
-        g3d_shader_set_int(g_flow.shader, "uTex", 0);
-        g3d_shader_set_int(g_flow.shader, "uHasTex", 1);
-    } else {
-        g3d_shader_set_int(g_flow.shader, "uHasTex", 0);
-    }
-
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);
@@ -445,6 +617,17 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
             continue;
         g3d_shader_set_float(g_flow.shader, "uSpeed", q->speed);
         g3d_shader_set_float(g_flow.shader, "uTiling", q->tiling);
+        g3d_shader_set_float(g_flow.shader, "uFoam", q->foam);
+        g3d_shader_set_vec3(g_flow.shader, "uColor",
+                            vec3_make(q->color[0], q->color[1], q->color[2]));
+        if (q->tex) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, q->tex);
+            g3d_shader_set_int(g_flow.shader, "uTex", 0);
+            g3d_shader_set_int(g_flow.shader, "uHasTex", 1);
+        } else {
+            g3d_shader_set_int(g_flow.shader, "uHasTex", 0);
+        }
         glBindVertexArray(q->vao);
         glDrawElements(GL_TRIANGLES, q->index_count, GL_UNSIGNED_SHORT, 0);
     }
@@ -456,6 +639,7 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
 }
 
 void g3d_flow_clear(void) {
+    g3d_waterfield_clear_springs_tagged(G3D_WF_TAG_WATERFALL);
 #ifndef VITA
     for (int i = 0; i < g_flow.count; i++) {
         FlowQuad *q = &g_flow.quads[i];

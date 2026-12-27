@@ -142,6 +142,25 @@ int g3d_collider_add_box(float minx, float miny, float minz,
     }
     return -1;
 }
+/* Mover (o redimensionar) una caja ya puesta. Hace falta para lo que se mueve:
+   un NPC que patrulla y corta el paso lleva su caja pegada, en vez de sembrar el
+   mapa de cajas fijas. */
+void g3d_collider_set_box(int id, float minx, float miny, float minz,
+                          float maxx, float maxy, float maxz) {
+    if (id < 0 || id >= MAX_BOXES || !g_boxes[id].active) return;
+    g_boxes[id].mn[0] = minx < maxx ? minx : maxx;
+    g_boxes[id].mn[1] = miny < maxy ? miny : maxy;
+    g_boxes[id].mn[2] = minz < maxz ? minz : maxz;
+    g_boxes[id].mx[0] = minx > maxx ? minx : maxx;
+    g_boxes[id].mx[1] = miny > maxy ? miny : maxy;
+    g_boxes[id].mx[2] = minz > maxz ? minz : maxz;
+}
+
+void g3d_collider_remove_box(int id) {
+    if (id < 0 || id >= MAX_BOXES) return;
+    g_boxes[id].active = 0;
+}
+
 void g3d_collider_clear(void) {
     for (int i = 0; i < MAX_BOXES; i++) g_boxes[i].active = 0;
 }
@@ -398,6 +417,9 @@ void g3d_char_update(int id, float dt) {
     float nlen = sqrtf(nx*nx + ny*ny + nz*nz); if (nlen < 1e-5f) nlen = 1.0f;
     float slope_y = ny / nlen;                                /* 1 = flat, small = steep */
     int steep = slope_y < c->slope_cos;
+    /* de pie sobre una superficie que NO es el terreno (una carretera, una plataforma sobre el relieve): la pendiente del
+       terreno de debajo no cuenta, si no el personaje resbala o se frena en una cuesta por la que la carretera es llana */
+    if (steep && c->py > g3d_scene_terrain_height(c->px, c->pz) + 0.25f) steep = 0;
 
     /* horizontal control: full control on walkable ground, momentum + light
        air control otherwise, downhill slide on steep ground. */

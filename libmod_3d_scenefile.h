@@ -26,13 +26,34 @@ int g3d_scene_load(const char *file);
    - terrain_height: bilinear ground height at world (x,z).
    - water_level: surface Y of the first lake / global water (very negative if
      the scene has no water). */
-float g3d_scene_terrain_height(float x, float z);
+float g3d_scene_terrain_height(float x, float z);       /* suelo: carretera si la hay, si no relieve */
+float g3d_scene_terrain_height_raw(float x, float z);   /* solo el relieve */
 float g3d_scene_water_level(void);
 
 /* Raw heightmap of the loaded scene (for a physics engine to build a collision
    height field). H is row-major H[iz*side+ix], covering world [-ws/2,ws/2] on
    X/Z. Returns 0 if the scene has no heightmap. */
 int   g3d_scene_heightfield(const float **H, int *side, float *world_size);
+/* Lagos por flood-fill de alto nivel (rellenan un hoyo del terreno activo). */
+int   g3d_lake_add(float seed_x, float seed_z, float surface_y, float depth);
+int   g3d_lake_add_r(float seed_x, float seed_z, float surface_y, float depth, float max_radius);
+float g3d_lake_spill_level(float seed_x, float seed_z);
+float g3d_lake_spill_level_r(float seed_x, float seed_z, float max_radius);
+/* Mascara de bloqueo del flood-fill de lagos: rellenar con los cauces de los
+   rios ANTES de crear los lagos, para que el lago no suba por el rio. */
+void  g3d_fluid_block_reset(void);
+void  g3d_fluid_block_river(const float *pts_xyz, int n, float width);
+/* 1 si (x,z) esta cubierto por la superficie REAL de algun lago (no la caja). */
+int   g3d_lake_covers(float x, float z);
+void  g3d_lake_cover_reset(void);
+/* Rios por camino de puntos (agua + flujo + cascadas). */
+int   g3d_river_add(const float *pts_xyz, int n, float width);
+int   g3d_river_begin(float width, float rise);
+int   g3d_river_point(float x, float z);
+int   g3d_river_end(void);
+int   g3d_river_block(void);   /* rasteriza el rio acumulado en la mascara de bloqueo */
+int   g3d_river_add_falls(const float *pts_xyz, int n, float width); /* solo cascadas */
+int   g3d_river_falls(void);   /* cascadas del rio acumulado (camino completo) */
 
 /* Register a runtime-built terrain mesh as the collision heightfield (so rigid
    bodies / characters rest on a g3d_primitive_terrain + g3d_terrain_load relief,

@@ -8,9 +8,11 @@
  */
 
 #define CGLTF_IMPLEMENTATION
+static double g3d_prof_now(void);
 #include "cgltf.h"
 
 #include "libmod_3d_gltf.h"
+#include "libmod_3d_anim.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_math.h"
 #include <stdio.h>
@@ -121,6 +123,16 @@ static G3DTexture *load_dds_from_memory(const uint8_t *d, size_t size) {
 #endif
 }
 
+/* baseColorFactor del material que se esta cargando (lineal, RGBA; 1,1,1,1 = sin tinte). El glTF dice que el color
+   del material MULTIPLICA a la textura: arena = textura gris x factor naranja, y los materiales sin textura real
+   (una textura blanca de 8x8) solo tienen color por este factor. texture_from_surface() lo hornea en los pixeles. */
+static float g_gltf_tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+static int gltf_tint_is_white(const float *t) {
+    return t[0] >= 0.995f && t[1] >= 0.995f && t[2] >= 0.995f && t[3] >= 0.995f;
+}
+static float srgb_to_lin(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static float lin_to_srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f; }
+
 /* Build a G3DTexture (RGBA, uploaded) from an SDL_Surface. */
 static G3DTexture *texture_from_surface(SDL_Surface *src) {
     if (!src)
@@ -144,7 +156,23 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
                (size_t)rgba->w * 4);
     }
     SDL_FreeSurface(rgba);
-    g3d_texture_upload_gpu(tex);
+    if (!gltf_tint_is_white(g_gltf_tint)) {
+        /* tabla: color sRGB de 8 bits -> sRGB tras multiplicar en lineal por el factor del canal */
+        uint8_t lut[3][256];
+        for (int c = 0; c < 3; c++)
+            for (int v = 0; v < 256; v++) {
+                float o = lin_to_srgb(srgb_to_lin(v / 255.0f) * g_gltf_tint[c]);
+                lut[c][v] = (uint8_t)(o < 0.0f ? 0 : (o > 1.0f ? 255 : o * 255.0f + 0.5f));
+            }
+        for (size_t i = 0; i + 3 < tex->data_size; i += 4) {
+            tex->data[i]     = lut[0][tex->data[i]];
+            tex->data[i + 1] = lut[1][tex->data[i + 1]];
+            tex->data[i + 2] = lut[2][tex->data[i + 2]];
+            float a = tex->data[i + 3] * g_gltf_tint[3];
+            tex->data[i + 3] = (uint8_t)(a > 255.0f ? 255 : a + 0.5f);
+        }
+    }
+    g3d_texture_defer_upload(tex);   /* uploaded by g3d_texture_flush_pending() */
     return tex;
 }
 
@@ -186,7 +214,43 @@ static G3DTexture *load_file_texture(const char *path) {
 
 /* Load a cgltf image to a G3DTexture, handling DDS (block-compressed, GPU-native)
    and everything SDL2_image can decode (PNG/JPG/...), embedded or external. */
+static G3DTexture *load_image_texture_uncached(cgltf_image *img, const char *gltf_path);
+
+/* Texture cache for glTF images: the same model is often loaded several times
+   (scatter, scenes), and each load used to decode and upload every texture again.
+   Textures are never freed by g3d_gltf_free, so sharing them is safe. Only
+   successful loads are cached. Key: the image source (embedded: file + byte
+   offset/size; external: file + uri). */
+#define GLTF_TEX_CACHE_MAX 512
+typedef struct { char key[1024]; G3DTexture *tex; } GltfTexCacheEntry;
+static GltfTexCacheEntry g_gltf_tex_cache[GLTF_TEX_CACHE_MAX];
+static int g_gltf_tex_cache_count = 0;
+
 static G3DTexture *load_image_texture(cgltf_image *img, const char *gltf_path) {
+    if (!img) return NULL;
+    char key[1024];
+    if (img->buffer_view) {
+        cgltf_buffer_view *bv = img->buffer_view;
+        snprintf(key, sizeof(key), "E|%s|%zu|%zu|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", (size_t)bv->offset, (size_t)bv->size,
+                 g_gltf_tint[0], g_gltf_tint[1], g_gltf_tint[2], g_gltf_tint[3]);
+    } else if (img->uri && strncmp(img->uri, "data:", 5) != 0) {
+        snprintf(key, sizeof(key), "F|%s|%s|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", img->uri,
+                 g_gltf_tint[0], g_gltf_tint[1], g_gltf_tint[2], g_gltf_tint[3]);
+    } else {
+        return load_image_texture_uncached(img, gltf_path);
+    }
+    for (int i = 0; i < g_gltf_tex_cache_count; i++)
+        if (strcmp(g_gltf_tex_cache[i].key, key) == 0) return g_gltf_tex_cache[i].tex;
+    G3DTexture *tex = load_image_texture_uncached(img, gltf_path);
+    if (tex && g_gltf_tex_cache_count < GLTF_TEX_CACHE_MAX) {
+        snprintf(g_gltf_tex_cache[g_gltf_tex_cache_count].key, sizeof(g_gltf_tex_cache[0].key), "%s", key);
+        g_gltf_tex_cache[g_gltf_tex_cache_count].tex = tex;
+        g_gltf_tex_cache_count++;
+    }
+    return tex;
+}
+
+static G3DTexture *load_image_texture_uncached(cgltf_image *img, const char *gltf_path) {
     if (!img) return NULL;
 
     /* Embedded in the .glb buffer: we have the raw bytes directly. */
@@ -244,6 +308,17 @@ static G3DTexture *load_image_texture(cgltf_image *img, const char *gltf_path) {
    Se reconoce por el nombre del material (toon/outline/contour/cel) o por ser
    negro puro sin textura de color base, que es la firma habitual.
    Si acertara de mas, se puede corregir con g3d_material_set_outline(). */
+/* 1 = el material es AGUA (nombre con "agua" o "water"): su superficie no debe tener colision solida. Un lago o un oasis es solo
+   la capa visible; el suelo real esta debajo (un tunel bajo el agua, un vado). Se marca con el valor 2 en mesh_outline. */
+static int gltf_is_water_material(cgltf_material *mat) {
+    if (!mat || !mat->name) return 0;
+    char low[128]; size_t n = 0;
+    for (const char *c = mat->name; *c && n < sizeof(low) - 1; c++, n++)
+        low[n] = (*c >= 'A' && *c <= 'Z') ? (char)(*c + 32) : *c;
+    low[n] = 0;
+    return strstr(low, "agua") != NULL || strstr(low, "water") != NULL;
+}
+
 static int gltf_is_outline_material(cgltf_material *mat) {
     if (!mat) return 0;
 
@@ -269,13 +344,37 @@ static int gltf_is_outline_material(cgltf_material *mat) {
 static G3DTexture *gltf_load_base_color(cgltf_material *mat,
                                         const char *gltf_path) {
     cgltf_texture *t = pick_albedo_texture(mat);
-    if (!t || !t->image)
-        return NULL;
+    /* color del material (baseColorFactor): solo cuenta si la textura es la de color base, no la emisiva de reserva */
+    float f[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    int es_base = mat && mat->has_pbr_metallic_roughness;
+    if (es_base)
+        for (int k = 0; k < 4; k++) f[k] = mat->pbr_metallic_roughness.base_color_factor[k];
+    if (!t || !t->image) {
+        /* sin textura pero con color propio: una textura de un solo color (los contornos de cel shading se quedan sin ella) */
+        if (!es_base || gltf_tint_is_white(f) || gltf_is_outline_material(mat))
+            return NULL;
+        SDL_Surface *s1 = SDL_CreateRGBSurfaceWithFormat(0, 2, 2, 32, SDL_PIXELFORMAT_ABGR8888);
+        if (!s1) return NULL;
+        SDL_FillRect(s1, NULL, SDL_MapRGBA(s1->format, 255, 255, 255, 255));
+        memcpy(g_gltf_tint, f, sizeof(f));
+        G3DTexture *solid = texture_from_surface(s1);
+        g_gltf_tint[0] = g_gltf_tint[1] = g_gltf_tint[2] = g_gltf_tint[3] = 1.0f;
+        SDL_FreeSurface(s1);
+        return solid;
+    }
+    if (mat->has_pbr_metallic_roughness && t == mat->pbr_metallic_roughness.base_color_texture.texture)
+        memcpy(g_gltf_tint, f, sizeof(f));
     G3DTexture *tex = load_image_texture(t->image, gltf_path);
+    g_gltf_tint[0] = g_gltf_tint[1] = g_gltf_tint[2] = g_gltf_tint[3] = 1.0f;
     if (!tex)
         fprintf(stderr, "G3D: glTF base-colour texture could not be decoded\n");
     return tex;
 }
+
+/* Filtro opcional por material cuando build_submesh se usa con only_node: una pieza animada con varios materiales se parte en una
+   submalla por material (cada una con su textura). Sin esto toda la pieza usaba la textura de su PRIMERA primitiva. */
+static int g_node_mat_filter = 0;
+static cgltf_material *g_node_mat = NULL;
 
 /* Build one submesh from every triangle primitive that uses `target` material
    (target == NULL collects primitives with no material). If only_node != NULL
@@ -324,7 +423,9 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
             cgltf_primitive *prim = &mesh->primitives[pi];
             if (prim->type != cgltf_primitive_type_triangles)
                 continue;
-            if (!only_node && prim->material != target)
+            if (only_node) {
+                if (g_node_mat_filter && prim->material != g_node_mat) continue;
+            } else if (prim->material != target)
                 continue;
 
             cgltf_accessor *a_pos = NULL, *a_nrm = NULL, *a_uv = NULL, *a_col = NULL;
@@ -577,10 +678,12 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
 
 /* Chunk every oversized submesh. Replaces the arrays with the new (larger) set.
    cell <= 0 disables. */
-static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell) {
+static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, unsigned char **poutline) {
     G3DMesh *src = *pmeshes;
     void **stex = *ptex;
     int n = *psub;
+    /* origen de cada trozo: de que submalla original sale (para repartir la marca de contorno, que va por submalla) */
+    int *origin = NULL; int origin_cap = 0;
 
     G3DMesh *list = NULL; void **tlist = NULL;
     int count = 0, cap = 0;
@@ -588,6 +691,7 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell) 
 
     for (int s = 0; s < n; s++) {
         int made = 0;
+        int count_before = count;
         if (cell > 0.0f) {
             float dx = src[s].aabb_max[0] - src[s].aabb_min[0];
             float dz = src[s].aabb_max[2] - src[s].aabb_min[2];
@@ -609,7 +713,26 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell) 
             tlist[count] = stex[s];
             count++;
         }
+        if (origin_cap < count) {
+            origin_cap = count * 2 + 16;
+            origin = (int *)realloc(origin, (size_t)origin_cap * sizeof(int));
+        }
+        for (int q = count_before; q < count; q++) origin[q] = s;
     }
+
+    /* La marca de contorno va por submalla: al trocear hay mas submallas que materiales, asi que se reconstruye con el
+       mismo orden. Sin esto g3d_model_spawn leia mas alla del final del array y marcaba trozos al azar como contorno
+       (se dibujan con las caras delanteras descartadas: invisibles desde fuera, huecos en el mapa). */
+    if (poutline && *poutline) {
+        unsigned char *old_out = *poutline;
+        unsigned char *new_out = (unsigned char *)calloc((size_t)count + 1, 1);
+        if (new_out) {
+            for (int q = 0; q < count; q++) new_out[q] = old_out[origin[q]];
+            free(old_out);
+            *poutline = new_out;
+        }
+    }
+    free(origin);
 
     free(src);
     free(stex);
@@ -628,15 +751,23 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell) 
    re-centered on X/Z and dropped to Y=0. Streamed world/map sectors need this:
    their geometry is baked at absolute world positions, so re-centering each
    sector to the origin would pile every sector on top of each other. */
+static double g3d_prof_now(void);
+#include <time.h>
+static double g3d_prof_now(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
 static int g_gltf_recenter = 1;
 void g3d_gltf_set_recenter(int on) { g_gltf_recenter = on ? 1 : 0; }
 
 static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) {
     if (sub <= 0)
         return;
+    Uint32 r0 = SDL_GetTicks();
     /* Recompute bounds first (vertices may have just been rotated by orient) */
     for (int s = 0; s < sub; s++)
         g3d_mesh_calculate_bounds(&meshes[s]);
+    printf("G3D: TIMING recenter.bounds1=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     float mn[3], mx[3];
     for (int k = 0; k < 3; k++) { mn[k] = meshes[0].aabb_min[k]; mx[k] = meshes[0].aabb_max[k]; }
     for (int s = 1; s < sub; s++) {
@@ -647,19 +778,29 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
     }
     float off[3] = { -0.5f * (mn[0] + mx[0]), -mn[1], -0.5f * (mn[2] + mx[2]) };
     if (!g_gltf_recenter) { off[0] = off[1] = off[2] = 0.0f; }   /* keep absolute coords (sectors) */
+    printf("G3D: TIMING recenter.bounds_and_range=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    double pt_add = 0, pt_bnd = 0, pt_up = 0; uint64_t pt_verts = 0;
     for (int s = 0; s < sub; s++) {
         G3DMesh *m = &meshes[s];
+        double q0 = g3d_prof_now();
         for (uint32_t v = 0; v < m->vertex_count; v++) {
             m->vertices[v].position[0] += off[0];
             m->vertices[v].position[1] += off[1];
             m->vertices[v].position[2] += off[2];
         }
+        double q1 = g3d_prof_now();
         g3d_mesh_calculate_bounds(m);
+        double q2 = g3d_prof_now();
         if (m->gpu_uploaded)
             g3d_mesh_update_gpu(m);   /* orient(): re-upload edited vertices */
         else
             g3d_mesh_upload_gpu(m);
+        double q3 = g3d_prof_now();
+        pt_add += q1 - q0; pt_bnd += q2 - q1; pt_up += q3 - q2; pt_verts += m->vertex_count;
     }
+    printf("G3D: PROF recenter: %d meshes %llu verts: add=%.1fms bounds=%.1fms upload=%.1fms\n",
+           sub, (unsigned long long)pt_verts, pt_add, pt_bnd, pt_up);
+    printf("G3D: TIMING recenter.offset_and_upload=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     if (out_off) { out_off[0] = off[0]; out_off[1] = off[1]; out_off[2] = off[2]; }
 }
 
@@ -825,7 +966,57 @@ static int build_skeleton(cgltf_data *data, G3DModel *model) {
     return 1;
 }
 
+/* Shared models for scene placement: a map repeats the same prop hundreds of
+   times (MODEL / SCATTER lines), and each placement used to parse, decode and
+   upload the whole file again. Placement only reads meshes and textures, and
+   nothing on that path frees the model, so one load per path is enough. Do NOT
+   use this for models that carry per-instance animation state. */
+#define GLTF_SHARED_MAX 256
+static struct { char path[512]; G3DModel *model; } g_gltf_shared[GLTF_SHARED_MAX];
+static int g_gltf_shared_count = 0;
+
+G3DModel *g3d_gltf_load_impl_timed(const char *filepath);
 G3DModel *g3d_gltf_load(const char *filepath) {
+    if (!filepath) return NULL;
+    for (int i = 0; i < g_gltf_shared_count; i++)
+        if (strcmp(g_gltf_shared[i].path, filepath) == 0) return g_gltf_shared[i].model;
+    Uint32 t0 = SDL_GetTicks();
+    G3DModel *m = g3d_gltf_load_impl_timed(filepath);
+    printf("G3D: TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
+    /* Only static props are shared: an animated model keeps per-model playback
+       state, so two instances would fight over it. Those load fresh each time. */
+    if (m && m->animation_count == 0 && m->joint_count == 0 && g_gltf_shared_count < GLTF_SHARED_MAX) {
+        snprintf(g_gltf_shared[g_gltf_shared_count].path, sizeof(g_gltf_shared[0].path), "%s", filepath);
+        g_gltf_shared[g_gltf_shared_count].model = m;
+        g_gltf_shared_count++;
+    }
+    return m;
+}
+
+/* Quita un modelo de la cache de modelos compartidos y lo devuelve (NULL si no estaba): la siguiente carga de esa ruta
+   lee el fichero de nuevo. Lo usa el editor con las vistas previas, que reescriben el mismo .glb. */
+G3DModel *g3d_gltf_unshare(const char *filepath) {
+    if (!filepath) return NULL;
+    for (int i = 0; i < g_gltf_shared_count; i++)
+        if (strcmp(g_gltf_shared[i].path, filepath) == 0) {
+            G3DModel *m = g_gltf_shared[i].model;
+            g_gltf_shared[i] = g_gltf_shared[g_gltf_shared_count - 1];
+            g_gltf_shared_count--;
+            return m;
+        }
+    return NULL;
+}
+
+static Uint32 g_ph_last = 0;
+static void gltf_ph_reset(void) { g_ph_last = SDL_GetTicks(); }
+static void gltf_ph(const char *name) {
+    Uint32 n = SDL_GetTicks();
+    printf("G3D: TIMING gltf.%s=%ums\n", name, (unsigned)(n - g_ph_last));
+    g_ph_last = n;
+}
+
+G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
+    gltf_ph_reset();
     if (!filepath)
         return NULL;
 
@@ -837,6 +1028,7 @@ G3DModel *g3d_gltf_load(const char *filepath) {
         fprintf(stderr, "G3D: glTF parse failed: %s\n", filepath);
         return NULL;
     }
+    gltf_ph("parse");
     if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
         fprintf(stderr, "G3D: glTF buffer load failed: %s\n", filepath);
         cgltf_free(data);
@@ -869,7 +1061,7 @@ G3DModel *g3d_gltf_load(const char *filepath) {
         for (cgltf_node *p = &data->nodes[ni]; p; p = p->parent) {
             if (anim_root[(cgltf_size)(p - data->nodes)]) { under = 1; break; }
         }
-        if (under) { anim_flag[ni] = 1; anim_node_meshes++; }
+        if (under) { anim_flag[ni] = 1; anim_node_meshes += (int)data->nodes[ni].mesh->primitives_count; }   /* como mucho una pieza por material */
     }
     free(anim_root);
 
@@ -882,14 +1074,20 @@ G3DModel *g3d_gltf_load(const char *filepath) {
     unsigned char *outline = (unsigned char *)calloc(max_sub, 1);
     int sub = 0;
 
+    gltf_ph("buffers");
+    double pf_build = 0, pf_tex = 0;
     for (cgltf_size m = 0; m < data->materials_count; m++) {
+        double z0 = g3d_prof_now();
         G3DMesh *sm = build_submesh(data, &data->materials[m], NULL, anim_flag, 0);
+        pf_build += g3d_prof_now() - z0;
         if (!sm)
             continue;
         meshes[sub] = *sm;           /* copy mesh struct into the array */
         free(sm);
+        z0 = g3d_prof_now();
         textures[sub] = gltf_load_base_color(&data->materials[m], filepath);
-        if (outline) outline[sub] = (unsigned char)gltf_is_outline_material(&data->materials[m]);
+        pf_tex += g3d_prof_now() - z0;
+        if (outline) outline[sub] = (unsigned char)(gltf_is_outline_material(&data->materials[m]) ? 1 : (gltf_is_water_material(&data->materials[m]) ? 2 : 0));
         sub++;
     }
     /* Primitives without a material */
@@ -903,7 +1101,9 @@ G3DModel *g3d_gltf_load(const char *filepath) {
         }
     }
 
-    if (sub == 0) {
+    /* Un modelo cuyas UNICAS piezas cuelgan de un nodo animado (una caja que gira, una concha) no tiene mallas fijas: sub == 0 aqui, pero
+       las piezas animadas se anaden mas abajo. Solo es un error si tampoco hay piezas animadas. */
+    if (sub == 0 && anim_node_meshes == 0) {
         fprintf(stderr, "G3D: glTF has no triangle geometry: %s\n", filepath);
         free(anim_flag); free(meshes); free(textures); cgltf_free(data);
         return NULL;
@@ -940,24 +1140,34 @@ G3DModel *g3d_gltf_load(const char *filepath) {
                diag/6 measured on Bistro at street level: finer cells buy almost
                no extra triangle savings (-16% at diag/6 vs -20% at diag/12) but
                cost far more draw calls (341 vs 586). Coarse wins. */
-            cell = (diag > 40.0f) ? (diag / 6.0f) : 0.0f;
+            /* Threshold raised from 40 to 150: props this size (pirate_ship,
+               medieval_house) were chunked into 6x6 pieces and each piece was
+               uploaded separately, which dominated load time on PS5. */
+            cell = (diag > 150.0f) ? (diag / 6.0f) : 0.0f;
         }
         if (cell > 0.0f) {
-            chunk_model(&meshes, &textures, &sub, cell);
+            chunk_model(&meshes, &textures, &sub, cell, &outline);
             /* The chunked arrays are sized exactly: make room for the animated
                node submeshes appended after the recenter. */
             if (anim_node_meshes > 0) {
                 meshes = (G3DMesh *)realloc(meshes, (size_t)(sub + anim_node_meshes) * sizeof(G3DMesh));
                 textures = (void **)realloc(textures, (size_t)(sub + anim_node_meshes) * sizeof(void *));
+                if (outline) {
+                    outline = (unsigned char *)realloc(outline, (size_t)(sub + anim_node_meshes) + 1);
+                    if (outline) memset(outline + sub, 0, (size_t)anim_node_meshes + 1);
+                }
             }
         }
     }
 
+    printf("G3D: PROF gltf %s: build_submesh=%.1fms base_color_textures=%.1fms\n", filepath, pf_build, pf_tex);
+    gltf_ph("submeshes_and_chunk");
     /* Center on X/Z, rest on Y=0, upload. Capture the offset so skinned models
        (whose bind_pos stays un-offset) can re-apply it after skinning. */
     float off[3] = {0, 0, 0};
     model_recenter_upload_off(meshes, sub, off);
 
+    gltf_ph("recenter_upload");
     /* Build one LOCAL-space submesh per animated node (after recenter so it is
        NOT baked/offset). Its AABB is stored in model space (rest node world +
        off) so frustum culling still works; the renderer applies node_global
@@ -965,8 +1175,19 @@ G3DModel *g3d_gltf_load(const char *filepath) {
     for (cgltf_size ni = 0; ni < data->nodes_count; ni++) {
         if (!anim_flag[ni]) continue;
         cgltf_node *node = &data->nodes[ni];
-        G3DMesh *sm = build_submesh(data, NULL, node, NULL, 1);
-        if (!sm) continue;
+        /* materiales distintos de las primitivas de este nodo (una submalla por cada uno) */
+        cgltf_material *mats_n[64]; int nm_n = 0;
+        for (cgltf_size pi = 0; pi < node->mesh->primitives_count && nm_n < 64; pi++) {
+            cgltf_material *pm = node->mesh->primitives[pi].material;
+            int ya = 0;
+            for (int q = 0; q < nm_n; q++) if (mats_n[q] == pm) { ya = 1; break; }
+            if (!ya) mats_n[nm_n++] = pm;
+        }
+        for (int mi = 0; mi < nm_n; mi++) {
+            g_node_mat_filter = 1; g_node_mat = mats_n[mi];
+            G3DMesh *sm = build_submesh(data, NULL, node, NULL, 1);
+            g_node_mat_filter = 0;
+            if (!sm) continue;
         sm->anim_node = (int)ni;
         float M[16];
         cgltf_node_transform_world(node, M);   /* rest world transform */
@@ -987,10 +1208,10 @@ G3DModel *g3d_gltf_load(const char *filepath) {
         g3d_mesh_upload_gpu(sm);
         meshes[sub] = *sm;
         free(sm);
-        cgltf_material *nmat = (node->mesh->primitives_count > 0)
-                             ? node->mesh->primitives[0].material : NULL;
-        textures[sub] = nmat ? gltf_load_base_color(nmat, filepath) : NULL;
+        textures[sub] = mats_n[mi] ? gltf_load_base_color(mats_n[mi], filepath) : NULL;
+        if (outline && gltf_is_water_material(mats_n[mi])) outline[sub] = 2;      /* agua animada: sin colision */
         sub++;
+        }
     }
     free(anim_flag);
 
@@ -1004,10 +1225,15 @@ G3DModel *g3d_gltf_load(const char *filepath) {
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
 
     /* Skeleton + animations (while cgltf data is still alive) */
+    gltf_ph("anim_nodes_pre_skeleton");
     if (build_skeleton(data, model)) {
         model->skin_offset[0] = off[0];
         model->skin_offset[1] = off[1];
         model->skin_offset[2] = off[2];
+        /* Modelo con animacion de nodos pero sin esqueleto (puertas, aspas...): node_global nace sin inicializar y el
+           renderizador lo aplica a las piezas animadas, que salian invisibles hasta la primera animacion. Se calcula el reposo. */
+        if (!model->skinned)
+            g3d_model_rest_pose(model);
     }
 
     printf("G3D: glTF loaded: %s (%d submeshes, images=%d materials=%d, h=%.2f, anims=%d, joints=%d)\n",
@@ -1015,6 +1241,9 @@ G3DModel *g3d_gltf_load(const char *filepath) {
            meshes[0].aabb_max[1] - meshes[0].aabb_min[1],
            model->animation_count, model->joint_count);
 
+    gltf_ph("skeleton_and_nodes");
+    g3d_texture_flush_pending();   /* GL handles for every texture queued above */
+    gltf_ph("texture_flush");
     cgltf_free(data);
     return model;
 }
@@ -1097,9 +1326,13 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     printf("G3D: glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
            filepath, sub, mc);
 
+    g3d_texture_flush_pending();   /* GL handles for every texture queued above */
     cgltf_free(data);
     return model;
 }
+
+
+G3DModel *g3d_gltf_load_shared(const char *filepath) { return g3d_gltf_load(filepath); }
 
 void g3d_gltf_free(G3DModel *model) {
     if (!model)
