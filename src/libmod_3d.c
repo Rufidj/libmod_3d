@@ -1222,6 +1222,12 @@ int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params) { g3d_fx_clear(); return 1; }
+int64_t g3d_fx_explosion_bgd(INSTANCE *my, int64_t *params) {
+    g3d_fx_explosion(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+    return 1;
+}
+#include "libmod_3d_heat.h"
+int64_t g3d_set_heat_haze_bgd(INSTANCE *my, int64_t *params) { g3d_heat_set_enabled((int)params[0]); return 1; }
 #include "libmod_3d_decal.h"
 #include "libmod_3d_cascade.h"
 #include "libmod_3d_water_field.h"

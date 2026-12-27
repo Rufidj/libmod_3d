@@ -532,6 +532,8 @@ int64_t g3d_waterfall_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_set_clip_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fx_emit_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_fx_explosion_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_heat_haze_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params);
@@ -1040,6 +1042,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_FIRE_CLEAR", "", TYPE_INT, g3d_fire_clear_bgd),
     FUNC("G3D_FX_EMIT", "IIFFFFFFFFFFFFFF", TYPE_INT, g3d_fx_emit_bgd),
     FUNC("G3D_FX_CLEAR", "", TYPE_INT, g3d_fx_clear_bgd),
+    FUNC("G3D_FX_EXPLOSION", "FFFF", TYPE_INT, g3d_fx_explosion_bgd),   /* x, y, z, size (1 = a car) */
+    FUNC("G3D_SET_HEAT_HAZE", "I", TYPE_INT, g3d_set_heat_haze_bgd),   /* 0 = no shimmering air over fires */
     FUNC("G3D_DECAL_ADD", "FFFFFFFFFFFF", TYPE_INT, g3d_decal_add_bgd),
     FUNC("G3D_DECAL_CLEAR", "", TYPE_INT, g3d_decal_clear_bgd),
     FUNC("G3D_DECAL_COUNT", "", TYPE_INT, g3d_decal_count_bgd),
