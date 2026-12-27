@@ -11,7 +11,7 @@ Uso: gen_native.py <carpeta de salida> <carpeta de libg3dnative para @libdir: ru
 import os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
-g3d = os.path.dirname(here)
+g3d = os.path.join(os.path.dirname(here), 'src')
 out, libdir = sys.argv[1], sys.argv[2]
 if not libdir.startswith('$'):   # '${DIR}/..' = relativa a la carpeta del .bgdn (bgd3c la expande)
     libdir = os.path.abspath(libdir)

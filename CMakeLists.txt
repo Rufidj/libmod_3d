@@ -130,7 +130,7 @@ if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_pa
     set(USE_JOLT OFF)
 endif()
 if(USE_JOLT AND NOT IS_VITA)
-    list(APPEND SOURCES_LIBMOD_3D libmod_3d_jolt.cpp)
+    list(APPEND SOURCES_LIBMOD_3D src/libmod_3d_jolt.cpp)
 endif()
 
 # libmod_3d_shader.c, and libmod_3d_fsr.c/libmod_3d_smaa.c (via the
@@ -139,7 +139,7 @@ endif()
 # too - none of that is valid C, so all four need the C++ front end
 # regardless of their .c extension. Harmless everywhere: CMake passes -x c++
 # for them and otherwise compiles identically.
-set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(src/libmod_3d_shader.c src/libmod_3d_fsr.c src/libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
 include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
@@ -182,9 +182,9 @@ endif()
 # ----------------------------------------------------------------------------
 if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     set(SOURCES_G3D ${SOURCES_LIBMOD_3D})
-    list(REMOVE_ITEM SOURCES_G3D libmod_3d.c)
+    list(REMOVE_ITEM SOURCES_G3D src/libmod_3d.c)
     add_library(g3d STATIC EXCLUDE_FROM_ALL ${SOURCES_G3D})
-    target_include_directories(g3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(g3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
     set_target_properties(g3d PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/g3d)
     if(USE_JOLT)
@@ -206,7 +206,6 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L cpu      (no window needed)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L gpu      (open a window: needs a display)
     # ------------------------------------------------------------------------
-    # tests/test_rhi_*.c, test_vk_scene.c and test_gpu2d.c have their own scripts (tests/run_*.sh).
     option(G3D_TESTS "libmod_3d: build the tests in tests/ and register them in ctest" OFF)
     if(G3D_TESTS)
         enable_testing()
@@ -218,7 +217,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
             test_water_falls_scale test_water_fft test_water_foam_excess
             test_water_foam_persist test_water_gl test_water_legacy_off test_water_no_wall
             test_water_plain_foam test_water_shore_visible test_water_splash test_water_underwater
-            test_water_wave_dir test_water_falls_rock test_water_falls_spray)
+            test_water_wave_dir test_water_falls_rock test_water_falls_spray test_rhi_texture)
         add_custom_target(g3d_tests)
         foreach(t ${G3D_TESTS_CPU} ${G3D_TESTS_GPU})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
@@ -230,6 +229,15 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         # counts the drops by intercepting the particle system (see the test)
         target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
         target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
+        # RHI checks run by hand (they compare GL against Vulkan): tests/run_rhi_vk.sh and tests/run_vk_scene.sh build them
+        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d)
+        add_custom_target(g3d_tests_rhi)
+        foreach(t ${G3D_TESTS_RHI})
+            add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
+            target_link_libraries(${t} g3d)
+            set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests)
+            add_dependencies(g3d_tests_rhi ${t})
+        endforeach()
         set_tests_properties(${G3D_TESTS_CPU} PROPERTIES LABELS cpu TIMEOUT 120)
         set_tests_properties(${G3D_TESTS_GPU} PROPERTIES LABELS gpu TIMEOUT 300)
     endif()

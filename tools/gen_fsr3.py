@@ -10,12 +10,12 @@ reescritas al dialecto GLSL del RHI de libmod_3d, que compila igual en OpenGL 4.
 Cada pasada se preprocesa entera con glslangValidator -E (macros, #include, #if), asi el texto que llega al driver no
 depende de guardas de inclusion. Se escribe tambien la tabla de enlaces de cada pasada (nombre GLSL -> recurso FSR).
 
-Uso: gen_fsr3.py  (desde cualquier carpeta; escribe ../libmod_3d_fsr3_shaders.h)"""
+Uso: gen_fsr3.py  (desde cualquier carpeta; escribe ../src/libmod_3d_fsr3_shaders.h)"""
 import os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FFX = os.path.join(os.path.dirname(HERE), 'third_party', 'fsr3')
-OUT = os.path.join(os.path.dirname(HERE), 'libmod_3d_fsr3_shaders.h')
+OUT = os.path.join(os.path.dirname(HERE), 'src', 'libmod_3d_fsr3_shaders.h')
 
 # pasada -> (fichero, definiciones extra, mips de SPD que usa)
 PASSES = [

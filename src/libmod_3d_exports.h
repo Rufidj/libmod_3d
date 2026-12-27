@@ -1277,15 +1277,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_LOG_LEVEL", "I", TYPE_INT, g3d_set_log_level_bgd),     /* 0 off, 1 errors, 2 + warnings (default), 3 + info, 4 + debug (PERF, TIMING); returns the previous one */
     FUNC(NULL, NULL, 0, NULL)};
 
-#ifdef __BGD3__
-/* En BennuGD3 las locales de los procesos 3D (x, y, z, graph, file, alpha, flags...) las define libmod_gfx:
-   al importar libmod_3d se carga tambien, como en el interprete. Sin esto, bgd3c -t c fallaba con
-   "la variable local 'x' no existe en el programa" si el juego no importaba libmod_gfx. */
+/* In BennuGD3 the locals of the 3D processes (x, y, z, graph, file, alpha, flags...) are defined by libmod_gfx:
+   importing libmod_3d loads it too, as the interpreter does. Without this, bgd3c -t c failed with
+   "local variable 'x' does not exist" when the game did not import libmod_gfx. Empty in BennuGD2, but always
+   defined: the static builds (web, Vita) reference it from their generated module table. */
 char * __bgdexport( libmod_3d, modules_dependency )[] = {
+#ifdef __BGD3__
     "libmod_gfx",
+#endif
     NULL
 };
-#endif
 
 /* Hooks del módulo */
 void __bgdexport( libmod_3d, module_initialize )();
