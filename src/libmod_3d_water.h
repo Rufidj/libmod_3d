@@ -180,6 +180,7 @@ int g3d_water_ensure_field(void);
 
 /* Free GPU resources. */
 void g3d_water_shutdown(void);
+void g3d_water_destroy(void);
 
 #ifdef __cplusplus
 }

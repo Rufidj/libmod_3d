@@ -1513,6 +1513,14 @@ void g3d_water_shutdown(void) {
     g_water.initialized = 0;
 }
 
+/* Removes all the water, the field built over the terrain included: the next G3D_WATER_CREATE starts from scratch
+   over the terrain registered then. */
+void g3d_water_destroy(void) {
+    g3d_water_shutdown();
+    g3d_waterfield_shutdown();
+    g_field_is_open_sea = 0;
+}
+
 /* ===================================================================================================================
    AUTOMATIC WAKE: whatever moves through the water deforms it by itself (g3d_entity_set_wake)
    Every frame (g3d_water_wake_auto, from the renderer) the flagged entities are checked: if they touch the water they push

@@ -581,6 +581,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_WATER_CREATE` | `FFI`→I | Creates a water surface `(level, size, resolution)`. |
+| `G3D_WATER_DESTROY` | (—)→I | Removes all the water, the field built over the terrain included. Afterwards `G3D_WATER_CREATE` creates it from scratch over the current terrain. |
 | `G3D_WATER_SET_WAVES` | `FFF`→I | Wave parameters `(amplitude, frequency, speed)`. |
 | `G3D_WATER_SET_COLOR` | `FFFFFF`→I | Water color (shallow/deep). |
 | `G3D_WATER_SET_ENABLED` | `I`→I | Enables/disables the water. |
