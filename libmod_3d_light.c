@@ -198,7 +198,7 @@ int *g3d_light_impl_get_all(int *count) {
 
     for (int i = 0; i < g_light_count; i++) {
         if (g_lights[i].active) {
-            light_ids[idx++] = i;
+            light_ids[idx++] = i + 1;
         }
     }
 

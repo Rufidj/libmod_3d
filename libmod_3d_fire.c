@@ -126,7 +126,7 @@ int g3d_fire_add(float x, float y, float z, float size) {
     f->active = 1;
     /* warm flickering point light at the flame's heart */
     f->light = g3d_light_impl_create(1 /* point */, 1.0f, 0.55f, 0.22f);
-    if (f->light >= 0) {
+    if (f->light > 0) {
         g3d_light_impl_set_position(f->light, x, y + f->size * 0.5f, z);
         g3d_light_impl_set_range(f->light, f->size * 14.0f);
         g3d_light_impl_set_intensity(f->light, f->base_int);
@@ -153,7 +153,7 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     /* flicker the torch lights */
     for (int i = 0; i < g_nfire; i++) {
         Fire *f = &g_fires[i];
-        if (!f->active || f->light < 0) continue;
+        if (!f->active || f->light <= 0) continue;
         float s = f->seed * 6.28f;
         float fl = 0.80f + 0.14f * sinf(t * 11.0f + s) + 0.08f * sinf(t * 23.0f + s * 2.0f)
                         + 0.05f * sinf(t * 41.0f + s * 3.7f);
