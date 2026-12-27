@@ -13,10 +13,10 @@
  *     values are checked like any other: on Android arm64 heap pointers carry a
  *     tag in the top byte and are negative as an int64;
  *   - an object of that type that is alive gives its pointer;
- *   - anything else gives NULL and raises an error (g3d_raise): in BennuGD3 it
- *     goes to ONERROR (fatal without a handler, as a wrong process id); in
- *     BennuGD2 it is printed once per function and the call does nothing.
- * A mesh is also valid when it lies inside the mesh array of a live model.
+ *   - anything else gives NULL, silently: the call returns false and
+ *     G3D_ERROR() says why. Only with G3D_SET_STRICT(1) is it raised too
+ *     (BennuGD3: ONERROR; BennuGD2: printed once per function).
+ * The meshes of a model are registered when the program asks for one of them.
  *
  * Limitation: identifiers are addresses. If an object is freed and a new one of the same type is allocated at the same
  * address, the old identifier is accepted and names the new object (it no longer crashes, but it is not detected).
@@ -49,6 +49,8 @@ enum {
 
 void  g3d_handle_add(int type, const void *p);
 void  g3d_handle_del(const void *p);
+/* Forget the elements of a model's mesh array, before it is freed or moved. */
+void  g3d_handle_del_meshes(const void *model);      /* a G3DModel */
 int   g3d_handle_valid(int type, const void *p);
 void *g3d_handle_get(int type, int64_t value, const char *fn);
 
@@ -63,7 +65,11 @@ void  g3d_raise(int code, const char *fmt, ...)
     ;
 const char *g3d_last_error(void);
 
-/* Strict mode (G3D_SET_STRICT): load failures are errors too, not only a 0. */
+/* Identifier check (G3D_SET_CHECK), on by default. Off: G3D_AS() takes the value as the address without looking it up,
+ * for a finished program. A freed, invented or wrong-type identifier then crashes it or corrupts memory. */
+void  g3d_set_check(int on);
+
+/* Strict mode (G3D_SET_STRICT): invalid identifiers and load failures are raised, not only returned. */
 void  g3d_set_strict(int on);
 int   g3d_strict(void);
 /* A loader returned NULL: remember why and, in strict mode, raise it. */

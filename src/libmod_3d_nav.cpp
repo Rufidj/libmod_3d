@@ -482,12 +482,16 @@ int g3d_nav_agent_add(float x, float y, float z, float radius, float height, flo
     int a = g_crowd->addAgent(np, &ap);
     if (a < 0) return -1;
     g_ag[a].on = 1; g_ag[a].has_target = 0;
-    return a;
+    return a + 1;   /* ids start at 1 */
 }
 
-void g3d_nav_agent_remove(int a) { if (ag_ok(a)) { g_crowd->removeAgent(a); g_ag[a].on = 0; } }
+void g3d_nav_agent_remove(int id) {
+    const int a = id - 1;
+    if (ag_ok(a)) { g_crowd->removeAgent(a); g_ag[a].on = 0; } }
 
-int g3d_nav_agent_target(int a, float x, float y, float z) {
+int g3d_nav_agent_target(int id, float x, float y, float z) {
+    const int a = id - 1;
+    
     if (!ag_ok(a)) return 0;
     float p[3] = { x, y, z }, np[3];
     dtPolyRef r = nearest(p, np); if (!r) return 0;
@@ -496,9 +500,13 @@ int g3d_nav_agent_target(int a, float x, float y, float z) {
     return 1;
 }
 
-void g3d_nav_agent_stop(int a) { if (ag_ok(a)) { g_crowd->resetMoveTarget(a); g_ag[a].has_target = 0; } }
+void g3d_nav_agent_stop(int id) {
+    const int a = id - 1;
+    if (ag_ok(a)) { g_crowd->resetMoveTarget(a); g_ag[a].has_target = 0; } }
 
-void g3d_nav_agent_teleport(int a, float x, float y, float z) {
+void g3d_nav_agent_teleport(int id, float x, float y, float z) {
+    const int a = id - 1;
+    
     if (!ag_ok(a)) return;
     float p[3] = { x, y, z }, np[3];
     dtPolyRef r = nearest(p, np); if (!r) return;
@@ -508,18 +516,22 @@ void g3d_nav_agent_teleport(int a, float x, float y, float z) {
     memset(ag->vel, 0, sizeof ag->vel); memset(ag->dvel, 0, sizeof ag->dvel); memset(ag->nvel, 0, sizeof ag->nvel);
     ag->nneis = 0; ag->topologyOptTime = 0; ag->targetReplanTime = 0; ag->ncorners = 0;
     ag->state = DT_CROWDAGENT_STATE_WALKING;
-    if (g_ag[a].has_target) g3d_nav_agent_target(a, g_ag[a].target[0], g_ag[a].target[1], g_ag[a].target[2]);
+    if (g_ag[a].has_target) g3d_nav_agent_target(id, g_ag[a].target[0], g_ag[a].target[1], g_ag[a].target[2]);
     else g_crowd->resetMoveTarget(a);
 }
 
-void g3d_nav_agent_set_speed(int a, float speed) {
+void g3d_nav_agent_set_speed(int id, float speed) {
+    const int a = id - 1;
+    
     if (!ag_ok(a) || speed <= 0.0f) return;
     dtCrowdAgentParams p = g_crowd->getAgent(a)->params;
     p.maxSpeed = speed; p.maxAcceleration = speed * 4.0f;
     g_crowd->updateAgentParameters(a, &p);
 }
 
-int g3d_nav_agent_get(int a, float *x, float *y, float *z, float *vx, float *vy, float *vz) {
+int g3d_nav_agent_get(int id, float *x, float *y, float *z, float *vx, float *vy, float *vz) {
+    const int a = id - 1;
+    
     if (!ag_ok(a)) return 0;
     const dtCrowdAgent *ag = g_crowd->getAgent(a);
     if (x) *x = ag->npos[0]; if (y) *y = ag->npos[1]; if (z) *z = ag->npos[2];
@@ -527,7 +539,9 @@ int g3d_nav_agent_get(int a, float *x, float *y, float *z, float *vx, float *vy,
     return 1;
 }
 
-int g3d_nav_agent_state(int a) {
+int g3d_nav_agent_state(int id) {
+    const int a = id - 1;
+    
     if (!ag_ok(a)) return -1;
     if (!g_ag[a].has_target) return 0;
     const dtCrowdAgent *ag = g_crowd->getAgent(a);

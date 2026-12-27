@@ -95,6 +95,8 @@ lights are slot numbers instead: a wrong one is not an error, the call does noth
 Loads (`G3D_LOAD_GLTF`, `G3D_LOAD_TEXTURE`...) return `-1` when they fail (`G3D_LVL_LOAD` returns `0`; the table
 is in `docs/API.md`); `G3D_ERROR()` gives the reason
 and `G3D_SET_STRICT(1)` makes load failures errors too.
+`G3D_SET_CHECK(0)` turns the identifier check off (it is on by default): only for a finished program, because a bad
+identifier then crashes it.
 
 ## Console messages
 

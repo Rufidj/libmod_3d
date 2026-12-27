@@ -35,10 +35,13 @@ static void tree_dirty(int id, unsigned char bits) {   /* id and its ancestors m
 }
 
 int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z) {
+    if (!g3d_scene_impl_get(scene_id))
+        return -1;                                 /* the scene does not exist */
+
     /* Reuse a freed slot first (long-running games spawn/despawn constantly:
        projectiles, fracture chunks, particles). */
     int entity_id = -1;
-    for (int i = 0; i < g_entity_count; i++) {
+    for (int i = 1; i < g_entity_count; i++) {
         if (!g_entities[i].active) { entity_id = i; break; }
     }
     if (entity_id < 0) {
@@ -46,6 +49,7 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
             g3d_log(G3D_LOG_ERROR, "Max entities reached\n");
             return -1;
         }
+        if (g_entity_count == 0) g_entity_count = 1;   /* id 0 is never handed out: it means all / none */
         entity_id = g_entity_count++;
     }
     G3DEntity *entity = &g_entities[entity_id];
@@ -668,7 +672,7 @@ static void dent_restaurar(int k) {
    Only the candidate triangles (near and with some long edge) are walked: the first child takes the parent's place and
    the rest go to the end. Writes into the copy's arrays while they fit (vcap, icap). *imin = first index position
    touched (to upload only that). */
-typedef struct { uint32_t a, b, m; } DentArista;
+typedef struct { uint32_t a, b, m, next; } DentArista;   /* edge a-b -> its midpoint vertex m */
 static int dent_arista_larga(const G3DVertex *V, uint32_t a, uint32_t b, float L2, float cx, float cy, float cz, float R) {
     const float *pa = V[a].position, *pb = V[b].position;
     float dx = pa[0] - pb[0], dy = pa[1] - pb[1], dz = pa[2] - pb[2];
@@ -678,11 +682,16 @@ static int dent_arista_larga(const G3DVertex *V, uint32_t a, uint32_t b, float L
     float rr = R + sqrtf(l2) * 0.5f;
     return mx * mx + my * my + mz * mz <= rr * rr;
 }
-static uint32_t dent_buscar(const DentArista *H, uint32_t cap, uint32_t a, uint32_t b) {
-    uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
-    uint32_t h = (lo * 2654435761u ^ hi * 40503u) & (cap - 1);
-    while (H[h].m != 0xFFFFFFFFu) { if (H[h].a == lo && H[h].b == hi) return H[h].m; h = (h + 1) & (cap - 1); }
-    return 0xFFFFFFFFu;
+/* Edges already split, in a table with a list per bucket: the link (head of a bucket or `next` of an entry) that
+   points to the edge lo-hi, or to the 0xFFFFFFFF at the end of its list */
+static uint32_t *dent_enlace(uint32_t *head, DentArista *H, uint32_t cap, uint32_t lo, uint32_t hi) {
+    uint32_t *link = &head[(lo * 2654435761u ^ hi * 40503u) & (cap - 1)];
+    while (*link != 0xFFFFFFFFu && !(H[*link].a == lo && H[*link].b == hi)) link = &H[*link].next;
+    return link;
+}
+static uint32_t dent_buscar(uint32_t *head, DentArista *H, uint32_t cap, uint32_t a, uint32_t b) {
+    uint32_t k = *dent_enlace(head, H, cap, a < b ? a : b, a < b ? b : a);
+    return k != 0xFFFFFFFFu ? H[k].m : 0xFFFFFFFFu;
 }
 static void dent_subdividir(G3DMesh *c, uint32_t vcap, uint32_t icap, float L, float cx, float cy, float cz, float R, uint32_t *imin) {
     float L2 = L * L;
@@ -703,9 +712,11 @@ static void dent_subdividir(G3DMesh *c, uint32_t vcap, uint32_t icap, float L, f
     for (int pasada = 0; pasada < 8 && ncand; pasada++) {
         uint32_t vc = c->vertex_count, ic = c->index_count;
         uint32_t cap = 1024; while (cap < ncand * 4 + 64) cap <<= 1;
-        DentArista *H = (DentArista *)malloc((size_t)cap * sizeof(DentArista));
+        /* one block: the edges (three per candidate at most) and after them the head of each bucket */
+        DentArista *H = (DentArista *)malloc((size_t)ncand * 3 * sizeof(DentArista) + (size_t)cap * sizeof(uint32_t));
         if (!H) break;
-        for (uint32_t k = 0; k < cap; k++) H[k].m = 0xFFFFFFFFu;
+        uint32_t *head = (uint32_t *)(H + (size_t)ncand * 3);
+        for (uint32_t k = 0; k < cap; k++) head[k] = 0xFFFFFFFFu;
         uint32_t nuevos = 0, extra = 0;
         for (uint32_t q = 0; q < ncand; q++) {
             uint32_t t = T[q];
@@ -713,15 +724,16 @@ static void dent_subdividir(G3DMesh *c, uint32_t vcap, uint32_t icap, float L, f
                 uint32_t a = I[t * 3 + e], b = I[t * 3 + (e + 1) % 3];
                 if (!dent_arista_larga(V, a, b, L2, cx, cy, cz, R)) continue;
                 uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
-                uint32_t h = (lo * 2654435761u ^ hi * 40503u) & (cap - 1);
-                while (H[h].m != 0xFFFFFFFFu && !(H[h].a == lo && H[h].b == hi)) h = (h + 1) & (cap - 1);
-                if (H[h].m == 0xFFFFFFFFu) { H[h].a = lo; H[h].b = hi; H[h].m = vc + nuevos++; }
+                uint32_t *link = dent_enlace(head, H, cap, lo, hi);
+                if (*link == 0xFFFFFFFFu) {
+                    H[nuevos] = (DentArista){ lo, hi, vc + nuevos, 0xFFFFFFFFu };
+                    *link = nuevos++;
+                }
                 extra += 3;                                   /* each split edge of a triangle gives it one more child */
             }
         }
         if (!nuevos || vc + nuevos > vcap || ic + extra > icap) { free(H); break; }   /* does not fit: stays as it is */
-        for (uint32_t k = 0; k < cap; k++) {
-            if (H[k].m == 0xFFFFFFFFu) continue;
+        for (uint32_t k = 0; k < nuevos; k++) {
             G3DVertex *A = &V[H[k].a], *B = &V[H[k].b], *M = &V[H[k].m];
             for (int j = 0; j < 3; j++) M->position[j] = (A->position[j] + B->position[j]) * 0.5f;
             float nl = 0.0f;
@@ -738,7 +750,7 @@ static void dent_subdividir(G3DMesh *c, uint32_t vcap, uint32_t icap, float L, f
             uint32_t t = T[q];
             uint32_t v[3] = { I[t * 3], I[t * 3 + 1], I[t * 3 + 2] }, m[3];
             int k = 0;
-            for (int e = 0; e < 3; e++) { m[e] = dent_buscar(H, cap, v[e], v[(e + 1) % 3]); if (m[e] != 0xFFFFFFFFu) k++; }
+            for (int e = 0; e < 3; e++) { m[e] = dent_buscar(head, H, cap, v[e], v[(e + 1) % 3]); if (m[e] != 0xFFFFFFFFu) k++; }
             uint32_t hijos[12]; int nh = 0;
             #define TRI(x, y, z) do { hijos[nh++] = (x); hijos[nh++] = (y); hijos[nh++] = (z); } while (0)
             if (k == 0) continue;

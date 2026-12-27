@@ -135,7 +135,7 @@ int g3d_cloth_create_oriented(float width, float height, int nx, int ny,
                               float dirx, float dirz) {
     if (nx < 2) nx = 2; if (ny < 2) ny = 2;
     int id = -1;
-    for (int k = 0; k < MAX_CLOTHS; k++) if (!g_cloths[k].active) { id = k; break; }
+    for (int k = 1; k < MAX_CLOTHS; k++) if (!g_cloths[k].active) { id = k; break; }
     if (id < 0) return -1;
     Cloth *c = &g_cloths[id];
     memset(c, 0, sizeof(*c));

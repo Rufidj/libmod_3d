@@ -64,7 +64,7 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
 int g3d_animator_create(G3DModel *model) {
     if (!model || model->node_count <= 0 || !model->node_cur_t || !model->node_global) return -1;
     int id = -1;
-    for (int i = 0; i < AN_MAX; i++) if (!g_an[i]) { id = i; break; }
+    for (int i = 1; i < AN_MAX; i++) if (!g_an[i]) { id = i; break; }
     if (id < 0) return -1;
     Animator *a = (Animator *)calloc(1, sizeof(Animator));
     if (!a) return -1;

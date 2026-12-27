@@ -740,7 +740,7 @@ int g3d_water_render_volume_add(float x0, float z0, float x1, float z1, float to
     g_wvol[g_wvol_n].top = fmaxf(top, bot); g_wvol[g_wvol_n].bot = fminf(top, bot);
     g_wvol[g_wvol_n].caus = caustics; g_wvol[g_wvol_n].post = wobble;
     g_wvol[g_wvol_n].tint[0] = r; g_wvol[g_wvol_n].tint[1] = g; g_wvol[g_wvol_n].tint[2] = b;
-    return g_wvol_n++;
+    return ++g_wvol_n;
 }
 void g3d_water_render_volume_clear(void) { g_wvol_n = 0; }
 int g3d_water_render_volume_at(float x, float y, float z, float *tint, float *wobble) {

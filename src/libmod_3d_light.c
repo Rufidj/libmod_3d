@@ -35,6 +35,7 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
     G3DLight *light = &g_lights[light_id];
 
     memset(light, 0, sizeof(G3DLight));
+    light_id++;      /* public ids start at 1: 0 means no light */
     light->id = light_id;
     light->type = type;
     light->active = 1;
@@ -65,10 +66,10 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
 }
 
 int g3d_light_impl_destroy(int light_id) {
-    if (light_id < 0 || light_id >= g_light_count)
+    if (light_id < 1 || light_id > g_light_count)
         return 0;
 
-    G3DLight *light = &g_lights[light_id];
+    G3DLight *light = &g_lights[light_id - 1];
 
     if (!light->active)
         return 0;
@@ -87,10 +88,10 @@ int g3d_light_impl_destroy(int light_id) {
 }
 
 G3DLight *g3d_light_impl_get(int light_id) {
-    if (light_id < 0 || light_id >= g_light_count)
+    if (light_id < 1 || light_id > g_light_count)
         return NULL;
 
-    G3DLight *light = &g_lights[light_id];
+    G3DLight *light = &g_lights[light_id - 1];
     if (!light->active)
         return NULL;
 
@@ -185,7 +186,7 @@ int *g3d_light_impl_get_all(int *count) {
 
     for (int i = 0; i < g_light_count; i++) {
         if (g_lights[i].active) {
-            light_ids[idx++] = i;
+            light_ids[idx++] = i + 1;
         }
     }
 

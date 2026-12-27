@@ -68,7 +68,7 @@ static Prefab *get(int id) {
 
 int g3d_prefab_create(const char *name) {
     int idx = -1;
-    for (int i = 0; i < MAX_PREFABS; i++) if (!g_pf[i].active) { idx = i; break; }
+    for (int i = 1; i < MAX_PREFABS; i++) if (!g_pf[i].active) { idx = i; break; }
     if (idx < 0) return -1;
     Prefab *p = &g_pf[idx];
     memset(p, 0, sizeof(*p));

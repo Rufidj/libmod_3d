@@ -259,17 +259,24 @@ int64_t g3d_entity_set_shadow(int64_t entity_id, int64_t enabled) {
 /* Camera wrappers - backed by a small camera pool */
 #define G3D_MAX_BGD_CAMERAS 16
 static G3DCamera *g_bgd_cameras[G3D_MAX_BGD_CAMERAS] = {0};
-static int g_bgd_camera_count = 0;
+static int g_bgd_camera_count = 0;   /* high-water mark */
+static int g_bgd_camera_next  = 0;   /* circular hint */
 
 G3DCamera *g3d_bgd_camera_get(int id) {
-    if (id < 0 || id >= g_bgd_camera_count)
+    if (id < 1 || id > g_bgd_camera_count)      /* public ids start at 1: 0 means no camera */
         return NULL;
-    return g_bgd_cameras[id];
+    return g_bgd_cameras[id - 1];
 }
 
 int64_t g3d_camera_create(void) {
     
-    if (g_bgd_camera_count >= G3D_MAX_BGD_CAMERAS)
+    /* Circular next-fit: start from the hint, wrap, try every slot once */
+    int id = -1;
+    for (int i = 0; i < G3D_MAX_BGD_CAMERAS; i++) {
+        int candidate = (g_bgd_camera_next + i) % G3D_MAX_BGD_CAMERAS;
+        if (!g_bgd_cameras[candidate]) { id = candidate; break; }
+    }
+    if (id < 0)
         return -1;
 
     G3DCamera *cam = g3d_camera_impl_create(G3D_CAMERA_PERSPECTIVE);
@@ -280,9 +287,24 @@ int64_t g3d_camera_create(void) {
     g3d_camera_set_perspective(cam, 60.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
     g3d_camera_set_position_impl(cam, vec3_make(0, 0, 0));
 
-    int id = g_bgd_camera_count++;
     g_bgd_cameras[id] = cam;
-    return id;
+    g_bgd_camera_next = (id + 1) % G3D_MAX_BGD_CAMERAS;
+    if (id >= g_bgd_camera_count)
+        g_bgd_camera_count = id + 1;
+    return id + 1;
+}
+
+int64_t g3d_camera_release(int64_t camera_id) {
+    G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
+    if (!cam)
+        return 0;
+    if (g3d_renderer_get_camera() == cam)
+        g3d_renderer_set_camera(NULL);   /* never leave the renderer with a freed camera */
+    g3d_camera_free(cam);
+    g_bgd_cameras[camera_id - 1] = NULL;
+    while (g_bgd_camera_count > 0 && !g_bgd_cameras[g_bgd_camera_count - 1])
+        g_bgd_camera_count--;
+    return 1;
 }
 
 int64_t g3d_camera_set_active(int64_t camera_id) {
@@ -508,6 +530,7 @@ int64_t g3d_model_load_fbx(const char *filename) {
 int64_t g3d_model_mesh(G3DModel *model) {
     if (!model || model->mesh_count == 0)
         return -1;
+    g3d_handle_add(G3D_HT_G3DMesh, &model->meshes[0]);
     return (int64_t)(intptr_t)&model->meshes[0];
 }
 
@@ -626,6 +649,7 @@ float g3d_model_size(G3DModel *model) {
 int64_t g3d_model_submesh(G3DModel *model, int i) {
     if (!model || i < 0 || i >= (int)model->mesh_count)
         return -1;
+    g3d_handle_add(G3D_HT_G3DMesh, &model->meshes[i]);
     return (int64_t)(intptr_t)&model->meshes[i];
 }
 
@@ -1038,6 +1062,10 @@ int64_t g3d_model_load_md3(const char *filename) {
 }
 
 /* Material wrappers */
+int64_t g3d_material_destroy(int material_id) {
+    return g3d_material_impl_destroy(material_id);
+}
+
 int64_t g3d_material_create(void) {
     
     return g3d_material_impl_create();
@@ -1607,6 +1635,10 @@ int64_t g3d_light_create_type(int64_t type) {
 int64_t g3d_light_create(int type, float r, float g, float b) {
     
     return g3d_light_impl_create(type, r, g, b);
+}
+
+int64_t g3d_light_destroy(int light_id) {
+    return g3d_light_impl_destroy(light_id);
 }
 
 int64_t g3d_light_set_position(int light_id, float x, float y, float z) {

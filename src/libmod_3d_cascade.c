@@ -336,7 +336,7 @@ static Cascade *ca_get(int id) {
 }
 
 int g3d_cascade_add(float x, float y, float z, float dx, float dz, float width, float drop) {
-    for (int i = 0; i < G3D_MAX_CASCADES; i++) {
+    for (int i = 1; i < G3D_MAX_CASCADES; i++) {
         Cascade *c = &CA.c[i];
         if (c->active) continue;
         memset(c, 0, sizeof(*c));
