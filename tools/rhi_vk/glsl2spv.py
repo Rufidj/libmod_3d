@@ -36,10 +36,10 @@ def run(cmd, inp=None):
 
 def preprocess(src, ext):
     # -E preprocesa (macros, #if); lo hacemos por fichero temporal
-    tmp = '/tmp/_g2s_%d.%s' % (os.getpid(), ext)
+    tmp = os.path.join(os.environ.get('TMPDIR') or '/tmp', '_g2s_%d.%s' % (os.getpid(), ext))
     open(tmp, 'w').write(src)
     rc, out, err = run(['glslangValidator', '-E', '-S', STAGE[ext], tmp])
-    os.unlink(tmp)
+    if not os.environ.get('G3D_SPV_KEEP'): os.unlink(tmp)
     if rc != 0:
         raise RuntimeError('preprocess %s: %s%s' % (ext, out, err))
     return out
