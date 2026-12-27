@@ -2883,7 +2883,8 @@ void g3d_renderer_render(void) {
     G3D_STG("r_rt_refl_pass");
     g3d_renderer_cloud_pass();
     rt_refl_composite_pending();
-    g3d_renderer_volfog_pass();   /* niebla volumetrica: delante de las nubes, antes de lo transparente */
+    /* with water, the fog goes after it (below): the water would paint over the light beams */
+    if (!g3d_water_is_enabled()) g3d_renderer_volfog_pass();
     G3D_STG("r_volfog_pass");
     G3D_STG("r_cloud_pass");
     /* Semi-transparent entities (alpha blended) AFTER opaque + sky so they aren't
@@ -2955,6 +2956,7 @@ void g3d_renderer_render(void) {
     G3D_STG("g3d_flow_render_pass");
     g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* cascadas de decorado */
     G3D_STG("g3d_cascade_render");
+    if (g3d_water_is_enabled()) g3d_renderer_volfog_pass();
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
