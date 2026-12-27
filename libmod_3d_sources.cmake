@@ -12,6 +12,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_gltf.c
     src/libmod_3d_trlevel.c
     src/libmod_3d_obj.c
+    src/libmod_3d_wld.c
     src/libmod_3d_fbx.c
     third_party/ufbx.c
     src/libmod_3d_camera.c

@@ -39,6 +39,7 @@
 #include "libmod_3d_weather.h"
 #include "libmod_3d_replay.h"
 #include "libmod_3d_obj.h"
+#include "libmod_3d_wld.h"
 #include "libmod_3d_fbx.h"
 #include "libmod_3d_flow.h"
 #include "libmod_3d_particles.h"
