@@ -1,7 +1,7 @@
 /*
  * libmod_3d_fire.c - Procedural shader fire + flickering torch light.
  */
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "libmod_3d_fire.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_light.h"
@@ -21,19 +21,19 @@ unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set
 #define FIRE_MAX 128
 
 typedef struct { float x, y, z, size; int owner; float seed; float base_int; int active;
-                 float smoke_acc, spark_acc; } Fire;   /* owner: entidad raiz del modelo que lo trajo (-1 = puesto desde el juego) */
+                 float smoke_acc, spark_acc; } Fire;   /* owner: root entity of the model that brought it (-1 = placed from the game) */
 
-#define FIRE_VIEW_DIST  170.0f   /* mas lejos ni se dibuja ni alumbra */
-#define FIRE_FX_DIST     60.0f   /* humo y chispas solo de los cercanos */
+#define FIRE_VIEW_DIST  170.0f   /* farther than this it neither draws nor lights */
+#define FIRE_FX_DIST     60.0f   /* smoke and sparks only from the near ones */
 
-/* el fuego cuenta si es de la escena activa (los de un modelo siguen a su entidad raiz) */
+/* the fire counts if it belongs to the active scene (those of a model follow their root entity) */
 static int fire_live(const Fire *f) {
     if (!f->active) return 0;
     if (f->owner < 0) return 1;
     G3DEntity *e = g3d_entity_impl_get(f->owner);
     return e && e->scene_id == g3d_scene_impl_get_active();
 }
-/* posicion de mundo: los de un modelo guardan la local y siguen a su raiz (se mueve, gira, origen flotante) */
+/* world position: those of a model store the local one and follow their root (moves, rotates, floating origin) */
 static Vec3 fire_pos(const Fire *f) {
     if (f->owner < 0) return vec3_make(f->x, f->y, f->z);
     Mat4 w = g3d_entity_impl_get_world_matrix(f->owner);
@@ -137,7 +137,7 @@ int g3d_fire_add_owned(float x, float y, float z, float size, int owner) {
 }
 int g3d_fire_add(float x, float y, float z, float size) { return g3d_fire_add_owned(x, y, z, size, -1); }
 
-/* la entidad se destruyo: fuera sus fuegos (se compacta la tabla) */
+/* the entity was destroyed: its fires go (the table is compacted) */
 void g3d_fire_owner_gone(int owner) {
     if (owner < 0 || g_nfire == 0) return;
     int n = 0;
@@ -145,7 +145,7 @@ void g3d_fire_owner_gone(int owner) {
     g_nfire = n;
 }
 
-/* la luz calida que parpadea de cada fuego va en la lista de luces del fotograma (no gasta luces del motor ni sombras) */
+/* the flickering warm light of each fire goes into the frame's light list (it uses no engine lights nor shadows) */
 void g3d_fire_frame_lights(Vec3 cam) {
     if (g_nfire == 0) return;
     float t = (float)g3d_ticks() / 1000.0f;
@@ -182,7 +182,7 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
 
     float t = (float)g3d_ticks() / 1000.0f;
 
-    /* que fuegos se ven: de la escena activa, cerca y delante de la camara */
+    /* which fires are visible: from the active scene, near and in front of the camera */
     static unsigned char vis[FIRE_MAX];
     static Vec3 wp[FIRE_MAX];
     Vec3 cp = camera->position, cf = g3d_camera_get_forward(camera);
@@ -193,8 +193,8 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
         wp[i] = fire_pos(f);
         float dx = wp[i].x - cp.x, dy = wp[i].y + f->size - cp.y, dz = wp[i].z - cp.z, d2 = dx*dx + dy*dy + dz*dz;
         if (d2 > FIRE_VIEW_DIST * FIRE_VIEW_DIST) continue;
-        if (d2 > FIRE_FX_DIST * FIRE_FX_DIST && dx*cf.x + dy*cf.y + dz*cf.z < 0.0f) continue;   /* detras: ni se dibuja */
-        vis[i] = d2 < FIRE_FX_DIST * FIRE_FX_DIST ? 2 : 1;   /* 2 = cerca: tambien humo y chispas */
+        if (d2 > FIRE_FX_DIST * FIRE_FX_DIST && dx*cf.x + dy*cf.y + dz*cf.z < 0.0f) continue;   /* behind: not even drawn */
+        vis[i] = d2 < FIRE_FX_DIST * FIRE_FX_DIST ? 2 : 1;   /* 2 = near: also smoke and sparks */
         nvis++;
     }
     Mat4 view = g3d_camera_get_view(camera);

@@ -37,15 +37,14 @@ static int entity_world_aabb(int eid, float *mn, float *mx) {
     return 1;
 }
 
-/* Brazo de camara con colision. Devuelve la distancia SEGURA entre el objetivo
-   y la camara: si el terreno o un collider se interponen, acerca la camara
-   hasta justo antes del estorbo.
-   El raycast normal solo mira las cajas de las entidades -- el terreno no --, y
-   por eso en tercera persona la camara se metia dentro de una loma y el
-   personaje desaparecia.
-   Se muestrea el segmento en vez de resolver la interseccion: el terreno es un
-   campo de alturas, no una superficie analitica, y una loma entre medias no la
-   detecta ningun test de extremos. */
+/* Camera boom with collision. Returns the SAFE distance between the target and
+   the camera: if the terrain or a collider gets in between, it moves the camera
+   in to just before the obstacle.
+   The normal raycast only looks at entity boxes -- not the terrain --, which is
+   why in third person the camera went into a hill and the character disappeared.
+   The segment is sampled instead of solving the intersection: the terrain is a
+   height field, not an analytic surface, and no endpoint test detects a hill in
+   between. */
 float g3d_camera_safe_distance(float tx, float ty, float tz,
                                float dx, float dy, float dz,
                                float dist, float radius) {
@@ -54,19 +53,19 @@ float g3d_camera_safe_distance(float tx, float ty, float tz,
     if (len < 1e-6f) return dist;
     dx /= len; dy /= len; dz /= len;
 
-    /* Primero lo que ya sabe resolver: cajas de entidades. */
+    /* First what it already knows how to solve: entity boxes. */
     float hit = g3d_collide_raycast(tx, ty, tz, dx, dy, dz, dist);
     float best = (hit >= 0.0f && hit < dist) ? hit : dist;
 
-    /* Y ahora el terreno, paso a paso. El margen deja la camara POR ENCIMA del
-       suelo, no rozandolo: pegada al terreno se ve el interior de la loma. */
+    /* And now the terrain, step by step. The margin leaves the camera ABOVE the
+       ground, not grazing it: glued to the terrain you see the inside of the hill. */
     const int PASOS = 24;
     for (int i = 1; i <= PASOS; i++) {
         float d = best * (float)i / (float)PASOS;
         float px = tx + dx*d, py = ty + dy*d, pz = tz + dz*d;
         float suelo = g3d_scene_terrain_height(px, pz);
         if (py - radius < suelo) {
-            /* Se para en el paso anterior, con un poco de holgura. */
+            /* Stops at the previous step, with a little slack. */
             float seguro = best * (float)(i-1) / (float)PASOS - radius * 0.5f;
             return seguro > 0.5f ? seguro : 0.5f;
         }

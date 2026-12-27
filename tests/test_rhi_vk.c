@@ -1,6 +1,6 @@
-/* Prueba del backend Vulkan del RHI frente al GL: misma escena por la API rhi, dos backends, se comparan las imagenes.
-   Uso (ver tests/run_rhi_vk.sh):  test_rhi_vk gl out_gl.ppm   |   G3D_SPV_DIR=... test_rhi_vk vk out_vk.ppm
-   Para preparar el SPIR-V: G3D_DUMP_SHADERS=dir test_rhi_vk gl x.ppm; tools/rhi_vk/glsl2spv.py dir spv */
+/* Test of the RHI Vulkan backend against GL: the same scene through the rhi API, two backends, images compared.
+   Usage (see tests/run_rhi_vk.sh):  test_rhi_vk gl out_gl.ppm   |   G3D_SPV_DIR=... test_rhi_vk vk out_vk.ppm
+   To prepare the SPIR-V: G3D_DUMP_SHADERS=dir test_rhi_vk gl x.ppm; tools/rhi_vk/glsl2spv.py dir spv */
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
 #include <GL/gl.h>
@@ -21,7 +21,7 @@ static const char *FS_TEX = "#version 330 core\nin vec2 vUV; out vec4 F; uniform
     "void main(){ F = texture(uTex, vUV) * uTint; }\n";
 
 static void shot(const char *path, int vk) {
-    if (vk) return;   /* lo escribe el backend (G3D_VK_SHOT) */
+    if (vk) return;   /* written by the backend (G3D_VK_SHOT) */
     unsigned char *px = malloc(W * H * 4); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
     FILE *f = fopen(path, "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
     for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(px + (y * W + x) * 4, 1, 3, f);
@@ -43,13 +43,13 @@ int main(int argc, char **argv) {
     char err[512];
     rhi_program *pc = rhi_program_create(&(rhi_program_desc){ VS_COL, NULL, NULL, FS_COL, NULL }, err, sizeof(err));
     rhi_program *pt = rhi_program_create(&(rhi_program_desc){ VS_TEX, NULL, NULL, FS_TEX, NULL }, err, sizeof(err));
-    if (!pc || !pt) { fprintf(stderr, "programa: %s\n", err); return 4; }
+    if (!pc || !pt) { fprintf(stderr, "program: %s\n", err); return 4; }
     float tri[] = { -0.8f, -0.8f, 0, 0,   0.8f, -0.8f, 1, 0,   0.0f, 0.8f, 0.5f, 1 };
     float quad[] = { -1, -1, 0, 0,   1, -1, 1, 0,   -1, 1, 0, 1,   1, 1, 1, 1 };
     int comps[2] = { 2, 2 }; rhi_buffer *b1, *b2;
     rhi_geometry *gt = rhi_geometry_create_floats(RHI_USAGE_STATIC, tri, sizeof(tri), 2, comps, &b1);
     rhi_geometry *gq = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 2, comps, &b2);
-    /* textura con mips: tablero 64x64 */
+    /* texture with mips: 64x64 checkerboard */
     rhi_texture_desc td = { RHI_FMT_RGBA8, 64, 64, 0, { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_LINEAR, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
     rhi_texture *tex = rhi_texture_create(&td); unsigned char chk[64 * 64 * 4];
     for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { int c = ((x / 8) + (y / 8)) & 1; unsigned char *p = chk + (y * 64 + x) * 4; p[0] = c ? 255 : 40; p[1] = c ? 200 : 60; p[2] = c ? 30 : 160; p[3] = 255; }
@@ -58,12 +58,12 @@ int main(int argc, char **argv) {
     rhi_target *rt = rhi_target_create(&rd);
     for (int frame = 0; frame < 2; frame++) {
         if (vk) rhi_vk_begin_frame();
-        /* pasada 1: destino fuera de pantalla, triangulo con degradado */
+        /* pass 1: offscreen target, triangle with a gradient */
         rhi_begin_pass(rt, 0, 0, 256, 256, RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, 0.1f, 0.1f, 0.5f, 1);
         rhi_set_depth_test(1); rhi_set_blend(RHI_BLEND_NONE);
         rhi_program_use(pc); rhi_uniform_float(pc, "uScale", 1.0f); rhi_uniform_vec4(pc, "uOff", 0, 0, 0, 0); rhi_uniform_vec4(pc, "uTint", 1, 1, 1, 1);
         rhi_draw(gt, RHI_TOPO_TRIANGLES, 0, 3);
-        /* pasada 2: pantalla */
+        /* pass 2: screen */
         rhi_begin_pass(NULL, 0, 0, W, H, RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, 0.25f, 0.25f, 0.25f, 1);
         rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE);
         rhi_program_use(pt); rhi_texture_bind(rhi_target_color(rt), 0); rhi_uniform_int(pt, "uTex", 0);

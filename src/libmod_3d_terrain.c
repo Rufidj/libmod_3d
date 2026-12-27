@@ -102,7 +102,7 @@ int g3d_terrain_set_hole(G3DMesh *m, float wx, float wz, float radius, int on) {
     for (int j = cj - rc; j <= cj + rc; j++)
         for (int i = ci - rc; i <= ci + rc; i++) {
             if (i < 0 || i >= grid || j < 0 || j >= grid) continue;
-            float cxw = (((float)i + 0.5f) / grid - 0.5f) * W;   /* centro de celda */
+            float cxw = (((float)i + 0.5f) / grid - 0.5f) * W;   /* cell center */
             float czw = (((float)j + 0.5f) / grid - 0.5f) * W;
             float dx = cxw - wx, dz = czw - wz;
             if (dx*dx + dz*dz <= radius * radius) {

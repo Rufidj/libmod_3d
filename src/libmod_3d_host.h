@@ -1,17 +1,17 @@
-/* libmod_3d_host.h - lo poco que el modulo (libmod_3d.c) usa del anfitrion: BennuGD2 o BennuGD3.
+/* libmod_3d_host.h - the little the module (libmod_3d.c) uses from the host: BennuGD2 or BennuGD3.
  *
- * El motor (g3d.h, g3d_api.c y el resto de .c) no conoce a ninguno de los dos. Solo el modulo
- * habla con el interprete, y lo hace con los mismos nombres en los dos: aqui se traducen los de
- * BennuGD2 a la API publica de libbgd3core (bgc_*). En BennuGD3 no se toca nada de su nucleo:
- * el modulo se compila aparte como libmod3_3d (bgdmodules/libmod_3d/CMakeLists.txt del fork de BennuGD3).
+ * The engine (g3d.h, g3d_api.c and the other .c files) knows neither. Only the module talks to the
+ * interpreter, and it does so with the same names in both: here the BennuGD2 names are translated to the
+ * public API of libbgd3core (bgc_*). Nothing of BennuGD3's core is touched: the module is built separately
+ * as libmod3_3d (bgdmodules/libmod_3d/CMakeLists.txt of the BennuGD3 fork).
  */
 #ifndef LIBMOD_3D_HOST_H
 #define LIBMOD_3D_HOST_H
 
 #ifdef G3D_NATIVE
-/* BennuGD3 en C nativo (bgd3c -t c): sin interprete. Los envoltorios de libmod_3d.c se compilan tal cual
-   contra libbgd3core: INSTANCE es bgc_instance y las cadenas son punteros (bgdcore/native_compat.h).
-   Los desplazamientos de las locales los rellena el @init del manifiesto con $loc() (bgd3/gen_native.py). */
+/* BennuGD3 in native C (bgd3c -t c): no interpreter. The wrappers of libmod_3d.c are compiled as they are
+   against libbgd3core: INSTANCE is bgc_instance and strings are pointers (bgdcore/native_compat.h).
+   The offsets of the locals are filled by the manifest's @init with $loc() (bgd3/gen_native.py). */
 #ifndef __BGD3__
 #define __BGD3__ 1
 #endif
@@ -49,11 +49,11 @@ typedef bgc_region REGION;
 #define renderer_offset_y               bgc_gfx_renderer_offset_y
 #define CPOINT_UNDEFINED                BGC_CPOINT_UNDEFINED
 
-/* El 3D dibuja con OpenGL en el contexto de SDL_gpu. BennuGD3 arranca con Vulkan si puede, y su
-   SDL_gpu Vulkan no expone el dispositivo ni la pasada de dibujo: ahi el 3D no puede dibujar. */
+/* The 3D draws with OpenGL in SDL_gpu's context. BennuGD3 starts with Vulkan if it can, and its
+   Vulkan SDL_gpu exposes neither the device nor the render pass: there the 3D cannot draw. */
 #define G3D_HOST_RENDERER()             bgc_gfx_get_renderer()
 
-/* El borrado aplazado (PS5/Vita) es un anadido de BennuGD2: en BennuGD3 no existe. */
+/* The deferred clear (PS5/Vita) is a BennuGD2 addition: it does not exist in BennuGD3. */
 #define G3D_HOST_NO_DEFERRED_CLEAR      1
 
 #else   /* BennuGD2 */

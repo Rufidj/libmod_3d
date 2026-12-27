@@ -1,4 +1,4 @@
-/* Las causticas deben ANADIR luz al fondo sumergido, y solo ahi. */
+/* Caustics must ADD light to the submerged bottom, and only there. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -40,10 +40,10 @@ int main(void){
     glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,col,0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,dep);
-    /* cuenca llena de agua: fondo a -8, mar a 0 */
-    /* Bajio somero, como el terreno del editor: aqui la absorcion apenas
-       atenua y las causticas llegan a plena intensidad. Con el fondo a 8 de
-       profundidad el fallo NO se reproduce -- la absorcion lo tapa. */
+    /* basin full of water: bottom at -8, sea at 0 */
+    /* Shallow shoal, like the editor's terrain: here absorption barely
+       attenuates and caustics arrive at full intensity. With the bottom 8 deep
+       the bug does NOT reproduce -- absorption hides it. */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++) terr[j*S+i]=-0.45f;
     g3d_waterfield_init(terr,S,WS);
     g3d_waterfield_set_sea_level(0.0f);
@@ -79,12 +79,12 @@ int main(void){
         if(pass==1){ FILE*f=fopen("caust.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f); }
     }
-    /* EL FALLO REAL: las causticas SOLO SUMAN luz, asi que si su patron se
-       vuelve coherente sobre un area grande el mar entero se va a blanco. Con
-       dos capas de ruido de escala parecida eso ocurre por BATIDO, y la mancha
-       barre la escena cada pocos segundos. Un solo fotograma no lo ve: hay que
-       recorrer el tiempo y quedarse con el peor. */
-    printf("0. las causticas nunca blanquean el mar\n");
+    /* THE REAL BUG: caustics ONLY ADD light, so if their pattern
+       becomes coherent over a large area the whole sea goes white. With
+       two noise layers of similar scale that happens through BEATING, and the blotch
+       sweeps the scene every few seconds. A single frame does not see it: time must
+       be walked and the worst kept. */
+    printf("0. caustics never whiten the sea\n");
     {
         long worst=0;
         g3d_water_render_set_caustics(1.6f);
@@ -104,19 +104,19 @@ int main(void){
             SDL_Delay(12);
         }
         char bb[160];
-        snprintf(bb,sizeof bb,"maximo %ld de %d pixeles casi blancos (%.1f%%)",
+        snprintf(bb,sizeof bb,"maximum %ld of %d almost white pixels (%.1f%%)",
                  worst,VW*VH,100.0*worst/(VW*VH));
-        check("ningun instante blanquea el mar", worst < (long)VW*VH/10, bb);
+        check("no instant whitens the sea", worst < (long)VW*VH/10, bb);
         g3d_water_render_set_caustics(1.6f);
     }
 
     char b[160];
-    printf("1. el pase de causticas\n");
+    printf("1. the caustics pass\n");
     snprintf(b,sizeof b,"luma %.2f -> %.2f",lum[0],lum[1]);
-    check("anaden luz al fondo sumergido", lum[1]>lum[0]+0.4, b);
-    check("no la quitan (solo suman)", lum[1]>=lum[0], "");
+    check("adds light to the submerged bottom", lum[1]>lum[0]+0.4, b);
+    check("does not remove it (only adds)", lum[1]>=lum[0], "");
     int e=0; while(glGetError()!=GL_NO_ERROR) e++;
-    check("sin errores GL", e==0, "");
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    check("no GL errors", e==0, "");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

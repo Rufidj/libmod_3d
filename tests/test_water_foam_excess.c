@@ -1,13 +1,13 @@
-/* El agua tiene que SEGUIR SIENDO AGUA.
-   Con la camara baja sobre un bajio -- una plataforma poco profunda, que es lo
-   que sale en casi cualquier mapa con nivel de mar -- la espuma tapaba el color
-   entero: todo blanco de horizonte a horizonte y ni rastro del tono del agua.
+/* Water must STAY WATER.
+   With the camera low over a shoal -- a shallow shelf, which is what
+   comes out in almost any map with a sea level -- foam covered the whole
+   color: all white from horizon to horizon and no trace of the water's tint.
 
-   Esto NO mide "que se vea espuma": mide que el color del agua sobreviva. Dos
-   cosas a la vez, porque una sola se enga~na facil:
-     - cuantos pixeles quedan practicamente blancos (r,g,b todos altos y planos)
-     - cuanto tono azul queda de media (azul menos rojo)
-   Una sabana de espuma dispara el primero y aplasta el segundo. */
+   This does NOT measure "foam is visible": it measures that the water color survives. Two
+   things at once, because a single one is easily fooled:
+     - how many pixels are practically white (r,g,b all high and flat)
+     - how much blue tint remains on average (blue minus red)
+   A sheet of foam triggers the first and crushes the second. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -53,8 +53,8 @@ int main(void) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, col, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, dep);
 
-    /* Bajio largisimo: casi todo el campo entre 0.2 y 3 de profundidad, que es
-       el caso que se rompia. Al fondo sube y sale del agua. */
+    /* Very long shoal: almost the whole field between 0.2 and 3 deep, which is
+       the case that broke. At the far end it rises out of the water. */
     for (int j = 0; j < S; j++)
         for (int i = 0; i < S; i++) {
             float f = (float)j / (float)(S - 1);
@@ -65,8 +65,8 @@ int main(void) {
     g3d_waterfield_set_sea_level(0.0f);
     g3d_waterfield_settle(4.0f);
 
-    /* Camara BAJA y casi horizontal: es la vista de la captura, y la que mas
-       espuma acumula por pixel. */
+    /* LOW, almost horizontal camera: it is the screenshot's view, and the one that
+       accumulates most foam per pixel. */
     G3DCamera *cam = g3d_camera_impl_create(0);
     cam->position = vec3_make(0, 3.5f, 60);
     cam->fov = 65; cam->near_plane = 0.1f; cam->far_plane = 1200;
@@ -74,13 +74,13 @@ int main(void) {
     g3d_camera_look_at_impl(cam, vec3_make(0, 1.0f, -140), vec3_make(0, 1, 0));
     g3d_camera_update(cam);
     glViewport(0, 0, VW, VH);
-    glClearColor(0.45f, 0.62f, 0.85f, 1.0f);   /* cielo */
+    glClearColor(0.45f, 0.62f, 0.85f, 1.0f);   /* sky */
 
     g3d_water_render_set_surf(1.0f, 0.11f, 0.16f, 1.8f);
     g3d_water_render_set_surf_wave(0.9f, 0.0f);
 
-    /* Peor caso en el tiempo: la espuma persistente se acumula, asi que se mide
-       despues de dejarla saturar, no en el primer fotograma. */
+    /* Worst case over time: persistent foam accumulates, so it is measured
+       after letting it saturate, not on the first frame. */
     double worst_white = 0.0, worst_tint = 1e9;
     for (int f = 0; f < 90; f++) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -93,7 +93,7 @@ int main(void) {
         double tint = 0.0;
         for (int i = 0; i < VW*VH; i++) {
             float r = px[i*4+0] / 255.0f, g = px[i*4+1] / 255.0f, b = px[i*4+2] / 255.0f;
-            /* El cielo tal cual no cuenta como agua. */
+            /* The bare sky does not count as water. */
             if (fabsf(r - 0.45f) < 0.02f && fabsf(g - 0.62f) < 0.02f && fabsf(b - 0.85f) < 0.02f)
                 continue;
             water++;
@@ -107,10 +107,10 @@ int main(void) {
         if (tf < worst_tint) worst_tint = tf;
     }
 
-    /* Y lo que SI se puede medir aqui pase lo que pase con las pasadas de
-       espacio de pantalla: cuanta superficie mojada esta cubierta de espuma.
-       Si casi todo el bajio pasa de 0.5, es una sabana, se vea o no en este
-       arnes. */
+    /* And what CAN be measured here whatever happens with the screen space
+       passes: how much wet surface is covered with foam.
+       If almost the whole shoal exceeds 0.5, it is a sheet, whether or not it shows in this
+       harness. */
     static float ff[S*S];
     int fside = 0;
     long wet = 0, covered = 0;
@@ -124,21 +124,21 @@ int main(void) {
     }
 
     char buf[160];
-    printf("1. la espuma no puede tapar el agua\n");
-    snprintf(buf, sizeof buf, "%.0f%% de los pixeles de agua casi blancos", worst_white);
-    check("no es una sabana blanca", worst_white < 25.0, buf);
+    printf("1. foam cannot cover the water\n");
+    snprintf(buf, sizeof buf, "%.0f%% of the water pixels almost white", worst_white);
+    check("it is not a white sheet", worst_white < 25.0, buf);
 
-    printf("2. y el tono del agua se sigue viendo\n");
-    snprintf(buf, sizeof buf, "azul-rojo medio = %.3f", worst_tint);
-    check("queda color de agua", worst_tint > 0.06, buf);
+    printf("2. and the water tint is still visible\n");
+    snprintf(buf, sizeof buf, "mean blue-red = %.3f", worst_tint);
+    check("water color remains", worst_tint > 0.06, buf);
 
-    printf("3. y el campo de espuma no cubre el bajio entero\n");
+    printf("3. and the foam field does not cover the whole shoal\n");
     double cov = wet ? 100.0 * covered / wet : 0.0;
-    snprintf(buf, sizeof buf, "%.0f%% de la superficie mojada cubierta (%ld de %ld celdas)",
+    snprintf(buf, sizeof buf, "%.0f%% of the wet surface covered (%ld of %ld cells)",
              cov, covered, wet);
-    check("cobertura contenida", cov < 30.0, buf);
+    check("coverage stays bounded", cov < 30.0, buf);
 
-    printf("\n%s (%d fallo%s)\n", fails ? "FALLOS" : "TODO OK", fails, fails == 1 ? "" : "s");
+    printf("\n%s (%d failure%s)\n", fails ? "FAILURES" : "ALL OK", fails, fails == 1 ? "" : "s");
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(w);
     return fails ? 1 : 0;

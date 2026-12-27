@@ -1,12 +1,12 @@
 /*
- * libmod_3d_rope.h - Cuerdas: la misma simulacion que las telas, pero en una
- * dimension. Una fila de particulas unidas por distancias fijas, integrada con
- * Verlet y relajada cada frame, dibujada como un TUBO (no una linea, para que se
- * vea desde cualquier angulo). Cuelga entre dos puntos, se mueve con el viento y
- * la aparta lo que pase -- comparte los empujones de las telas.
+ * libmod_3d_rope.h - Ropes: the same simulation as cloth, but in one
+ * dimension. A row of particles joined by fixed distances, integrated with
+ * Verlet and relaxed every frame, drawn as a TUBE (not a line, so it can be
+ * seen from any angle). It hangs between two points, moves with the wind and
+ * whatever passes pushes it aside -- it shares the pushes of cloth.
  *
- * Sirve para tender cuerdas, cables, lianas y puentes... y para COLGAR TELAS: se
- * pregunta donde esta un punto de la cuerda y se mueve ahi la sujecion de la tela.
+ * Useful for stretching ropes, cables, vines and bridges... and for HANGING CLOTH:
+ * ask where a point of the rope is and move the cloth's anchor there.
  */
 #ifndef __LIBMOD_3D_ROPE_H
 #define __LIBMOD_3D_ROPE_H
@@ -14,22 +14,22 @@
 extern "C" {
 #endif
 
-/* Crea una cuerda de (ax,ay,az) a (bx,by,bz) con 'segmentos' tramos y 'grosor' de
-   radio. 'holgura' es cuanto mas larga es que la distancia entre los extremos:
-   0 = tirante, 0.3 = cuelga bastante. Devuelve un id, o -1. */
+/* Creates a rope from (ax,ay,az) to (bx,by,bz) with 'segmentos' segments and 'grosor'
+   radius. 'holgura' is how much longer it is than the distance between the ends:
+   0 = taut, 0.3 = sags quite a bit. Returns an id, or -1. */
 int  g3d_rope_create(float ax, float ay, float az,
                      float bx, float by, float bz,
                      int segmentos, float grosor, float holgura);
-/* Fija o suelta un extremo: extremo 0 = el primero, 1 = el ultimo. */
+/* Pins or releases an end: end 0 = the first, 1 = the last. */
 void g3d_rope_pin(int rope, int extremo, int fijo);
-/* Clava un punto cualquiera de la cuerda donde se le diga (un gancho que se mueve). */
+/* Pins any point of the rope wherever told (a hook that moves). */
 void g3d_rope_pin_move(int rope, int punto, float x, float y, float z);
 void g3d_rope_set_wind(int rope, float x, float y, float z, float strength);
-/* Cuelga peso de un punto: la cuerda se comba ahi. Se dice CADA FRAME mientras
-   siga colgado; si se deja de decir, la cuerda se recupera sola. */
+/* Hangs weight from a point: the rope bends there. Say it EVERY FRAME while it
+   stays hanging; if it stops being said, the rope recovers by itself. */
 void g3d_rope_load(int rope, int punto, float peso);
 void g3d_rope_set_texture(int rope, unsigned int gl_handle);
-/* Donde esta ahora el punto n de la cuerda (para colgar cosas de el). */
+/* Where point n of the rope is now (to hang things from it). */
 int  g3d_rope_point(int rope, int punto, float *x, float *y, float *z);
 int  g3d_rope_points(int rope);
 void g3d_rope_update(int rope, float dt);

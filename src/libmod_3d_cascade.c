@@ -1,12 +1,11 @@
 /*
- * libmod_3d_cascade.c - Cascadas de decorado: cortina en capas, niebla y espuma al pie
+ * libmod_3d_cascade.c - Scenery waterfalls: layered curtain, mist and foam at the foot
  *
- * Por que no basta con el campo de agua ni con G3D_FLOW: un campo de alturas solo sabe poner el agua sobre el
- * terreno, asi que una caida es agua pegada a una rampa; y una lamina plana translucida, inclinada del borde a la
- * poza, se lee como un velo. El agua que cae de verdad sale DESPEDIDA del borde (parabola), es blanca porque va
- * llena de aire, se rompe en chorros que se estiran al acelerar, se deshilacha por los lados y desaparece en una
- * nube de agua pulverizada que tapa el choque con la poza. Eso es lo que se dibuja aqui, todo en la GPU salvo
- * construir las mallas una vez.
+ * Why neither the water field nor G3D_FLOW is enough: a height field can only lay water over the terrain,
+ * so a fall is water glued to a ramp; and a flat translucent sheet, tilted from the edge to the pool, reads as
+ * a veil. Water that really falls is THROWN off the edge (parabola), is white because it is full of air, breaks
+ * into jets that stretch as they accelerate, frays at the sides and disappears into a cloud of spray that hides
+ * the impact with the pool. That is what is drawn here, all on the GPU except building the meshes once.
  */
 
 #include "libmod_3d_cascade.h"
@@ -24,15 +23,15 @@
 
 #ifndef VITA
 
-#define CA_ROWS   28          /* filas de cada capa de la cortina (densas arriba: van por tiempo de caida) */
+#define CA_ROWS   28          /* rows of each curtain layer (denser at the top: they follow the fall time) */
 #define CA_COLS   10
 #define CA_LAYERS 3
-#define CA_PUFFS  34          /* nubes de niebla por cascada */
+#define CA_PUFFS  34          /* mist clouds per waterfall */
 #define CA_G      9.81f
 
 /* ---- sombreadores ------------------------------------------------------------------------------------------- */
 
-/* Comun: ruido de valor, fbm, profundidad de la escena y niebla */
+/* Common: value noise, fbm, scene depth and fog */
 #define CA_COMMON \
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\n" \
     "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n" \
@@ -47,8 +46,8 @@
     "uniform vec3 uFogColor;\n" \
     "uniform float uFogStart;\n" \
     "uniform float uFogEnd;\n" \
-    /* cuanto espacio libre queda detras del fragmento hasta lo opaco (roca, fondo de la poza): con eso el agua \
-       se funde en vez de cortarse en una linea dura */ \
+    /* how much free space is left behind the fragment up to the opaque surface (rock, pool bottom): with it the water \
+       fades instead of being cut by a hard line */ \
     "float soft(vec4 clip, vec3 wpos, float range){\n" \
     "  if (uHasDepth == 0) return 1.0;\n" \
     "  vec2 uv = clip.xy / clip.w * 0.5 + 0.5;\n" \
@@ -78,7 +77,7 @@ static const char *ca_vert =
     "    gl_Position = vClip;\n"
     "}\n";
 
-/* CORTINA. attr = (u a lo ancho 0..1, s de arriba abajo 0..1 = tiempo de caida, metros a lo ancho) */
+/* CURTAIN. attr = (u across 0..1, s top to bottom 0..1 = fall time, meters across) */
 static const char *ca_curtain_frag =
     "#version 330 core\n"
     "in vec3 vAttr;\n"
@@ -87,43 +86,43 @@ static const char *ca_curtain_frag =
     "out vec4 FragColor;\n"
     CA_COMMON
     "uniform float uTime;\n"
-    "uniform float uFallT;\n"        /* segundos que tarda en caer */
+    "uniform float uFallT;\n"        /* seconds it takes to fall */
     "uniform float uCaudal;\n"
     "uniform float uLayer;\n"        /* 0 nucleo, 1 chorros, 2 hebras */
     "uniform vec3 uColor;\n"
-    "uniform vec3 uOut;\n"           /* hacia donde sale el agua (horizontal) */
+    "uniform vec3 uOut;\n"           /* where the water leaves towards (horizontal) */
     "uniform vec3 uSunDir;\n"
     "uniform vec3 uSunColor;\n"
     "uniform vec3 uAmbient;\n"
     "void main() {\n"
     "    float u = vAttr.x, s = vAttr.y, xm = vAttr.z;\n"
-    /*  El dibujo va PEGADO al agua: la coordenada vertical es el momento en que esa agua salto del borde (s*T -
-        t). Como las filas van por tiempo y no por metros, los grumos de arriba (lentos) se ven redondos y abajo
-        (rapidos) se estiran en chorros, que es justo lo que hace el agua al acelerar. */
+    /*  The pattern is GLUED to the water: the vertical coordinate is the moment that water jumped off the edge (s*T -
+        t). As rows follow time and not meters, the clumps at the top (slow) look round and at the bottom
+        (fast) stretch into jets, which is exactly what water does as it accelerates. */
     "    float tc = s * uFallT - uTime;\n"
     "    float n1 = fbm(vec2(xm * 0.85 + uLayer * 13.1, tc * 2.4));\n"
     "    float n2 = fbm(vec2(xm * 2.6 + 4.0 + uLayer * 7.3, tc * 5.0 + 2.0));\n"
     "    float streak = n1 * 0.62 + n2 * 0.38;\n"
     "    float thr = mix(0.40, 0.56, uLayer * 0.5) - 0.12 * (uCaudal - 1.0);\n"
     "    float dens = smoothstep(thr, thr + 0.24, streak);\n"
-    /*  el borde de arriba es agua lisa y transparente que se vuelve blanca en pocos metros */
+    /*  the top edge is smooth transparent water that turns white within a few meters */
     "    float lip = 1.0 - smoothstep(0.0, 0.10, s);\n"
     "    float aer = smoothstep(0.03, 0.32, s);\n"
-    /*  lados rotos, cada vez mas al caer */
+    /*  broken sides, more and more as it falls */
     "    float e = min(u, 1.0 - u) * 2.0;\n"
     "    float rough = fbm(vec2(xm * 0.5 + 9.0, tc * 1.3)) * (0.20 + 0.65 * s);\n"
     "    float edgeA = smoothstep(0.0, 0.22, e - rough * 0.55);\n"
     "    float a = mix(dens, 0.62, lip);\n"
-    /*  el nucleo nunca es del todo transparente: entre chorro y chorro sigue habiendo agua pulverizada (lechosa) */
+    /*  the core is never fully transparent: between jets there is still (milky) spray */
     "    if (uLayer < 0.5) a = max(a, (0.20 + 0.22 * aer) * clamp(uCaudal, 0.3, 1.5));\n"
     "    a *= edgeA;\n"
     "    a *= (uLayer < 0.5) ? 1.0 : ((uLayer < 1.5) ? 0.78 : 0.42);\n"
-    "    a *= 1.0 - smoothstep(0.84, 1.0, s) * 0.8;\n"          /* abajo se deshace en la niebla */
+    "    a *= 1.0 - smoothstep(0.84, 1.0, s) * 0.8;\n"          /* at the bottom it dissolves into the mist */
     "    if (a < 0.01) discard;\n"
-    /*  color: agua clara arriba, blanca (llena de aire) al caer */
+    /*  color: clear water at the top, white (full of air) as it falls */
     "    vec3 white = vec3(0.96, 0.98, 1.0);\n"
     "    vec3 base = mix(uColor * 0.85, white, clamp(aer * (0.40 + 0.85 * streak), 0.0, 1.0));\n"
-    /*  luz: el agua dispersa, asi que no se apaga a la sombra; a contraluz brilla (el sol la atraviesa) */
+    /*  light: water scatters, so it does not go dark in the shade; against the light it glows (the sun goes through it) */
     "    vec3 N = normalize(uOut + vec3(0.0, 0.35, 0.0));\n"
     "    vec3 V = normalize(uCamPos - vWorld);\n"
     "    vec3 L = normalize(uSunDir);\n"
@@ -131,13 +130,13 @@ static const char *ca_curtain_frag =
     "    float back = pow(clamp(dot(-V, L), 0.0, 1.0), 4.0) * 0.9;\n"
     "    vec3 light = uAmbient * 1.7 + uSunColor * (0.30 + 0.50 * wrap + back);\n"
     "    vec3 col = base * light;\n"
-    "    col += uSunColor * pow(max(dot(reflect(-L, N), V), 0.0), 48.0) * (0.3 + lip);\n"   /* brillo en el borde liso */
+    "    col += uSunColor * pow(max(dot(reflect(-L, N), V), 0.0), 48.0) * (0.3 + lip);\n"   /* highlight on the smooth edge */
     "    a *= soft(vClip, vWorld, 1.6);\n"
     "    FragColor = vec4(fog(col, vWorld), clamp(a, 0.0, 1.0));\n"
     "}\n";
 
-/* NIEBLA. position = centro del pie; attr = (esquina x, esquina y, semilla). Cada nube vive en bucle: nace al pie,
-   sube, se abre y se desvanece. */
+/* MIST. position = center of the foot; attr = (corner x, corner y, seed). Each cloud lives in a loop: born at the foot,
+   it rises, spreads and fades. */
 static const char *ca_mist_vert =
     "#version 330 core\n"
     "layout(location = 0) in vec3 position;\n"
@@ -158,7 +157,7 @@ static const char *ca_mist_vert =
     "    float life = fract(uTime * 0.075 * (0.75 + 0.5 * fract(seed * 7.13)) + seed);\n"
     "    vec3 side = vec3(-uOut.z, 0.0, uOut.x);\n"
     "    float across = (fract(seed * 3.71) - 0.5) * uWidth * 1.1;\n"
-    /* las grandes (uMist > 1) levantan una columna de agua pulverizada mucho mas alta, que se ve desde lejos */ \
+    /* the big ones (uMist > 1) raise a much taller column of spray, visible from afar */ \
     "    float big = clamp(uMist - 1.0, 0.0, 1.5);\n"
     "    float h = clamp(uDrop, 4.0, 60.0 + 70.0 * big);\n"
     "    vec3 c = position + side * across * (1.0 + life * 0.7)\n"
@@ -190,7 +189,7 @@ static const char *ca_mist_frag =
     "    vec2 q = vAttr.xy;\n"
     "    float r = length(q);\n"
     "    if (r > 1.0) discard;\n"
-    /* jirones, no bolas: el ruido recorta el contorno y se arrastra hacia arriba */
+    /* wisps, not balls: the noise cuts the outline and drifts upwards */
     "    float n = fbm(q * 1.9 + vAttr.z * 31.0 + vec2(0.0, -uTime * 0.15));\n"
     "    float puff = smoothstep(1.0, 0.0, r + (0.5 - n) * 0.7);\n"
     "    puff *= puff;\n"
@@ -198,8 +197,8 @@ static const char *ca_mist_frag =
     "    a *= soft(vClip, vWorld, 4.0);\n"
     "    if (a < 0.004) discard;\n"
     "    vec3 col = vec3(0.93, 0.96, 1.0) * (uAmbient * 1.6 + uSunColor * 0.55);\n"
-    /* ARCOIRIS: con el sol a la espalda, el agua pulverizada que se ve a ~42 grados del punto antisolar se tine
-       de colores (rojo por fuera, violeta por dentro). Solo con sol y donde la niebla es densa. */
+    /* RAINBOW: with the sun behind, the spray seen at ~42 degrees from the antisolar point gets tinted
+       (red outside, violet inside). Only with sun and where the mist is dense. */
     "    vec3 vd = normalize(vWorld - uCamPos);\n"
     "    float ang = degrees(acos(clamp(dot(vd, -normalize(uSunDir)), -1.0, 1.0)));\n"
     "    float o = (ang - 41.0) / 1.1;\n"
@@ -210,7 +209,7 @@ static const char *ca_mist_frag =
     "    FragColor = vec4(fog(col, vWorld), a);\n"
     "}\n";
 
-/* PIE. Disco horizontal sobre la poza; attr = (x, z locales en metros, radio) */
+/* FOOT. Horizontal disc over the pool; attr = (local x, z in meters, radius) */
 static const char *ca_foam_frag =
     "#version 330 core\n"
     "in vec3 vAttr;\n"
@@ -230,7 +229,7 @@ static const char *ca_foam_frag =
     "    float rings = 0.5 + 0.5 * sin(length(p) * 1.6 - uTime * 4.2);\n"
     "    float n = fbm(p * 0.55 + vec2(uTime * 0.25, -uTime * 0.18));\n"
     "    float n2 = fbm(p * 1.4 - vec2(uTime * 0.4, uTime * 0.1) + 7.0);\n"
-    /* espuma en jirones (no un plato): ruido que se mueve, mas denso en el centro, y ondas que salen del choque */
+    /* foam in wisps (not a plate): moving noise, denser at the center, and ripples leaving the impact */
     "    float foam = smoothstep(0.50, 0.80, n * 0.55 + n2 * 0.45 + (1.0 - r) * 0.35);\n"
     "    float a = foam * (1.0 - smoothstep(0.35, 1.0, r)) * 0.60 * uFoam;\n"
     "    a += rings * smoothstep(0.65, 0.85, n2) * (1.0 - r) * 0.25 * uFoam;\n"
@@ -246,18 +245,18 @@ typedef struct {
     float x, y, z, dx, dz, width, drop;
     float caudal, mist, foam;
     float color[3];
-    float fall_t;                  /* segundos de caida */
-    float launch;                  /* m/s con que sale despedida del borde; 0 = segun el caudal */
-    float land[3];                 /* donde cae (centro del pie) */
+    float fall_t;                  /* seconds of fall */
+    float launch;                  /* m/s at which it is thrown off the edge; 0 = from the flow */
+    float land[3];                 /* where it falls (center of the foot) */
     struct rhi_geometry *geo; struct rhi_buffer *vb;
-    int n_curtain, n_mist, n_foam; /* vertices de cada parte (en ese orden en el buffer) */
+    int n_curtain, n_mist, n_foam; /* vertices of each part (in that order in the buffer) */
 } Cascade;
 
 static struct {
     int inited, failed;
     G3DShaderProgram *curtain, *mist, *foam;
     Cascade c[G3D_MAX_CASCADES];
-    int curtains_done;             /* las cortinas ya se dibujaron este fotograma (antes de la copia para el agua) */
+    int curtains_done;             /* the curtains were already drawn this frame (before the copy for the water) */
 } CA;
 
 static void ca_free_geo(Cascade *c) {
@@ -272,18 +271,18 @@ static void put(float *v, int *n, float x, float y, float z, float a, float b, f
     (*n)++;
 }
 
-/* Las tres mallas de una cascada en un unico buffer (posicion + 3 datos por vertice). */
-/* Velocidad de salida: la del caudal (un rio que se asoma al borde) o la fijada con g3d_cascade_set_launch (un
- * chorro que salta en arco por encima de lo que haya debajo, una carretera por ejemplo). */
+/* The three meshes of a waterfall in a single buffer (position + 3 values per vertex). */
+/* Launch speed: that of the flow (a river reaching the edge) or the one set with g3d_cascade_set_launch (a
+ * jet that arcs over whatever is below, a road for example). */
 static float ca_v0(const Cascade *c) { return c->launch > 0.0f ? c->launch : 1.0f + 1.4f * c->caudal; }
 
 static void ca_build(Cascade *c) {
     ca_free_geo(c);
     float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
     float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
-    float px = -oz, pz = ox;                          /* a lo ancho */
+    float px = -oz, pz = ox;                          /* across */
     float T = sqrtf(2.0f * fmaxf(c->drop, 0.5f) / CA_G);
-    float v0 = ca_v0(c);                              /* velocidad con la que sale del borde */
+    float v0 = ca_v0(c);                              /* speed at which it leaves the edge */
     c->fall_t = T;
     c->land[0] = c->x + ox * v0 * T * 1.1f;
     c->land[1] = c->y - c->drop;
@@ -303,7 +302,7 @@ static void ca_build(Cascade *c) {
                     static const int di[6] = { 0, 1, 1, 0, 1, 0 }, dj[6] = { 0, 0, 1, 0, 1, 1 };
                     float u = (float)(i + di[k]) / CA_COLS, s = (float)(j + dj[k]) / CA_ROWS;
                     float t = s * T;
-                    float a = (u - 0.5f) * c->width * wscale[L] * (1.0f + 0.45f * s * s);   /* se abre al caer */
+                    float a = (u - 0.5f) * c->width * wscale[L] * (1.0f + 0.45f * s * s);   /* it spreads as it falls */
                     float out = v0 * vscale[L] * t + fwd[L] * (0.25f + s);
                     float y = c->y - 0.5f * CA_G * t * t;
                     put(v, &n, c->x + px * a + ox * out, y, c->z + pz * a + oz * out, u, s, a + L * 3.1f);
@@ -312,7 +311,7 @@ static void ca_build(Cascade *c) {
         }
     }
     c->n_curtain = n;
-    for (int q = 0; q < CA_PUFFS; q++) {              /* nubes: 6 vertices con la misma semilla */
+    for (int q = 0; q < CA_PUFFS; q++) {              /* clouds: 6 vertices with the same seed */
         float seed = (float)q / CA_PUFFS + 0.137f * (float)(q % 5);
         static const float cx[6] = { -1, 1, 1, -1, 1, -1 }, cy[6] = { -1, -1, 1, -1, 1, 1 };
         for (int k = 0; k < 6; k++) put(v, &n, c->land[0], c->land[1], c->land[2], cx[k], cy[k], seed - floorf(seed));
@@ -357,7 +356,7 @@ void g3d_cascade_set_style(int id, float caudal, float niebla, float espuma) {
     c->caudal = fminf(fmaxf(caudal, 0.1f), 2.5f);
     c->mist = fmaxf(niebla, 0.0f);
     c->foam = fmaxf(espuma, 0.0f);
-    c->dirty = 1;                                     /* el caudal cambia la parabola */
+    c->dirty = 1;                                     /* the flow changes the parabola */
 }
 
 void g3d_cascade_set_launch(int id, float speed) {
@@ -406,7 +405,7 @@ static void ca_common_uniforms(G3DShaderProgram *sh, G3DCamera *cam, Mat4 view, 
     g3d_shader_set_float(sh, "uFogEnd", fnd);
 }
 
-/* Lo comun a las dos llamadas del fotograma: shaders, matrices, luz y mallas al dia. 0 = nada que dibujar. */
+/* What both calls of the frame share: shaders, matrices, light and meshes up to date. 0 = nothing to draw. */
 typedef struct { Mat4 view, proj, invvp; float t; int has_depth; float sd[3], sc[3], amb[3]; } CaFrame;
 
 static int ca_begin(G3DCamera *camera, int flip_y, CaFrame *F) {
@@ -460,15 +459,15 @@ static void ca_draw_curtains(G3DCamera *camera, const CaFrame *F) {
         g3d_shader_set_float(CA.curtain, "uCaudal", c->caudal);
         g3d_shader_set_vec3(CA.curtain, "uColor", vec3_make(c->color[0], c->color[1], c->color[2]));
         int per = CA_ROWS * CA_COLS * 6;
-        for (int L = CA_LAYERS - 1; L >= 0; L--) {    /* de fuera adentro: las hebras quedan delante del nucleo */
+        for (int L = CA_LAYERS - 1; L >= 0; L--) {    /* outside in: the strands stay in front of the core */
             g3d_shader_set_float(CA.curtain, "uLayer", (float)L);
             rhi_draw(c->geo, RHI_TOPO_TRIANGLES, (uint32_t)(L * per), (uint32_t)per);
         }
     }
 }
 
-/* La poza es del campo de agua: el choque lo dibuja la propia superficie (g3d_cascade_impacts), y el disco de
-   espuma de aqui encima solo la tapaba. */
+/* The pool belongs to the water field: the impact is drawn by the surface itself (g3d_cascade_impacts), and the foam
+   disc on top of it here only covered it. */
 static int ca_lands_in_field(const Cascade *c) {
     if (!g3d_waterfield_active()) return 0;
     float l = g3d_waterfield_level_at(c->land[0], c->land[2]);
@@ -490,7 +489,7 @@ int g3d_cascade_impacts(float *out, int max, float camx, float camz) {
     for (int i = 0; i < G3D_MAX_CASCADES && max > 0; i++) {
         Cascade *c = &CA.c[i];
         if (!c->active) continue;
-        if (c->dirty) {                               /* el pie sale de la parabola: calcularlo sin la malla */
+        if (c->dirty) {                               /* the foot comes from the parabola: compute it without the mesh */
             float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
             float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
             float T = sqrtf(2.0f * fmaxf(c->drop, 0.5f) / CA_G), v0 = ca_v0(c);
@@ -502,7 +501,7 @@ int g3d_cascade_impacts(float *out, int max, float camx, float camz) {
         while (at > 0 && dist[at - 1] > d2) { dist[at] = dist[at - 1]; memcpy(&out[at * 8], &out[(at - 1) * 8], 8 * sizeof(float)); at--; }
         float dl = sqrtf(c->dx * c->dx + c->dz * c->dz);
         float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
-        float hw = c->width * 0.5f * (1.0f + 0.45f) * 0.8f;   /* la cortina se abre al caer */
+        float hw = c->width * 0.5f * (1.0f + 0.45f) * 0.8f;   /* the curtain spreads as it falls */
         float *o = &out[at * 8];
         dist[at] = d2;
         o[0] = c->land[0]; o[1] = c->land[1]; o[2] = c->land[2];
@@ -519,7 +518,7 @@ void g3d_cascade_render(G3DCamera *camera, int flip_y) {
     CA.curtains_done = 0;
     if (!ca_begin(camera, flip_y, &F)) return;
 
-    /* 1) espuma del pie (lo mas bajo), 2) cortinas, 3) niebla por encima de todo */
+    /* 1) foam at the foot (lowest), 2) curtains, 3) mist above everything */
     ca_common_uniforms(CA.foam, camera, F.view, F.proj, F.invvp, F.has_depth, F.sc, F.amb, F.t);
     for (int i = 0; i < G3D_MAX_CASCADES; i++) {
         Cascade *c = &CA.c[i];

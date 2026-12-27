@@ -1,3 +1,3 @@
-/* libmod_3d_rhi.h - el RHI vive ahora en libbggfx (g_rhi.h), para que el 2D de BennuGD2 pueda usar Vulkan sin libmod_3d.
-   Se deja esta cabecera para no cambiar los #include de libmod_3d. */
+/* libmod_3d_rhi.h - the RHI now lives in libbggpu (g_rhi.h), so the BennuGD2 2D can use Vulkan without libmod_3d,
+   and inside this module in rhi/ for other hosts. This header is kept so libmod_3d's #includes do not change. */
 #include "g_rhi.h"

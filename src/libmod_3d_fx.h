@@ -1,17 +1,17 @@
 /*
- * libmod_3d_fx.h - Efectos de particulas "de verdad": humo, llamas y chispas.
+ * libmod_3d_fx.h - "Real" particle effects: smoke, flames and sparks.
  *
- * Todo son billboards con shader (ruido fbm animado) dibujados en UNA sola llamada: el juego solo emite
- * particulas con g3d_fx_emit y el motor las mueve, las hace crecer, las colorea por edad y las desvanece.
- *   kind 0 = HUMO   (mezcla normal, ordenado de lejos a cerca). pal 0 = blanco/polvo, 1 = hollin oscuro.
- *   kind 1 = LLAMA  (mezcla brillante, color por temperatura/edad: blanco->amarillo->naranja->rojo).
- *                   pal 0 = fuego naranja, 1 = fuego azul, 2 = fuego morado. stretch > 0 estira la llama en
- *                   la direccion de su velocidad (lengua de fuego).
- *   (rvx,rvy,rvz) = velocidad de arrastre: la particula se mueve con v + rv pero se orienta/estira solo con v
- *   (asi una llama puede ir pegada a un kart que corre: rv = velocidad del kart, v = chorro hacia atras).
- *   kind 2 = CHISPA (punto brillante estirado segun la velocidad). pal 0 amarillo, 1 azul, 2 naranja, 3 morado, 4 rojo, 5 verde, 6 blanco.
- *   kind 3 = AGUA   (mezcla normal, con el humo): pal 0 = rocio que cae con la gravedad (la cola de una lancha, una
- *                   salpicadura), pal 1 = bruma que flota y se frena.
+ * They are all shaded billboards (animated fbm noise) drawn in ONE single call: the game only emits
+ * particles with g3d_fx_emit and the engine moves them, grows them, colors them by age and fades them.
+ *   kind 0 = SMOKE  (normal blending, sorted far to near). pal 0 = white/dust, 1 = dark soot.
+ *   kind 1 = FLAME  (bright blending, color by temperature/age: white->yellow->orange->red).
+ *                   pal 0 = orange fire, 1 = blue fire, 2 = purple fire. stretch > 0 stretches the flame in
+ *                   the direction of its velocity (tongue of fire).
+ *   (rvx,rvy,rvz) = carrier velocity: the particle moves with v + rv but is oriented/stretched only by v
+ *   (so a flame can stick to a running kart: rv = kart velocity, v = jet backwards).
+ *   kind 2 = SPARK  (bright point stretched along its velocity). pal 0 yellow, 1 blue, 2 orange, 3 purple, 4 red, 5 green, 6 white.
+ *   kind 3 = WATER  (normal blending, with the smoke): pal 0 = spray falling with gravity (the wake of a boat, a
+ *                   splash), pal 1 = mist that floats and slows down.
  */
 #ifndef __LIBMOD_3D_FX_H
 #define __LIBMOD_3D_FX_H

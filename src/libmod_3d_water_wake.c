@@ -1,12 +1,12 @@
 /*
- * libmod_3d_water_wake.c - Agua que se deforma con lo que se mueve por ella (ver el .h)
+ * libmod_3d_water_wake.c - Water deformed by whatever moves through it (see the .h)
  *
- * La ecuacion de ondas en una rejilla que va con el centro pedido:
- *     v += c^2 * laplaciano(h) * dt;   v *= 1 - amortiguacion * dt;   h += v * dt
- * Un casco que avanza mas deprisa que las olas (c) deja detras el cono en V, como la estela de un barco de verdad
- * (el angulo sale de c / velocidad). Los bordes son una esponja: las olas se apagan antes de llegar, sin rebotar.
- * La espuma se acumula donde el agua se mueve deprisa (lo que rompe) y detras de cada casco (la helice) y se
- * deshace en unos segundos.
+ * The wave equation on a grid that moves with the requested center:
+ *     v += c^2 * laplacian(h) * dt;   v *= 1 - damping * dt;   h += v * dt
+ * A hull moving faster than the waves (c) leaves the V cone behind, like a real boat's wake
+ * (the angle comes from c / speed). The edges are a sponge: waves die out before reaching them, without bouncing.
+ * Foam accumulates where the water moves fast (what breaks) and behind each hull (the propeller) and
+ * dissolves in a few seconds.
  */
 #include "libmod_3d_water_wake.h"
 #include <stdlib.h>
@@ -15,24 +15,24 @@
 
 #define WK_PUSH_MAX 64
 #define WK_IMP_MAX  64
-#define WK_SPONGE   14          /* celdas de esponja en cada borde */
+#define WK_SPONGE   14          /* sponge cells at each edge */
 
 typedef struct { float x, z, dx, dz, len, wid, dep; } WkPush;
 typedef struct { float x, z, r, s; } WkImp;
 
 static struct {
-    int   n;                    /* celdas por lado (0 = apagado) */
+    int   n;                    /* cells per side (0 = off) */
     float cell, size;
-    int   ci0, cj0;             /* celda del mundo de la (0, 0) de la rejilla */
+    int   ci0, cj0;             /* world cell of the grid's (0, 0) */
     int   centered;
     float cx, cz;
     float *h, *v, *foam, *tmp, *tex;
-    float *sponge;              /* factor de la esponja por celda de un lado (0..1, 1 = dentro) */
+    float *sponge;              /* sponge factor per cell of a side (0..1, 1 = inside) */
     unsigned int rev;
     float speed, damp, foamk;
     WkPush push[WK_PUSH_MAX]; int npush;
     WkImp  imp[WK_IMP_MAX];   int nimp;
-    int   manual;               /* fotogramas que quedan de la ultima colocacion del juego (si no, va con la camara) */
+    int   manual;               /* frames left since the game's last placement (otherwise it follows the camera) */
 } K = { .speed = 7.5f, .damp = 0.30f, .foamk = 1.0f };
 
 static void wk_free(void) {
@@ -91,7 +91,7 @@ void g3d_water_wake_set_style(float speed, float damping, float foam) {
     K.foamk = foam > 0.0f ? foam : 0.0f;
 }
 
-/* (x, z) del mundo -> celda (con fraccion) */
+/* world (x, z) -> cell (with fraction) */
 static int wk_grid(float x, float z, float *gi, float *gj) {
     if (!K.n) return 0;
     *gi = x / K.cell - (float)K.ci0;
@@ -113,7 +113,7 @@ static float wk_bilinear(const float *a, float x, float z) {
 float g3d_water_wake_height(float x, float z) { return K.n ? wk_bilinear(K.h, x, z) : 0.0f; }
 float g3d_water_wake_foam(float x, float z) { return K.n ? wk_bilinear(K.foam, x, z) : 0.0f; }
 
-/* la rejilla sigue al centro: se corre por celdas enteras */
+/* the grid follows the center: it shifts by whole cells */
 static void wk_shift_one(float *a, int di, int dj) {
     int n = K.n;
     memset(K.tmp, 0, (size_t)n * n * sizeof(float));
@@ -141,7 +141,7 @@ static void wk_recenter(void) {
     K.ci0 = ci; K.cj0 = cj;
 }
 
-/* recorre las celdas de la caja (x0..x1, z0..z1) del mundo */
+/* walks the cells of the world box (x0..x1, z0..z1) */
 #define WK_BOX(x0, z0, x1, z1, I0, J0, I1, J1) \
     int I0 = (int)floorf((x0) / K.cell) - K.ci0, J0 = (int)floorf((z0) / K.cell) - K.cj0; \
     int I1 = (int)ceilf((x1) / K.cell) - K.ci0, J1 = (int)ceilf((z1) / K.cell) - K.cj0; \
@@ -164,7 +164,7 @@ static void wk_impulses(void) {
     K.nimp = 0;
 }
 
-/* los cascos: el agua bajo cada uno baja hacia su forma (elipse suave); la popa bate espuma */
+/* the hulls: the water under each one sinks towards its shape (soft ellipse); the stern churns foam */
 static void wk_hulls(float dts, int foam_too, float dt_foam) {
     float k = 18.0f * dts; if (k > 1.0f) k = 1.0f;
     for (int p = 0; p < K.npush; p++) {
@@ -183,7 +183,7 @@ static void wk_hulls(float dts, int foam_too, float dt_foam) {
                 float dh = (tgt - K.h[ci]) * k * s;
                 K.h[ci] += dh;
                 K.v[ci] *= 1.0f - 0.5f * s * k;
-                if (foam_too && a < -0.15f * hl)                     /* la popa: la helice bate el agua */
+                if (foam_too && a < -0.15f * hl)                     /* the stern: the propeller churns the water */
                     K.foam[ci] += dt_foam * 3.0f * s * K.foamk;
             }
     }
@@ -224,7 +224,7 @@ void g3d_water_wake_step(float dt) {
     }
     K.npush = 0;
 
-    /* espuma: donde el agua sube o baja deprisa (rompe) y lo que dejan los cascos; se deshace en ~3 s */
+    /* foam: where the water rises or falls fast (breaks) and what the hulls leave; dissolves in ~3 s */
     float keep = expf(-dt / 3.0f);
     float add = dt * 0.55f * K.foamk;
     size_t nn = (size_t)n * n;
@@ -240,7 +240,7 @@ void g3d_water_wake_step(float dt) {
 
 int g3d_water_wake_layout(float *ox, float *oz, float *size, int *cells) {
     if (!K.n) return 0;
-    /* el centro del texel i cae en la celda i: el origen de la textura va media celda antes */
+    /* the center of texel i falls in cell i: the texture origin goes half a cell earlier */
     if (ox) *ox = K.ci0 * K.cell - 0.5f * K.cell;
     if (oz) *oz = K.cj0 * K.cell - 0.5f * K.cell;
     if (size) *size = K.n * K.cell;

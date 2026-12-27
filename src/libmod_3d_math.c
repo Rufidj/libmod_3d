@@ -35,13 +35,13 @@ Quat quat_from_euler(float pitch, float yaw, float roll) {
 }
 
 void quat_to_euler(Quat q, float *pitch, float *yaw, float *roll) {
-    /* Inversa EXACTA de quat_from_euler, cuyo orden es Yaw(Y)*Pitch(X)*Roll(Z).
-       Antes esto usaba la convencion aeroespacial ZYX (yaw sobre Z), que NO es la
-       inversa de from_euler (yaw sobre Y): metias un yaw y al leerlo salia 0, y lo
-       que era yaw aparecia como pitch. Rompia get_rotation (camara FPS, enganche
-       de armas a un hueso) y el ida-y-vuelta de la rotacion de los cuerpos.
+    /* EXACT inverse of quat_from_euler, whose order is Yaw(Y)*Pitch(X)*Roll(Z).
+       This used to use the aerospace ZYX convention (yaw around Z), which is NOT
+       the inverse of from_euler (yaw around Y): you put in a yaw and reading it
+       back gave 0, and what was yaw showed up as pitch. It broke get_rotation (FPS
+       camera, attaching weapons to a bone) and the round trip of body rotations.
 
-       De R = Ry(yaw)*Rx(pitch)*Rz(roll), sacando la matriz del cuaternion:
+       From R = Ry(yaw)*Rx(pitch)*Rz(roll), taking the matrix of the quaternion:
          pitch = asin(-R12) = asin(2*(w*x - y*z))
          yaw   = atan2(R02, R22) = atan2(2*(x*z + w*y), 1 - 2*(x*x + y*y))
          roll  = atan2(R10, R11) = atan2(2*(x*y + w*z), 1 - 2*(x*x + z*z))  */
@@ -50,8 +50,8 @@ void quat_to_euler(Quat q, float *pitch, float *yaw, float *roll) {
     *pitch = asinf(sp);
 
     if (fabsf(sp) > 0.99999f) {
-        /* Mirando casi recto arriba/abajo, yaw y roll se acoplan (gimbal): se fija
-           roll = 0 y todo el giro horizontal se lee como yaw. */
+        /* Looking almost straight up/down, yaw and roll couple (gimbal lock): roll = 0
+           is fixed and the whole horizontal rotation is read as yaw. */
         *yaw  = atan2f(-2.0f * (q.x * q.z - q.w * q.y),
                         1.0f - 2.0f * (q.x * q.x + q.z * q.z));
         *roll = 0.0f;

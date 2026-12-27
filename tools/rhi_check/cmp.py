@@ -2,7 +2,7 @@ import sys,glob
 from PIL import Image, ImageChops
 import numpy as np
 a,b=sys.argv[1],sys.argv[2]
-SKIP=int(__import__('os').environ.get('SKIP_TOP','0'))   # SKIP_TOP=170 ignora la franja del cielo (nubes dependientes del reloj)
+SKIP=int(__import__('os').environ.get('SKIP_TOP','0'))   # SKIP_TOP=170 ignores the sky band (clock-dependent clouds)
 for k in range(12):
     fa,fb=f"{__import__('os').environ.get('SHOTS_DIR','/tmp/rhi_shots')}/{a}_{k}.bmp",f"{__import__('os').environ.get('SHOTS_DIR','/tmp/rhi_shots')}/{b}_{k}.bmp"
     try: A=np.asarray(Image.open(fa).convert("RGB"),dtype=int);B=np.asarray(Image.open(fb).convert("RGB"),dtype=int)

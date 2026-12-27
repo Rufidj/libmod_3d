@@ -1,40 +1,40 @@
-/* Posproceso de camara: exposicion automatica, gradacion de color (balance de blancos, contraste, saturacion, LUT) y
-   efectos de lente (vineta, grano, aberracion cromatica). Todo se aplica en la pasada de tonemap del renderer.
+/* Camera post-processing: automatic exposure, color grading (white balance, contrast, saturation, LUT) and lens
+   effects (vignette, grain, chromatic aberration). All applied in the renderer's tonemap pass.
 
-   El motor trabaja en espacio gamma (las texturas no se linealizan); lo que necesita luz lineal (medir la exposicion,
-   los tonemappers AgX y Neutral) linealiza con 2.2 y vuelve a codificar, para que el aspecto por omision no cambie. */
+   The engine works in gamma space (textures are not linearized); what needs linear light (measuring exposure, the
+   AgX and Neutral tonemappers) linearizes with 2.2 and encodes again, so the default look does not change. */
 #ifndef LIBMOD_3D_POST_H
 #define LIBMOD_3D_POST_H
 
-/* Exposicion automatica: mide la luminancia media (con peso en el centro) y la lleva a gris medio poco a poco.
-   comp_ev = correccion en pasos (+1 = el doble de luz); speed = rapidez de adaptacion (1/s, 0 = valor por omision). */
+/* Automatic exposure: measures the average luminance (center-weighted) and brings it to middle gray little by little.
+   comp_ev = correction in stops (+1 = twice the light); speed = adaptation speed (1/s, 0 = default value). */
 void g3d_post_set_auto_exposure(int on, float comp_ev, float speed);
-/* Limites de lo que puede corregir, en pasos respecto a la exposicion manual (por omision -4..+4) */
+/* Limits of what it can correct, in stops relative to the manual exposure (by default -4..+4) */
 void g3d_post_set_exposure_range(float min_ev, float max_ev);
-/* temperatura -1..1 (calido +), tinte -1..1 (magenta +), contraste (1 = igual), saturacion (1 = igual, 0 = gris) */
+/* temperature -1..1 (warm +), tint -1..1 (magenta +), contrast (1 = same), saturation (1 = same, 0 = gray) */
 void g3d_post_set_grading(float temperature, float tint, float contrast, float saturation);
 /* vineta 0..1, grano 0..1, aberracion cromatica 0..1 */
 void g3d_post_set_lens(float vignette, float grain, float chromatic);
-/* LUT de color: PNG en tira (N*N x N, el formato de Unity/Unreal) o .cube (Resolve, Photoshop...). "" o NULL la quita.
-   Devuelve 1 si se cargo. */
+/* Color LUT: PNG strip (N*N x N, the Unity/Unreal format) or .cube (Resolve, Photoshop...). "" or NULL removes it.
+   Returns 1 if it was loaded. */
 int g3d_post_set_lut(const char *path, float strength);
 
-/* Para el renderer. g3d_post_exposure mide la imagen HDR y devuelve la textura 1x1 con log2 de la luminancia adaptada,
-   o NULL si la exposicion automatica esta apagada. g3d_post_bind pone en el shader de tonemap los uniformes y texturas
-   (unidades 3 y 4); fallback = textura blanca para dejar algo enlazado (Vulkan). */
-void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure);   /* mide tras la exposicion manual */
+/* For the renderer. g3d_post_exposure measures the HDR image and returns the 1x1 texture with log2 of the adapted
+   luminance, or NULL if automatic exposure is off. g3d_post_bind sets the uniforms and textures in the tonemap shader
+   (units 3 and 4); fallback = white texture to leave something bound (Vulkan). */
+void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure);   /* measures after the manual exposure */
 void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out_w, int out_h);
 void g3d_post_shutdown(void);
 
-/* Profundidad de campo: foco en metros (<= 0: automatico, lo que hay en el centro de la imagen), apertura (cuanto se
-   desenfoca lo que no esta a esa distancia; 0 = nada), desenfoque maximo en pixeles a 1080p (por omision 12) */
+/* Depth of field: focus in meters (<= 0: automatic, what is at the center of the image), aperture (how much what is
+   not at that distance blurs; 0 = none), maximum blur in pixels at 1080p (12 by default) */
 void g3d_post_set_dof(int on, float focus_dist, float aperture, float max_blur);
-/* Motion blur: fuerza = fraccion del movimiento de un fotograma a 60 fps (0.5 = obturador de 180 grados, el del cine);
-   no depende de los fps reales. Usa los vectores de movimiento por objeto del TAA (aunque el TAA este apagado). */
+/* Motion blur: strength = fraction of one frame's motion at 60 fps (0.5 = 180 degree shutter, the cinema one);
+   it does not depend on the real fps. Uses the TAA per-object motion vectors (even if TAA is off). */
 void g3d_post_set_motion_blur(int on, float strength);
 int  g3d_post_motion_blur_on(void);
-/* Para el renderer: una vez por fotograma al empezar el posproceso; y DOF + motion blur sobre la imagen HDR
-   (devuelve la textura resultante, o la de entrada si no hay nada que hacer) */
+/* For the renderer: once per frame when the post-processing starts; and DOF + motion blur on the HDR image
+   (returns the resulting texture, or the input one if there is nothing to do) */
 void g3d_post_frame(void);
 void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, int w, int h, float proj_m10, float proj_m14, int persp);
 

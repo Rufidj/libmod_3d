@@ -1,9 +1,9 @@
 /*
- * libmod_3d_nav.cpp - navegacion para la IA (ver libmod_3d_nav.h). Recast/Detour/DetourCrowd 1.6.0 en recast/.
+ * libmod_3d_nav.cpp - navigation for the AI (see libmod_3d_nav.h). Recast/Detour/DetourCrowd 1.6.0 in third_party/recast/.
  *
- * Construccion por baldosas (como Sample_TileMesh de RecastDemo): cada baldosa rasteriza solo los
- * triangulos que la tocan, asi que se reparten entre hilos y un mundo grande no necesita un unico
- * campo de alturas gigante. La geometria sale del mundo de colision (relieve + Jolt estatico + cajas).
+ * Tiled build (like RecastDemo's Sample_TileMesh): each tile rasterizes only the triangles that touch it, so tiles are
+ * spread over threads and a big world does not need a single giant height field. The geometry comes from the
+ * collision world (relief + static Jolt + boxes).
  */
 #include "libmod_3d_nav.h"
 #include "libmod_3d_log.h"
@@ -43,9 +43,9 @@ static dtCrowd        *g_crowd;
 static dtQueryFilter   g_filter;
 static NavCfg          g_cfg;
 static int             g_sources = G3D_NAV_SRC_TERRAIN | G3D_NAV_SRC_STATIC | G3D_NAV_SRC_BOXES;
-static float           g_orig[3];          /* esquina de la baldosa (0,0) */
-static float           g_ymin, g_ymax;     /* alto del mundo al construir */
-static int             g_dirty_draw = 1;   /* la malla cambio: rehacer lo que dibuja el modo de depuracion */
+static float           g_orig[3];          /* corner of tile (0,0) */
+static float           g_ymin, g_ymax;     /* height of the world at build time */
+static int             g_dirty_draw = 1;   /* the mesh changed: rebuild what the debug mode draws */
 
 static float g_path[G3D_NAV_MAX_PATH * 3];
 static int   g_path_n, g_path_partial;
@@ -60,10 +60,10 @@ static float frand() { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rn
 /* --------------------------------------------------------------- geometria */
 
 struct Geo {
-    std::vector<float> v;                  /* 9 floats por triangulo, en el mundo */
+    std::vector<float> v;                  /* 9 floats per triangle, in world space */
     float bmin[3], bmax[3];
-    int tw, th; float tws;                 /* baldosas en X y Z, ancho de baldosa en el mundo */
-    std::vector<std::vector<int>> bins;    /* triangulos que toca cada baldosa (con su borde) */
+    int tw, th; float tws;                 /* tiles in X and Z, tile width in the world */
+    std::vector<std::vector<int>> bins;    /* triangles each tile touches (with its border) */
 };
 
 static void tri_push(std::vector<float> &v, const float *a, const float *b, const float *c) {
@@ -73,7 +73,7 @@ static void tri_push(std::vector<float> &v, const float *a, const float *b, cons
 static void box_push(std::vector<float> &v, const float mn[3], const float mx[3]) {
     float p[8][3];
     for (int i = 0; i < 8; i++) { p[i][0] = (i & 1) ? mx[0] : mn[0]; p[i][1] = (i & 2) ? mx[1] : mn[1]; p[i][2] = (i & 4) ? mx[2] : mn[2]; }
-    /* caras hacia fuera (normal = (b-a)x(c-a)): arriba, abajo, -x, +x, -z, +z */
+    /* faces pointing out (normal = (b-a)x(c-a)): up, down, -x, +x, -z, +z */
     static const int f[6][4] = { {2, 6, 7, 3}, {0, 1, 5, 4}, {0, 4, 6, 2}, {1, 3, 7, 5}, {0, 2, 3, 1}, {4, 5, 7, 6} };
     for (int k = 0; k < 6; k++) { tri_push(v, p[f[k][0]], p[f[k][1]], p[f[k][2]]); tri_push(v, p[f[k][0]], p[f[k][2]], p[f[k][3]]); }
 }
@@ -91,7 +91,7 @@ static void geo_gather(Geo &g) {
                     float b[3] = { o + (ix + 1) * cell, H[iz * side + ix + 1],       o + iz * cell };
                     float c[3] = { o + ix * cell,       H[(iz + 1) * side + ix],     o + (iz + 1) * cell };
                     float d[3] = { o + (ix + 1) * cell, H[(iz + 1) * side + ix + 1], o + (iz + 1) * cell };
-                    tri_push(g.v, a, c, b); tri_push(g.v, b, c, d);    /* normal hacia +Y */
+                    tri_push(g.v, a, c, b); tri_push(g.v, b, c, d);    /* normal towards +Y */
                 }
         }
     }
@@ -111,7 +111,7 @@ static void geo_gather(Geo &g) {
         for (int k = 0; k < 3; k++) { if (g.v[i + k] < g.bmin[k]) g.bmin[k] = g.v[i + k]; if (g.v[i + k] > g.bmax[k]) g.bmax[k] = g.v[i + k]; }
 }
 
-/* Reparte los triangulos en las baldosas de la rejilla que empieza en g_orig (con 'border' de margen). */
+/* Distributes the triangles into the tiles of the grid starting at g_orig (with a 'border' margin). */
 static void geo_bin(Geo &g, float border) {
     g.tws = g_cfg.tile * g_cfg.cs;
     g.tw = (int)ceilf((g.bmax[0] - g_orig[0]) / g.tws); if (g.tw < 1) g.tw = 1;
@@ -129,7 +129,7 @@ static void geo_bin(Geo &g, float border) {
     }
 }
 
-/* ------------------------------------------------------------ una baldosa */
+/* ------------------------------------------------------------ one tile */
 
 struct TileOut { int tx, ty; unsigned char *data; int size; };
 
@@ -161,7 +161,7 @@ static unsigned char *build_tile(const Geo &g, int tx, int ty, int *out_size, rc
     cfg.bmax[1] = g_ymax;
     cfg.bmax[2] = g_orig[2] + (ty + 1) * g.tws + cfg.borderSize * cfg.cs;
 
-    /* triangulos de esta baldosa; transitables los que no pasan de la pendiente */
+    /* triangles of this tile; walkable those within the slope */
     std::vector<float> v; v.reserve(bin.size() * 9);
     std::vector<unsigned char> area(bin.size());
     const float cmin = cosf(g_cfg.slope * 0.01745329252f);
@@ -214,7 +214,7 @@ static unsigned char *build_tile(const Geo &g, int tx, int ty, int *out_size, rc
     return nav;
 }
 
-/* Construye las baldosas de la lista en paralelo y las mete en la malla (quitando la que hubiera). */
+/* Builds the tiles of the list in parallel and adds them to the mesh (removing any that was there). */
 static int build_tiles(const Geo &g, std::vector<TileOut> &todo) {
     std::atomic<int> next(0);
     auto work = [&]() {
@@ -253,7 +253,7 @@ static void crowd_init(float max_radius) {
     if (!g_crowd || !g_crowd->init(G3D_NAV_MAX_AGENTS, max_radius, g_nav)) { dtFreeCrowd(g_crowd); g_crowd = nullptr; return; }
     dtObstacleAvoidanceParams op; memcpy(&op, g_crowd->getObstacleAvoidanceParams(0), sizeof op);
     static const unsigned char divs[4] = { 5, 5, 7, 7 }, rings[4] = { 2, 2, 2, 3 }, depth[4] = { 1, 2, 3, 3 };
-    for (int i = 0; i < 4; i++) {   /* los cuatro niveles de RecastDemo: bajo, medio, bueno, alto */
+    for (int i = 0; i < 4; i++) {   /* RecastDemo's four levels: low, medium, good, high */
         op.velBias = 0.5f; op.adaptiveDivs = divs[i]; op.adaptiveRings = rings[i]; op.adaptiveDepth = depth[i];
         g_crowd->setObstacleAvoidanceParams(i, &op);
     }
@@ -297,7 +297,7 @@ int g3d_nav_build(float radius, float height, float max_climb, float max_slope, 
     if (g.v.empty()) { g3d_log(G3D_LOG_WARN, "nav: no geometry (neither terrain nor colliders)\n"); return -1; }
     g_orig[0] = g.bmin[0]; g_orig[1] = g.bmin[1]; g_orig[2] = g.bmin[2];
     g_ymin = g.bmin[1] - 1.0f; g_ymax = g.bmax[1] + g_cfg.height + 1.0f;
-    for (;;) {   /* hasta 16384 baldosas (los bits de la referencia de Detour) */
+    for (;;) {   /* up to 16384 tiles (the bits of Detour's reference) */
         float tws = g_cfg.tile * g_cfg.cs;
         long n = (long)ceilf((g.bmax[0] - g.bmin[0]) / tws) * (long)ceilf((g.bmax[2] - g.bmin[2]) / tws);
         if (n <= 16384 || g_cfg.tile >= 1024) break;
@@ -332,7 +332,7 @@ int g3d_nav_build(float radius, float height, float max_climb, float max_slope, 
 int g3d_nav_rebuild_area(float minx, float minz, float maxx, float maxz) {
     if (!g_nav) return 0;
     Geo g; geo_gather(g);
-    /* la rejilla es la de la construccion: lo que quede fuera de ella no se rehace */
+    /* the grid is the build one: what falls outside it is not rebuilt */
     g.bmax[0] = fmaxf(g.bmax[0], g_orig[0] + 1.0f); g.bmax[2] = fmaxf(g.bmax[2], g_orig[2] + 1.0f);
     int border = (int)ceilf(g_cfg.radius / g_cfg.cs) + 3;
     geo_bin(g, border * g_cfg.cs);
@@ -348,7 +348,7 @@ int g3d_nav_rebuild_area(float minx, float minz, float maxx, float maxz) {
     return (int)todo.size();
 }
 
-/* Formato propio: cabecera + parametros + baldosas tal cual (datos de Detour, ya listos para addTile). */
+/* Own format: header + parameters + tiles as they are (Detour data, ready for addTile). */
 struct NavFileHdr { char magic[4]; int version, ntiles; dtNavMeshParams params; NavCfg cfg; float orig[3], ymin, ymax; };
 
 int g3d_nav_save(const char *path) {
@@ -393,7 +393,7 @@ static dtPolyRef nearest(const float *p, float *out) {
     float ext[3] = { g_cfg.radius * 4.0f + 1.0f, g_cfg.height * 2.0f + 2.0f, g_cfg.radius * 4.0f + 1.0f };
     dtPolyRef r = 0;
     if (dtStatusFailed(g_q->findNearestPoly(p, ext, &g_filter, &r, out))) return 0;
-    if (!r) {   /* lejos de la malla: buscar en una caja mucho mayor */
+    if (!r) {   /* far from the mesh: search a much bigger box */
         float big[3] = { 32.0f, 64.0f, 32.0f };
         if (dtStatusFailed(g_q->findNearestPoly(p, big, &g_filter, &r, out))) return 0;
     }
@@ -409,7 +409,7 @@ int g3d_nav_path(float sx, float sy, float sz, float ex, float ey, float ez) {
     static dtPolyRef polys[1024]; int np = 0;
     dtStatus st = g_q->findPath(rs, re, ns, ne, &g_filter, polys, &np, 1024);
     if (dtStatusFailed(st) || np <= 0) return 0;
-    if (polys[np - 1] != re || dtStatusDetail(st, DT_PARTIAL_RESULT)) {   /* no se llega: al punto mas cercano del ultimo poligono */
+    if (polys[np - 1] != re || dtStatusDetail(st, DT_PARTIAL_RESULT)) {   /* unreachable: to the closest point of the last polygon */
         g_path_partial = 1;
         g_q->closestPointOnPoly(polys[np - 1], e, ne, nullptr);
     }
@@ -582,7 +582,7 @@ static void dbg_rebuild(void) {
             const dtPoly *p = &tile->polys[pi];
             if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
             const dtPolyDetail *pd = &tile->detailMeshes[pi];
-            /* color por isla (region de la baldosa): se distinguen las zonas sin recortar el mapa */
+            /* color per island (tile region): zones are told apart without clipping the map */
             unsigned int h = (unsigned int)(i * 2654435761u) ^ (unsigned int)(pi * 40503u);
             float r = 0.10f + 0.15f * ((h >> 3) & 3) / 3.0f, g = 0.55f + 0.30f * ((h >> 7) & 3) / 3.0f, b = 0.75f + 0.25f * ((h >> 11) & 1);
             for (int j = 0; j < pd->triCount; j++) {
@@ -592,7 +592,7 @@ static void dbg_rebuild(void) {
                     vpush(t, v, r, g, b, 0.35f, lift);
                 }
             }
-            for (int j = 0; j < p->vertCount; j++) {   /* bordes: fuertes los que no tienen vecino (paredes, precipicios) */
+            for (int j = 0; j < p->vertCount; j++) {   /* edges: strong those without a neighbour (walls, cliffs) */
                 const float *a = &tile->verts[p->verts[j] * 3], *c = &tile->verts[p->verts[(j + 1) % p->vertCount] * 3];
                 bool wall = p->neis[j] == 0;
                 float al = wall ? 0.95f : 0.25f, cr = wall ? 0.05f : 0.0f, cg = wall ? 0.15f : 0.2f, cb = wall ? 0.25f : 0.3f;
@@ -613,7 +613,7 @@ void g3d_nav_debug_render(G3DCamera *camera, int flip_y) {
     }
     if (g_dirty_draw) { dbg_rebuild(); g_dirty_draw = 0; }
 
-    /* agentes: palo vertical + linea hacia su destino */
+    /* agents: vertical pole + line to their target */
     std::vector<float> av;
     if (g_crowd) for (int a = 0; a < G3D_NAV_MAX_AGENTS; a++) {
         if (!ag_ok(a)) continue;
@@ -621,14 +621,14 @@ void g3d_nav_debug_render(G3DCamera *camera, int flip_y) {
         float top[3] = { ag->npos[0], ag->npos[1] + ag->params.height, ag->npos[2] };
         vpush(av, ag->npos, 1.0f, 0.55f, 0.1f, 1.0f, 0.0f); vpush(av, top, 1.0f, 0.55f, 0.1f, 1.0f, 0.0f);
         float r = ag->params.radius;
-        for (int k = 0; k < 2; k++) {   /* cruz del radio */
+        for (int k = 0; k < 2; k++) {   /* radius cross */
             float p0[3] = { ag->npos[0] - (k ? 0 : r), ag->npos[1], ag->npos[2] - (k ? r : 0) };
             float p1[3] = { ag->npos[0] + (k ? 0 : r), ag->npos[1], ag->npos[2] + (k ? r : 0) };
             vpush(av, p0, 1.0f, 0.55f, 0.1f, 1.0f, 0.05f); vpush(av, p1, 1.0f, 0.55f, 0.1f, 1.0f, 0.05f);
         }
         if (g_ag[a].has_target) { vpush(av, ag->npos, 1.0f, 0.9f, 0.2f, 0.8f, 0.1f); vpush(av, g_ag[a].target, 1.0f, 0.9f, 0.2f, 0.8f, 0.1f); }
     }
-    for (int i = 0; i + 1 < g_path_n; i++) {   /* el ultimo camino pedido */
+    for (int i = 0; i + 1 < g_path_n; i++) {   /* the last requested path */
         vpush(av, &g_path[i * 3], 1.0f, 0.2f, 0.8f, 1.0f, 0.15f); vpush(av, &g_path[(i + 1) * 3], 1.0f, 0.2f, 0.8f, 1.0f, 0.15f);
     }
     int nav_verts = (int)(av.size() / 7);

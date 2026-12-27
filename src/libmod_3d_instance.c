@@ -49,8 +49,8 @@ static const char *inst_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
-       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    /* height above the instance base in world meters (not model units: a tree modeled at 1000 units swayed meters)
+       and a phase per instance (per vertex, the canopy waved out of step) */
     "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
     "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway;\n"
@@ -76,7 +76,7 @@ static const char *inst_frag =
     "uniform mat4 uLightSpace2;\n"
     "uniform int uHasShadow;\n"
     "uniform int uAlphaCut;\n"       /* 1 = alpha-test (foliage); 0 = solid (creatures) */
-    "uniform float uSnow;\n"         /* nieve cuajada (G3D_WEATHER_SNOW), solo en las que no tienen esqueleto */
+    "uniform float uSnow;\n"         /* settled snow (G3D_WEATHER_SNOW), only on those without a skeleton */
     "out vec4 FragColor;\n"
     "float pcfA(vec2 uv, float cur, float bias) {\n"
     "    float sh = 0.0;\n"
@@ -86,7 +86,7 @@ static const char *inst_frag =
     "        sh += cur - bias > texture(uShadowMap, uv + vec2(x,y)*ts).r ? 1.0 : 0.0;\n"
     "    return sh / 9.0;\n"
     "}\n"
-    "float shadowAt() {\n"                       /* dos cascadas en un atlas, como el shader principal */
+    "float shadowAt() {\n"                       /* two cascades in an atlas, like the main shader */
     "    if (uHasShadow == 0) return 0.0;\n"
     "    vec4 l1 = uLightSpace * vec4(vWP, 1.0);\n"
     "    vec3 n = l1.xyz / l1.w * 0.5 + 0.5;\n"
@@ -128,8 +128,8 @@ static const char *inst_depth_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
-       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    /* height above the instance base in world meters (not model units: a tree modeled at 1000 units swayed meters)
+       and a phase per instance (per vertex, the canopy waved out of step) */
     "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
     "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway; wp.z += sway * 0.5;\n"
@@ -210,10 +210,10 @@ typedef struct {
     float *mats;            /* count*16 instance model matrices */
     int count, cap;
     float wind;
-    float lod_dist;           /* G3D_INSTANCES_SET_LOD: malla simplificada desde aqui (0 = la global de G3D_SET_LOD) */
+    float lod_dist;           /* G3D_INSTANCES_SET_LOD: simplified mesh from here on (0 = the global one of G3D_SET_LOD) */
     float max_dist;
     rhi_geometry *vao; rhi_buffer *inst_vbo;       /* camera pass: geometria + matrices visibles */
-    rhi_geometry *vao_shadow; rhi_buffer *all_vbo; /* shadow pass: geometria + TODAS las matrices */
+    rhi_geometry *vao_shadow; rhi_buffer *all_vbo; /* shadow pass: geometry + ALL matrices */
     int gpu_cap;            /* allocated visible VBO capacity (matrices) */
     int all_uploaded;       /* matrices currently in all_vbo */
     int dirty;              /* mats changed since last all_vbo upload */
@@ -228,32 +228,31 @@ typedef struct {
     rhi_geometry *lod_vao; rhi_buffer *lod_inst_vbo;
     int lod_gpu_cap;
     float *lod_visible;     /* far matrices this frame */
-    int vis_count, visf_count;   /* lo que sobrevivio al recorte este frame */
-    /* REJILLA ESPACIAL. Sin ella se recorren TODAS las instancias en cada
-       fotograma aunque no se vea ninguna: con 3585 palmeras de 31 piezas eran
-       111.000 iteraciones por frame, y otras tantas en la pasada de sombras.
-       Agrupadas en celdas, se descarta la celda entera de un test y el coste
-       pasa a depender de lo que se ve, que es como debe ser. */
-    int   *cells;        /* indices de instancia, ordenados por celda */
+    int vis_count, visf_count;   /* what survived culling this frame */
+    /* SPATIAL GRID. Without it ALL the instances are walked every frame even if
+       none is visible: with 3585 palm trees of 31 pieces that was 111,000
+       iterations per frame, and as many in the shadow pass. Grouped in cells, a
+       whole cell is discarded with one test and the cost depends on what is
+       visible, as it should. */
+    int   *cells;        /* instance indices, sorted by cell */
     int   *cell_start;   /* cside*cside + 1 */
-    float *cell_y;       /* 2 por celda: y minima y maxima */
+    float *cell_y;       /* 2 per cell: minimum and maximum y */
     float  cmin[2], ccell;
     int    cside;
     int    grid_dirty;
-    /* Todas las piezas de un mismo modelo (tronco, hojas...) estan EN EL MISMO
-       SITIO, asi que recortarlas por separado es hacer 31 veces el mismo
-       trabajo. Con esto, las piezas 2..N reutilizan lo que calculo la primera.
-       -1 = este grupo se recorta a si mismo. */
+    /* All the pieces of the same model (trunk, leaves...) are IN THE SAME PLACE,
+       so culling them separately does the same work 31 times. With this, pieces
+       2..N reuse what the first one computed. -1 = this group culls itself. */
     int cull_src;
-    /* PASADA DE SOMBRAS recortada: solo las instancias que caen dentro de la
-       cascada, y las lejanas con la malla de bajo poligono. Antes se dibujaban
-       TODAS con la malla completa en cada cascada: 1877 arboles de 125.000
-       triangulos = 470 millones de triangulos por fotograma solo en sombras. */
+    /* Culled SHADOW PASS: only the instances inside the cascade, and the far ones
+       with the low-poly mesh. They used to be drawn ALL with the full mesh in
+       each cascade: 1877 trees of 125,000 triangles = 470 million triangles per
+       frame just for shadows. */
     float *sh_near, *sh_far, *sh_ffar; int sh_cap;
-    /* un juego de buferes por cascada: rellenar el mismo dos veces en un fotograma obliga a Vulkan a reservar memoria nueva
-       (la GPU aun lee la copia anterior): ~150 us por dibujado, 5-6 ms en un bosque */
+    /* one set of buffers per cascade: filling the same one twice in a frame forces Vulkan to allocate new memory
+       (the GPU still reads the previous copy): ~150 us per draw, 5-6 ms in a forest */
     rhi_geometry *vao_sh[2], *vao_shf[2], *vao_shff[2]; rhi_buffer *sh_vbo[2], *shf_vbo[2], *shff_vbo[2];
-    G3DMesh *sh_lod;          /* solo para sombras lejanas: mucho mas tosca que lod_mesh (es nuestra: se libera aqui) */
+    G3DMesh *sh_lod;          /* only for far shadows: much coarser than lod_mesh (it is ours: freed here) */
 } Group;
 
 static struct {
@@ -272,9 +271,9 @@ static float g_lod_dist = 0.0f;
 void g3d_instances_set_lod_distance(float d) { g_lod_dist = (d > 0.0f) ? d : 0.0f; }
 float g3d_instances_get_lod_distance(void) { return g_lod_dist; }
 
-/* Vulkan: las instancias visibles se reescriben enteras cada fotograma. Con update, el backend copiaba antes el bufer
-   viejo entero (para conservar lo que no se escribe) leyendo de memoria mapeada de la grafica, lentisima de leer desde
-   el procesador: varios ms en un bosque. Respecify lo cambia por la otra copia sin conservar nada. */
+/* Vulkan: the visible instances are rewritten whole every frame. With update, the backend first copied the whole old
+   buffer (to keep what is not written) reading from mapped GPU memory, very slow to read from the CPU: several ms in a
+   forest. Respecify swaps it for the other copy without keeping anything. */
 static int inst_orphan(void) { return rhi_backend_current() == RHI_BACKEND_VULKAN; }
 
 static int inst_init(void) {
@@ -294,8 +293,8 @@ static int inst_init(void) {
 }
 
 #ifndef VITA
-/* Layouts: malla G3DVertex (attribs 0-2, 32 bytes), matrices por instancia (attribs 3-6, 64 bytes, divisor 1) y la malla de
-   skinning intercalada (pos, normal, uv, joints, weights: attribs 0,1,2,7,8, 64 bytes). */
+/* Layouts: G3DVertex mesh (attribs 0-2, 32 bytes), per-instance matrices (attribs 3-6, 64 bytes, divisor 1) and the
+   interleaved skinning mesh (pos, normal, uv, joints, weights: attribs 0,1,2,7,8, 64 bytes). */
 static const rhi_vertex_layout LAY_MESH = { 32, 3, {
     { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 } }, 0 };
 static const rhi_vertex_layout LAY_MESH_POS = { 32, 1, { { 0, 3, RHI_ATTR_FLOAT, 0, 0 } }, 0 };
@@ -362,7 +361,7 @@ static void group_build_lod(Group *gr) {
     gr->lod_vao = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->lod_inst_vbo, gr->lod_mesh->rhi_ib);
 }
 
-/* Libera todo lo del grupo en la GPU (las mallas, de las que cuelgan las geometrias, no son suyas). */
+/* Frees everything of the group on the GPU (the meshes, which the geometries hang from, are not its own). */
 static void group_free_gpu(Group *gr) {
     rhi_geometry_destroy(gr->vao);        gr->vao = NULL;
     rhi_geometry_destroy(gr->vao_shadow); gr->vao_shadow = NULL;
@@ -455,14 +454,14 @@ int g3d_instances_create_skinned(void *mesh, void *texture, void *model) {
     return idx;
 }
 
-/* Reparte las instancias en celdas por su posicion en XZ. Conteo primero y
-   colocacion despues (ordenacion por conteo): una sola pasada de reserva en vez
-   de una lista por celda. */
+/* Distributes the instances in cells by their XZ position. Count first and
+   place afterwards (counting sort): a single allocation pass instead of a list
+   per cell. */
 static void group_build_grid(Group *gr) {
     free(gr->cells); free(gr->cell_start); free(gr->cell_y);
     gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL; gr->cside = 0;
     gr->grid_dirty = 0;
-    if (gr->count < 64) return;      /* con pocas, la rejilla cuesta mas que ahorra */
+    if (gr->count < 64) return;      /* with few of them, the grid costs more than it saves */
 
     float mnx=1e30f, mnz=1e30f, mxx=-1e30f, mxz=-1e30f;
     for (int n = 0; n < gr->count; n++) {
@@ -472,8 +471,8 @@ static void group_build_grid(Group *gr) {
     }
     float w = mxx-mnx, d = mxz-mnz;
     float ext = (w>d?w:d); if (ext < 1.0f) ext = 1.0f;
-    /* ~16 instancias por celda: bastante para que el descarte compense, no
-       tantas como para que la rejilla ocupe mas que los datos. */
+    /* ~16 instances per cell: enough for discarding to pay off, not so many that
+       the grid takes more than the data. */
     int side = (int)sqrtf((float)gr->count / 16.0f);
     if (side < 2) side = 2; if (side > 64) side = 64;
 
@@ -514,9 +513,9 @@ int g3d_instances_add(int group, float x, float y, float z,
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return -1;
     Group *gr = &g_inst.g[group];
     if (gr->count >= gr->cap) {
-        /* Se crece con temporales y la capacidad solo sube si crecen todos: sin memoria, la copia no se
-           anade (-1) y el grupo sigue como estaba (antes: punteros a NULL y fuga). Un buffer que ya ha
-           crecido y otro que no es valido: los dos tienen al menos la capacidad vieja. */
+        /* It grows with temporaries and the capacity only rises if all of them grow: without memory the copy is
+           not added (-1) and the group stays as it was (before: NULL pointers and a leak). A buffer that already
+           grew and another that did not is valid: both have at least the old capacity. */
         int ncap = gr->cap * 2;
         size_t nbytes = (size_t)ncap * 16 * sizeof(float);
         float *nm = (float *)realloc(gr->mats, nbytes);
@@ -525,11 +524,10 @@ int g3d_instances_add(int group, float x, float y, float z,
         float *nv = (float *)realloc(gr->visible, nbytes);
         if (!nv) return -1;
         gr->visible = nv;
-        /* El buffer del LOD crece con los otros dos. Se quedaba en la capacidad
-           inicial (256) mientras el grupo seguia creciendo, y al dibujar se
-           escribia fuera: con mas de 256 copias y el LOD encendido, el juego se
-           cerraba. Estuvo latente porque el LOD venia apagado de fabrica y nada
-           lo encendia. */
+        /* The LOD buffer grows with the other two. It stayed at the initial capacity
+           (256) while the group kept growing, and drawing wrote out of bounds:
+           with more than 256 copies and LOD on, the game closed. It was latent
+           because LOD came off by default and nothing turned it on. */
         if (gr->lod_visible) {
             float *nl = (float *)realloc(gr->lod_visible, nbytes);
             if (!nl) return -1;
@@ -562,8 +560,8 @@ void g3d_instances_set(int group, int index, float x, float y, float z,
     for (int k = 0; k < 16; k++)
         gr->mats[index * 16 + k] = m.m[k];
     gr->dirty = 1;
-    /* La rejilla del descarte guarda en que celda cae cada copia: si se mueve y no se rehace, la copia se sigue
-       descartando con la caja de su celda vieja (algo que cambia de sitio desaparece al salir de ella). */
+    /* The culling grid stores which cell each copy falls in: if it moves and the grid is not rebuilt, the copy keeps
+       being culled with the box of its old cell (something that changes place disappears when it leaves it). */
     gr->grid_dirty = 1;
 }
 
@@ -575,9 +573,9 @@ void g3d_instances_set_alpha_cut(int group, int enabled) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].alpha_cut = enabled ? 1 : 0;
 }
-/* Hace que `group` reutilice el recorte de `src` en vez de calcular el suyo.
-   Solo vale si los dos tienen exactamente las mismas transformaciones, que es
-   el caso de las piezas de un mismo modelo instanciado. */
+/* Makes `group` reuse the culling of `src` instead of computing its own.
+   Only valid if both have exactly the same transforms, which is the case of the
+   pieces of the same instanced model. */
 void g3d_instances_share_cull(int group, int src) {
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return;
     if (src < 0 || src >= MAX_GROUPS || src == group) { g_inst.g[group].cull_src = -1; return; }
@@ -588,8 +586,8 @@ void g3d_instances_set_distance(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].max_dist = (dist > 1.0f) ? dist : 1.0f;
 }
-/* Distancia a partir de la que este grupo se dibuja con su malla simplificada, sin tocar la global (G3D_SET_LOD tambien
-   simplifica los modelos enteros de la escena). 0 = volver a la global. */
+/* Distance from which this group is drawn with its simplified mesh, without touching the global one (G3D_SET_LOD also
+   simplifies the whole models of the scene). 0 = back to the global one. */
 void g3d_instances_set_lod(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].lod_dist = (dist > 0.0f) ? dist : 0.0f;
@@ -598,13 +596,13 @@ void g3d_instances_clear(int group) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].count = 0;
 }
-/* Devolver el hueco, no solo vaciarlo.
-   El fondo de grupos es fijo (MAX_GROUPS) y _clear deja el grupo OCUPADO: sirve
-   para volver a llenarlo (pintar vegetacion es iterativo), pero quien ya no lo
-   quiera tiene que soltarlo. Sin esto, cada limpieza del sembrado -- cargar una
-   escena, abrir un proyecto -- se llevaba sus huecos para siempre, y al cabo de
-   unas cuantas cargas no quedaba ninguno: seguias sembrando y lo nuevo no
-   aparecia, sin un solo mensaje. */
+/* Return the slot, not just empty it.
+   The group pool is fixed (MAX_GROUPS) and _clear leaves the group TAKEN: that is
+   for filling it again (painting vegetation is iterative), but whoever no longer
+   wants it has to release it. Without this, every clear of the scattering --
+   loading a scene, opening a project -- took its slots forever, and after a few
+   loads none was left: you kept scattering and nothing new appeared, without a
+   single message. */
 void g3d_instances_destroy(int group) {
     if (group < 0 || group >= MAX_GROUPS) return;
     Group *gr = &g_inst.g[group];
@@ -621,8 +619,8 @@ void g3d_instances_destroy(int group) {
     gr->mesh = NULL; gr->tex = 0;
     gr->active = 0;
 }
-/* Cuantos huecos quedan libres. El editor lo usa para avisar antes de que
-   sembrar deje de funcionar en silencio. */
+/* How many slots are left free. The editor uses it to warn before scattering
+   silently stops working. */
 int g3d_instances_free_slots(void) {
     int n = 0;
     for (int i = 0; i < MAX_GROUPS; i++) if (!g_inst.g[i].active) n++;
@@ -702,18 +700,18 @@ void g3d_instances_render_depth(Mat4 light_space) {
     g3d_shader_use(g_inst.skin_depth_shader);
     g3d_shader_set_mat4(g_inst.skin_depth_shader, "uLightSpace", light_space);
 
-    /* Camara (para elegir malla completa o de bajo poligono) y escala del ortografico de la luz. */
+    /* Camera (to choose the full or low-poly mesh) and scale of the light's orthographic projection. */
     G3DCamera *cam = g3d_renderer_get_camera();
     Vec3 cp = cam ? cam->position : vec3_make(0.0f, 0.0f, 0.0f);
-    /* En la sombra el detalle lejano no se aprecia: sin LOD fijado por el juego, malla simple a partir de 60 m. */
-    /* Por grupo (abajo): esa distancia o la del grupo si es menor; y mas alla de 2,5 veces, una malla aun mas tosca (en la
-       cascada lejana los texels miden ~30 cm). */
+    /* In the shadow, far detail is not noticeable: without a LOD set by the game, simple mesh from 60 m. */
+    /* Per group (below): that distance or the group's if smaller; and beyond 2.5 times, an even coarser mesh (in the far
+       cascade texels measure ~30 cm). */
     float shlod = g_lod_dist > 0.0f ? g_lod_dist : 60.0f;
     const float *L = light_space.m;
     float lsx = sqrtf(L[0]*L[0] + L[4]*L[4] + L[8]*L[8]);
     float lsy = sqrtf(L[1]*L[1] + L[5]*L[5] + L[9]*L[9]);
     float lsxy = lsx > lsy ? lsx : lsy;
-    /* que cascada es: cada una tiene su tamano fijo; la primera que llega (la cercana, todos los fotogramas) usa el juego 0 */
+    /* which cascade it is: each one has its fixed size; the first to arrive (the near one, every frame) uses set 0 */
     static float esc0 = 0.0f;
     if (esc0 <= 0.0f) esc0 = lsxy;
     int c = fabsf(lsxy - esc0) <= esc0 * 0.01f ? 0 : 1;
@@ -723,8 +721,8 @@ void g3d_instances_render_depth(Mat4 light_space) {
         if (!gr->active || gr->count == 0) continue;
         if (!gr->skinned) {
             if (gr->sh_cap < gr->count) {
-                /* igual que al anadir: sh_cap solo sube si crecen los tres; si no, este grupo no da sombra este
-                   fotograma (y se reintenta el siguiente) */
+                /* as when adding: sh_cap only rises if the three grow; otherwise this group casts no shadow this
+                   frame (and it is retried on the next) */
                 size_t nb = (size_t)gr->cap * 64;
                 float *a = (float *)realloc(gr->sh_near, nb); if (a) gr->sh_near = a;
                 float *b = a ? (float *)realloc(gr->sh_far, nb) : NULL; if (b) gr->sh_far = b;
@@ -745,7 +743,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
                     }
                 }
             }
-            /* radio de la malla (en su espacio) */
+            /* radius of the mesh (in its space) */
             float ex = gr->mesh->aabb_max[0] - gr->mesh->aabb_min[0];
             float ey = gr->mesh->aabb_max[1] - gr->mesh->aabb_min[1];
             float ez = gr->mesh->aabb_max[2] - gr->mesh->aabb_min[2];
@@ -847,11 +845,11 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             g3d_shader_set_float(sp, "uSnow", s == 0 ? g3d_weather_get_snow() : 0.0f); }
         g3d_shader_set_vec3(sp, "uLightDir", ldir);
         g3d_shader_set_vec3(sp, "uLightColor", lcol);
-        /* La ambiental sale del CIELO, no de un valor fijo. Estaba clavada en
-           0.40, asi que la vegetacion conservaba el 40% de su color pasara lo
-           que pasara: de noche seguia igual de clara y parecia que el sol no le
-           afectaba. Como el cielo lo mueve el propio ciclo dia/noche, con esto
-           la vegetacion se oscurece con el resto de la escena. */
+        /* The ambient comes from the SKY, not from a fixed value. It was pinned at
+           0.40, so vegetation kept 40% of its color whatever happened: at night it
+           stayed just as bright and it looked like the sun did not affect it. As
+           the sky is driven by the day/night cycle itself, with this the
+           vegetation darkens with the rest of the scene. */
         float amb[3] = { 0.40f, 0.42f, 0.45f };
         g3d_sky_get_ambient(amb);
         g3d_shader_set_vec3(sp, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
@@ -894,11 +892,10 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         int use_lod = (gld > 0.0f && gr->lod_mesh && gr->lod_visible);
         float lod2 = gld * gld;
         int vis = 0, visf = 0;
-        /* Piezas hermanas: se copia el recorte ya hecho por la primera. */
-        /* Solo se comparte si esta pieza puede dibujar EXACTAMENTE lo mismo que
-           la maestra. Una pieza diminuta no genera malla de bajo poligono, y
-           heredar su recuento de lejanos la mandaba a dibujar con un buffer que
-           no existe -- el juego se cerraba. */
+        /* Sibling pieces: the culling already done by the first one is copied. */
+        /* Only shared if this piece can draw EXACTLY the same as the master. A tiny
+           piece does not generate a low-poly mesh, and inheriting its far count
+           sent it to draw with a buffer that does not exist -- the game closed. */
         if (gr->cull_src >= 0 && g_inst.g[gr->cull_src].active &&
             g_inst.g[gr->cull_src].count == gr->count &&
             gr->cap >= g_inst.g[gr->cull_src].cap &&
@@ -912,9 +909,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         }
         if (gr->grid_dirty) group_build_grid(gr);
 
-        /* Recorrido POR CELDAS: si una celda entera queda fuera, sus instancias
-           no se tocan. Sin esto se recorrian todas siempre, y por eso bajar la
-           distancia de dibujo no cambiaba nada. */
+        /* Walk BY CELLS: if a whole cell is outside, its instances are not touched.
+           Without this they were all walked always, which is why lowering the
+           draw distance changed nothing. */
         int ncells = gr->cside ? gr->cside * gr->cside : 1;
         for (int cc = 0; cc < ncells; cc++) {
             int t0 = 0, t1 = gr->count;
@@ -922,7 +919,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
                 t0 = gr->cell_start[cc]; t1 = gr->cell_start[cc+1];
                 if (t0 >= t1) continue;
                 int ci = cc % gr->cside, cj = cc / gr->cside;
-                /* Caja de la celda, holgada con el tamano del propio modelo. */
+                /* Box of the cell, padded with the size of the model itself. */
                 float ex = (amx.x - amn.x), ey = (amx.y - amn.y), ez = (amx.z - amn.z);
                 Vec3 cmn = vec3_make(gr->cmin[0] + ci*gr->ccell - ex,
                                      gr->cell_y[cc*2] + amn.y - ey,
@@ -930,7 +927,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
                 Vec3 cmx = vec3_make(gr->cmin[0] + (ci+1)*gr->ccell + ex,
                                      gr->cell_y[cc*2+1] + amx.y + ey,
                                      gr->cmin[1] + (cj+1)*gr->ccell + ez);
-                /* Distancia: el punto de la caja mas cercano a la camara. */
+                /* Distance: the point of the box closest to the camera. */
                 float qx = cp.x < cmn.x ? cmn.x : (cp.x > cmx.x ? cmx.x : cp.x);
                 float qz = cp.z < cmn.z ? cmn.z : (cp.z > cmx.z ? cmx.z : cp.z);
                 float qy = cp.y < cmn.y ? cmn.y : (cp.y > cmx.y ? cmx.y : cp.y);
@@ -959,9 +956,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             }
         }
 
-        }   /* fin del bucle de celdas */
+        }   /* end of the cell loop */
 
-        /* Lo recortado se guarda para que las piezas hermanas lo reutilicen. */
+        /* The culled result is kept so sibling pieces can reuse it. */
         gr->vis_count = vis; gr->visf_count = visf;
 subir_al_gpu:
         /* NEAR batch: full mesh (skinned if the group is skinned). */

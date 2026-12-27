@@ -1,8 +1,8 @@
-# DLSS (opcional): complemento aparte, libg3d_dlss.so, que libmod_3d carga en tiempo de ejecucion. Solo se compila si esta
-# el SDK de DLSS de NVIDIA (github.com/NVIDIA/DLSS, licencia propia: no va en este repositorio). Sin el, el motor usa FSR 3.1.
-#   -DG3D_DLSS_SDK=/ruta/al/sdk   (por omision busca vendor/dlss_sdk junto al proyecto)
-# Uso: include(.../dlss/dlss.cmake) con CMAKE_LIBRARY_OUTPUT_DIRECTORY ya fijado (va junto al modulo).
-set(G3D_DLSS_SDK "" CACHE PATH "Carpeta del SDK de DLSS de NVIDIA")
+# DLSS (optional): separate plugin, libg3d_dlss.so, that libmod_3d loads at run time. Only built if
+# NVIDIA's DLSS SDK is present (github.com/NVIDIA/DLSS, its own license: it is not in this repository). Without it, the engine uses FSR 3.1.
+#   -DG3D_DLSS_SDK=/path/to/sdk   (by default looks for vendor/dlss_sdk next to the project)
+# Usage: include(.../dlss/dlss.cmake) with CMAKE_LIBRARY_OUTPUT_DIRECTORY already set (it goes next to the module).
+set(G3D_DLSS_SDK "" CACHE PATH "Folder of NVIDIA's DLSS SDK")
 set(_g3d_dlss_sdk "${G3D_DLSS_SDK}")
 if(NOT _g3d_dlss_sdk)
     foreach(c "${CMAKE_SOURCE_DIR}/vendor/dlss_sdk" "${CMAKE_SOURCE_DIR}/../vendor/dlss_sdk")
@@ -27,7 +27,7 @@ if(_g3d_dlss_sdk AND EXISTS "${_g3d_dlss_sdk}/include/nvsdk_ngx.h" AND CMAKE_SYS
         list(GET _g3d_ngx_dlss 0 _g3d_ngx_dlss0)
         add_custom_command(TARGET g3d_dlss POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_g3d_ngx_dlss0}" "$<TARGET_FILE_DIR:g3d_dlss>/")
     endif()
-    message(STATUS "libmod_3d: complemento DLSS con el SDK de ${_g3d_dlss_sdk}")
+    message(STATUS "libmod_3d: DLSS plugin with the SDK at ${_g3d_dlss_sdk}")
 endif()
 
 # Windows: el SDK de NVIDIA solo trae bibliotecas de Visual C++ (nvsdk_ngx_s.lib), que mingw no puede enlazar. El complemento

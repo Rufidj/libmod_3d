@@ -422,13 +422,13 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
         obj_at = r->at;
         if (r->overrun || nobjtex == 0 || nobjtex > 40000) nobjtex = 0;
     } else {
-        /* TR1-3: WALK the blocks exactly (same approach as TR4). El content-scan
-           que habia aqui se enganchaba a zonas de CEROS: su unico test era
-           tile < ntiles, y tile=0 lo pasa, asi que un bloque de ceros valia como
-           tabla de object textures -> UVs a cero -> todas las caras muestreaban
-           la esquina (0,0) del atlas y el nivel salia de un color plano (verde en
-           Lara's Home). Si el recorrido no cuadra (bloques no documentados), se
-           cae al escaneo, pero ya con un validador que rechaza los ceros. */
+        /* TR1-3: WALK the blocks exactly (same approach as TR4). The content-scan
+           that was here latched onto areas of ZEROS: its only test was
+           tile < ntiles, and tile=0 passes it, so a block of zeros counted as
+           an object texture table -> UVs at zero -> every face sampled
+           the (0,0) corner of the atlas and the level came out a flat color (green in
+           Lara's Home). If the walk does not add up (undocumented blocks), it
+           falls back to the scan, but now with a validator that rejects zeros. */
         r->at = rooms_end;
         unsigned int n;
         n = tr_u32(r); tr_skip(r, (size_t)n * 2);      /* floor data */
@@ -564,12 +564,12 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
         rm->idx = ni; rm->nidx = out;
     }
 
-    /* --- Quitar la LAMINA de agua del nivel (fea y estatica; la sustituye nuestra
-       agua animada) y de paso hacer que Lara CAIGA en la piscina. La lamina puede
-       estar en el room de agua O en el room SECO de encima, asi que: (1) recogemos
-       la superficie de cada room de agua (su Y y su huella X/Z); (2) borramos las
-       caras HORIZONTALES a esa Y que caen sobre esa huella, en CUALQUIER room. Al
-       no estar ya en la malla, dejan de verse Y dejan de ser colision -> cae. --- */
+    /* --- Remove the level's water SHEET (ugly and static; our animated water
+       replaces it) and, on the way, make Lara FALL into the pool. The sheet can
+       be in the water room OR in the DRY room above, so: (1) we collect
+       the surface of each water room (its Y and its X/Z footprint); (2) we delete the
+       HORIZONTAL faces at that Y that fall on that footprint, in ANY room. Since
+       they are no longer in the mesh, they stop being seen AND stop colliding -> she falls. --- */
     {
         float *wy  = (float *)malloc((size_t)nrooms * sizeof(float));
         float *wx0 = (float *)malloc((size_t)nrooms * sizeof(float));
@@ -639,9 +639,9 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
                  if (swater) swater[sub] = (unsigned char)rm->water; sub++; }
     }
 
-    /* --- Poblar el nivel: una submalla por instancia de static mesh (muebles,
-       columnas, plantas...). object_id -> definicion -> indice de mesh pointer ->
-       offset en el pool -> parseo + transformacion a mundo. --- */
+    /* --- Populate the level: one submesh per static mesh instance (furniture,
+       columns, plants...). object_id -> definition -> mesh pointer index ->
+       offset in the pool -> parse + transform to world. --- */
     int nstatic_built = 0;
     if (meshes && texs && mesh_data && mptr_base && sdef_base && statics) {
         for (int si = 0; si < nstatics; si++) {

@@ -19,11 +19,11 @@
 #include <string.h>
 
 #define SC_MAX_KINDS 64
-#define SC_MAX_SUB   64   /* submallas por modelo */
+#define SC_MAX_SUB   64   /* submeshes per model */
 #define SC_MAGIC  "G3DSCAT4"
-#define SC_MAGIC3 "G3DSCAT3"   /* sin marca de solido */
-#define SC_MAGIC2 "G3DSCAT2"   /* sin distancia de dibujo */
-#define SC_MAGIC1 "G3DSCAT1"   /* formato viejo: sin viento por especie */
+#define SC_MAGIC3 "G3DSCAT3"   /* without the solid flag */
+#define SC_MAGIC2 "G3DSCAT2"   /* without draw distance */
+#define SC_MAGIC1 "G3DSCAT1"   /* old format: no per-species wind */
 
 typedef struct {
     float x, y, z, yaw, scale;
@@ -33,16 +33,16 @@ typedef struct {
     char    *asset;
     SCPlace *items;
     int      count, cap;
-    /* UN grupo por submalla. Un modelo de verdad viene partido por materiales
-       -- una palmera trae tronco y hojas por separado, y instanciar solo la
-       primera submalla dibujaba palmeras sin tronco. */
+    /* ONE group per submesh. A real model comes split by materials
+       -- a palm tree has trunk and leaves separately, and instancing only the
+       first submesh drew palm trees without a trunk. */
     int      groups[SC_MAX_SUB];
     int      ngroups;
-    float    wind;      /* balanceo PROPIO de esta especie */
-    float    dist;      /* a partir de aqui no se dibuja (0 = lo que traiga
-                           el motor, 250 unidades) */
-    int      solid;     /* 1 = cada ejemplar bloquea el paso */
-    float    bmin[3], bmax[3];   /* caja del modelo, para los colisionadores */
+    float    wind;      /* this species' OWN sway */
+    float    dist;      /* not drawn beyond this (0 = engine default,
+                           250 units) */
+    int      solid;     /* 1 = each instance blocks the way */
+    float    bmin[3], bmax[3];   /* model box, for the colliders */
     int      has_box;
 } SCKind;
 
@@ -58,9 +58,9 @@ void g3d_scatter_set_base(const char *dir) {
     while (n > 0 && (g_base[n-1] == '/' || g_base[n-1] == '\\')) g_base[--n] = 0;
 }
 
-/* Carga el modelo por extension: el proyecto mezcla .glb y .fbx, y cargar un
-   FBX con el lector de glTF simplemente devuelve NULL -- y entonces no aparece
-   nada, sin decir por que. */
+/* Loads the model by extension: projects mix .glb and .fbx, and loading an
+   FBX with the glTF reader simply returns NULL -- and then nothing appears,
+   without saying why. */
 static G3DModel *sc_load_model(const char *asset) {
     char path[1200];
     if (g_base[0]) snprintf(path, sizeof(path), "%s/%s", g_base, asset);
@@ -71,11 +71,11 @@ static G3DModel *sc_load_model(const char *asset) {
     return g3d_gltf_load_shared(path);
 }
 
-/* Une varias submallas en una sola. Un modelo descargado viene partido por
-   materiales -- palm.glb trae 33 piezas -- y cada pieza era un grupo aparte: su
-   propio recorte, su propia subida a la GPU y su propia llamada de dibujo, todo
-   repetido para dibujar el mismo arbol. Casi nunca hay 33 texturas distintas:
-   uniendo las que comparten textura, 31 grupos se quedan en dos o tres. */
+/* Merges several submeshes into one. A downloaded model comes split by
+   materials -- palm.glb has 33 pieces -- and each piece was a separate group: its
+   own culling, its own GPU upload and its own draw call, all repeated to draw
+   the same tree. There are almost never 33 different textures: merging those
+   that share a texture, 31 groups become two or three. */
 static G3DMesh *sc_merge(G3DMesh **src, int n, const char *name) {
     if (n <= 0) return NULL;
     uint32_t nv = 0, ni = 0;
@@ -87,8 +87,8 @@ static G3DMesh *sc_merge(G3DMesh **src, int n, const char *name) {
     uint32_t vo = 0, io = 0;
     for (int i = 0; i < n; i++) {
         memcpy(vs + vo, src[i]->vertices, (size_t)src[i]->vertex_count * sizeof(G3DVertex));
-        /* Los indices de cada pieza cuentan desde SU primer vertice: hay que
-           correrlos por los que ya llevamos puestos. */
+        /* Each piece's indices count from ITS first vertex: they must be
+           offset by the ones already placed. */
         for (uint32_t k = 0; k < src[i]->index_count; k++)
             is[io + k] = src[i]->indices[k] + vo;
         vo += src[i]->vertex_count;
@@ -115,10 +115,10 @@ static SCKind *sc_find(const char *asset, int create) {
 
 void g3d_scatter_clear(void) {
     for (int i = 0; i < g_kinds; i++) {
-        /* Aqui se OLVIDAN los grupos (se borran las especies enteras), asi que hay
-           que devolver sus huecos al fondo. Vaciarlos y nada mas los dejaba
-           ocupados: tras unas cuantas cargas de escena no quedaba ninguno libre y
-           lo que sembrabas ya no aparecia. */
+        /* Here the groups are FORGOTTEN (whole species are deleted), so their
+           slots must be returned to the pool. Just emptying them left them
+           taken: after a few scene loads none was free and
+           whatever you scattered no longer appeared. */
         for (int g = 0; g < g_kind[i].ngroups; g++) g3d_instances_destroy(g_kind[i].groups[g]);
         free(g_kind[i].asset);
         free(g_kind[i].items);
@@ -143,39 +143,39 @@ int g3d_scatter_add(const char *asset, float x, float y, float z,
     return k->count++;
 }
 
-/* El viento es de la ESPECIE, no del sembrado entero: un pino se mece y una
-   roca no. Aplicarlo a todo por igual daba piedras balanceandose. */
+/* Wind belongs to the SPECIES, not to the whole scatter: a pine sways and a
+   rock does not. Applying it to everything equally gave swaying stones. */
 void g3d_scatter_set_kind_wind(const char *asset, float wind) {
     SCKind *k = sc_find(asset, 1);
     if (k) k->wind = wind < 0.0f ? 0.0f : wind;
 }
 
-/* Distancia de dibujo de la especie. Una hierba no hace falta verla a 300
-   unidades y un arbol si: por especie es donde de verdad se gana rendimiento
-   sin que se note un recorte. */
+/* Draw distance of the species. Grass need not be seen at 300
+   units and a tree must: per species is where performance is really gained
+   without a visible cut. */
 void g3d_scatter_set_kind_distance(const char *asset, float dist) {
     SCKind *k = sc_find(asset, 1);
     if (k) k->dist = dist < 0.0f ? 0.0f : dist;
 }
 
-/* Si una especie bloquea el paso. Los colisionadores estaticos del motor son un
-   array acotado (512), asi que esto NO es para hierba: es para troncos y rocas
-   grandes, donde de verdad importa no atravesarlos. */
+/* Whether a species blocks the way. The engine's static colliders are a
+   bounded array (512), so this is NOT for grass: it is for trunks and big
+   rocks, where not walking through them really matters. */
 void g3d_scatter_set_kind_solid(const char *asset, int solid) {
     SCKind *k = sc_find(asset, 1);
     if (k) k->solid = solid ? 1 : 0;
 }
 
-/* Indice de una especie por su asset, creandola si no existe. Es lo que ata un
-   PROCESS de BennuGD a su bosque: el proceso guarda ese indice en `entity` y a
-   partir de ahi el hook le vuelca sus locales cada frame. */
+/* Index of a species by its asset, created if it does not exist. This is what ties a
+   BennuGD PROCESS to its forest: the process stores that index in `entity` and from
+   then on the hook dumps its locals into it every frame. */
 int g3d_scatter_group(const char *asset) {
     SCKind *k = sc_find(asset, 1);
     if (!k) return -1;
     return (int)(k - g_kind);
 }
 
-/* Ajustes por INDICE, que es lo que tiene el hook a mano. */
+/* Settings by INDEX, which is what the hook has at hand. */
 void g3d_scatter_kind_apply(int kind, float wind, float dist, int solid) {
     if (kind < 0 || kind >= g_kinds) return;
     SCKind *k = &g_kind[kind];
@@ -183,8 +183,8 @@ void g3d_scatter_kind_apply(int kind, float wind, float dist, int solid) {
     k->wind  = wind < 0.0f ? 0.0f : wind;
     k->dist  = dist < 0.0f ? 0.0f : dist;
     k->solid = solid ? 1 : 0;
-    /* El viento y la distancia se aplican al vuelo; lo solido cambia los
-       colisionadores y eso pide reconstruir. */
+    /* Wind and distance are applied on the fly; solid changes the
+       colliders and that requires a rebuild. */
     for (int g = 0; g < k->ngroups; g++) {
         g3d_instances_set_wind(k->groups[g], k->wind);
         if (k->dist > 0.0f) g3d_instances_set_distance(k->groups[g], k->dist);
@@ -197,7 +197,7 @@ int g3d_scatter_get_kind_solid(int kind) {
     return g_kind[kind].solid;
 }
 
-/* Mover / reescalar / girar un ejemplar ya sembrado. */
+/* Move / rescale / rotate an already scattered instance. */
 int g3d_scatter_set(int kind, int index, float x, float y, float z,
                     float yaw_deg, float scale) {
     if (kind < 0 || kind >= g_kinds) return 0;
@@ -211,15 +211,15 @@ int g3d_scatter_remove(int kind, int index) {
     if (kind < 0 || kind >= g_kinds) return 0;
     SCKind *k = &g_kind[kind];
     if (index < 0 || index >= k->count) return 0;
-    /* El ultimo ocupa el hueco: el orden no significa nada y asi no hay que
-       mover el resto del array. */
+    /* The last one takes the slot: order means nothing and this way the rest
+       of the array need not be moved. */
     k->items[index] = k->items[k->count - 1];
     k->count--;
     return 1;
 }
 
-/* El ejemplar mas cercano a un punto del suelo, dentro de `radius`. Es como se
-   selecciona uno con el raton. */
+/* The instance nearest to a ground point, within `radius`. This is how one is
+   selected with the mouse. */
 int g3d_scatter_pick(float x, float z, float radius, int *out_kind, int *out_index) {
     float best = radius * radius;
     int bk = -1, bi = -1;
@@ -252,16 +252,16 @@ int g3d_scatter_build(float wind_scale) {
         SCKind *k = &g_kind[i];
         if (!k->asset || k->count <= 0) continue;
 
-        /* Reconstruir vacia los grupos que ya hay en vez de crear otros:
-           pintar es iterativo, y un grupo nuevo por pincelada dejaria una
-           llamada de dibujo y un buffer colgando en cada trazo. */
+        /* Rebuilding empties the existing groups instead of creating new ones:
+           painting is iterative, and a new group per stroke would leave a
+           draw call and a buffer dangling on each stroke. */
         if (k->ngroups > 0) {
             for (int g = 0; g < k->ngroups; g++) g3d_instances_clear(k->groups[g]);
         } else {
             G3DModel *m = sc_load_model(k->asset);
             if (!m || m->mesh_count == 0) continue;
-            /* Primero se agrupan las piezas POR TEXTURA; luego cada grupo se
-               une en una sola malla. */
+            /* First the pieces are grouped BY TEXTURE; then each group is
+               merged into a single mesh. */
             void *tex_of[SC_MAX_SUB];
             G3DMesh *bucket[SC_MAX_SUB][SC_MAX_SUB];
             int      bn[SC_MAX_SUB], nb = 0;
@@ -288,9 +288,9 @@ int g3d_scatter_build(float wind_scale) {
                 k->groups[k->ngroups++] = g;
             }
             for (unsigned int sm = 0; sm < 0; sm++) {
-                /* Las submallas de CONTORNO son una copia negra e inflada del
-                   modelo, para el borde estilo comic. Instanciadas normalmente
-                   taparian de negro todo lo demas. */
+                /* OUTLINE submeshes are a black, inflated copy of the
+                   model, for the comic-style border. Instanced normally they
+                   would cover everything else in black. */
                 if (m->mesh_outline && m->mesh_outline[sm]) continue;
                 void *tex = NULL;
                 if (m->mesh_textures && m->mesh_textures[sm]) tex = m->mesh_textures[sm];
@@ -300,8 +300,8 @@ int g3d_scatter_build(float wind_scale) {
                 g3d_instances_set_alpha_cut(g, 1);
                 k->groups[k->ngroups++] = g;
             }
-            /* La caja del modelo, para los colisionadores. Se guarda al cargar
-               porque despues ya no se vuelve a abrir el fichero. */
+            /* The model box, for the colliders. Stored on load
+               because the file is never opened again afterwards. */
             k->bmin[0] = m->aabb_min[0]; k->bmin[1] = m->aabb_min[1]; k->bmin[2] = m->aabb_min[2];
             k->bmax[0] = m->aabb_max[0]; k->bmax[1] = m->aabb_max[1]; k->bmax[2] = m->aabb_max[2];
             k->has_box = 1;
@@ -319,23 +319,23 @@ int g3d_scatter_build(float wind_scale) {
         built++;
     }
 
-    /* Colisionadores de lo que sea solido. El array del motor esta acotado, asi
-       que se avisa por el valor de retorno de cuantos entraron -- fallar en
-       silencio dejaria arboles atravesables sin decir por que. */
+    /* Colliders for whatever is solid. The engine array is bounded, so
+       the return value tells how many fitted -- failing silently would leave
+       trees you can walk through without saying why. */
     g_solid_placed = 0;
     for (int i = 0; i < g_kinds; i++) {
         SCKind *k = &g_kind[i];
         if (!k->solid || !k->has_box || k->count <= 0) continue;
         for (int j = 0; j < k->count; j++) {
             SCPlace *p = &k->items[j];
-            /* La caja se estrecha al 60% en horizontal: la del modelo abarca la
-               copa entera, y un jugador no choca con las hojas de un arbol. */
+            /* The box is narrowed to 60% horizontally: the model's covers the
+               whole crown, and a player does not bump into a tree's leaves. */
             float sx = (k->bmax[0] - k->bmin[0]) * 0.5f * p->scale * 0.6f;
             float sz = (k->bmax[2] - k->bmin[2]) * 0.5f * p->scale * 0.6f;
             float hy = (k->bmax[1] - k->bmin[1]) * p->scale;
             if (g3d_collider_add_box(p->x - sx, p->y, p->z - sz,
                                      p->x + sx, p->y + hy, p->z + sz) < 0)
-                return built;                  /* sin sitio: se para aqui */
+                return built;                  /* no room: stop here */
             g_solid_placed++;
         }
     }
@@ -410,15 +410,15 @@ int g3d_scatter_load(const char *path, float wind) {
     g3d_scatter_clear();
     if (!path) return 0;
     FILE *f = fopen(path, "rb");
-    if (!f) return 0;                       /* sin fichero: escena sin siembra */
+    if (!f) return 0;                       /* no file: scene without scatter */
 
     char magic[8];
     unsigned int nk = 0;
     if (fread(magic, 1, 8, f) != 8 || fread(&nk, sizeof(unsigned int), 1, f) != 1) {
         fclose(f); return 0;
     }
-    /* Se acepta el formato anterior, que no traia viento por especie: una siembra
-       ya hecha no puede dejar de abrirse porque el formato haya crecido. */
+    /* The previous format, without per-species wind, is accepted: an existing
+       scatter must not stop opening because the format has grown. */
     int has_solid = (memcmp(magic, SC_MAGIC,  8) == 0);
     int has_dist  = has_solid || (memcmp(magic, SC_MAGIC3, 8) == 0);
     int has_wind  = has_dist  || (memcmp(magic, SC_MAGIC2, 8) == 0);

@@ -72,7 +72,7 @@ static struct {
 static unsigned int g_wf_revision_seq = 1;
 void g3d_waterfield_join(void);
 #define wf_join() g3d_waterfield_join()
-static unsigned int g_wf_terrain_rev = 1;   /* cambia cuando cambia el suelo (o el campo entero): el render lo vuelve a subir todo */
+static unsigned int g_wf_terrain_rev = 1;   /* changes when the ground (or the whole field) changes: the renderer uploads everything again */
 
 /* --------------------------------------------------------------------------
    Grid helpers
@@ -183,8 +183,8 @@ static void wf_free_arrays(void) {
     W.vx = W.vz = NULL;
 }
 
-/* Tope de resolucion del campo (g3d_waterfield_set_max_side): con mundos grandes el coste de la simulacion
-   crece con las celdas; por encima del tope el relieve se remuestrea (bilineal) a una rejilla mas gruesa. */
+/* Field resolution cap (g3d_waterfield_set_max_side): with large worlds the simulation cost
+   grows with the cells; above the cap the relief is resampled (bilinear) to a coarser grid. */
 static int g_wf_max_side = 0;
 static int g_wf_src_side = 0;
 void g3d_waterfield_set_max_side(int n) { wf_join(); g_wf_max_side = n >= 2 ? n : 0; }
@@ -308,12 +308,12 @@ int g3d_waterfield_add_spring_tagged(float x, float z, float rate, int tag) { wf
     s->cell = wf_cell_of(x, z);
     s->x = x; s->z = z; s->rate = rate; s->tag = tag;
 
-    /* El rectangulo mojado tiene que cubrir el manantial DESDE YA. La simulacion
-       solo recorre ese rectangulo, asi que un manantial fuera de el vierte en
-       una celda que nunca se visita: el agua se apila en el sitio y no baja.
-       Pasaba solo desde un juego, donde el mar se asienta antes de crear los
-       manantiales y deja el rectangulo pegado a la costa, con la cabecera del
-       rio fuera. */
+    /* The wet rectangle must cover the spring RIGHT AWAY. The simulation
+       only walks that rectangle, so a spring outside it pours into
+       a cell that is never visited: the water piles up in place and does not flow down.
+       It only happened from a game, where the sea settles before the
+       springs are created and leaves the rectangle stuck to the coast, with the river's
+       head outside. */
     wf_touch_bounds(s->cell % W.side, s->cell / W.side);
     return W.nspring++;
 }
@@ -401,10 +401,10 @@ static void wf_touch_bounds(int i, int j) {
     if (j > W.bj1) W.bj1 = j;
 }
 
-/* Vacia el agua del campo dejando el terreno. Sin esto, quien recompone el agua
-   (el editor al mover un lago, al borrarlo, o al previsualizar) solo podia
-   ANADIR: el agua de la version anterior se quedaba encima y el mapa se
-   inundaba solo con pasar el raton. */
+/* Empties the field's water keeping the terrain. Without this, whoever rebuilds the water
+   (the editor when moving a lake, deleting it, or previewing) could only
+   ADD: the water of the previous version stayed on top and the map
+   flooded just by moving the mouse. */
 void g3d_waterfield_clear_water(void) { wf_join();
     if (!W.active) return;
     int N = W.side * W.side;
@@ -418,7 +418,7 @@ void g3d_waterfield_clear_water(void) { wf_join();
     if (W.hold) { free(W.hold); W.hold = NULL; }
     W.any_wet = 0;
     W.bi0 = W.bj0 = 0; W.bi1 = W.bj1 = W.side - 1;
-    W.sea_dirty = 1;          /* el mar vuelve a reclamar lo suyo */
+    W.sea_dirty = 1;          /* the sea claims back what is its own */
     W.revision = ++g_wf_revision_seq;
 }
 
@@ -613,13 +613,13 @@ static float wf_substep(float h) {
                        lakes up there. */
                     float need = W.sea - W.terr[c];
                     if (need > 0.0f) {
-                        /* ...pero el agua COLOCADA manda sobre el mar. Un lago
-                           puesto a mano sobre una cuenca cuyo fondo queda bajo el
-                           nivel del mar es una decision del autor, no un charco
-                           que el mar deba nivelar. Sin esto, en el editor (sin
-                           mar) el lago se veia y en el juego (que si crea mar)
-                           desaparecia: el pin lo bajaba al nivel del mar en el
-                           primer asentado. */
+                        /* ...but PLACED water overrides the sea. A lake
+                           placed by hand on a basin whose bottom lies below
+                           sea level is an author's decision, not a puddle
+                           the sea should level. Without this, in the editor (no
+                           sea) the lake was visible and in the game (which does create a sea)
+                           it disappeared: the pin lowered it to sea level on the
+                           first settle. */
                         float keep = 0.0f;
                         if (W.hold && W.hold[c] > G3D_NO_WATER_TEST)
                             keep = W.hold[c] - W.terr[c];
@@ -893,12 +893,12 @@ static void wf_step_sync(float dt) {
 }
 
 /* --------------------------------------------------------------------------
-   Paso en otro hilo
+   Step on another thread
 
-   El campo de un mapa grande son cientos de miles de celdas por sub-paso: en el hilo principal se comia varios ms de cada
-   fotograma. El renderer lanza el paso al empezar el fotograma (g3d_waterfield_step_async) y lo espera justo antes de
-   usar el agua (g3d_waterfield_join), asi corre a la vez que las sombras y la pasada principal. Mientras tanto se puede
-   LEER el campo (como mucho se ve el valor de antes o el de despues de una celda); lo que lo cambia espera antes al hilo.
+   A large map's field is hundreds of thousands of cells per sub-step: on the main thread it ate several ms of each
+   frame. The renderer launches the step when the frame starts (g3d_waterfield_step_async) and waits for it right before
+   using the water (g3d_waterfield_join), so it runs alongside the shadows and the main pass. Meanwhile the field can be
+   READ (at most one sees a cell's value before or after); whatever changes it waits for the thread first.
    -------------------------------------------------------------------------- */
 #if !defined(__EMSCRIPTEN__) && !defined(__vita__) && !defined(VITA)
 #include <SDL.h>
@@ -934,22 +934,22 @@ void g3d_waterfield_step(float dt) { wf_join(); wf_step_sync(dt); }
 void g3d_waterfield_settle(float seconds) { wf_join();
     if (!W.active || seconds <= 0.0f) return;
 
-    /* El paso estable se calcula con el agua MAS HONDA que ya hay. Arrancar de
-       cero daba por bueno el paso mas grande posible en la primera iteracion,
-       que sobre un campo ya lleno viola el CFL de largo: la primera pasada sale
-       inestable y el paso se desploma para el resto, de modo que un manantial
-       recien puesto inyecta pero su agua no llega a moverse -- se queda una
-       columna clavada en su celda.
-       Solo se notaba desde un juego, porque ahi el mar se asienta ANTES de
-       crear los manantiales; en el editor el orden es el contrario. */
+    /* The stable step is computed with the DEEPEST water already present. Starting from
+       zero accepted the largest possible step on the first iteration,
+       which on an already full field violates the CFL by far: the first pass comes out
+       unstable and the step collapses for the rest, so a freshly placed
+       spring injects but its water never moves -- a column stays
+       stuck in its cell.
+       It was only noticeable from a game, because there the sea settles BEFORE
+       the springs are created; in the editor the order is the opposite. */
     float t = 0.0f, maxd = 0.0f;
     for (int i = 0, n = W.side * W.side; i < n; i++)
         if (W.d[i] > maxd) maxd = W.d[i];
     int guard = 0;
-    /* El tope tiene que dar para los segundos PEDIDOS. Estaba fijo en 8000
-       sub-pasos: con el paso estable de un campo lleno eso son unos 60 s, asi
-       que pedir 600 daba lo mismo que pedir 60 -- el rio nunca acababa de
-       llenarse por mucho que subieras el mando. */
+    /* The cap must allow for the seconds ASKED FOR. It was fixed at 8000
+       sub-steps: with the stable step of a full field that is about 60 s, so
+       asking for 600 was the same as asking for 60 -- the river never finished
+       filling however much you turned the knob up. */
     int limite = (int)(seconds / 0.002f) + 1000;   /* 0.002 = paso minimo */
     if (limite < 8000) limite = 8000;
     while (t < seconds && guard < limite) {

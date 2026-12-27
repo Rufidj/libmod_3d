@@ -1,7 +1,7 @@
 /*
- * libmod_3d_fx.c - humo, llamas y chispas (ver libmod_3d_fx.h).
+ * libmod_3d_fx.c - smoke, flames and sparks (see libmod_3d_fx.h).
  */
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "libmod_3d_fx.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
@@ -20,13 +20,13 @@ unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set
 typedef struct { float x, y, z, vx, vy, vz, rx, ry, rz, age, life, s0, s1, alpha, stretch, seed; int kind, pal, alive; } FxP;
 static FxP g_fx[FX_MAX];
 static int g_fx_head = 0;
-static int g_fx_act[FX_MAX], g_fx_nact = 0;      /* huecos con particula viva: no se recorren los 6144 en cada fotograma */
+static int g_fx_act[FX_MAX], g_fx_nact = 0;      /* slots with a live particle: the 6144 are not walked every frame */
 static unsigned int g_fx_seed = 987654321u;
 static float fxr(void) { g_fx_seed = g_fx_seed * 1103515245u + 12345u; return (float)((g_fx_seed >> 8) & 0xFFFF) / 65535.0f; }
 
 void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float vy, float vz,
                  float life, float size0, float size1, float alpha, float stretch, float rvx, float rvy, float rvz) {
-    if (!g_fx[g_fx_head].alive) g_fx_act[g_fx_nact++] = g_fx_head;      /* si seguia viva ya esta en la lista */
+    if (!g_fx[g_fx_head].alive) g_fx_act[g_fx_nact++] = g_fx_head;      /* if it was still alive it is already in the list */
     FxP *p = &g_fx[g_fx_head]; g_fx_head = (g_fx_head + 1) % FX_MAX;
     p->x = x; p->y = y; p->z = z; p->vx = vx; p->vy = vy; p->vz = vz;
     p->age = 0; p->life = life > 0.02f ? life : 0.02f; p->s0 = size0; p->s1 = size1; p->alpha = alpha; p->stretch = stretch;
@@ -35,7 +35,7 @@ void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float v
 void g3d_fx_clear(void) { memset(g_fx, 0, sizeof(g_fx)); g_fx_head = 0; g_fx_nact = 0; }
 
 #ifndef VITA
-#define VF 11   /* floats por vertice: pos3 uv2 p4 a2 */
+#define VF 11   /* floats per vertex: pos3 uv2 p4 a2 */
 static G3DShaderProgram *g_fx_shader = NULL;
 static rhi_geometry *g_fx_geo = NULL; static rhi_buffer *g_fx_rvb = NULL;
 static float *g_fx_buf = NULL;
@@ -62,12 +62,12 @@ static const char *fx_frag =
     "    float n = fbm(p*1.7 + vec2(seed*17.0, seed*9.0 + age*1.2));\n"
     "    float a = smoothstep(1.0, 0.10, r + (n-0.5)*0.95);\n"
     "    vec3 base = (pal==1) ? vec3(0.12,0.115,0.12) : vec3(0.70,0.70,0.72);\n"
-    "    vec3 col = base * (0.78 + 0.34*n) * (1.0 - 0.18*smoothstep(-0.6,0.9,p.y));\n"   /* mas oscuro abajo */
+    "    vec3 col = base * (0.78 + 0.34*n) * (1.0 - 0.18*smoothstep(-0.6,0.9,p.y));\n"   /* darker at the bottom */
     "    F = vec4(col, a*alpha);\n"
-    "  } else if (kind==3) {\n"                            /* ---- agua pulverizada ---- */
+    "  } else if (kind==3) {\n"                            /* ---- water spray ---- */
     "    float r = length(p);\n"
     "    float n = fbm(p*2.4 + vec2(seed*13.0, seed*7.0 - age*0.8));\n"
-    "    float gotas = smoothstep(0.62, 0.95, vn(p*9.0 + seed*31.0));\n"      /* gotas sueltas en el borde */
+    "    float gotas = smoothstep(0.62, 0.95, vn(p*9.0 + seed*31.0));\n"      /* loose drops at the edge */
     "    float a = smoothstep(1.0, 0.15, r + (n-0.5)*1.2);\n"
     "    a = max(a * (0.55 + 0.6*n), gotas * smoothstep(1.0, 0.5, r) * 0.8);\n"
     "    vec3 col = (pal==1) ? vec3(0.80,0.86,0.92) : vec3(0.93,0.97,1.0);\n"
@@ -76,7 +76,7 @@ static const char *fx_frag =
     "  } else if (kind==1) {\n"                            /* ---- llama ---- */
     "    float body;\n"
     "    float n = fbm(p*2.2 + vec2(seed*23.0 - age*3.5, seed*5.0));\n"
-    "    if (stretched > 0.5) {\n"                         /* lengua: ancha en el origen (x=0), fina en la punta (x=1) */
+    "    if (stretched > 0.5) {\n"                         /* tongue: wide at the origin (x=0), thin at the tip (x=1) */
     "      float t = vUV.x; float w = pow(max(1.0-t,0.0),0.7)*0.95 + 0.04;\n"
     "      float dd = abs(p.y)/w;\n"
     "      body = smoothstep(1.0, 0.25, dd + (n-0.5)*0.7) * smoothstep(0.0,0.07,t) * smoothstep(1.0,0.55,t);\n"
@@ -91,7 +91,7 @@ static const char *fx_frag =
     "    vec3 col = mix(c0, c1, smoothstep(0.12,0.50,T));\n"
     "    col = mix(col, c2, smoothstep(0.62,1.0,T));\n"
     "    float a = clamp(T*1.5,0.0,1.0) * alpha;\n"
-    "    F = vec4(col*a*1.25, a*0.50);\n"                  /* ONE, ONE_MINUS_SRC_ALPHA: brilla pero no se quema en blanco */
+    "    F = vec4(col*a*1.25, a*0.50);\n"                  /* ONE, ONE_MINUS_SRC_ALPHA: glows but does not burn to white */
     "  } else {\n"                                         /* ---- chispa ---- */
     "    float r = (stretched > 0.5) ? length(vec2(p.x*0.9, p.y*2.2)) : length(p);\n"
     "    float core = clamp(1.0 - r, 0.0, 1.0);\n"
@@ -104,9 +104,9 @@ static const char *fx_frag =
     "}\n";
 
 #ifdef __vita__
-/* PS Vita: el shader de arriba calcula ruido de cuatro capas en cada pixel y la grafica se hundia (a 12 fps) en cuanto se
-   juntaban karts derrapando: las volutas son grandes y se amontonan. Aqui el ruido sale ya hecho de una textura (una sola
-   lectura por pixel) y el humo y lo que brilla llevan cada uno su shader, sin elegir en cada pixel. */
+/* PS Vita: the shader above computes four-octave noise on every pixel and the GPU sank (to 12 fps) as soon as
+   drifting karts gathered: the puffs are big and pile up. Here the noise comes precomputed from a texture (a single
+   read per pixel) and smoke and glowing effects each have their own shader, without choosing per pixel. */
 static G3DShaderProgram *g_fx_humo = NULL;
 static GLuint g_fx_ruido = 0;
 static const char *fx_humo_vita =
@@ -146,7 +146,7 @@ static const char *fx_brillo_vita =
     "  }\n"
     "}\n";
 
-/* ruido de cuatro capas, de 64x64 y que se repite sin costuras */
+/* four-octave noise, 64x64 and seamlessly tiling */
 static void fx_crear_ruido(void) {
     static unsigned char px[64 * 64 * 4];
     for (int y = 0; y < 64; y++)
@@ -189,12 +189,12 @@ static void ensure_fx_gl(void) {
 }
 
 static float *g_depth_ref;
-static int cmp_depth(const void *a, const void *b) {   /* de lejos a cerca */
+static int cmp_depth(const void *a, const void *b) {   /* far to near */
     float da = g_depth_ref[*(const int *)a], db = g_depth_ref[*(const int *)b];
     return (da < db) - (da > db);
 }
 
-/* Escribe el quad de una particula y devuelve los floats escritos. */
+/* Writes the quad of a particle and returns the floats written. */
 static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, Vec3 cU) {
     float u = p->age / p->life;
     Vec3 A = cR, B = cU; float la = size, lb = size; float st = 0.0f;
@@ -202,7 +202,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
         float sp = sqrtf(p->vx * p->vx + p->vy * p->vy + p->vz * p->vz);
         if (sp > 0.05f) {
             Vec3 v = vec3_make(p->vx / sp, p->vy / sp, p->vz / sp);
-            Vec3 f = vec3_cross(cR, cU);                      /* hacia donde mira la camara (o su inverso, da igual) */
+            Vec3 f = vec3_cross(cR, cU);                      /* where the camera looks (or its inverse, it makes no difference) */
             Vec3 w = vec3_cross(v, f); float wl = sqrtf(w.x * w.x + w.y * w.y + w.z * w.z);
             if (wl > 0.02f) {
                 A = v; B = vec3_make(w.x / wl, w.y / wl, w.z / wl);
@@ -210,7 +210,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
             }
         }
     }
-    if (st < 0.5f && p->kind == 0) {                      /* el humo gira despacio */
+    if (st < 0.5f && p->kind == 0) {                      /* smoke turns slowly */
         float ang = p->seed * 6.2832f + u * (p->seed - 0.5f) * 3.0f, c = cosf(ang), s = sinf(ang);
         A = vec3_make(cR.x * c + cU.x * s, cR.y * c + cU.y * s, cR.z * c + cU.z * s);
         B = vec3_make(-cR.x * s + cU.x * c, -cR.y * s + cU.y * c, -cR.z * s + cU.z * c);
@@ -219,7 +219,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
     static const float cy[6] = { -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f };
     for (int k = 0; k < 6; k++) {
         float ox = cx[k], oy = cy[k];
-        /* en estirado el centro del quad se adelanta media longitud: el origen de la llama queda en x=0 */
+        /* when stretched, the quad center moves forward half a length: the flame origin stays at x=0 */
         float px = p->x + A.x * ox * la + B.x * oy * lb + (st > 0.5f ? A.x * la * 0.5f : 0.0f);
         float py = p->y + A.y * ox * la + B.y * oy * lb + (st > 0.5f ? A.y * la * 0.5f : 0.0f);
         float pz = p->z + A.z * ox * la + B.z * oy * lb + (st > 0.5f ? A.z * la * 0.5f : 0.0f);
@@ -245,7 +245,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         g_fx_act[live++] = g_fx_act[a];
         if (p->kind == 0)      { float d = 1.0f - 1.3f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 0.5f * dt; }
         else if (p->kind == 1) { float d = 1.0f - 2.2f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy += 1.6f * dt; }
-        else if (p->kind == 3) {                          /* agua: cae (pal 1 = bruma, flota y se frena) */
+        else if (p->kind == 3) {                          /* water: falls (pal 1 = mist, floats and slows down) */
             if (p->pal == 1) { float d = 1.0f - 1.4f * dt; p->vx *= d; p->vy *= d; p->vz *= d; p->vy -= 0.4f * dt; }
             else { float d = 1.0f - 0.35f * dt; p->vx *= d; p->vz *= d; p->vy -= 9.8f * dt; }
         }
@@ -275,7 +275,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
 #endif
     rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
 
-    /* ---- humo: de lejos a cerca, mezcla normal ---- */
+    /* ---- smoke: far to near, normal blending ---- */
     static int idx[FX_MAX]; static float dep[FX_MAX]; int n = 0;
     for (int a = 0; a < g_fx_nact; a++) { int i = g_fx_act[a]; if (g_fx[i].kind == 0 || g_fx[i].kind == 3) { dep[i] = g_fx[i].x * cF.x + g_fx[i].y * cF.y + g_fx[i].z * cF.z; idx[n++] = i; } }
     if (n) {
@@ -290,7 +290,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         rhi_set_blend(RHI_BLEND_ALPHA);
         rhi_draw(g_fx_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)n * 6);
     }
-    /* ---- llamas y chispas: mezcla "brillante" (premultiplicada, parte aditiva) ---- */
+    /* ---- flames and sparks: "bright" blending (premultiplied, partly additive) ---- */
 #ifdef __vita__
     g3d_shader_use(g_fx_shader);
     g3d_shader_set_mat4(g_fx_shader, "uVP", vp);

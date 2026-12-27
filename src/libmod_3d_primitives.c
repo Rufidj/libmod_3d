@@ -138,8 +138,8 @@ G3DMesh *g3d_primitive_create_column(int blocks) {
     return g3d_mesh_create("Column", vertices, 24, indices, 36);
 }
 
-/* Cuña (rampa) de 1x1x1 centrada en el origen: sube hacia +x (altura -0.5 en x=-0.5, +0.5 en x=+0.5). Las caras laterales son triangulos
-   texturizados, asi la rampa se ve maciza por los lados. */
+/* 1x1x1 wedge (ramp) centered at the origin: rises towards +x (height -0.5 at x=-0.5, +0.5 at x=+0.5). The side faces
+   are textured triangles, so the ramp looks solid from the sides. */
 G3DMesh *g3d_primitive_create_wedge(void) {
     const float n = 0.70710678f;
     G3DVertex vertices[] = {

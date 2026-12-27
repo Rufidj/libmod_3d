@@ -44,7 +44,7 @@ int g3d_erosion_run(float *h, int side, float world_size,
     float cell = world_size / (float)(side - 1);
     if (cell <= 0.0f) cell = 1.0f;
 
-    float *w   = (float *)calloc((size_t)N, sizeof(float)); /* agua           */
+    float *w   = (float *)calloc((size_t)N, sizeof(float)); /* water          */
     float *s   = (float *)calloc((size_t)N, sizeof(float)); /* sedimento      */
     float *s2  = (float *)calloc((size_t)N, sizeof(float)); /* sedimento tras mover */
     float *fL  = (float *)calloc((size_t)N, sizeof(float));
@@ -53,26 +53,26 @@ int g3d_erosion_run(float *h, int side, float world_size,
     float *fB  = (float *)calloc((size_t)N, sizeof(float));
     float *vx  = (float *)calloc((size_t)N, sizeof(float));
     float *vz  = (float *)calloc((size_t)N, sizeof(float));
-    float *wp  = (float *)calloc((size_t)N, sizeof(float)); /* agua antes del balance */
+    float *wp  = (float *)calloc((size_t)N, sizeof(float)); /* water before the balance */
     if (!w || !s || !s2 || !fL || !fR || !fT || !fB || !vx || !vz) {
         free(w); free(s); free(s2); free(fL); free(fR); free(fT); free(fB);
         free(vx); free(vz); free(wp);
         return 0;
     }
 
-    /* Paso fijo y conservador. La erosion no es tiempo real: importa que sea
-       ESTABLE, porque una sola iteracion que se dispare deja picos que ya no se
-       quitan. */
+    /* Fixed, conservative step. Erosion is not real time: what matters is that it
+       is STABLE, because a single iteration that blows up leaves spikes that no
+       longer go away. */
     const float dt = 0.06f;
 
-    /* SUBDIVISION AUTOMATICA. Con los mandos fuertes, arrancar demasiado material
-       de una vez no talla mas rapido: escalona. El terreno sale con peldanos
-       duros alineados a la rejilla, que es una inestabilidad, no un barranco --
-       medido, sube el numero de saltos bruscos por encima del que tenia el
-       terreno original.
-       Repartir la MISMA erosion en pasos mas suaves lo arregla del todo, asi que
-       se hace aqui y no en la interfaz: los mandos deciden CUANTA erosion, nunca
-       si el resultado es estable. */
+    /* AUTOMATIC SUBDIVISION. With strong settings, tearing off too much material
+       at once does not carve faster: it terraces. The terrain comes out with hard
+       steps aligned to the grid, which is an instability, not a ravine --
+       measured, the number of sharp jumps rises above that of the original
+       terrain.
+       Spreading the SAME erosion over gentler steps fixes it completely, so it is
+       done here and not in the interface: the settings decide HOW MUCH erosion,
+       never whether the result is stable. */
     float aggress = p.capacity * ((p.dissolve > p.deposit) ? p.dissolve : p.deposit)
                   * (p.rain / 0.012f);
     int sub = (int)ceilf(aggress / 0.20f);
@@ -92,7 +92,7 @@ int g3d_erosion_run(float *h, int side, float world_size,
         for (int i = 0; i < N; i++) w[i] += p.rain * dt;
         memcpy(wp, w, (size_t)N * sizeof(float));
 
-        /* --- 2. caudales por tuberias virtuales --- */
+        /* --- 2. flows through virtual pipes --- */
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++) {
                 int c = j * side + i;
@@ -106,8 +106,8 @@ int g3d_erosion_run(float *h, int side, float world_size,
                 float nR = fR[c] + acc * dR; if (nR < 0.0f) nR = 0.0f;
                 float nT = fT[c] + acc * dT; if (nT < 0.0f) nT = 0.0f;
                 float nB = fB[c] + acc * dB; if (nB < 0.0f) nB = 0.0f;
-                /* Una celda no puede soltar mas agua de la que tiene: sin este
-                   tope el nivel se hace negativo y la simulacion se rompe. */
+                /* A cell cannot release more water than it has: without this cap
+                   the level goes negative and the simulation breaks. */
                 float out = (nL + nR + nT + nB) * dt;
                 float have = w[c] * area;
                 if (out > have && out > 1e-9f) {
@@ -117,7 +117,7 @@ int g3d_erosion_run(float *h, int side, float world_size,
                 fL[c] = nL; fR[c] = nR; fT[c] = nT; fB[c] = nB;
             }
 
-        /* --- balance de agua y velocidad --- */
+        /* --- water and velocity balance --- */
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++) {
                 int c = j * side + i;
@@ -130,16 +130,16 @@ int g3d_erosion_run(float *h, int side, float world_size,
                 float w0 = w[c];
                 w[c] += (in - out) * dt / area;
                 if (w[c] < 0.0f) w[c] = 0.0f;
-                /* La velocidad se mide sobre la profundidad MEDIA del paso: con
-                   la final, una celda que casi se vacia da velocidades enormes y
-                   se come el terreno de golpe. */
+                /* Velocity is measured over the step's AVERAGE depth: with the
+                   final one, a cell that almost empties gives huge velocities and
+                   eats the terrain at once. */
                 float wm = 0.5f * (w0 + w[c]);
                 if (wm < 1e-5f) { vx[c] = vz[c] = 0.0f; continue; }
-                /* La velocidad sale de caudal/(ancho*calado). Con una lamina de
-                   lluvia de milesimas, ese calado tiende a cero y la velocidad se
-                   dispara: el terreno entero se erosiona por igual y no se forma
-                   ni un barranco. El suelo de calado es lo que hace que la
-                   velocidad ALTA aparezca solo donde el agua se junta de verdad. */
+                /* Velocity comes from flow/(width*depth). With a rain sheet of
+                   thousandths, that depth tends to zero and velocity shoots up:
+                   the whole terrain erodes evenly and not a single ravine forms.
+                   The depth floor is what makes HIGH velocity appear only where
+                   water really gathers. */
                 float wd = (wm < 0.02f) ? 0.02f : wm;
                 float ux = 0.0f, uz = 0.0f;
                 if (i > 0)        ux += fR[c-1];
@@ -152,11 +152,11 @@ int g3d_erosion_run(float *h, int side, float world_size,
                 vz[c] = 0.5f * uz / (cell * wd);
             }
 
-        /* --- 3. arrancar y depositar --- */
+        /* --- 3. erode and deposit --- */
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++) {
                 int c = j * side + i;
-                /* Pendiente local por diferencias centradas. */
+                /* Local slope by central differences. */
                 int il = (i > 0) ? c - 1 : c, ir = (i < side - 1) ? c + 1 : c;
                 int jt = (j > 0) ? c - side : c, jb = (j < side - 1) ? c + side : c;
                 float gx = (h[ir] - h[il]) / (cell * ((ir != il) ? 2.0f : 1.0f));
@@ -170,30 +170,30 @@ int g3d_erosion_run(float *h, int side, float world_size,
                 float cap = p.capacity * sn * speed * (depth > 1.0f ? 1.0f : depth);
 
                 if (s[c] < cap) {
-                    /* Agua con hambre: arranca suelo y se lo lleva. */
+                    /* Hungry water: tears off soil and carries it away. */
                     float take = p.dissolve * (cap - s[c]) * dt;
-                    /* Nunca mas de lo que hay de desnivel alrededor, o abre un
-                       pozo vertical de una celda en vez de un barranco. */
+                    /* Never more than the height difference around, or it digs a
+                       one-cell vertical well instead of a ravine. */
                     float lim = 0.25f * cell * sn;
                     if (take > lim) take = lim;
                     h[c] -= take;
                     s[c] += take;
                 } else {
-                    /* Agua cargada y frenando: suelta lo que le sobra. Esto es lo
-                       que forma los abanicos al pie de las laderas. */
+                    /* Loaded, slowing water: drops what it has in excess. This is
+                       what forms the fans at the foot of the slopes. */
                     float give = p.deposit * (s[c] - cap) * dt;
                     h[c] += give;
                     s[c] -= give;
                 }
             }
 
-        /* --- 4. el sedimento viaja con el agua --- */
-        /* Se reparte por las MISMAS tuberias que el agua, en proporcion a lo que
-           sale por cada una. Antes esto era un muestreo hacia atras, que es lo
-           habitual para un fluido en pantalla pero NO conserva masa: el terreno
-           perdia volumen en cada pasada y el resultado era una erosion uniforme
-           en vez de barrancos. Repartiendo por caudal, lo que sale de una celda
-           es exactamente lo que entra en sus vecinas. */
+        /* --- 4. the sediment travels with the water --- */
+        /* It is spread along the SAME pipes as the water, in proportion to what
+           leaves through each. This used to be backward sampling, which is
+           usual for an on-screen fluid but does NOT conserve mass: the terrain
+           lost volume on every pass and the result was uniform erosion instead
+           of ravines. Spreading by flow, what leaves a cell is exactly what
+           enters its neighbours. */
         memcpy(s2, s, (size_t)N * sizeof(float));
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++) {
@@ -212,13 +212,13 @@ int g3d_erosion_run(float *h, int side, float world_size,
             }
         memcpy(s, s2, (size_t)N * sizeof(float));
 
-        /* --- 5. evaporacion: lo que se va deja su carga --- */
+        /* --- 5. evaporation: what goes away leaves its load --- */
         for (int i = 0; i < N; i++) {
             w[i] *= (1.0f - p.evaporation);
             if (w[i] < 1e-6f) {
-                /* Charco seco: todo lo que llevaba se queda aqui. Si no, el
-                   material desapareceria del mapa y el terreno perderia volumen
-                   en cada pasada. */
+                /* Dry puddle: everything it carried stays here. Otherwise the
+                   material would vanish from the map and the terrain would lose
+                   volume on every pass. */
                 h[i] += s[i];
                 s[i] = 0.0f;
                 w[i] = 0.0f;
@@ -229,8 +229,8 @@ int g3d_erosion_run(float *h, int side, float world_size,
         done++;
     }
 
-    /* Lo que quede en suspension al terminar vuelve al suelo: la erosion MUEVE
-       material, no lo hace desaparecer. */
+    /* What is still suspended at the end goes back to the ground: erosion MOVES
+       material, it does not make it disappear. */
     for (int i = 0; i < N; i++) h[i] += s[i];
 
     free(w); free(s); free(s2); free(fL); free(fR); free(fT); free(fB);
@@ -253,8 +253,8 @@ int g3d_erosion_thermal(float *h, int side, float world_size,
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++) {
                 int c = j * side + i;
-                /* Cuanto sobra respecto al vecino mas bajo, y a cuantos vecinos
-                   hay que repartirlo. */
+                /* How much is in excess over the lowest neighbour, and among how
+                   many neighbours it must be shared. */
                 float total = 0.0f;
                 float diff[4] = { 0, 0, 0, 0 };
                 int   nb[4]   = { 0, 0, 0, 0 };
@@ -267,8 +267,8 @@ int g3d_erosion_thermal(float *h, int side, float world_size,
                     if (dh > talus * cell) { diff[n] = dh; nb[n] = c + off[k]; total += dh; n++; }
                 }
                 if (!n || total <= 0.0f) continue;
-                /* Solo se mueve el EXCESO sobre el angulo estable, y la mitad,
-                   para que no oscile de un lado a otro entre iteraciones. */
+                /* Only the EXCESS over the stable angle moves, and half of it, so it
+                   does not oscillate from side to side between iterations. */
                 float move = 0.5f * (diff[0] - talus * cell);
                 if (move <= 0.0f) continue;
                 for (int k = 0; k < n; k++) {

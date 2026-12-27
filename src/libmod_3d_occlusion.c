@@ -28,8 +28,8 @@ int g3d_occlusion_enabled(void) { return g_enabled; }
 void g3d_occlusion_set_enabled(int enable) { g_enabled = enable ? 1 : 0; }
 unsigned int g3d_occlusion_culled(void) { return g_culled; }
 
-/* Las consultas de oclusion son de OpenGL: con Vulkan no hay (en Windows el contexto GL de apoyo las contestaria con 0
-   muestras, porque ahi no se dibuja nada, y escondia el suelo y los karts). */
+/* Occlusion queries are OpenGL: with Vulkan there are none (on Windows the helper GL context would answer them with 0
+   samples, because nothing is drawn there, and it hid the ground and the karts). */
 static int occ_gl(void) { return rhi_backend_current() == RHI_BACKEND_GL; }
 
 int g3d_occlusion_visible(G3DEntity *entity) {
@@ -120,8 +120,8 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
     float margin = camera->near_plane * 4.0f + 0.5f;
 
 #ifdef __EMSCRIPTEN__
-    /* WebGL: cada beginQuery/endQuery/getQueryParameter pasa por JS y por el proceso de la GPU. Se reparte: cada fotograma
-       se lanzan como mucho OCC_WEB_BUDGET consultas, empezando donde lo dejo el anterior; el resto guarda su ultima respuesta. */
+    /* WebGL: each beginQuery/endQuery/getQueryParameter goes through JS and the GPU process. They are spread: each frame
+       at most OCC_WEB_BUDGET queries are issued, starting where the previous one left off; the rest keep their last answer. */
     enum { OCC_WEB_BUDGET = 48 };
     static int s_start = 0;
     int budget = OCC_WEB_BUDGET, start = entity_count ? s_start % entity_count : 0, last = start;
@@ -137,15 +137,15 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
 #ifdef __EMSCRIPTEN__
-        {   /* Lo que se mueve (coches) no se oculta: con el reparto tardaria en volver a consultarse y saldria de golpe de
-               detras de una loma. Son pocos y dibujarlos siempre es barato. Las consultas se reparten solo para lo quieto
-               (consultar siempre todo lo oculto eran 1000-2000 consultas por fotograma: la web iba lentisima). */
+        {   /* What moves (cars) is not occluded: with the spreading it would take a while to be queried again and would pop out
+               from behind a hill. There are few and always drawing them is cheap. Queries are only spread for what is
+               still (always querying everything occluded was 1000-2000 queries per frame: the web ran very slowly). */
             Mat4 w_ = g3d_entity_impl_get_world_matrix(entities[i]);
             float dx_ = w_.m[12] - e->occ_lastpos[0], dy_ = w_.m[13] - e->occ_lastpos[1], dz_ = w_.m[14] - e->occ_lastpos[2];
             e->occ_lastpos[0] = w_.m[12]; e->occ_lastpos[1] = w_.m[13]; e->occ_lastpos[2] = w_.m[14];
             if (dx_ * dx_ + dy_ * dy_ + dz_ * dz_ > 1e-4f) e->occ_moving = 60;
             else if (e->occ_moving > 0) e->occ_moving--;
-            if (e->occ_moving > 0) { e->occ_visible = 1; e->occ_pending = 0; continue; }   /* la respuesta en vuelo es de otro sitio */
+            if (e->occ_moving > 0) { e->occ_visible = 1; e->occ_pending = 0; continue; }   /* the answer in flight is for another place */
         }
         if (budget <= 0) { if (!e->occ_visible) g_culled++; continue; }
 #endif

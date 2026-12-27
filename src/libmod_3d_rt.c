@@ -1,12 +1,12 @@
 /*
- * libmod_3d_rt.c - Trazado de rayos (Vulkan con VK_KHR_ray_query; en OpenGL no hay y todo sigue como siempre).
+ * libmod_3d_rt.c - Ray tracing (Vulkan with VK_KHR_ray_query; OpenGL has none and everything stays as always).
  *
- * Sombra del sol por rayos y reflejos (charcos, suelo mojado, superficies brillantes). Cada fotograma se rehace la TLAS con las mallas de las entidades (cada malla tiene
- * su BLAS, hecha una vez; las de piel por CPU se reajustan cuando se mueven) y el PBR lanza un rayo hacia el sol
- * (g3d_shader_load_phong_rt). La vegetacion por instancias y los sprites siguen en el mapa de sombras, que con el
- * trazado ya no lleva las entidades.
+ * Sun shadow by rays and reflections (puddles, wet ground, shiny surfaces). Every frame the TLAS is rebuilt with the
+ * entities' meshes (each mesh has its BLAS, built once; CPU-skinned ones are refitted when they move) and the PBR casts
+ * a ray towards the sun (g3d_shader_load_phong_rt). Instanced vegetation and sprites stay in the shadow map, which with
+ * ray tracing no longer carries the entities.
  *
- * Se enciende con g3d_rt_set(1), G3D_RT=1 en el entorno o raytracing=1 en g3d.cfg. Sin soporte, g3d_rt_enabled() es 0.
+ * Turned on with g3d_rt_set(1), G3D_RT=1 in the environment or raytracing=1 in g3d.cfg. Without support, g3d_rt_enabled() is 0.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +24,7 @@
 
 extern int g3d_dev_cfg_pub(const char *key, int def);
 
-static int g_rt_want = -1;          /* -1: aun sin decidir (entorno / g3d.cfg) */
+static int g_rt_want = -1;          /* -1: not decided yet (environment / g3d.cfg) */
 
 int g3d_rt_available(void) {
 #ifdef G3D_HAVE_VULKAN
@@ -38,7 +38,7 @@ int g3d_rt_enabled(void) {
     return g_rt_want && g3d_rt_available();
 }
 void g3d_rt_set(int on) { g_rt_want = on ? 1 : 0; }
-/* reflejos: con el trazado encendido, si el dispositivo los admite (G3D_RT_REFL=0 o g3d_rt_set_reflections(0) los quita) */
+/* reflections: with ray tracing on, if the device supports them (G3D_RT_REFL=0 or g3d_rt_set_reflections(0) turns them off) */
 static int g_rt_refl_want = -1;
 int g3d_rt_reflections(void) {
 #ifdef G3D_HAVE_VULKAN
@@ -61,11 +61,11 @@ void g3d_rt_mesh_free(G3DMesh *m) {
 #ifdef G3D_HAVE_VULKAN
 static unsigned int g_rt_frame;
 static int g_rt_ninst, g_rt_nblas, g_rt_nrefit;
-/* la BLAS de la malla (la crea la primera vez; si es de piel, la reajusta una vez por fotograma) */
-/* Mallas con piel deformadas en la GPU: la BLAS se reajusta una vez cada g_rt_piel_cada fotogramas (G3D_RT_SKIN_CADA, 2 por
-   omision) a menos de g_rt_piel_cerca unidades de la camara (G3D_RT_SKIN_CERCA, 30), el doble de espaciado hasta el doble de
-   esa distancia y el cuadruple mas lejos; las mallas se reparten entre fotogramas y sus posiciones se calculan en la CPU solo
-   entonces. Lo unico que lleva retraso es la postura de brazos y piernas en sombras y reflejos: la entidad esta donde toca. */
+/* the mesh's BLAS (created the first time; if skinned, refitted once per frame) */
+/* Skinned meshes deformed on the GPU: the BLAS is refitted once every g_rt_piel_cada frames (G3D_RT_SKIN_CADA, 2 by
+   default) within g_rt_piel_cerca units of the camera (G3D_RT_SKIN_CERCA, 30), twice the spacing up to twice that
+   distance and four times further away; meshes are spread across frames and their positions are computed on the CPU
+   only then. The only thing that lags is the pose of arms and legs in shadows and reflections: the entity is where it should be. */
 extern void g3d_skin_rt_positions(G3DMesh *mesh);
 extern G3DCamera *g3d_renderer_get_camera(void);
 static int g_rt_piel_cada = -1;
@@ -90,7 +90,7 @@ static rhi_blas *mesh_blas(G3DMesh *m, const Mat4 *w) {
                 float d2 = dx * dx + dy * dy + dz * dz, c2 = g_rt_piel_cerca * g_rt_piel_cerca;
                 if (d2 > 4.0f * c2) cada *= 4; else if (d2 > c2) cada *= 2;
             }
-            unsigned turno = (unsigned)((uintptr_t)m >> 6) * 2654435761u >> 16;   /* el reparto: fijo para cada malla */
+            unsigned turno = (unsigned)((uintptr_t)m >> 6) * 2654435761u >> 16;   /* the spread: fixed for each mesh */
             if ((g_rt_frame + turno) % cada != 0 && g_rt_frame - m->rt_stamp < cada)
                 return (rhi_blas *)m->rt_blas;
             g3d_skin_rt_positions(m);
@@ -102,9 +102,9 @@ static rhi_blas *mesh_blas(G3DMesh *m, const Mat4 *w) {
 }
 #endif
 
-/* Matriz utilizable como instancia: finita, sin valores enormes y con escala no nula. Para cada rayo la GPU usa su inversa:
-   una casi singular (escala ~1e-44, vista en piezas animadas cuyo nodo no tiene pose) hace que el recorrido de todos los
-   rayos se dispare (de 1 ms a 50 ms en la seleccion de Karts) aunque la pieza ni se vea. */
+/* Matrix usable as an instance: finite, no huge values and non-zero scale. For each ray the GPU uses its inverse:
+   a nearly singular one (scale ~1e-44, seen in animated parts whose node has no pose) makes the traversal of all
+   rays explode (from 1 ms to 50 ms in the Karts selection screen) even if the part is not visible. */
 static int g_rt_malas;
 static int rt_matriz_sana(const float *m) {
     for (int k = 0; k < 16; k++) { float x = m[k]; if (!(x == x) || x > 1e6f || x < -1e6f) return 0; }
@@ -112,7 +112,7 @@ static int rt_matriz_sana(const float *m) {
     if (!(det > 1e-9f || det < -1e-9f)) return 0;
     return 1;
 }
-/* Antes de la pasada principal: la TLAS de este fotograma con las entidades de la escena activa. */
+/* Before the main pass: this frame's TLAS with the entities of the active scene. */
 void g3d_rt_frame(void) {
 #ifdef G3D_HAVE_VULKAN
     if (!g3d_rt_enabled()) return;
@@ -123,20 +123,20 @@ void g3d_rt_frame(void) {
     for (int i = 0; i < n; i++) {
         G3DEntity *e = g3d_entity_impl_get(ents[i]);
         if (!e || !e->active || !e->mesh) continue;
-        if (e->opacity < 0.8f) continue;                 /* lo translucido (marcas, humo, cristales) no hace sombra */
+        if (e->opacity < 0.8f) continue;                 /* translucent things (decals, smoke, glass) cast no shadow */
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 w = g3d_entity_impl_get_world_matrix(ents[i]);
-        if (m->anim_node >= 0 && e->anim_model) {        /* pieza con animacion de nodo: como en la pasada principal */
+        if (m->anim_node >= 0 && e->anim_model) {        /* part with node animation: as in the main pass */
             G3DModel *am = (G3DModel *)e->anim_model;
             if (am->node_global && m->anim_node < am->node_count) {
                 Mat4 offm = mat4_translate(am->skin_offset[0], am->skin_offset[1], am->skin_offset[2]);
                 w = mat4_multiply(w, mat4_multiply(offm, am->node_global[m->anim_node]));
             }
         }
-        if (!rt_matriz_sana(w.m)) { g_rt_malas++; continue; }   /* una matriz degenerada rompe el recorrido de TODOS los rayos */
+        if (!rt_matriz_sana(w.m)) { g_rt_malas++; continue; }   /* a degenerate matrix breaks the traversal of ALL rays */
         rhi_blas *b = mesh_blas(m, &w);
         if (!b) continue;
-        /* lo que los reflejos necesitan del material: textura de color, color (con el tinte de la entidad) y si es pantalla */
+        /* what reflections need from the material: color texture, color (with the entity tint) and whether it is a screen */
         int tex = -1; uint32_t rgba = 0xFFFFFFFFu, fl = 0;
         {   G3DMaterial *mt = e->material_id >= 0 ? g3d_material_impl_get(e->material_id) : NULL;
             float c[3] = { 1, 1, 1 };

@@ -21,8 +21,8 @@ typedef struct {
     int model_id;
     int material_id;
     int parent_id;
-    unsigned char has_child; /* alguna vez tuvo hijos: si no, ni se buscan */
-    unsigned char tree_ok;   /* bits 1=alpha 2=color 4=mezcla: los hijos ya tienen mi valor (ver tree_*) */
+    unsigned char has_child; /* it once had children: otherwise they are not even searched */
+    unsigned char tree_ok;   /* bits 1=alpha 2=color 4=blend: the children already have my value (see tree_*) */
     int active;
 
     /* Direct mesh pointer (set via g3d_entity_set_mesh) - avoids storing a
@@ -42,7 +42,7 @@ typedef struct {
     /* Cached matrix */
     Mat4 world_matrix;
     int world_matrix_dirty;
-    unsigned int world_stamp;      /* PS Vita: fotograma en el que se calculo world_matrix */
+    unsigned int world_stamp;      /* PS Vita: frame in which world_matrix was computed */
 
     /* Collision: 1 = solid box collider (uses the mesh world AABB) */
     int collider;
@@ -53,8 +53,8 @@ typedef struct {
     unsigned int occ_query;    /* GL query object, 0 = not created yet */
     int occ_pending;           /* a query is in flight */
     int occ_visible;           /* 0 = fully behind other geometry */
-    float occ_lastpos[3];      /* web: donde estaba al ultimo fotograma (lo que se mueve no entra en el reparto de consultas) */
-    int occ_moving;            /* web: fotogramas que quedan de "se esta moviendo" */
+    float occ_lastpos[3];      /* web: where it was on the last frame (what moves does not take part in the query distribution) */
+    int occ_moving;            /* web: frames left of "it is moving" */
 
     /* Model far-LOD: on a g3d_model_spawn root, a single merged+decimated mesh
        drawn (with lod_material) when the model is beyond g3d_set_lod distance,
@@ -73,7 +73,7 @@ typedef struct {
        blended). Set from BennuGD's 0..255 `alpha` local via g3d_entity_set_alpha. */
     float opacity;
 
-    /* Nieve cuajada en esta entidad: snow_set = 1 -> la de G3D_WEATHER_SNOW por snow_mul (0 = nada: un interior). */
+    /* Snow settled on this entity: snow_set = 1 -> that of G3D_WEATHER_SNOW times snow_mul (0 = none: an interior). */
     int snow_set; float snow_mul;
 
     /* RGB tint 0..1 multiplied into the albedo (1,1,1 = no tint). Like BennuGD's
@@ -87,14 +87,14 @@ typedef struct {
        [0]src_rgb [1]dst_rgb [2]src_alpha [3]dst_alpha [4]eq_rgb [5]eq_alpha */
     int blend_custom[6];
 
-    /* X-ray (ver-a-traves): una entidad marcada se vuelve translucida cuando se interpone entre la camara y el objetivo
-       (g3d_xray_update). xray_base es su opacidad normal; xray_fade el factor actual (1 = sin efecto). */
+    /* X-ray (see-through): a marked entity turns translucent when it gets between the camera and the target
+       (g3d_xray_update). xray_base is its normal opacity; xray_fade the current factor (1 = no effect). */
     int xray;
     float xray_fade;
     float xray_base;
 
-    /* Marcada para proyectar sombra (en la raiz de un g3d_model_spawn vale para todo el modelo). En PS Vita, si en la
-       escena hay alguna marcada, SOLO las marcadas proyectan sombra del sol. */
+    /* Marked to cast shadows (on the root of a g3d_model_spawn it applies to the whole model). On PS Vita, if any entity in
+       the scene is marked, ONLY the marked ones cast sun shadows. */
     int sombra_marcada;
 } G3DEntity;
 
@@ -130,9 +130,9 @@ int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float ro
 int g3d_entity_impl_get_rotation(int entity_id, float *pitch, float *yaw, float *roll);
 int g3d_entity_impl_set_scale(int entity_id, float sx, float sy, float sz);
 
-/* Marca la entidad como solida (caja del AABB del mesh). Ademas de la colision,
-   es lo que hace que el agua la vea: una roca solida en un rio lo desvia y
-   salpica; una que no lo es, la atraviesa. */
+/* Marks the entity as solid (box of the mesh AABB). Besides collision, it is what
+   makes the water see it: a solid rock in a river diverts it and splashes; one
+   that is not solid lets the water through. */
 int g3d_entity_impl_set_collider(int entity_id, int solid);
 int g3d_entity_impl_get_position(int entity_id, float *x, float *y, float *z);
 int g3d_entity_impl_set_parent(int entity_id, int parent_id);
@@ -157,10 +157,10 @@ int g3d_entity_impl_set_blend_custom(int entity_id, int src_rgb, int dst_rgb,
                                      int eq_rgb, int eq_alpha);
 
 
-/* X-ray: marca (on=1) o desmarca (on=0) una entidad como "se vuelve translucida si tapa al objetivo". */
+/* X-ray: marks (on=1) or unmarks (on=0) an entity as "turns translucent if it hides the target". */
 int g3d_entity_impl_set_xray(int entity_id, int on);
-/* Una vez por frame: las entidades marcadas cuya caja corta el segmento camara->objetivo (engordado por `radius`) se desvanecen
-   hacia `min_alpha` (0..1) y vuelven a su opacidad al dejar de taparlo. `speed` (0..1) es la fraccion que se avanza por frame. */
+/* Once per frame: the marked entities whose box cuts the camera->target segment (widened by `radius`) fade towards
+   `min_alpha` (0..1) and return to their opacity when they stop hiding it. `speed` (0..1) is the fraction advanced per frame. */
 void g3d_xray_update(float cx, float cy, float cz, float tx, float ty, float tz,
                      float radius, float min_alpha, float speed);
 
@@ -190,7 +190,7 @@ extern unsigned int g3d_entity_world_stamp;
 
 int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
 int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
-/* Abolladuras: hunde la chapa de las piezas de un modelo puesto (copia propia de la malla por pieza); ver entity.c */
+/* Dents: pushes in the panels of the pieces of a spawned model (own copy of the mesh per piece); see entity.c */
 int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float wz, float dx, float dy, float dz,
                          float radio, float prof, float arrugas);
 int g3d_entity_impl_dent_reset(int root);

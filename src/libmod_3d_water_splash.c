@@ -52,7 +52,7 @@ static struct {
 /* World-space AABB of a solid collider. Deliberately a local copy of the one in
    libmod_3d_collide.c: the splashes are a renderer-side effect and must not
    drag the collision system into the build on platforms that skip it. */
-/* La caja de UNA entidad con malla propia. */
+/* The box of ONE entity with its own mesh. */
 static int spl_mesh_aabb(int eid, float *mn, float *mx, int *first_io) {
     G3DEntity *e = g3d_entity_impl_get(eid);
     if (!e || !e->active || !e->mesh) return 0;
@@ -73,24 +73,24 @@ static int spl_mesh_aabb(int eid, float *mn, float *mx, int *first_io) {
     return 1;
 }
 
-/* La caja de lo que el usuario ve como UN objeto.
+/* The box of what the user sees as ONE object.
  *
- * Un modelo cargado no es una entidad: g3d_model_spawn crea un root VACIO -- sin
- * malla, no se dibuja -- y le cuelga una entidad por submalla. El editor marca
- * como solido ese root, que es el que te devuelve. Pero aqui se pedia
- * `e->collider && e->mesh` a la MISMA entidad, y eso no lo cumple nadie: el root
- * lleva la marca y no tiene malla, y los hijos tienen malla y no llevan marca.
- * Resultado medido en una escena de verdad: 148 entidades, 0 validas, y por
- * tanto ni el rio rodeaba las rocas, ni salpicaba en ellas, ni la cascada se
- * partia -- las tres cosas comen de esta lista.
+ * A loaded model is not an entity: g3d_model_spawn creates an EMPTY root -- no
+ * mesh, not drawn -- and hangs one entity per submesh from it. The editor marks
+ * that root as solid, since it is the one returned to you. But here
+ * `e->collider && e->mesh` was required of the SAME entity, and nobody meets that: the root
+ * has the flag and no mesh, and the children have a mesh and no flag.
+ * Result measured in a real scene: 148 entities, 0 valid, and therefore
+ * the river did not flow around the rocks, nor splash on them, nor did the waterfall
+ * split -- all three feed on this list.
  *
- * Asi que la marca se busca en el root y la geometria en sus hijos. */
+ * So the flag is looked up in the root and the geometry in its children. */
 static int spl_entity_aabb(int eid, float *mn, float *mx) {
     G3DEntity *e = g3d_entity_impl_get(eid);
     if (!e || !e->active) return 0;
     if (!e->collider) return 0;
     int first = 1;
-    spl_mesh_aabb(eid, mn, mx, &first);      /* por si la lleva el mismo */
+    spl_mesh_aabb(eid, mn, mx, &first);      /* in case it carries it itself */
     int n = 0;
     int *all = g3d_scene_impl_get_entities(&n);
     for (int i = 0; i < n && all; i++) {
@@ -98,7 +98,7 @@ static int spl_entity_aabb(int eid, float *mn, float *mx) {
         if (c && c->active && c->mesh && c->parent_id == eid)
             spl_mesh_aabb(all[i], mn, mx, &first);
     }
-    return !first;                            /* 1 si se junto alguna malla */
+    return !first;                            /* 1 if some mesh was gathered */
 }
 
 static float *spl_budget_for(int eid) {
@@ -177,12 +177,12 @@ static void spl_obstacles(float dt) {
        same list of things standing in the water. */
     static float boxes[SPL_MAX_TRACKED * 4];
     int nboxes = 0;
-    /* Y aparte, con ALTURA, lo que estorba a una cascada. No vale la misma
-       lista: la de arriba solo recoge lo que esta metido en agua con fondo
-       suficiente, y una roca a media pared de una cascada no lo esta nunca --
-       el agua le pasa por delante, no por debajo. Ademas una cortina es
-       vertical, asi que necesita saber hasta donde llega la piedra, y el mask
-       del campo es plano. */
+    /* And separately, WITH HEIGHT, whatever gets in a waterfall's way. The same
+       list does not work: the one above only collects what sits in water with enough
+       depth, and a rock halfway down a waterfall never does --
+       the water passes in front of it, not under it. Besides, a curtain is
+       vertical, so it needs to know how high the stone reaches, and the field
+       mask is flat. */
     static float fboxes[SPL_MAX_TRACKED * 6];
     int nfboxes = 0;
 
@@ -194,11 +194,11 @@ static void spl_obstacles(float dt) {
             const float fcore = 0.8f;
             float fcx = (mn[0] + mx[0]) * 0.5f, fcz = (mn[2] + mx[2]) * 0.5f;
             float frx = (mx[0] - mn[0]) * 0.5f, frz = (mx[2] - mn[2]) * 0.5f;
-            /* Solo lo que esta EN el agua o pegado a ella. Metiendo aqui todo lo
-               solido de la escena, un barco y un palmeral entero pasaban a partir
-               cortinas: cada objeto multiplicaba una cascada por dieciseis y el
-               editor se llenaba de laminas transparentes solapadas. Se mira si hay
-               agua bajo su huella; si esta todo seco, no es cosa del agua. */
+            /* Only what is IN the water or right next to it. Putting everything
+               solid in the scene here, a boat and a whole palm grove started splitting
+               curtains: each object multiplied a waterfall by sixteen and the
+               editor filled up with overlapping transparent sheets. It checks whether there is
+               water under its footprint; if all of it is dry, it is none of the water's business. */
             int mojado = 0;
             for (int sx = -1; sx <= 1 && !mojado; sx++)
                 for (int sz = -1; sz <= 1 && !mojado; sz++)
@@ -275,23 +275,23 @@ static void spl_obstacles(float dt) {
     }
 
     g3d_waterfield_set_obstacles(nboxes ? boxes : NULL, nboxes);
-    /* APAGADO: partir la cortina se ve PEOR que no partirla.
+    /* OFF: splitting the curtain looks WORSE than not splitting it.
      *
-     * La geometria es correcta -- el test comprueba que cada tira sale en dos
-     * trozos con su hueco -- pero visualmente no vale: una escena asentada tiene
-     * del orden de veinte cortinas, y partir cada una en cuatro tiras por dos
-     * trozos las deja en ciento sesenta laminas SEMITRANSPARENTES que se solapan
-     * unas con otras. El resultado es una niebla lechosa que tapa medio mapa, y
-     * eso es mucho peor que el agua atravesando una piedra.
+     * The geometry is correct -- the test checks that each strip comes out in two
+     * pieces with its gap -- but visually it does not work: a settled scene has
+     * on the order of twenty curtains, and splitting each into four strips by two
+     * pieces leaves a hundred and sixty SEMI-TRANSPARENT sheets overlapping
+     * each other. The result is a milky fog covering half the map, and
+     * that is much worse than water going through a stone.
      *
-     * El problema no es el recorte sino el medio: mientras la cascada sea un
-     * puñado de quads transparentes, multiplicarlos por ocho arruina la imagen
-     * pase lo que pase. Partirla pide otra representacion -- una malla continua
-     * deformada alrededor de la roca, o hacerlo en el shader descartando los
-     * pixeles tapados, que no anade ni una lamina.
+     * The problem is not the cutting but the medium: as long as the waterfall is a
+     * handful of transparent quads, multiplying them by eight ruins the image
+     * no matter what. Splitting it needs another representation -- a continuous mesh
+     * deformed around the rock, or doing it in the shader by discarding the
+     * hidden pixels, which adds not a single sheet.
      *
-     * Se deja la lista vacia en vez de quitar el codigo: g3d_water_falls_set_
-     * obstacles y su prueba siguen ahi para cuando se aborde de la otra forma. */
+     * The list is left empty instead of removing the code: g3d_water_falls_set_
+     * obstacles and its test are still there for when it is tackled the other way. */
     (void)fboxes; (void)nfboxes;
     g3d_water_falls_set_obstacles(NULL, 0);
 }

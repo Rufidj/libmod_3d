@@ -1,9 +1,9 @@
-/* EL AGUA NO PUEDE CRECER SIN LIMITE.
-   Al hacer que el agua colocada se repusiera cada paso se convirtio en una fuente
-   inagotable: el lago rebosaba, la reposicion sustituia lo que se habia ido, y el
-   agua de aguas abajo crecia sin freno hasta inundar el mapa. Y por otro lado el
-   editor reconstruye su agua en cada edicion, asi que un manantial por
-   reconstruccion se acumulaba igual. Ambas cosas se miden aqui. */
+/* WATER CANNOT GROW WITHOUT LIMIT.
+   Making placed water replenish itself every step turned it into an endless
+   source: the lake overflowed, the replenishment replaced what had left, and the
+   downstream water grew unchecked until it flooded the map. And on the other hand the
+   editor rebuilds its water on every edit, so one spring per
+   rebuild piled up just the same. Both things are measured here. */
 #include "libmod_3d_water_field.h"
 #include <stdio.h>
 #include <math.h>
@@ -19,7 +19,7 @@ static double volume(void){
 }
 int main(void){
     char b[200];
-    /* cuenca en una ladera: el lago rebosa por el lado bajo */
+    /* basin on a hillside: the lake overflows on the low side */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float u=(float)i/(S-1);
         float h=30.0f-25.0f*u;
@@ -29,57 +29,57 @@ int main(void){
     }
     g3d_waterfield_init(terr,S,WS);
 
-    printf("1. un lago colocado en una ladera no inunda el mapa\n");
+    printf("1. a lake placed on a hillside does not flood the map\n");
     g3d_waterfield_fill_basin(-50.0f, 0.0f, 16.0f, 45.0f);
     g3d_waterfield_settle(60.0f);
     double v1=volume();
-    g3d_waterfield_settle(240.0f);      /* cuatro minutos mas */
+    g3d_waterfield_settle(240.0f);      /* four more minutes */
     double v2=volume();
-    snprintf(b,sizeof b,"volumen %.0f -> %.0f tras 4 min mas",v1,v2);
-    check("el volumen no crece sin control", v2 <= v1*1.10 + 5.0, b);
-    check("y el lago sigue existiendo", v2 > 1.0, "");
+    snprintf(b,sizeof b,"volume %.0f -> %.0f after 4 more min",v1,v2);
+    check("volume does not grow unchecked", v2 <= v1*1.10 + 5.0, b);
+    check("and the lake still exists", v2 > 1.0, "");
 
-    /* EL CASO DEL MODO JUEGO. El editor reconstruye su agua a cada edicion, asi
-       que una acumulacion lenta pasa desapercibida; el motor la deja correr
-       minutos y se desborda. Un rio colocado tiene manantial en la cabecera, asi
-       que hay entrada constante: tiene que existir un equilibrio. */
-    printf("2. un rio alimentado alcanza equilibrio, no crece sin fin\n");
+    /* THE GAME MODE CASE. The editor rebuilds its water on every edit, so
+       a slow accumulation goes unnoticed; the engine lets it run for
+       minutes and it overflows. A placed river has a spring at its head, so
+       there is constant inflow: an equilibrium must exist. */
+    printf("2. a fed river reaches equilibrium, it does not grow forever\n");
     g3d_waterfield_shutdown();
     g3d_waterfield_init(terr,S,WS);
     {
-        /* Anchura y trazado como los que genera el editor de verdad. */
+        /* Width and layout like the ones the real editor generates. */
         float pts[]={ -180.0f, 30.2f, -170.0f,  -60.0f, 22.7f, -120.0f,
                         20.0f, 17.0f,  -60.0f };
         g3d_waterfield_add_channel(pts,3,11.4f);
     }
     g3d_waterfield_settle(120.0f);
     double r1=volume();
-    g3d_waterfield_settle(300.0f);      /* cinco minutos mas de partida */
+    g3d_waterfield_settle(300.0f);      /* five more minutes of play */
     double r2=volume();
-    snprintf(b,sizeof b,"volumen %.0f -> %.0f tras 5 min mas",r1,r2);
-    check("el rio no crece", r2 <= r1*1.05 + 5.0, b);
-    /* Y sobre todo: NO se seca. Un rio colocado se queda donde lo pusiste. */
-    snprintf(b,sizeof b,"volumen final %.0f (inicial %.0f)",r2,r1);
-    check("el rio sigue ahi tras 7 minutos", r2 > r1*0.7, b);
+    snprintf(b,sizeof b,"volume %.0f -> %.0f after 5 more min",r1,r2);
+    check("the river does not grow", r2 <= r1*1.05 + 5.0, b);
+    /* And above all: it does NOT dry up. A placed river stays where you put it. */
+    snprintf(b,sizeof b,"final volume %.0f (initial %.0f)",r2,r1);
+    check("the river is still there after 7 minutes", r2 > r1*0.7, b);
 
-    printf("3. reconstruir el agua no acumula manantiales\n");
+    printf("3. rebuilding the water does not pile up springs\n");
     g3d_waterfield_shutdown();
     g3d_waterfield_init(terr,S,WS);
     for(int rebuild=0; rebuild<12; rebuild++){
-        g3d_waterfield_clear_springs_tagged(1);       /* como hace g3d_flow_clear */
+        g3d_waterfield_clear_springs_tagged(1);       /* as g3d_flow_clear does */
         g3d_waterfield_add_spring_tagged(-20.0f,0.0f,3.0f,1);
     }
-    snprintf(b,sizeof b,"%d manantiales tras 12 reconstrucciones",
+    snprintf(b,sizeof b,"%d springs after 12 rebuilds",
              g3d_waterfield_spring_count());
-    check("solo queda uno", g3d_waterfield_spring_count()==1, b);
+    check("only one remains", g3d_waterfield_spring_count()==1, b);
 
-    printf("4. las etiquetas no se pisan entre si\n");
-    g3d_waterfield_add_spring(50.0f, 0.0f, 1.0f);     /* del usuario, etiqueta 0 */
+    printf("4. tags do not overwrite each other\n");
+    g3d_waterfield_add_spring(50.0f, 0.0f, 1.0f);     /* the user's, tag 0 */
     g3d_waterfield_clear_springs_tagged(1);
-    snprintf(b,sizeof b,"%d manantiales",g3d_waterfield_spring_count());
-    check("quitar los de cascada respeta los del usuario",
+    snprintf(b,sizeof b,"%d springs",g3d_waterfield_spring_count());
+    check("removing the waterfall ones keeps the user's",
           g3d_waterfield_spring_count()==1, b);
 
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

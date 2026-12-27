@@ -1,15 +1,15 @@
 /*
- * libmod_3d_taa.c - Antialiasing temporal (ver libmod_3d_taa.h).
+ * libmod_3d_taa.c - Temporal antialiasing (see libmod_3d_taa.h).
  *
- * Reproyeccion: cada pixel se lleva al fotograma anterior con su profundidad (la mas cercana de sus 3x3 vecinos, para
- * que los bordes de lo que esta delante arrastren su propio movimiento) y las matrices de camara SIN desplazamiento:
- * prev_vp * inversa(cur_vp). Eso vale para todo lo quieto. Lo que se mueve por su cuenta (personajes, vehiculos, piezas
- * animadas) se redibuja en una textura de velocidad (desplazamiento en pantalla + distancia a la camara) con su matriz y
- * sus huesos de este fotograma y del anterior; el resolve la usa donde esa distancia coincide con la de la escena (si no,
- * el objeto esta tapado ahi y manda el movimiento de la camara). El recorte por vecinos queda de red de seguridad.
+ * Reprojection: each pixel is taken to the previous frame with its depth (the nearest of its 3x3 neighbours, so
+ * that the edges of what is in front carry their own motion) and the camera matrices WITHOUT jitter:
+ * prev_vp * inverse(cur_vp). That works for everything static. What moves on its own (characters, vehicles, animated
+ * parts) is redrawn into a velocity texture (screen offset + distance to the camera) with its matrix and
+ * its bones of this frame and the previous one; the resolve uses it where that distance matches the scene's (if not,
+ * the object is hidden there and the camera motion rules). Neighbourhood clipping stays as a safety net.
  *
- * Recorte: media y desviacion de los 3x3 vecinos en YCoCg; el historial se recorta (no se pinza) contra esa caja.
- * Todo se hace sobre el color comprimido c / (1 + max(c)), para que un brillo HDR suelto no domine la mezcla.
+ * Clipping: mean and deviation of the 3x3 neighbours in YCoCg; the history is clipped (not clamped) against that box.
+ * Everything is done on the compressed color c / (1 + max(c)), so a stray HDR highlight does not dominate the blend.
  */
 #include "libmod_3d_taa.h"
 #include "libmod_3d_log.h"
@@ -25,22 +25,22 @@ static struct {
     int enabled, reset;
     float blend;
     int jitter_on;
-    float jx, jy;                  /* desplazamiento de este fotograma en NDC */
-    float jpx, jpy;                /* el mismo, en pixeles */
+    float jx, jy;                  /* this frame's jitter in NDC */
+    float jpx, jpy;                /* the same, in pixels */
     unsigned int frame;
     int w, h;
     Mat4 cur_vp, prev_vp, view, raster_vp;
-    float pa, pb; int persp;       /* fila z de la proyeccion, para pasar la profundidad a distancia */
+    float pa, pb; int persp;       /* projection z row, to turn depth into distance */
     int have_prev;
     rhi_target *hist[2];
-    int cur;                       /* el que se escribe este fotograma */
+    int cur;                       /* the one written this frame */
     rhi_geometry *geo; rhi_buffer *vb;
     G3DShaderProgram *sh, *vel_sh, *vel_skin_sh;
     rhi_target *vel;
     int failed, vel_failed;
-    int ext, phases;               /* ext: otro resolve (FSR 3) usa el desplazamiento y los vectores; fases de la secuencia */
-    int need_mv;                   /* alguien mas (motion blur) quiere los vectores aunque no haya TAA: matrices y notas sin desplazar */
-    unsigned int vel_frame;        /* fotograma cuya textura de velocidad ya esta dibujada */
+    int ext, phases;               /* ext: another resolve (FSR 3) uses the jitter and the vectors; phases of the sequence */
+    int need_mv;                   /* someone else (motion blur) wants the vectors even without TAA: matrices and records without jitter */
+    unsigned int vel_frame;        /* frame whose velocity texture is already drawn */
     rhi_target *mv; G3DShaderProgram *mv_sh;
 } g_taa = { 0, 1, 0.1f };
 
@@ -80,12 +80,12 @@ void g3d_taa_frame_begin(int w, int h, Mat4 view, Mat4 proj) {
     if ((!jitter_wanted() && !g_taa.need_mv) || w <= 0 || h <= 0) { g_taa.jitter_on = 0; return; }
     if (w != g_taa.w || h != g_taa.h) g_taa.reset = 1;
     g_taa.frame++;
-    /* 8 posiciones: buen reparto, ciclo corto. Al reescalar hacen falta mas (FSR: 8 x escala^2) para cubrir los pixeles de salida */
+    /* 8 positions: good distribution, short cycle. When upscaling more are needed (FSR: 8 x scale^2) to cover the output pixels */
     unsigned int nf = (g_taa.ext && g_taa.phases > 0) ? (unsigned int)g_taa.phases : 8u;
     unsigned int k = (g_taa.frame % nf) + 1;
     g_taa.jpx = halton(k, 2) - 0.5f;
     g_taa.jpy = halton(k, 3) - 0.5f;
-    if (!jitter_wanted()) g_taa.jpx = g_taa.jpy = 0.0f;   /* solo vectores: la camara tal cual */
+    if (!jitter_wanted()) g_taa.jpx = g_taa.jpy = 0.0f;   /* vectors only: the camera as is */
     g_taa.jx = 2.0f * g_taa.jpx / (float)w;
     g_taa.jy = 2.0f * g_taa.jpy / (float)h;
     g_taa.prev_vp = g_taa.cur_vp;
@@ -101,11 +101,11 @@ void g3d_taa_set_raster_proj(Mat4 p) {
     g_taa.pa = p.m[10]; g_taa.pb = p.m[14]; g_taa.persp = p.m[11] != 0.0f;
 }
 
-/* ---- Vectores de movimiento por objeto ---- */
+/* ---- Per-object motion vectors ---- */
 typedef struct {
-    unsigned int frame;            /* ultimo fotograma en que se anoto (0 = nunca) */
+    unsigned int frame;            /* last frame in which it was recorded (0 = never) */
     Mat4 model;
-    float *bones[2]; int nb, cur;  /* huesos del ultimo fotograma anotado y del anterior: 3 filas (vec4) por hueso, son afines */
+    float *bones[2]; int nb, cur;  /* bones of the last recorded frame and the previous one: 3 rows (vec4) per bone, they are affine */
 } MotionRec;
 typedef struct {
     G3DMesh *mesh; G3DModel *skin;
@@ -117,7 +117,7 @@ static MotionItem *g_items; static int g_items_n, g_items_cap;
 static unsigned int g_items_frame;
 
 int g3d_taa_motion_on(void) {
-    static int env = -1;               /* G3D_TAA_VEL=0: sin vectores por objeto (para comparar) */
+    static int env = -1;               /* G3D_TAA_VEL=0: no per-object vectors (for comparison) */
     if (env < 0) { const char *e = getenv("G3D_TAA_VEL"); env = (e && atoi(e) == 0) ? 0 : 1; }
     return env && g_taa.jitter_on && !g_taa.vel_failed;
 }
@@ -140,7 +140,7 @@ void g3d_taa_motion_note(int id, void *mesh, Mat4 model, void *skin_model) {
         g_rec = r; g_rec_n = n;
     }
     MotionRec *r = &g_rec[id];
-    if (r->frame == fr) return;                      /* ya anotada este fotograma (otra pasada la dibujo antes) */
+    if (r->frame == fr) return;                      /* already recorded this frame (another pass drew it earlier) */
     int seguido = r->frame != 0 && r->frame + 1 == fr;
     Mat4 prev = seguido ? r->model : model;
     r->model = model;
@@ -167,7 +167,7 @@ void g3d_taa_motion_note(int id, void *mesh, Mat4 model, void *skin_model) {
         } else bprev = r->bones[nuevo];
         r->cur = nuevo;
     }
-    if (!mat_differs(&prev, &model) && !huesos_cambian) return;   /* quieta: basta el movimiento de la camara */
+    if (!mat_differs(&prev, &model) && !huesos_cambian) return;   /* static: the camera motion is enough */
 
     if (g_items_n == g_items_cap) {
         int n = g_items_cap ? g_items_cap * 2 : 64;
@@ -199,7 +199,7 @@ static const char *vel_skin_vert =
     "layout(location = 7) in vec4 joints;\n"
     "layout(location = 8) in vec4 weights;\n"
     "uniform mat4 uBones[" TAA_STR(G3D_SKIN_MAX_BONES) "];\n"
-    "uniform vec4 uBonesPrev[%d];\n"   /* 3 filas por hueso: asi cabe junto a uBones en 1024 registros */
+    "uniform vec4 uBonesPrev[%d];\n"   /* 3 rows per bone: so it fits next to uBones in 1024 registers */
     "uniform vec3 uSkinOffset; uniform int uBoneCount;\n"
     VEL_OUT
     "void main(){\n"
@@ -217,7 +217,7 @@ static const char *vel_skin_vert =
     "  vec4 wp = uModel * vec4(pc + uSkinOffset, 1.0);\n"
     "  gl_Position = uRasterVP * wp; vCur = uCurVP * wp; vPrev = uPrevVP * (uPrevModel * vec4(pp + uSkinOffset, 1.0));\n"
     "}\n";
-/* xy = desplazamiento en UV desde el fotograma anterior, z = distancia a la camara (o profundidad en ortografica), w = 1 */
+/* xy = UV offset from the previous frame, z = distance to the camera (or depth in orthographic), w = 1 */
 static const char *vel_frag =
     "#version 330 core\n"
     "in vec4 vCur; in vec4 vPrev; out vec4 F;\n"
@@ -231,7 +231,7 @@ static int vel_init(void) {
     if (g_taa.vel_sh) return 1;
     if (g_taa.vel_failed) return 0;
     g_taa.vel_sh = g3d_shader_create(vel_vert, vel_frag);
-    {   /* el tamano va como numero literal (glsl2spv no evalua expresiones en los corchetes) */
+    {   /* the size goes as a literal number (glsl2spv does not evaluate expressions inside brackets) */
         static char src[4096];
         snprintf(src, sizeof src, vel_skin_vert, G3D_SKIN_MAX_BONES * 3);
         g_taa.vel_skin_sh = g3d_shader_create(src, vel_frag);
@@ -240,10 +240,10 @@ static int vel_init(void) {
     return 1;
 }
 
-/* Dibuja lo que se movio en la textura de velocidad; 0 = no hay nada (el resolve no la mira) */
+/* Draws what moved into the velocity texture; 0 = nothing there (the resolve does not look at it) */
 static int motion_pass(int w, int h) {
     if (g_items_frame != g_taa.frame || g_items_n == 0 || !g_taa.have_prev || !vel_init()) return 0;
-    if (g_taa.vel_frame == g_taa.frame && g_taa.vel && w == g_taa.w && h == g_taa.h) return 1;   /* ya dibujada (TAA y motion blur a la vez) */
+    if (g_taa.vel_frame == g_taa.frame && g_taa.vel && w == g_taa.w && h == g_taa.h) return 1;   /* already drawn (TAA and motion blur at once) */
     if (g_taa.vel && (w != g_taa.w || h != g_taa.h)) { rhi_target_destroy(g_taa.vel); g_taa.vel = NULL; }
     if (!g_taa.vel) {
         rhi_target_desc td = { 0 };
@@ -261,7 +261,7 @@ static int motion_pass(int w, int h) {
         G3DMesh *m = it->mesh;
         rhi_geometry *geo = NULL;
         G3DShaderProgram *sh = g_taa.vel_sh;
-        if (it->skin && it->bones_prev && g_taa.vel_skin_sh) {   /* tambien si se deforma en la CPU: misma pose */
+        if (it->skin && it->bones_prev && g_taa.vel_skin_sh) {   /* also if it is deformed on the CPU: same pose */
             geo = g3d_mesh_skin_geometry(m, 1);
             if (geo) sh = g_taa.vel_skin_sh;
         }
@@ -290,7 +290,7 @@ static int motion_pass(int w, int h) {
     return 1;
 }
 
-/* Desplaza la imagen jx, jy en NDC: con la proyeccion de OpenGL (w = -z) basta con restar en la tercera columna */
+/* Jitters the image by jx, jy in NDC: with the OpenGL projection (w = -z) subtracting in the third column is enough */
 void g3d_taa_apply_jitter(Mat4 *p) {
     if (!g_taa.jitter_on || !p) return;
     if (p->m[11] != 0.0f) { p->m[8] -= g_taa.jx; p->m[9] -= g_taa.jy; }   /* perspectiva */
@@ -309,20 +309,20 @@ static const char *taa_frag =
     "uniform sampler2D uCur; uniform sampler2D uHist; uniform sampler2D uDepth; uniform sampler2D uVel;\n"
     "uniform int uUseVel; uniform vec3 uProjZ;\n"
     "uniform mat4 uReproj; uniform vec2 uTexel; uniform vec2 uJitter; uniform int uReset; uniform float uBlend;\n"
-    /* ok(): fuera NaN/Inf (max(NaN, 0) no esta definido en GLSL: NVIDIA da 0, AMD lo deja pasar y un solo pixel
-       envenenaba el historial hasta dejar la pantalla en negro) */
+    /* ok(): rejects NaN/Inf (max(NaN, 0) is undefined in GLSL: NVIDIA gives 0, AMD lets it through and a single pixel
+       poisoned the history until the screen went black) */
     "vec3 ok(vec3 c){ return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0)); }\n"
     "vec3 comp(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
     "vec3 decomp(vec3 c){ return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4); }\n"
     "vec3 toY(vec3 c){ return vec3(0.25*c.r + 0.5*c.g + 0.25*c.b, 0.5*c.r - 0.5*c.b, -0.25*c.r + 0.5*c.g - 0.25*c.b); }\n"
     "vec3 fromY(vec3 y){ return vec3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z); }\n"
-    /* recorta el historial hacia el centro de la caja (mejor que pinzar: no cambia el tono) */
+    /* clips the history towards the center of the box (better than clamping: it does not change the hue) */
     "vec3 clipBox(vec3 mn, vec3 mx, vec3 h){\n"
     "  vec3 c = 0.5 * (mx + mn), e = 0.5 * (mx - mn) + 1e-5;\n"
     "  vec3 v = h - c; vec3 a = abs(v / e); float m = max(a.x, max(a.y, a.z));\n"
     "  return m > 1.0 ? c + v / m : h;\n"
     "}\n"
-    /* historial con filtro Catmull-Rom de 5 lecturas: el bilineal emborrona un poco en cada fotograma y se acumula */
+    /* history with a 5-tap Catmull-Rom filter: bilinear blurs a little every frame and it accumulates */
     "vec3 histCR(vec2 uv){\n"
     "  vec2 sz = 1.0 / uTexel; vec2 sp = uv * sz; vec2 tc = floor(sp - 0.5) + 0.5; vec2 f = sp - tc;\n"
     "  vec2 w0 = f*(-0.5 + f*(1.0 - 0.5*f)), w1 = 1.0 + f*f*(-2.5 + 1.5*f), w2 = f*(0.5 + f*(2.0 - 1.5*f)), w3 = f*f*(-0.5 + 0.5*f);\n"
@@ -352,7 +352,7 @@ static const char *taa_frag =
     "  vec3 mn = mu - 1.25 * sg, mx = mu + 1.25 * sg;\n"
     "  vec4 pc = uReproj * vec4(best * 2.0 - 1.0, dmin * 2.0 - 1.0, 1.0);\n"
     "  vec2 puv = pc.xy / pc.w * 0.5 + 0.5 + (uv - best);\n"
-    /* objeto que se mueve por su cuenta: su propio vector, si es el que se ve en ese pixel (misma distancia) */
+    /* object moving on its own: its own vector, if it is the one seen at that pixel (same distance) */
     "  if (uUseVel == 1) {\n"
     "    vec4 mv = texture(uVel, best);\n"
     "    if (mv.a > 0.5) {\n"
@@ -391,7 +391,7 @@ static void ensure_history(int w, int h) {
     g_taa.w = w; g_taa.h = h; g_taa.reset = 1;
 }
 
-/* Vectores de pantalla completa para un resolve externo (FSR 3): uv_anterior - uv en cada pixel, de la camara o del objeto */
+/* Full-screen vectors for an external resolve (FSR 3): previous_uv - uv at each pixel, from the camera or the object */
 static const char *mv_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
@@ -462,7 +462,7 @@ void *g3d_taa_resolve(void *hdr_color, void *depth, int w, int h) {
     rhi_texture_bind((rhi_texture *)hdr_color, 0);                g3d_shader_set_int(g_taa.sh, "uCur", 0);
     rhi_texture_bind(rhi_target_color(g_taa.hist[src]), 1);       g3d_shader_set_int(g_taa.sh, "uHist", 1);
     rhi_texture_bind((rhi_texture *)depth, 2);                    g3d_shader_set_int(g_taa.sh, "uDepth", 2);
-    rhi_texture_bind(use_vel ? rhi_target_color(g_taa.vel) : (rhi_texture *)depth, 3);   /* siempre algo enlazado (Vulkan) */
+    rhi_texture_bind(use_vel ? rhi_target_color(g_taa.vel) : (rhi_texture *)depth, 3);   /* always something bound (Vulkan) */
     g3d_shader_set_int(g_taa.sh, "uVel", 3);
     g3d_shader_set_int(g_taa.sh, "uUseVel", use_vel);
     g3d_shader_set_vec3(g_taa.sh, "uProjZ", vec3_make(g_taa.pa, g_taa.pb, g_taa.persp ? 1.0f : 0.0f));

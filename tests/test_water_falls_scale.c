@@ -1,4 +1,4 @@
-/* Escala REAL del editor: grid 160 sobre 400 unidades -> celda 2.5 */
+/* REAL editor scale: grid 160 over 400 units -> cell 2.5 */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -23,10 +23,10 @@ static int run(const char*name){
     g3d_water_render(cam,0);
     int n=g3d_water_falls_count();
     { const float*dd=g3d_waterfield_depth_array(); const float*tt=g3d_waterfield_terrain_array();
-      printf("     perfil: ");
+      printf("     profile: ");
       for(int i=70;i<=77;i++) printf("i%d t=%.1f d=%.4f  ",i,tt[80*S+i],dd[80*S+i]);
       printf("\n"); }
-    printf("  %-28s -> %d laminas\n",name,n);
+    printf("  %-28s -> %d sheets\n",name,n);
     g3d_waterfield_shutdown();
     return n;
 }
@@ -44,13 +44,13 @@ int main(void){
     g3d_camera_update(cam);
     glViewport(0,0,320,240);
 
-    printf("A escala del editor (celda %.2f u):\n", WS/(S-1));
-    /* 1. ladera SUAVE: 40 unidades de caida en 100 celdas (~9 grados) */
+    printf("At editor scale (cell %.2f u):\n", WS/(S-1));
+    /* 1. GENTLE slope: 40 units of drop over 100 cells (~9 degrees) */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float u=(float)i/(S-1);
         terr[j*S+i]= 40.0f - 40.0f*u;
     }
-    int gentle=run("ladera suave (~9 grados)");
+    int gentle=run("gentle slope (~9 degrees)");
 
     /* 2. acantilado real: 30 unidades en 2 celdas (~80 grados) */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
@@ -60,9 +60,9 @@ int main(void){
         else h=5.5f-4.0f*(u-0.4625f);
         terr[j*S+i]=h;
     }
-    int cliff=run("acantilado (30u en 2 celdas)");
+    int cliff=run("cliff (30u over 2 cells)");
 
-    printf("\n%s\n", (gentle==0 && cliff>0) ? "CORRECTO: solo el acantilado genera cascada"
-                                            : "MAL: criterio de pendiente incorrecto");
+    printf("\n%s\n", (gentle==0 && cliff>0) ? "CORRECT: only the cliff makes a waterfall"
+                                            : "WRONG: incorrect slope criterion");
     return (gentle==0&&cliff>0)?0:1;
 }

@@ -1,9 +1,10 @@
-/* libmod_3d_cluster.h - luces por clusters (Forward+ con rejilla 3D)
+/* libmod_3d_cluster.h - clustered lights (Forward+ with a 3D grid)
  *
- * La pantalla se parte en CX x CY baldosas y la profundidad de la vista en CZ cortes exponenciales. Una vez por fotograma, para la
- * camara principal, cada luz puntual o foco del fotograma (g3d_frame_lights) se apunta en las celdas que toca su esfera. El PBR
- * busca la celda de su pixel y solo recorre esas luces: cientos de luces cuestan lo que las pocas que llegan a cada pixel.
- * Todo viaja en dos texturas RGBA32F leidas con texelFetch (GL 3.3, GLES 3, Vulkan): sin compute ni buffers de almacenamiento.
+ * The screen is split into CX x CY tiles and the view depth into CZ exponential slices. Once per frame, for the
+ * main camera, each point light or spot light of the frame (g3d_frame_lights) is recorded in the cells its sphere touches.
+ * The PBR finds the cell of its pixel and only walks those lights: hundreds of lights cost what the few that reach each
+ * pixel cost. Everything travels in two RGBA32F textures read with texelFetch (GL 3.3, GLES 3, Vulkan): no compute nor
+ * storage buffers.
  */
 #ifndef __LIBMOD_3D_CLUSTER_H
 #define __LIBMOD_3D_CLUSTER_H
@@ -17,24 +18,24 @@ extern "C" {
 #define G3D_CL_X 16
 #define G3D_CL_Y 9
 #define G3D_CL_Z 24
-#define G3D_CL_UNIT_GRID   19   /* unidades de textura del PBR */
+#define G3D_CL_UNIT_GRID   19   /* PBR texture units */
 #define G3D_CL_UNIT_LIGHTS 20
 
 
-/* Reparte las luces del fotograma para esta vista y proyeccion (la de rasterizar, con el desplazamiento del TAA). */
+/* Distributes the frame's lights for this view and projection (the rasterization one, with the TAA offset). */
 void g3d_cluster_build(const Mat4 *view, const Mat4 *proj);
-/* 1 = la rejilla vale para estas matrices (las del dibujo): el shader puede usarla. */
+/* 1 = the grid is valid for these matrices (the drawing ones): the shader can use it. */
 int  g3d_cluster_matches(const Mat4 *view, const Mat4 *proj);
-/* Enlaza las texturas y fija los uniformes de la rejilla en un programa con el PBR. */
+/* Binds the textures and sets the grid uniforms in a program with the PBR. */
 void g3d_cluster_bind(void *shader_program);   /* G3DShaderProgram * */
-/* indice en la rejilla (el del shader) de la luz del juego lid; -1 si no esta en el fotograma */
+/* index in the grid (the shader's) of game light lid; -1 if it is not in the frame */
 int  g3d_cluster_light_slot(int lid);
-/* Desactiva la rejilla (cfg/entorno G3D_CLUSTERS=0): se vuelve a las 16 luces por objeto. */
+/* Disables the grid (cfg/environment G3D_CLUSTERS=0): back to 16 lights per object. */
 int  g3d_cluster_enabled(void);
-int  g3d_cluster_count(void);   /* luces en la rejilla del fotograma */
+int  g3d_cluster_count(void);   /* lights in the frame's grid */
 void g3d_cluster_shutdown(void);
 
-/* GLSL comun (PBR y niebla volumetrica): lectura de la rejilla. Necesita los uniformes de abajo. */
+/* Shared GLSL (PBR and volumetric fog): reading the grid. Needs the uniforms below. */
 #define G3D_CLUSTER_GLSL \
 "uniform sampler2D uClusterTex;\n" \
 "uniform sampler2D uLightTex;\n" \

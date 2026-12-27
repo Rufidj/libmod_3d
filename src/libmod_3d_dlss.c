@@ -1,8 +1,9 @@
 /*
- * libmod_3d_dlss.c - Carga el complemento de DLSS (dlss/g3d_dlss_plugin.h) y le pasa los recursos del RHI de Vulkan.
- * Aqui no hay nada del SDK de NVIDIA: si el complemento no esta, o no hay Vulkan, o la GPU no tiene DLSS, no se activa.
- *   G3D_DLSS=0/1        fuerza apagado / encendido
- *   G3D_DLSS_PLUGIN=... ruta del complemento (por omision, junto a este modulo)
+ * libmod_3d_dlss.c - Loads the DLSS plugin (dlss/g3d_dlss_plugin.h) and hands it the resources of the Vulkan RHI.
+ * There is nothing from the NVIDIA SDK here: if the plugin is missing, or there is no Vulkan, or the GPU has no DLSS,
+ * it is not enabled.
+ *   G3D_DLSS=0/1        force off / on
+ *   G3D_DLSS_PLUGIN=... path of the plugin (by default, next to this module)
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* dladdr */
@@ -60,7 +61,7 @@ static void dl_dirname(char *p) {
 
 static struct {
     int on, quality, reset_req, model;
-    int state;                 /* 0 = sin probar, 1 = listo, -1 = no disponible */
+    int state;                 /* 0 = not tried, 1 = ready, -1 = not available */
     void *lib;
     g3d_dlssp_render_size_fn render_size;
     g3d_dlssp_evaluate_fn evaluate;
@@ -86,7 +87,7 @@ float g3d_dlss_quality_scale(int q) {
 #ifdef G3D_DLSS_LOADER
 static int try_load(void) {
     rhi_vk_native_info ni;
-    if (rhi_vk_native(&ni) != 0) return 0;                       /* no es Vulkan */
+    if (rhi_vk_native(&ni) != 0) return 0;                       /* not Vulkan */
     if (!ni.upscaler_exts) { g3d_log(G3D_LOG_WARN, "DLSS: the Vulkan device lacks the extensions it needs (not NVIDIA?)\n"); return 0; }
     char path[1024] = "", dir[1024] = ".";
     const char *e = getenv("G3D_DLSS_PLUGIN");
@@ -157,7 +158,7 @@ void *g3d_dlss_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
     if (!ev.cmdbuf) return NULL;
     ev.render_w = rw; ev.render_h = rh; ev.out_w = ow; ev.out_h = oh; ev.quality = S.quality; ev.model = S.model;
     ev.jitter_x = jx; ev.jitter_y = jy;
-    ev.mv_scale_x = (float)rw; ev.mv_scale_y = (float)rh;      /* los vectores vienen en UV */
+    ev.mv_scale_x = (float)rw; ev.mv_scale_y = (float)rh;      /* vectors come in UV */
     ev.dt_ms = dt * 1000.0f;
     ev.reset = reset || S.reset_req;
     S.reset_req = 0;

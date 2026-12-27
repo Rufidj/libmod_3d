@@ -1,11 +1,11 @@
-/* GPU_Init sobre el renderer RHI/Vulkan: imagen, formas, imagen-destino, recorte -> captura con G3D_VK_SHOT */
+/* GPU_Init on the RHI/Vulkan renderer: image, shapes, image target, clipping -> capture with G3D_VK_SHOT */
 #include "SDL_gpu.h"
 #include <SDL.h>
 #include <stdio.h>
 void g_gpu_rhi_register(void);
 int main(void) {
     SDL_Init(SDL_INIT_VIDEO); g_gpu_rhi_register();
-    GPU_Target *s = GPU_Init(640, 360, 0); if (!s) { printf("GPU_Init fallo\n"); return 1; }
+    GPU_Target *s = GPU_Init(640, 360, 0); if (!s) { printf("GPU_Init failed\n"); return 1; }
     SDL_Surface *sf = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 32, SDL_PIXELFORMAT_RGBA32);
     for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) ((Uint32 *)sf->pixels)[y * 64 + x] = SDL_MapRGBA(sf->format, x * 4, y * 4, 128, 255);
     GPU_Image *im = GPU_CopyImageFromSurface(sf);

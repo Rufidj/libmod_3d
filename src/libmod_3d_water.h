@@ -96,9 +96,9 @@ void g3d_fluid_set_style(float amp, float len, float speed,
 /* Add a fluid zone from a caller-built world-space mesh (e.g. a flood-filled
    lake). Engine takes ownership of the mesh. depth deepens the colour. */
 int g3d_fluid_add_mesh(G3DMesh *mesh, float depth);
-/* Zona de fluido desde un fichero binario de malla (orilla ajustada al terreno); ver libmod_3d_water.c. */
+/* Fluid zone from a binary mesh file (shore fitted to the terrain); see libmod_3d_water.c. */
 int g3d_fluid_add_file(const char *path, float depth);
-/* Nivel del agua (mar/lago/rio) en un punto, o muy negativo si no hay. */
+/* Water level (sea/lake/river) at a point, or very negative if there is none. */
 float g3d_water_level_at(float x, float z);
 void g3d_fluid_set_texture(unsigned int gl_handle);
 
@@ -127,8 +127,8 @@ float g3d_fluid_spill_level_r(const float *heights, int side, float world_size,
                               float seedX, float seedZ, const unsigned char *blocked,
                               float max_radius);
 
-/* Hidrologia automatica: analiza el terreno activo y deduce lagos/rios. Luego se
-   consultan los resultados para construir el agua (el editor excava y renderiza). */
+/* Automatic hydrology: analyzes the active terrain and deduces lakes/rivers. The results are then
+   queried to build the water (the editor digs and renders). */
 int  g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsigned char *exclude);
 int  g3d_hydrology_lake_count(void);
 void g3d_hydrology_lake(int i, float *x, float *z, float *level);

@@ -45,7 +45,7 @@ static struct {
     float intensity;
 #ifndef VITA
     rhi_texture *env_tex, *irr_tex, *pref_tex;
-    rhi_target *rt;                      /* destino sin textura propia: se le engancha cada cara/nivel */
+    rhi_target *rt;                      /* target without its own texture: each face/level is attached to it */
     rhi_target *brdf_rt;                 /* BRDF LUT (RG16F) */
     rhi_geometry *cube_geo, *quad_geo;
     rhi_buffer *cube_vb, *quad_vb;
@@ -67,7 +67,7 @@ void g3d_ibl_set_intensity(float intensity) {
 }
 float g3d_ibl_intensity(void) { return g_ibl.intensity; }
 
-/* Cada cuanto, como mucho, se rehace el mapa de entorno (ms). */
+/* At most how often the environment map is rebuilt (ms). */
 #define G3D_IBL_MIN_INTERVAL_MS 150
 
 void g3d_ibl_invalidate(void) { g_ibl.dirty = 1; }
@@ -421,7 +421,7 @@ void g3d_ibl_update(void) {
             for (int fc = 0; fc < 6; fc += 3) { rhi_vk_debug_texel("env", g_ibl.env_tex, 0, fc); rhi_vk_debug_texel("env", g_ibl.env_tex, 2, fc);
                 rhi_vk_debug_texel("irr", g_ibl.irr_tex, 0, fc); rhi_vk_debug_texel("pref", g_ibl.pref_tex, 0, fc); rhi_vk_debug_texel("pref", g_ibl.pref_tex, 2, fc); }
             if (g_ibl.brdf_rt) rhi_vk_debug_texel("brdf(2D, RG16F)", rhi_target_color(g_ibl.brdf_rt), 0, 0);
-            rhi_vk_debug_clear_test(g_ibl.env_tex, 1); rhi_vk_debug_texel("env tras limpiar a 1,2,3,4", g_ibl.env_tex, 0, 1);
+            rhi_vk_debug_clear_test(g_ibl.env_tex, 1); rhi_vk_debug_texel("env after clearing to 1,2,3,4", g_ibl.env_tex, 0, 1);
             fprintf(stderr, "IBL-TEXEL ready=%d dirty=%d enabled=%d\n", g_ibl.ready, g_ibl.dirty, g_ibl.enabled);
         } }
 #endif
@@ -465,7 +465,7 @@ void g3d_ibl_update(void) {
     rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
     rhi_set_depth_test(1);
 
-    {   static int avisos = 0;   /* G3D_HITCH: cuantas veces se cocina, y si se abandona */
+    {   static int avisos = 0;   /* G3D_HITCH: how many times it is baked, and whether it gives up */
         static int on = -1; if (on < 0) on = getenv("G3D_HITCH") != NULL;
         if (on && avisos < 40) { avisos++; fprintf(stderr, "G3D-IBL: step %d/%d ready=%d sky=%d\n", g_ibl_step, IBL_STEPS, g_ibl.ready, sky_ok); } }
     if (!sky_ok) {               /* the sky isn't up yet: stay dirty and retry later */

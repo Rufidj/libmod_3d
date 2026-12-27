@@ -2,7 +2,7 @@
  * libmod_3d_cloth.c - Cloth simulation (Verlet + distance constraints)
  */
 
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "libmod_3d_cloth.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_mesh.h"
@@ -34,21 +34,21 @@ typedef struct {
 
 static Cloth g_cloths[MAX_CLOTHS];
 
-/* ---- EMPUJONES: cualquier cosa puede apartar una tela ----
-   Un objeto (el jugador, un barril que rueda, un coche) llama a g3d_cloth_push()
-   una vez por frame con donde esta y su grosor, y TODAS las telas lo notan. Se
-   guardan con su marca de tiempo y se olvidan solos en cuanto el que empujaba
-   deja de llamar, asi que no hay que dar de baja a nadie ni saber ids. */
+/* ---- PUSHES: anything can push a cloth aside ----
+   An object (the player, a rolling barrel, a car) calls g3d_cloth_push() once per
+   frame with where it is and its thickness, and ALL cloths feel it. They are stored
+   with their timestamp and forgotten by themselves as soon as the pusher stops
+   calling, so nobody needs to unregister or know ids. */
 #define MAX_PUSH 32
-/* Un empujon es una CAPSULA: dos puntos y un radio. Con una esfera sola, lo que
-   sobresalia de ella (la parte de arriba de un barril, la cabeza de alguien)
-   atravesaba la tela; con la capsula la tela se apoya en todo el cuerpo. Una
-   esfera es una capsula con los dos puntos iguales. */
+/* A push is a CAPSULE: two points and a radius. With a single sphere, what stuck
+   out of it (the top of a barrel, someone's head) went through the cloth; with
+   the capsule the cloth rests on the whole body. A sphere is a capsule with both
+   points equal. */
 typedef struct { Vec3 a, b; float r; Uint32 t; } ClothPush;
 static ClothPush g_push[MAX_PUSH];
-/* cuantas particulas aparto cada empujon en el ultimo frame: es lo que devuelve
-   g3d_cloth_push(), para que quien empuja sepa que ESTA tocando tela y pueda
-   frenarse (una lona pesada no se atraviesa como una cortina) */
+/* how many particles each push moved in the last frame: it is what
+   g3d_cloth_push() returns, so the pusher knows it IS touching cloth and can slow
+   down (a heavy tarp is not crossed like a curtain) */
 static int       g_push_hit[MAX_PUSH];
 static int       g_push_n = 0;
 
@@ -57,7 +57,7 @@ int g3d_cloth_push_capsule(float ax, float ay, float az,
     if (radius <= 0.0f) return 0;
     Uint32 ahora = g3d_ticks();
     Vec3 a = vec3_make(ax, ay, az), b = vec3_make(bx, by, bz);
-    /* si ese mismo sitio ya estaba empujando, se refresca en vez de crecer */
+    /* if that same spot was already pushing, it is refreshed instead of growing */
     for (int i = 0; i < g_push_n; i++) {
         Vec3 d = vec3_sub(g_push[i].a, a);
         if (sqrtf(d.x * d.x + d.y * d.y + d.z * d.z) < 0.001f) {
@@ -77,12 +77,12 @@ int g3d_cloth_push_capsule(float ax, float ay, float az,
 }
 
 int g3d_cloth_push(float x, float y, float z, float radius) {
-    return g3d_cloth_push_capsule(x, y, z, x, y, z, radius);   // una esfera
+    return g3d_cloth_push_capsule(x, y, z, x, y, z, radius);   // a sphere
 }
 
-/* Aparta un punto de todos los empujones de este frame. Devuelve 1 si lo movio.
-   Lo usan las telas y las CUERDAS: el mismo barril que abre una cortina tiene que
-   apartar una cuerda tendida, y no tiene sentido tener dos listas. */
+/* Moves a point away from all the pushes of this frame. Returns 1 if it moved it.
+   Used by cloths and ROPES: the same barrel that opens a curtain must push a
+   hanging rope aside, and two lists would make no sense. */
 int g3d_push_apply(float *x, float *y, float *z) {
     int movido = 0;
     for (int e = 0; e < g_push_n; e++) {
@@ -109,7 +109,7 @@ int g3d_push_apply(float *x, float *y, float *z) {
     return movido;
 }
 
-/* Se quedan los de este frame (60 ms de margen); los demas se caen de la lista. */
+/* Those of this frame stay (60 ms margin); the others drop off the list. */
 void g3d_push_caducar(void) {
     Uint32 ahora = g3d_ticks();
     int j = 0;
@@ -125,11 +125,11 @@ int g3d_cloth_create(float width, float height, int nx, int ny,
     return g3d_cloth_create_oriented(width, height, nx, ny, px, py, pz, 1.0f, 0.0f);
 }
 
-/* Igual que g3d_cloth_create, pero la tela no tiene por que colgar a lo largo
-   del eje X del mundo: (dirx,dirz) es hacia donde apunta su "ancho" (horizontal,
-   perpendicular a como cuelga). Es lo que hace falta para clavar una tela en una
-   pared que no mira hacia X -- una bandera en la fachada de una casa girada, por
-   ejemplo. Con (1,0) es exactamente la de siempre. */
+/* Like g3d_cloth_create, but the cloth need not hang along the world X axis:
+   (dirx,dirz) is where its "width" points (horizontal, perpendicular to how it
+   hangs). It is what is needed to pin a cloth to a wall that does not face X -- a
+   flag on the front of a rotated house, for example. With (1,0) it is exactly the
+   usual one. */
 int g3d_cloth_create_oriented(float width, float height, int nx, int ny,
                               float px, float py, float pz,
                               float dirx, float dirz) {
@@ -292,7 +292,7 @@ void g3d_cloth_update(int cloth, float dt) {
     }
 
     /* Sphere collision (the character) */
-    /* los empujones de este frame: los aparta igual que el collider propio */
+    /* the pushes of this frame: moved away like the cloth's own collider */
     g3d_push_caducar();
     for (int e = 0; e < g_push_n; e++) {
         int tocadas = 0;
@@ -300,7 +300,7 @@ void g3d_cloth_update(int cloth, float dt) {
         float ab2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
         for (int k = 0; k < np; k++) {
             if (c->pinned[k]) continue;
-            /* el punto de la capsula mas cercano a esta particula */
+            /* the point of the capsule closest to this particle */
             Vec3 cen = g_push[e].a;
             if (ab2 > 1e-8f) {
                 Vec3 ap = vec3_sub(c->pos[k], g_push[e].a);
@@ -316,7 +316,7 @@ void g3d_cloth_update(int cloth, float dt) {
                 tocadas++;
             }
         }
-        g_push_hit[e] = tocadas;   // lo lee quien empuja, para saber que toca tela
+        g_push_hit[e] = tocadas;   // read by the pusher, to know it touches cloth
     }
     if (c->hasCol) {
         for (int k = 0; k < np; k++) {
@@ -346,8 +346,8 @@ void g3d_cloth_update(int cloth, float dt) {
     g3d_mesh_update_gpu(c->mesh);
 }
 
-/* Quita una tela del mundo: la saca de la escena (si no, se queda pintada y
-   quieta para siempre aunque el editor la de por borrada) y libera lo suyo. */
+/* Removes a cloth from the world: takes it out of the scene (otherwise it stays
+   drawn and still forever even if the editor considers it deleted) and frees its data. */
 void g3d_cloth_destroy(int cloth) {
     Cloth *c = get(cloth); if (!c) return;
     g3d_entity_impl_destroy(c->entity);

@@ -1,11 +1,11 @@
 /*
- * libmod_3d_replay.c - Grabadora de repeticiones (ver libmod_3d_replay.h)
+ * libmod_3d_replay.c - Replay recorder (see libmod_3d_replay.h)
  *
- * Cada muestra: t, por pista x y z pitch yaw roll, y los valores. Todo float, en un bloque que crece al doble. Al
- * reproducir se busca la muestra por biseccion (las t van en orden) y se interpola: lineal las posiciones y los
- * valores, y los angulos por el camino corto (un coche que pasa de 179 a -179 grados gira 2, no 358).
+ * Each sample: t, per track x y z pitch yaw roll, and the values. All float, in a block that doubles as it grows. On
+ * playback the sample is found by bisection (the t are in order) and interpolated: linearly the positions and the
+ * values, and the angles along the short way (a car going from 179 to -179 degrees turns 2, not 358).
  *
- * Archivo: "G3DREP1\0", int pistas, int valores, int muestras, float hz, int largo_info, info, y las muestras.
+ * File: "G3DREP1\0", int tracks, int values, int samples, float hz, int info_length, info, and the samples.
  */
 #include "libmod_3d_replay.h"
 #include "g3d.h"
@@ -19,7 +19,7 @@
 #define RP_MAGIC "G3DREP1"
 
 static struct {
-    int ntr, nval, stride;      /* floats por muestra: 1 + 6*ntr + nval */
+    int ntr, nval, stride;      /* floats per sample: 1 + 6*ntr + nval */
     float hz;
     float *data; int n, cap;
     int rec;
@@ -96,7 +96,7 @@ int g3d_replay_save(const char *file, const char *info) {
     return ok;
 }
 
-/* cabecera: devuelve el FILE abierto justo detras de la info, o NULL */
+/* header: returns the FILE open right after the info, or NULL */
 static FILE *rp_open(const char *file, int *ntr, int *nval, int *n, float *hz, char *info, int infosz) {
     char mg[8];
     FILE *f = file ? fopen(file, "rb") : NULL;
@@ -144,7 +144,7 @@ int   g3d_replay_frames(void) { return R.n; }
 float g3d_replay_start(void) { return R.n ? R.data[0] : 0.0f; }
 float g3d_replay_length(void) { return R.n > 1 ? R.data[(size_t)(R.n - 1) * (size_t)R.stride] - R.data[0] : 0.0f; }
 
-/* las dos muestras que rodean t y cuanto se va de una a otra */
+/* the two samples around t and how far it goes from one to the other */
 static int rp_find(float t, const float **a, const float **b, float *f) {
     if (!R.n) return 0;
     const float *d = R.data; size_t st = (size_t)R.stride;

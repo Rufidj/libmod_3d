@@ -1,5 +1,5 @@
-/* Sigue la LINEA DE ESPUMA (lo mas brillante) a lo largo del tiempo. La espuma
-   solo la produce la rompiente, asi que aisla el oleaje de playa del FFT. */
+/* Follows the FOAM LINE (the brightest part) over time. Foam
+   is only produced by breakers, so it isolates beach waves from the FFT. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -41,7 +41,7 @@ int main(void){
     g3d_waterfield_init(terr,S,WS);
     g3d_waterfield_set_sea_level(0.0f);
     g3d_waterfield_settle(4.0f);
-    /* camara CENITAL: el eje X del mundo es el X de pantalla, sin perspectiva rara */
+    /* OVERHEAD camera: world X axis is screen X, without odd perspective */
     G3DCamera*cam=g3d_camera_impl_create(0);
     cam->position=vec3_make(0,150,0.1f); cam->fov=60; cam->near_plane=1; cam->far_plane=600;
     cam->aspect_ratio=(float)VW/VH;
@@ -66,10 +66,10 @@ int main(void){
     Mat4 vp=mat4_multiply(g3d_camera_get_projection(cam),g3d_camera_get_view(cam));
     g3d_water_render_set_surf(1.2f, 2.0f, 0.5f, 2.0f);
     g3d_water_render_set_surf_wave(0.9f, 0.0f);
-    g3d_water_render_set_caustics(0.0f);   /* fuera ruido: solo espuma */
+    g3d_water_render_set_caustics(0.0f);   /* noise out: foam only */
     unsigned char*px=malloc(VW*VH*4);
     glViewport(0,0,VW,VH);
-    printf("centroide en X de la espuma (pantalla: -X izquierda = mar, +X derecha = orilla)\n");
+    printf("X centroid of the foam (screen: -X left = sea, +X right = shore)\n");
     for(int fr=0;fr<6;fr++){
         glClearColor(0.2f,0.3f,0.45f,1.0f);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -95,8 +95,8 @@ int main(void){
                     c += prev[x]*cur[y2]; n++; }
                 if(n){ c/=n; if(c>bc){bc=c;best=sh;} }
             }
-            printf("  paso %d: desplazamiento %+d px  ->  %s\n", fr, best,
-                   best>1 ? "HACIA LA ORILLA" : (best<-1 ? "mar adentro" : "sin movimiento claro"));
+            printf("  step %d: shift %+d px  ->  %s\n", fr, best,
+                   best>1 ? "TOWARDS THE SHORE" : (best<-1 ? "out to sea" : "no clear motion"));
         }
         for(int x=0;x<VW;x++) prev[x]=cur[x];
         have=1;

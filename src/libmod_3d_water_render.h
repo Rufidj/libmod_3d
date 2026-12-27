@@ -54,8 +54,8 @@ void g3d_water_render_set_falls(float slope, float drop, float foam, float mist)
 void g3d_water_render_set_caustics(float strength);
 float g3d_water_render_get_caustics(void);
 
-/* Oleaje del agua de interior (lagos, pozas, rios: lo que no esta al nivel del mar) respecto al del mar.
-   0 = espejo con solo rizado .. 1 = el mismo oleaje que el mar. Por defecto 0,12. */
+/* Waves of inland water (lakes, pools, rivers: whatever is not at sea level) relative to the sea's.
+   0 = mirror with only ripples .. 1 = the same waves as the sea. Default 0.12. */
 void g3d_water_render_set_inland(float waves);
 
 /* Beach surf: waves that shoal, break into a white line and run up the sand.
@@ -75,8 +75,8 @@ void g3d_water_render_set_surf_wave(float height, float direction_deg);
 /* Underwater look while the camera is submerged: how far you can see, and how
    strong the shafts of sunlight are (0 = none). */
 void g3d_water_render_set_underwater(float visibility, float shafts);
-/* Volumenes de agua manuales (cajas que el campo no conoce: el tanque de un acuario bajo tierra). Dentro, camara
-   sumergida (ondulacion 'wobble' y tinte r,g,b) y causticas por 'caustics'. Devuelve su indice o -1 (dos como mucho). */
+/* Manual water volumes (boxes the field does not know: the tank of an underground aquarium). Inside, submerged
+   camera ('wobble' and r,g,b tint) and caustics by 'caustics'. Returns its index or -1 (two at most). */
 int  g3d_water_render_volume_add(float x0, float z0, float x1, float z1, float top, float bot,
                                  float caustics, float wobble, float r, float g, float b);
 void g3d_water_render_volume_clear(void);

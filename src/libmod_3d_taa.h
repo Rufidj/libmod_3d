@@ -1,12 +1,12 @@
 /*
- * libmod_3d_taa.h - Antialiasing temporal (TAA).
+ * libmod_3d_taa.h - Temporal antialiasing (TAA).
  *
- * Cada fotograma la proyeccion se desplaza una fraccion de pixel (secuencia de Halton 2,3), de modo que en unos pocos
- * fotogramas cada pixel ha muestreado varios puntos de su area. El pase TAA reproyecta la imagen acumulada del
- * fotograma anterior al actual con la profundidad y las matrices de camara, la recorta a lo que es posible segun los
- * vecinos del pixel actual (asi no deja estelas cuando algo aparece o se mueve) y la mezcla con la muestra nueva.
- * Va en HDR, antes del bloom y del tonemap. Quita los dientes de sierra Y el parpadeo de los detalles finos (vallas,
- * hierba, brillos), que un AA espacial como SMAA no puede quitar.
+ * Every frame the projection is shifted by a fraction of a pixel (Halton 2,3 sequence), so that in a few
+ * frames each pixel has sampled several points of its area. The TAA pass reprojects the accumulated image of the
+ * previous frame onto the current one with depth and the camera matrices, clips it to what is plausible given the
+ * neighbours of the current pixel (so it leaves no trails when something appears or moves) and blends it with the new sample.
+ * It runs in HDR, before bloom and tonemapping. It removes jaggies AND the flicker of fine details (fences,
+ * grass, highlights), which a spatial AA like SMAA cannot remove.
  */
 #ifndef __LIBMOD_3D_TAA_H
 #define __LIBMOD_3D_TAA_H
@@ -19,31 +19,31 @@ extern "C" {
 
 void  g3d_taa_set_enabled(int enable);
 int   g3d_taa_enabled(void);
-/* Peso de la muestra nueva (0.05 = mas suave y estable, 0.2 = responde antes); por defecto 0.1 */
+/* Weight of the new sample (0.05 = smoother and more stable, 0.2 = reacts faster); default 0.1 */
 void  g3d_taa_set_blend(float w);
-/* Olvida el historial (cambio de camara brusco, corte de escena): el siguiente fotograma empieza de cero */
+/* Forgets the history (abrupt camera change, scene cut): the next frame starts from scratch */
 void  g3d_taa_reset(void);
 
-/* Para el renderer */
-void  g3d_taa_frame_begin(int w, int h, Mat4 view, Mat4 proj_unjittered);   /* fija el desplazamiento de este fotograma */
-void  g3d_taa_jitter_off(void);                                                /* la escena ya esta dibujada */
-void  g3d_taa_apply_jitter(Mat4 *proj);                                        /* lo usa g3d_camera_get_projection */
-/* Proyeccion CON desplazamiento (y volteo) con la que se rasteriza la escena: la pasada de velocidad la usa igual */
+/* For the renderer */
+void  g3d_taa_frame_begin(int w, int h, Mat4 view, Mat4 proj_unjittered);   /* sets this frame's jitter */
+void  g3d_taa_jitter_off(void);                                                /* the scene is already drawn */
+void  g3d_taa_apply_jitter(Mat4 *proj);                                        /* used by g3d_camera_get_projection */
+/* Projection WITH jitter (and flip) the scene is rasterized with: the velocity pass uses the same */
 void  g3d_taa_set_raster_proj(Mat4 proj_jittered);
-/* Vectores de movimiento por objeto: el renderer anota cada entidad opaca que dibuja (matriz de modelo y, si tiene piel
-   por GPU, su modelo de huesos). Las que se movieron desde el fotograma anterior se redibujan en una textura de velocidad
-   que el resolve usa en vez del movimiento de la camara. Devuelve 0 si este fotograma no hay TAA. */
+/* Per-object motion vectors: the renderer records each opaque entity it draws (model matrix and, if GPU
+   skinned, its bone model). Those that moved since the previous frame are redrawn into a velocity texture
+   that the resolve uses instead of the camera motion. Returns 0 if there is no TAA this frame. */
 int   g3d_taa_motion_on(void);
 void  g3d_taa_motion_note(int entity_id, void *mesh, Mat4 model, void *skin_model);
-/* Resuelve: color HDR y profundidad de este fotograma -> textura (rhi_texture*) con la imagen acumulada, o NULL */
+/* Resolve: HDR color and depth of this frame -> texture (rhi_texture*) with the accumulated image, or NULL */
 void *g3d_taa_resolve(void *hdr_color, void *depth, int w, int h);
-/* Resolve externo (FSR 3): el TAA solo pone el desplazamiento (con `phases` posiciones) y los vectores; no resuelve */
+/* External resolve (FSR 3): TAA only provides the jitter (with `phases` positions) and the vectors; it does not resolve */
 void  g3d_taa_set_external(int on, int phases);
-/* Vectores sin TAA (motion blur): el TAA sigue las matrices y anota los objetos, sin desplazar la camara */
+/* Vectors without TAA (motion blur): TAA tracks matrices and records objects, without jittering the camera */
 void  g3d_taa_set_need_motion(int on);
-void  g3d_taa_jitter_pixels(float *x, float *y);                               /* desplazamiento de este fotograma, en pixeles */
-int   g3d_taa_take_reset(void);                                                 /* 1 = el historial no vale (y se da por atendido) */
-/* Vectores de movimiento de pantalla completa (RG16F, uv_anterior - uv) de este fotograma, o NULL */
+void  g3d_taa_jitter_pixels(float *x, float *y);                               /* this frame's jitter, in pixels */
+int   g3d_taa_take_reset(void);                                                 /* 1 = the history is invalid (and it is marked as handled) */
+/* Full-screen motion vectors (RG16F, previous_uv - uv) of this frame, or NULL */
 void *g3d_taa_motion_vectors(void *depth, int w, int h);
 void  g3d_taa_shutdown(void);
 

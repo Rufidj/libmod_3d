@@ -44,9 +44,9 @@ if(NOT EMSCRIPTEN AND NOT IS_VITA AND NOT IS_PROSPERO)
     find_package(SDL2 REQUIRED)
     find_package(SDL2_image REQUIRED)
     find_package(OpenGL REQUIRED)
-    # En Windows (MSYS2/MinGW) las entradas GL modernas (glUniform, glCreateShader...)
-    # no las exporta opengl32; hace falta un cargador -> GLEW. En Linux no (los
-    # prototipos vienen de GL_GLEXT_PROTOTYPES), asi que solo se busca en Windows.
+    # On Windows (MSYS2/MinGW) opengl32 does not export the modern GL entry points
+    # (glUniform, glCreateShader...); a loader is needed -> GLEW. Not on Linux (the
+    # prototypes come from GL_GLEXT_PROTOTYPES), so it is only looked for on Windows.
     if(WIN32)
         find_package(GLEW REQUIRED)
     endif()
@@ -58,10 +58,10 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
-# Backend Vulkan: el RHI y su backend Vulkan viven en la capa grafica libbggpu (g_rhi.c, vulkan/), que dibuja tambien el 2D. Aqui solo
-# se define G3D_HAVE_VULKAN (con la misma opcion) para el codigo que tiene casos propios de Vulkan (fsr, ibl).
-option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
-option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
+# Vulkan backend: the RHI and its Vulkan backend live in the libbggpu graphics layer (g_rhi.c, vulkan/), which also draws 2D. Here only
+# G3D_HAVE_VULKAN is defined (with the same option) for code that has Vulkan-specific cases (fsr, ibl).
+option(G3D_VULKAN "Vulkan backend of the RHI" OFF)
+option(G3D_VK_PS5 "Vulkan backend for PS5" OFF)
 if(G3D_VK_PS5 AND IS_PROSPERO)
     add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
 elseif(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT APPLE)
@@ -142,7 +142,7 @@ endif()
 set_source_files_properties(src/libmod_3d_shader.c src/libmod_3d_fsr.c src/libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
-include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
+include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # optional DLSS (separate plugin, only with NVIDIA's SDK)
 if(TARGET g3d_dlss)
     add_dependencies(mod_3d g3d_dlss)
 endif()
@@ -155,17 +155,17 @@ if(USE_JOLT AND NOT IS_VITA)
     set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
     set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
     if(IS_PROSPERO)
-        # el perfilador de Jolt usa un thread_local con wrapper de init (_ZTH...), que el enlazador de PS5 no resuelve
+        # Jolt's profiler uses a thread_local with an init wrapper (_ZTH...), which the PS5 linker does not resolve
         set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
         set(USE_AVX512 OFF CACHE BOOL "" FORCE)
     endif()
-    set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: el compute de DX12 de Jolt pide dxcapi.h (no se usa)
+    set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: Jolt's DX12 compute needs dxcapi.h (not used)
     # Jolt is a static lib linked into our .so -> must be position-independent.
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
     add_subdirectory(third_party/jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
     set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF
-        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # cada plataforma en su carpeta: antes todas escribian en build/bin/libJolt.a y se pisaban
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # each platform in its own folder: before, all of them wrote build/bin/libJolt.a and overwrote each other
     target_compile_definitions(mod_3d PRIVATE USE_JOLT)
     target_link_libraries(mod_3d Jolt)
     set_target_properties(mod_3d PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -176,9 +176,9 @@ endif()
 # ============================================================================
 
 # ----------------------------------------------------------------------------
-# g3d: el motor SIN el modulo de BennuGD (todo menos libmod_3d.c), para usarlo
-# desde C directamente (y, mas adelante, desde la interfaz en C de BennuGD3).
-# Opcional: no se compila por omision. 'make g3d_cubos' compila la demo en C.
+# g3d: the engine WITHOUT the BennuGD module (everything but libmod_3d.c), to use it
+# from C directly (and from BennuGD3's C interface).
+# Optional: not built by default. 'make g3d_cubos' builds the C demo.
 # ----------------------------------------------------------------------------
 if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     set(SOURCES_G3D ${SOURCES_LIBMOD_3D})
@@ -294,8 +294,8 @@ else()
         -lm
     )
     if(WIN32)
-        target_link_libraries(mod_3d GLEW::GLEW)   # cargador GL en Windows (MSYS2)
-        # glew.h tiene que ir ANTES que gl.h en cada fuente (mesh, texture...: usan glGenBuffers & co sin incluirlo): se fuerza la inclusion
+        target_link_libraries(mod_3d GLEW::GLEW)   # GL loader on Windows (MSYS2)
+        # glew.h must come BEFORE gl.h in every source (mesh, texture...: they use glGenBuffers & co without including it): the include is forced
         target_compile_options(mod_3d PRIVATE -include GL/glew.h)
     endif()
 endif()

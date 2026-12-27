@@ -1,0 +1,982 @@
+# libmod_3d — Complete guide to the 3D engine for BennuGD2 and BennuGD3
+
+> A modern 3D rendering engine (OpenGL 3.3+/4.x and Vulkan) integrated as a **native module**
+> of BennuGD2 and of BennuGD3 (the same sources and the same `.PRG` API in both). It is imported from a `.PRG` with `import "libmod_3d";` and exposes ~350
+> `G3D_*` functions for scenes, models (glTF/OBJ/FBX/MD3/Tomb Raider), PBR,
+> shadows, IBL, water, physics (Jolt), particles, terrain, large worlds, etc.
+>
+> This document describes **what each source file contains**, **what each exported
+> function does**, and **how to build it together with BennuGD2 or BennuGD3**.
+>
+> The original Spanish version is [`../DOCUMENTACION_MOTOR_3D.md`](../DOCUMENTACION_MOTOR_3D.md).
+> The complete, generated list of functions is [`API.md`](API.md).
+
+---
+
+## Contents
+
+1. [General architecture](#1-general-architecture)
+2. [How a module plugs into BennuGD2 and BennuGD3](#2-how-a-module-plugs-into-bennugd2-and-bennugd3)
+3. [Building together with BennuGD2](#3-building-together-with-bennugd2)
+   - 3b. [Building together with BennuGD3](#3b-building-together-with-bennugd3)
+4. [Source file map](#4-source-file-map)
+5. [Main data structures](#5-main-data-structures)
+6. [API reference by subsystem](#6-api-reference-by-subsystem)
+
+---
+
+## 1. General architecture
+
+The engine is a **forward rendering pipeline** with:
+
+- **Forward+ with shadows**: shadow mapping (CSM), Cook‑Torrance GGX PBR, clustered lights.
+- **Real IBL** generated from the sky itself (irradiance cubemap + prefiltered chain + BRDF LUT).
+- **Post-processing**: HDR, tonemapping, bloom, SSAO, SMAA, TAA, FSR 1 and FSR 3.1 (upscaling), optional DLSS.
+- **Culling**: frustum + hardware occlusion queries + distance LOD.
+- **Physics**: **Jolt Physics** backend (default) or a custom kinematic fallback.
+- **Content**: glTF/GLB, OBJ, FBX (ufbx), MD3 and native Tomb Raider levels (TR1–TR5).
+- **Large worlds**: GPU instancing, tile streaming, procedural generation, *world rebase* (precision).
+- **World tools**: sculptable terrain, texture painting, prefabs, `.scene` files.
+
+All drawing goes through a rendering hardware interface (RHI, [`../rhi/`](../rhi/)) with an OpenGL backend and a
+Vulkan backend. Main platform: **PC (Linux/Windows/macOS)**; it also builds for the web (WebGL 2), PS Vita and PS5.
+
+Global state lives in `g_3d_engine` (see [`../src/libmod_3d.h`](../src/libmod_3d.h)): fixed limits of
+4096 entities, 16 scenes, 16 cameras, 1024 lights, 256 materials, 512 models, 1024 textures.
+
+---
+
+## 2. How a module plugs into BennuGD2 and BennuGD3
+
+Both interpreters load native functions from a dynamic library (BennuGD2: `libmod_3d.so` /
+`.dll` / `.dylib`; BennuGD3: `libmod3_3d.so` / `.dll`). The `.PRG` side is the same: `import "libmod_3d";`
+and the same `G3D_*` functions. The bridge is [`../src/libmod_3d_exports.h`](../src/libmod_3d_exports.h):
+
+- **`constants_def[]`** — constants visible in the `.PRG`: `C_3D`,
+  `G3D_LIGHT_DIRECTIONAL/POINT/SPOT`, `C3D_ENTITY/LIGHT/CAMERA`.
+- **`locals_def`** — local variables injected into **every process** when
+  the module is imported: `angle_x/y/z`, `size_z`, `entity`, `target_x/y/z`, `fov`,
+  `intensity`, `range`, `cone_angle`.
+- **`functions_exports[]`** — the `FUNC(name, signature, return_type, wrapper)` table.
+- **`module_initialize` / `module_finalize`** — load/unload hooks.
+
+In BennuGD3 the same table and the same wrappers are used: [`../src/libmod_3d_host.h`](../src/libmod_3d_host.h)
+translates the few BennuGD2 names the module uses to the public API of `libbgd3core` (`bgc_*`); the engine itself
+knows neither interpreter. When a program is translated to C (`bgd3c -t c`), the generated code calls the
+`g3dn_*()` functions directly, with C signatures, from `libg3dnative` (see [§3b](#3b-building-together-with-bennugd3)).
+
+### How to read the signatures (important for this document)
+
+Each function is declared with `FUNC("NAME", "signature", RETURN_TYPE, wrapper_bgd)`.
+The **signature** string encodes the parameters, one character per parameter:
+
+| Letter | Type in the `.PRG` | Meaning |
+|:---:|---|---|
+| `I` | `INT` | integer (64 bit) |
+| `F` | `FLOAT`/`DOUBLE` | real (in BennuGD2 `FLOAT`s are `double`) |
+| `S` | `STRING` | string (file path, name…) |
+| `P` | pointer / variable by reference | **output parameter**: you pass a variable and the function fills it |
+| `""` | (empty) | no parameters |
+
+The return type is `TYPE_INT` or `TYPE_FLOAT`. In this document each function
+is shown with its signature exactly as it appears in the table.
+
+> **Angle convention:** many demos multiply degrees by `1000`
+> (e.g. `sin(yaw * 1000)`) because BennuGD2's trigonometric functions
+> work in **thousandths of a degree**. Engine functions that take rotations
+> expect **degrees** (internally `g3d_model_spawn` converts with `MD2RAD`).
+
+---
+
+## 3. Building together with BennuGD2
+
+The module lives inside the BennuGD2 tree in `modules/libmod_3d/` and is built
+as part of the global build. It relies on BennuGD2's own libraries:
+`bgdrtm` (runtime), `bggfx` (2D graphics/window) and `sdlhandler`.
+
+### 3.1 Dependencies
+
+- **CMake ≥ 3.5** and a C/C++ compiler (C++17 for Jolt).
+- **SDL2**, **SDL2_image**, **OpenGL** (dev packages).
+- **Jolt Physics**: *vendored* in `third_party/jolt/` (MIT). No submodule or network
+  needed; a clone of the repo already builds with physics. With `-DUSE_JOLT=OFF` the
+  fallback in `src/libmod_3d_physics.c` is used.
+- **cgltf.h**, **ufbx.c/.h**, Recast/Detour, SMAA and FSR sources: included in `third_party/` (see [`../THIRD_PARTY.md`](../THIRD_PARTY.md)).
+
+### 3.2 Full build (recommended)
+
+From the root of the BennuGD2 repo, the `build.sh` script configures CMake and builds
+everything (the `bgdc` compiler, the `bgdi` interpreter and all modules including this one):
+
+```bash
+cd BennuGD2
+./build.sh linux            # linux-gnu target -> output in build/linux-gnu/bin/
+# useful options:  debug   clean   verbose   one-job   static
+# other targets:   windows  windows32  linux32  macosx  switch  android
+```
+
+Result in `build/linux-gnu/bin/`: `bgdc`, `bgdi`, `libmod_3d.so` and the rest of the modules.
+
+### 3.3 Rebuilding ONLY the 3D module (fast iteration)
+
+When the build directory already exists and you only touch the engine's C:
+
+```bash
+cd BennuGD2/build/linux-gnu
+make mod_3d                 # rebuilds and links libmod_3d.so into ../../bin/
+```
+
+> The CMake *target* is called **`mod_3d`** (not `libmod_3d`). The `.so` is left in
+> `build/linux-gnu/bin/`, which is where `bgdi` looks for modules.
+
+### 3.4 Compiling and running a `.PRG`
+
+```bash
+cd BennuGD2/modules/libmod_3d/TEST
+bgdc TEST_TR.PRG            # compile  -> TEST_TR.dcb
+bgdi TEST_TR.dcb            # run
+```
+
+A minimal `.PRG` imports the module like this:
+
+```c
+import "libmod_gfx";
+import "libmod_misc";
+import "libmod_input";
+import "libmod_3d";
+```
+
+### 3.5 Platform notes (from `CMakeLists.txt`)
+
+- `-D__LIBMOD_3D` defines the module; on VITA `-DVITA` is added and Jolt is excluded.
+- Jolt is built as a static library with **PIC** (position independent code) because it
+  is linked into the `.so`; its tests/samples/viewer are disabled.
+- `mod_3d` is built as **C++17** when Jolt is enabled (because of the `.cpp`).
+- `-DG3D_TESTS=ON` builds the tests in `tests/` and registers them in ctest (see the [README](../README.md)).
+
+---
+
+## 3b. Building together with BennuGD3
+
+In BennuGD3 the module is **not part of the core**: it lives in the fork as `bgdmodules/libmod_3d/`, a thin
+CMake wrapper (`CMakeLists.txt` + `libmod_3d.bgdn`) around this repository, which is the `src/` **submodule**
+(branch `bgd3`). It only uses the public API of `libbgd3core`/`libbgd3rtm`, like `bgdmodules/libmod_example`.
+
+### 3b.1 Requirements
+
+- A desktop build (Linux or Windows) with OpenGL and the **SDL_gpu backend** of bgdcore. Static builds and Android
+  are skipped (CMake prints why and builds the rest of BennuGD3).
+- The same dependencies as in BennuGD2 (SDL2, SDL2_image, OpenGL); Jolt, Recast, etc. come from `third_party/`.
+- The submodule checked out: `git submodule update --init bgdmodules/libmod_3d/src`.
+
+### 3b.2 Building
+
+From the root of the BennuGD3 fork, the normal build also builds the module:
+
+```bash
+cd BennuGD3
+git submodule update --init bgdmodules/libmod_3d/src
+./build.sh linux                 # output: build/linux-gnu/bin/
+```
+
+Result in `build/linux-gnu/bin/`:
+
+| File | What it is |
+|---|---|
+| `libmod3_3d.so` | the module for the `bgd3i` interpreter (`import "libmod_3d"`) |
+| `libg3dnative.so` | the same engine and wrappers, linked only against `libbgd3core`, for `bgd3c -t c` |
+| `libg3d_dlss.so` | the optional DLSS plugin (only if NVIDIA's SDK is present, see `dlss/dlss.cmake`) |
+
+CMake options of the wrapper: `G3D_VULKAN` (default ON, draws with BennuGD3's Vulkan device) and `G3D_USE_JOLT`
+(default ON).
+
+### 3b.3 Running a `.PRG`
+
+```bash
+bgd3c game.prg && bgd3i game.dcb3            # interpreter
+bgd3c -t c game.prg                          # translate to C (native code)
+bgd3c --project out/ game.prg                # buildable C project that links libg3dnative
+```
+
+`libmod_3d.bgdn` (in the fork, next to `CMakeLists.txt`) tells `bgd3c` which C function implements each `G3D_*`
+when translating to C. It is generated by [`../bgd3/gen_native.py`](../bgd3/gen_native.py); regenerate it when
+the module's functions change:
+
+```bash
+python3 bgdmodules/libmod_3d/src/bgd3/gen_native.py /tmp/g3d '${DIR}/..'
+cp /tmp/g3d/libmod_3d.bgdn bgdmodules/libmod_3d/
+```
+
+### 3b.4 Rendering and differences with BennuGD2
+
+- The engine draws with the renderer that BennuGD3's SDL_gpu uses: with **OpenGL**, inside its context; with
+  **Vulkan**, with its same device (it asks for Vulkan 1.3 when loaded) into its own image, which is then drawn as a
+  graphic. `G3D_BGD3_VULKAN=0` in the environment asks for OpenGL again.
+- With Vulkan, shaders are SPIR-V. They are looked up in the game's `spv/` folder (or in `G3D_SPV_DIR`); a program
+  that is missing is generated on the spot with [`../tools/rhi_vk/glsl2spv.py`](../tools/rhi_vk/glsl2spv.py)
+  (python3 + glslangValidator; `G3D_GLSL2SPV` gives its path, `G3D_SPV_AUTO=0` turns it off) and stays in that
+  folder, ready to be packaged with the game. A shipped game without the converter needs its `spv/` folder
+  complete.
+- **Errors**: an invalid object identifier goes to `ON ERROR` in BennuGD3 (fatal without a handler); in BennuGD2 it
+  is printed on stderr and the call does nothing (see the [README](../README.md#errors)).
+- Everything else (functions, constants, local variables, angle and signature conventions) is the same.
+
+---
+
+## 4. Source file map
+
+All engine sources are in [`../src/`](../src/) and listed in [`../libmod_3d_sources.cmake`](../libmod_3d_sources.cmake);
+third party code is in [`../third_party/`](../third_party/). Each `.c` has its `.h` except where noted.
+
+### 4.1 Core and infrastructure
+
+| File | Contents |
+|---|---|
+| [`libmod_3d.c`](../src/libmod_3d.c) / `.h` | **The module's heart.** Global state `g_3d_engine`, `module_initialize/finalize` hooks, and **most `*_bgd` wrappers** that convert BennuGD2 parameters into C calls. `g3d_model_spawn` lives here (instantiates a whole model with automatic PBR materials). Defines the `G3D_Material/Texture/Mesh/Model/Entity/Light/Camera/Scene/Engine` types. |
+| [`libmod_3d_exports.h`](../src/libmod_3d_exports.h) | Export table to BennuGD2 (constants, locals and `FUNC(...)`). It is the **index of the whole public API**. |
+| [`g3d.h`](../src/g3d.h) / [`g3d_api.c`](../src/g3d_api.c) | The engine's C API, usable without the interpreter (BennuGD3 native C, the `g3d_cubos` demo). |
+| [`libmod_3d_math.c`](../src/libmod_3d_math.c) / `.h` | Dependency-free 3D math: `Vec2/3/4`, `Quat`, `Mat4` (4x4 *column-major*), transforms, projections, look-at. The base of everything else. |
+| [`libmod_3d_shader.c`](../src/libmod_3d_shader.c) / `.h` | GLSL shader compilation/linking and *uniform* management (through the RHI). PC (GL 3.3+) and GLES variants. Contains the GLSL code of PBR/shadows/post. |
+| [`libmod_3d_texture.c`](../src/libmod_3d_texture.c) / `.h` | Image loading (PNG/JPG/TGA… via SDL2_image), GPU upload and texture cache. Exports `G3D_LOAD_TEXTURE`. |
+| [`libmod_3d_mesh.c`](../src/libmod_3d_mesh.c) / `.h` | Mesh structures and GPU *buffers*. AABB computation (`g3d_mesh_calculate_bounds`, `g3d_model_calculate_bounds`), submeshes, vertex upload. |
+| [`libmod_3d_renderer.c`](../src/libmod_3d_renderer.c) / `.h` | **Forward pipeline.** Orchestrates: frustum culling → shadow pass (depth) → forward pass with PBR lighting → post (fog, HDR, bloom, SSAO, SMAA, TAA, FSR). Holds almost all render configuration (`g3d_set_*`). The largest file together with `libmod_3d.c`. |
+| [`libmod_3d_rhi.h`](../src/libmod_3d_rhi.h) / [`libmod_3d_rhi_gl.c`](../src/libmod_3d_rhi_gl.c) | The RHI as seen by the engine, and its OpenGL backend. The Vulkan backend is in [`../rhi/vulkan/`](../rhi/vulkan/). |
+| [`libmod_3d_camera.c`](../src/libmod_3d_camera.c) / `.h` | Cameras: view/projection matrices, FPS/third person/orthographic, FOV, look-at. |
+| [`libmod_3d_scene.c`](../src/libmod_3d_scene.c) / `.h` | Scene management: collections of entities, lights and cameras. |
+| [`libmod_3d_entity.c`](../src/libmod_3d_entity.c) / `.h` | Entities (objects with transform + mesh + material). `g3d_model_spawn` and submesh instancing helpers; dents (§6.31). |
+| [`libmod_3d_material.c`](../src/libmod_3d_material.c) / `.h` | Materials: base color, metallic, roughness, textures and PBR maps (normal/metal/rough/height). |
+| [`libmod_3d_light.c`](../src/libmod_3d_light.c) / `.h` | Directional/point/spot lights, with shadows and shadow quality. |
+
+### 4.2 Model loaders
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_gltf.c`](../src/libmod_3d_gltf.c) / `.h` | **glTF 2.0** loader (`.gltf`/`.glb`) via cgltf. Converts to `G3DModel` with meshes, PBR materials, skeleton and animations. *Recenter* and spatial *chunking* options. The most robust path for characters. |
+| [`libmod_3d_obj.c`](../src/libmod_3d_obj.c) / `.h` | **Wavefront .obj** loader (static meshes + base color textures from `.mtl`). |
+| [`libmod_3d_fbx.c`](../src/libmod_3d_fbx.c) / `.h` | **FBX** loader via `ufbx` (static + *skinned* + animations, Mixamo style). Tolerant texture lookup by name/path (including a *fallback* by material name when the FBX has no links). |
+| `third_party/ufbx.c` / `ufbx.h` | Single-file FBX parsing library (third party). |
+| [`libmod_3d_trlevel.c`](../src/libmod_3d_trlevel.c) / `.h` | **Native Tomb Raider level loader** (`.PHD`/`.TR2`/`.tr4`/`.TRC`, TR1–TR5). Reads rooms, geometry and textures from the level itself; detects the version by *magic*/extension. `G3D_LOAD_TR`, `G3D_TR_PROBE`. |
+| [`libmod_3d_anim.c`](../src/libmod_3d_anim.c) / `.h` | **Skeletal animation** playback (glTF/FBX), skinning on the CPU or the GPU. Pose sampling, *blending*, root lock (`lock_root`). |
+
+### 4.3 Physics and collision
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_collide.c`](../src/libmod_3d_collide.c) / `.h` | **Simple** collision against the AABBs of entities marked as solid: *move-and-slide* of a vertical cylinder and ray-vs-boxes *raycast*. Enough for walls/props and *picking*. |
+| [`libmod_3d_physics.c`](../src/libmod_3d_physics.c) / `.h` | Own **light kinematic** physics layer: capsule *character controllers* (walking/jumping on the heightmap or voxel surface, sliding on slopes, climbing steps) and AABB boxes. Also holds the *fallback* implementation of *rigid bodies* (when `USE_JOLT` is off). |
+| [`libmod_3d_jolt.cpp`](../src/libmod_3d_jolt.cpp) | **Jolt Physics** backend (optional, ON by default). Implements the same `g3d_rigidbody_*`/mesh collision API as `physics.c`, feeding the terrain heightmap as a *HeightFieldShape*. `.PRG`s do not change with the backend. |
+| [`libmod_3d_nav.cpp`](../src/libmod_3d_nav.cpp) / `.h` | AI navigation with Recast/Detour (§6.30). |
+
+### 4.4 Environment, sky and water
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_sky.c`](../src/libmod_3d_sky.c) / `.h` | Sky: procedural vertical gradient (zenith→horizon with sun *glow*) or equirectangular panorama. Clouds and low clouds. |
+| [`libmod_3d_ibl.c`](../src/libmod_3d_ibl.c) / `.h` | **Real Image Based Lighting** generated from the sky being rendered: environment cubemap → irradiance (diffuse) + prefiltered chain (specular by *roughness*) + BRDF LUT. Lazy capture (only when the sky changes). |
+| [`libmod_3d_water.c`](../src/libmod_3d_water.c) / `.h` | **Animated water surface**: plane with its own shader (FFT and sum-of-sines waves, analytic normals, Fresnel, sun specular, transparency, planar reflection/SSR, ocean, ripples/splashes). Rendering in `libmod_3d_water_render.c` and `libmod_3d_water_shaders.h`. |
+| [`libmod_3d_water_field.c`](../src/libmod_3d_water_field.c) / `.h` | **Unified water simulation** (*shallow water* height field): water is a DEPTH field per cell over the terrain; it flows downhill, and lakes/rivers/waterfalls/deltas emerge from a single surface. Authoring = sources + gravity. |
+| [`libmod_3d_water_wake.c`](../src/libmod_3d_water_wake.c) / `.h` | Water deformed by whatever moves through it: wakes, hits (§6.32). |
+| [`libmod_3d_flow.c`](../src/libmod_3d_flow.c) / `.h` | **Moving water** (waterfalls/rivers): ribbons whose texture *scrolls* along them; vertical = waterfall, sloped = river. |
+| [`libmod_3d_fluidfill.c`](../src/libmod_3d_fluidfill.c) | **Flooding of depressions** (*flood-fill*): given a terrain and a seed, finds the overflow level and builds a flat lake mesh that fits the basin. (No `.h`.) |
+| [`libmod_3d_fire.c`](../src/libmod_3d_fire.c) / `.h` | **Procedural fire** (torches/bonfires): *billboard* with a noise flame shader (HDR so it *blooms*) + a warm, flickering point light. |
+| [`libmod_3d_particles.c`](../src/libmod_3d_particles.c) / `.h` | **GPU particles** (*point sprites*): waterfall spray, splashes, mist, fountains. Emitter with a particle pool updated on the CPU. |
+| [`libmod_3d_weather.c`](../src/libmod_3d_weather.c) / `.h` | Snow, rain, wet surfaces and the roof map (§6.8). |
+| [`libmod_3d_mirror.c`](../src/libmod_3d_mirror.c) / `.h` | **Planar mirrors** (several, each with its own reflection): renders the reflected scene into the mirror's texture; no texture asset needed. |
+
+### 4.5 Post-processing and culling
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_occlusion.c`](../src/libmod_3d_occlusion.c) / `.h` | **Hardware occlusion culling** (*GL occlusion queries*): after the opaque pass, each entity's AABB is tested against *depth*; if no sample passes, it is skipped on the next frame. Visibility with 1 frame of delay (no *stalls*). |
+| [`libmod_3d_smaa.c`](../src/libmod_3d_smaa.c) / `.h` | **SMAA 1x** (antialiasing, Jimenez et al.): 3 passes over the LDR image (edge detection → blend weights with LUTs → *blending*). Sources vendored in `third_party/smaa/` and `src/smaa_shader.h`. |
+| [`libmod_3d_taa.c`](../src/libmod_3d_taa.c) / `.h` | Temporal antialiasing with per-object motion vectors. |
+| [`libmod_3d_fsr.c`](../src/libmod_3d_fsr.c) / `.h` | **AMD FSR 1** (spatial upscaling): EASU (edge-adaptive upsample) + RCAS (sharpen). Renders at a lower resolution and scales to the screen's. Sources in `third_party/fsr/` and `src/fsr_shader.h`. |
+| [`libmod_3d_fsr3.c`](../src/libmod_3d_fsr3.c) / `.h` | **AMD FSR 3.1** (temporal upscaling); its passes are generated into `libmod_3d_fsr3_shaders.h` by `tools/gen_fsr3.py`. |
+| [`libmod_3d_dlss.c`](../src/libmod_3d_dlss.c) / `.h` | Loader for the optional DLSS plugin (`dlss/`). |
+| [`libmod_3d_post.c`](../src/libmod_3d_post.c) / `.h` | Camera post-processing: auto exposure, grading, lens, LUT, depth of field, motion blur, volumetric fog. |
+
+### 4.6 Terrain and world tools
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_primitives.c`](../src/libmod_3d_primitives.c) / `.h` | Generation of **primitives**: cube, sphere, plane, terrain (heightmap), cliffs, mountains. |
+| [`libmod_3d_terrain.c`](../src/libmod_3d_terrain.c) / `.h` | **Runtime terrain editing** (for the editor): raise/lower, smooth and flatten brushes; recomputes normals and re-uploads the mesh. |
+| [`libmod_3d_paint.c`](../src/libmod_3d_paint.c) / `.h` | **Texture painting on terrain**: an RGBA 0..1 canvas stretched over the terrain; it is filled with a base and other textures are painted with a brush, baking a single albedo. |
+| [`libmod_3d_chunkterrain.c`](../src/libmod_3d_chunkterrain.c) / `.h` | **Chunked terrain** (kilometre-sized worlds): a single shared height array, rendered as a grid of meshes for per-chunk *frustum culling*; seamless edges (geometry and light). The caller (editor) owns the state. |
+| [`libmod_3d_cave.c`](../src/libmod_3d_cave.c) / `.h` | **Voxel caves** (hybrid with the heightmap): underground density volumes sculpted with a spherical 3D brush, meshed with *marching cubes* (tables in `libmod_3d_mctables.h`). |
+| [`libmod_3d_voxterrain.c`](../src/libmod_3d_voxterrain.c) / `.h` | **Full voxel terrain** (marching cubes): the whole terrain is a chunked 3D density field; supports caves/overhangs/arches and a single dig/add brush. Derived surface for water/collision. |
+| [`libmod_3d_worldgen.c`](../src/libmod_3d_worldgen.c) / `.h` | **Procedural terrain** for *streamed* worlds: deterministic height function (fBm *value noise*); same coordinates → same terrain, adjacent tiles match at the seams. Biomes and textures by height. |
+| [`libmod_3d_erosion.c`](../src/libmod_3d_erosion.c) / `.h` | Hydraulic and thermal erosion of a heightmap. |
+| [`libmod_3d_pick.c`](../src/libmod_3d_pick.c) / `.h` | **Screen→world picking**: unprojects a pixel and marches the ray against the *heightfield*, giving the point under the cursor (placing things with the mouse). |
+| [`libmod_3d_prefab.c`](../src/libmod_3d_prefab.c) / `.h` | **Prefabs**: named groups of pieces (boxes) with transform/color/texture/collider; saved/loaded as text and instantiated in the scene with position + yaw. |
+| [`libmod_3d_scenefile.c`](../src/libmod_3d_scenefile.c) / `.h` | **`.scene` files** (declarative text map): terrain, sky, fog, lights, scattered vegetation, models, prefabs and roads. The external editor writes them, the runtime loads them with one call. Includes the player's spawn point. |
+| [`libmod_3d_road.c`](../src/libmod_3d_road.c) / `.h` | Roads: center line from nodes and queries (where one can drive). |
+| [`libmod_3d_scatter.c`](../src/libmod_3d_scatter.c) / `.h` | Painted vegetation (species, per-species wind, draw distance and solidity), saved with the scene. |
+
+### 4.7 Large worlds: instancing and streaming
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_instance.c`](../src/libmod_3d_instance.c) / `.h` | **GPU instancing** for vegetation/props: one mesh drawn many times in one *draw call*, with a per-instance transform, distance+frustum *culling*, cheap LOD and optional *wind sway*. Also *scatter* and GPU skinning. |
+| [`libmod_3d_stream.c`](../src/libmod_3d_stream.c) / `.h` | **Tile streaming** (open world): splits the world into a grid; each `update` reports tiles that ENTER (populate) and LEAVE (free) the load radius. The game decides what lives in each tile (no C→script callbacks). Synchronous in this version. |
+
+### 4.8 Vendored resources
+
+| Path | Contents |
+|---|---|
+| `third_party/jolt/` | Jolt Physics (full source, MIT). |
+| `third_party/recast/` | Recast, Detour and DetourCrowd 1.6.0 (zlib): navigation mesh, paths and crowds. |
+| `third_party/smaa/`, `src/smaa_shader.h` | Official SMAA shaders/LUTs. |
+| `third_party/fsr/`, `src/fsr_shader.h` | AMD FidelityFX Super Resolution 1 shaders. |
+| `third_party/fsr3/` | AMD FidelityFX Super Resolution 3.1 (MIT). |
+| `third_party/cgltf.h` | Single-file glTF parser. |
+| `third_party/ufbx.c/.h` | Single-file FBX parser. |
+| `src/libmod_3d_mctables.h` | *Marching cubes* tables (caves/voxels). |
+| `src/libmod_3d_cloud_glsl.h` | Cloud GLSL for the sky. |
+
+### 4.9 Cloth and ropes
+
+| File | Contents |
+|---|---|
+| [`libmod_3d_cloth.c`](../src/libmod_3d_cloth.c) / `.h` | **Verlet cloth** (flags, hanging cloth): a particle grid with distance constraints; one edge is pinned, wind blows and a sphere (the character) pushes it. The result is a normal `G3DMesh` (textured/lit/shadowed). |
+| [`libmod_3d_rope.c`](../src/libmod_3d_rope.c) / `.h` | Ropes: the same simulation in one dimension, drawn as a tube. |
+
+---
+
+## 5. Main data structures
+
+Defined in [`../src/libmod_3d.h`](../src/libmod_3d.h). Summary of the most relevant ones:
+
+- **`G3D_Material`** — albedo, specular, shininess, *metallic*, *roughness*,
+  alpha; texture IDs (albedo/normal/rough/metal, −1 if none); `blend_mode`
+  (0 opaque, 1 alpha, 2 additive); `cull_face` (0 back, 1 front, 2 none).
+- **`G3D_Texture`** — dimensions, channels, raw data and GPU *handle*.
+- **`G3D_Mesh`** — positions/normals/texcoords/indices, `material_id`, GPU buffers.
+- **`G3D_Model`** — array of meshes + animations + AABB.
+- **`G3D_Transform`** — position, rotation (quaternion), scale, cached *euler*,
+  `model_matrix`, `parent_id`.
+- **`G3D_Entity`** — transform + `model_id` + `material_override` + animation
+  state + `physics_body_id` + visibility/shadow.
+- **`G3D_Light`** — type, color, intensity, position/direction, range, cone,
+  *shadow map* and light space matrix.
+- **`G3D_Camera`** — position/target/up, *euler*, projection (persp/ortho), FOV,
+  near/far planes, view/projection matrices.
+- **`G3D_Scene`** — arrays of entities/lights/cameras/bodies, ambient light,
+  fog, background color.
+- **`G3D_Engine`** — global state: dimensions, active scene, pools of
+  models/textures/materials, GPU context, debug flags, delta time.
+
+`C_3D` processes in BennuGD2: the injected locals (`CSUBTYPE`, `COORDX/Y/Z`,
+`ANGLE_X/Y/Z`, `SIZE*`, `ENTITY`) let you handle entities/lights/cameras as
+processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
+
+---
+
+## 6. API reference by subsystem
+
+> Format: **`BGD_NAME`** `(signature)` → return — description.
+> Remember the signature legend in [§2](#how-to-read-the-signatures-important-for-this-document).
+>
+> **Parameter order verified** against the real C signatures and the `*_bgd`
+> *wrappers*. Where a function takes several `float`/`int`, its
+> parameters are listed in the exact order they must be passed.
+
+### 6.1 Scene
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_SCENE_CREATE` | `S`→I | Creates a named scene; returns its id. |
+| `G3D_SCENE_DESTROY` | `I`→I | Destroys the scene. |
+| `G3D_SCENE_SET_ACTIVE` | `I`→I | Sets the active scene (the one that is rendered). |
+
+### 6.2 Entities
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_ENTITY_SPAWN` | `IIFFF`→I | Creates an entity at `(scene, model, x, y, z)`; returns its id. |
+| `G3D_ENTITY_DESTROY` | `I`→I | Destroys an entity. |
+| `G3D_MODEL_DESPAWN` | `I`→I | Removes a model instantiated with `G3D_MODEL_SPAWN` (root + submeshes). |
+| `G3D_ENTITY_SET_POSITION` | `IFFF`→I | World position of the entity. |
+| `G3D_ENTITY_SET_ROTATION` | `IFFF`→I | Rotation `(pitch, yaw, roll)`. |
+| `G3D_ENTITY_SET_SCALE` | `IFFF`→I | Scale `(sx, sy, sz)`. |
+| `G3D_ENTITY_GET_POSITION` | `IPPP`→I | Reads the position into 3 variables by reference. |
+| `G3D_ENTITY_SET_PARENT` | `II`→I | Parents the entity to another one (transform hierarchy). |
+| `G3D_ENTITY_SET_MESH` | `II`→I | Assigns a specific mesh to the entity. |
+| `G3D_ENTITY_SET_MATERIAL` | `II`→I | Assigns a material (override) to the entity. |
+| `G3D_ENTITY_SET_ALPHA` | `II`→I | Global transparency of the entity. |
+| `G3D_ENTITY_SET_COLOR` | `IIII`→I | Color tint (RGBA as integers). |
+| `G3D_ENTITY_SET_BLEND` | `II`→I | Blend mode (opaque/alpha/additive). |
+
+### 6.3 Cameras
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_CAMERA_CREATE` | (—)→I | Creates a camera; returns its id. |
+| `G3D_CAMERA_SET_ACTIVE` | `I`→I | Active camera. |
+| `G3D_CAMERA_SET_POSITION` | `IFFF`→I | Camera position. |
+| `G3D_CAMERA_LOOK_AT` | `IFFFFFF`→I | Looks at `(tx,ty,tz)` with *up* `(ux,uy,uz)`. |
+| `G3D_CAMERA_SET_PROJECTION` | `II`→I | Projection: 0 perspective, 1 orthographic. |
+| `G3D_CAMERA_SET_FOV` | `IF`→I | Vertical field of view (degrees). |
+
+### 6.4 Loading and querying models
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_LOAD_GLTF` | `S`→I | Loads `.gltf`/`.glb` (mesh+PBR+skeleton+animations). The recommended path for characters. |
+| `G3D_LOAD_OBJ` | `S`→I | Loads Wavefront `.obj` (static). |
+| `G3D_LOAD_FBX` | `S`→I | Loads FBX (static/skinned/animated, via ufbx). |
+| `G3D_LOAD_MD3` | `S`→I | Loads MD3 models (Quake III). |
+| `G3D_LOAD_TR` | `S`→I | Loads a native Tomb Raider level (TR1–TR5); returns the level model. |
+| `G3D_TR_PROBE` | `S`→I | Detects the TR version of the file (1–5) without fully loading it. |
+| `G3D_LOAD_GLTF_FRACTURED` | `S`→I | Loads a glTF meant for fracture/destruction. |
+| `G3D_GLTF_SET_RECENTER` | `I`→I | Enables/disables recentering the glTF model at the origin. |
+| `G3D_GLTF_SET_CHUNKING` | `F`→I | Spatial *chunk* size to split large glTF meshes. |
+| `G3D_MODEL_MESH` | `I`→I | Returns the model's main mesh. |
+| `G3D_MODEL_TEXTURE` | `I`→I | Returns the model's main texture. |
+| `G3D_MODEL_SUBMESH_COUNT` | `I`→I | Number of submeshes of the model (e.g. rooms of a TR level). |
+| `G3D_MODEL_SUBMESH` | `II`→I | Returns submesh `i`. |
+| `G3D_MODEL_SUBMESH_TEXTURE` | `II`→I | Texture of submesh `i` (−1 if none). |
+| `G3D_MODEL_SUBMESH_MAP` | `III`→I | PBR map of submesh `i` by type (1 normal, 2 metallic, 3 roughness). |
+| `G3D_MODEL_SET_MATERIAL_MAP` | (model I, material S, type I, texture I)→I | Assigns a map to the submeshes of a loaded model whose material (glTF name) starts with `material` (case insensitive; "" = all): type 1 normal, 2 metallic, 3 roughness, 4 height (parallax occlusion mapping; with `texture` 0 it is derived from the brightness of its color). Call before `G3D_MODEL_SPAWN`. Returns how many submeshes it changed. |
+| `G3D_MODEL_SET_MATERIAL_PARALLAX` | (model I, material S, depth F)→I | Relief depth of those submeshes (0 = no relief). Before `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SUBMESH_MATERIAL` | (model I, submesh I)→S | Material name of that submesh. |
+| `G3D_MODEL_SUBMESH_LOD` | `III`→I | Sets/queries the LOD of a submesh. |
+| `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Center (x/y/z) of the AABB of submesh `i`. |
+| `G3D_MODEL_SUBMESH_HX/HY/HZ` | `II`→F | Half extents (x/y/z) of the AABB of submesh `i`. |
+| `G3D_MODEL_HEIGHT` | `I`→F | Model height (Y extent of the bind pose). |
+| `G3D_MODEL_SIZE` | `I`→F | Size (diagonal/extent) of the model. |
+| `G3D_MODEL_ORIENT` | `IFFF`→I | Reorients the model (fixes axes on import). |
+| `G3D_MODEL_SPAWN` | `IIFFFFF`→I | **Instantiates a whole model** at `(scene, model, x, y, z, height, roty)`: creates a root + one entity per submesh with automatic PBR materials. `height>0` scales to that height; `roty` in degrees. Returns the root entity. |
+| `G3D_MODEL_SET_GPU_SKIN` | `II`→I | Enables GPU *skinning* for the model. |
+| `G3D_LOAD_TEXTURE` | `S`→I | Loads a standalone texture from a file; returns its id. |
+
+### 6.5 Skeletal animation
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_MODEL_ANIM_COUNT` | `I`→I | Number of animations of the model. |
+| `G3D_MODEL_ANIM_DURATION` | `II`→F | Duration (s) of animation `a`. |
+| `G3D_MODEL_ANIMATE` | `IIFI`→I | Plays animation `a` at time `t` (`loop` 0/1). |
+| `G3D_MODEL_ANIMATE_BLEND` | `IIFIFFI`→I | Blends two animations: `(model, a0, t0, a1, t1, weight, loop)` with `weight` 0..1. |
+| `G3D_MODEL_ANIMATE_ALL` | `IFI`→I | Applies a global animation to everything (`model, t, loop`). |
+| `G3D_MODEL_REST_POSE` | `I`→I | Puts the model in its rest (bind) pose. |
+| `G3D_MODEL_LOCK_ROOT` | `II`→I | Locks the root bone translation (animates "in place"; physics moves the character). |
+
+### 6.6 Materials
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_MATERIAL_CREATE` | (—)→I | Creates a material; returns its id. |
+| `G3D_MATERIAL_SET_COLOR` | `IFFFF`→I | Base color RGBA. |
+| `G3D_MATERIAL_SET_METALLIC` | `IF`→I | Metallic factor 0..1. |
+| `G3D_MATERIAL_SET_ROUGHNESS` | `IF`→I | Roughness 0..1. |
+| `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Assigns a texture to a *slot* `(material, slot, texture)`. |
+| `G3D_MATERIAL_SET_MAP` | `III`→I | Assigns a PBR map `(material, type, texture)` — 1 normal, 2 metallic, 3 roughness, 4 height (white = high; enables the relief with depth 0.04 if none was set). |
+| `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | *Parallax occlusion mapping* relief `(material, depth)`: depth in UV units (0.02–0.08 typical, 0 = off). Needs a height map (type 4). With sun self-shadowing inside the relief; if the material has no normal map, the normal is derived from the height. It fades out with distance (mip). Cost: ~2 ms at 720p if it covers the whole screen. |
+
+### 6.7 Lights
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_LIGHT_CREATE` | `IFFF`→I | Creates a light `(type, r, g, b)`; type 0 directional, 1 point, 2 spot. |
+| `G3D_LIGHT_SET_POSITION` | `IFFF`→I | Position (point/spot). |
+| `G3D_LIGHT_SET_DIRECTION` | `IFFF`→I | Direction (directional/spot). |
+| `G3D_LIGHT_SET_INTENSITY` | `IF`→I | Intensity. |
+| `G3D_LIGHT_SET_COLOR` | `IFFF`→I | RGB color. |
+| `G3D_LIGHT_SET_RANGE` | `IF`→I | Range (point/spot). |
+| `G3D_LIGHT_SET_CONE` | `IF`→I | Cone angle (spot). |
+| `G3D_LIGHT_ENABLE_SHADOW` | `II`→I | Enables shadows for that light. |
+| `G3D_LIGHT_SET_SHADOW_QUALITY` | `II`→I | Shadow map resolution (1024/2048/4096). |
+| `G3D_SET_SUN` | `F`→I | Adjusts the sun (elevation/global sunlight parameter). |
+
+Up to 1024 lights per game. Point and spot lights are distributed every frame into a grid of cells (16×9 on screen × 24 depth slices, *clustered lighting*): each pixel only evaluates the lights that reach it, without the old limit of 16 lights per object. Measured at 1080p with 1000 small lights: GL 409→750 fps. `G3D_CLUSTERS=0` (environment variable) goes back to the old method; `G3D_CLUSTERS_DEBUG=1` prints statistics.
+
+### 6.8 Environment and render configuration
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_SET_CLEAR_COLOR` | `FFFF`→I | Background clear color. |
+| `G3D_SET_AMBIENT_LIGHT` | `FFFF`→I | Ambient light `(r,g,b,intensity)`. |
+| `G3D_SET_FOG` | `IFFFFF`→I | Fog `(on, r, g, b, start, end)`. |
+| `G3D_WEATHER_SET` | `IF`→I | **Weather**: `(type, intensity)`. type 0 = none, 1 = snow, 2 = rain; intensity 0..1 (how many particles are visible: raise and lower it gradually to enter and leave an area). The GPU computes the particles around the camera (no need to emit them) and walls hide them. |
+| `G3D_WEATHER_WIND` | `FF`→I | Horizontal wind `(x, z)` in m/s: flakes drift; rain, a little. |
+| `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(size, fall_speed, r, g, b, box_side)`: multipliers (1 = normal), color and side in m of the box that follows the camera (50 by default). Without calling it: white snow and bluish rain. |
+| `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, how sheltered that point is (tunnel, roof, bridge, cave). Under a roof the engine no longer draws drops or wets the ground; this lets the game skip splashes there too. Only known near the camera (about 90 m) and while it rains, snows or the ground is wet (otherwise 0). Needs the level in Jolt. |
+| `G3D_WEATHER_SHELTER` | `""`→F | 0..1: how sheltered the camera is (average over about 6 m around, changes gradually when entering a tunnel): to lower the rain sound. |
+| `G3D_SET_WIREFRAME_MODE` | `I`→I | Wireframe mode on/off. |
+| `G3D_SET_SHADOWS` | `I`→I | Global shadows on/off. |
+| `G3D_SET_HDR` | `I`→I | HDR rendering on/off. |
+| `G3D_SET_TONEMAP` | `I`→I | Tone curve: 0 = clip (default), 1 = ACES, 2 = AgX (highlights desaturate naturally, like Blender), 3 = Khronos PBR Neutral (respects texture colors and only compresses highlights). |
+| `G3D_SET_AUTO_EXPOSURE` | (on I, compensation F, speed F)→I | Automatic exposure, like the eye or a camera: measures the light (center weighted) and adapts gradually; it adapts to light twice as fast as to darkness. `compensation` in stops (+1 = twice as bright); `speed` in 1/s (0 = 1.5). With it on, `G3D_SET_EXPOSURE` is compensated: use `compensation` to brighten or darken. |
+| `G3D_SET_EXPOSURE_RANGE` | (min F, max F)→I | How much automatic exposure may correct, in stops (default −4..+4). |
+| `G3D_SET_GRADING` | (temperature F, tint F, contrast F, saturation F)→I | Color grading: temperature −1..1 (+ = warm), tint −1..1 (+ = magenta), contrast and saturation (1 = unchanged, saturation 0 = black and white). |
+| `G3D_SET_LENS` | (vignette F, grain F, aberration F)→I | Lens effects, 0..1 each (0 = off). Chromatic aberration is the most expensive (~0.4 ms at 1440p). |
+| `G3D_SET_LUT` | (path S, strength F)→I | 3D color table: strip PNG (N·N × N, the Unity/Unreal format; vertical too) or `.cube` (DaVinci Resolve, Photoshop, Premiere...). `strength` 0..1 blends with the original image. Path `""` removes it. Returns 1 if it was loaded. |
+| `G3D_SET_DOF` | (on I, focus F, aperture F, max blur F)→I | Depth of field with bokeh: `focus` in meters (≤ 0 = automatic: focuses on the nearest thing at the center of the image and adapts in ~¼ s), `aperture` = how much what is not at that distance blurs (1 = soft, 2 = strong), `max blur` in pixels at 1080p (default 12). Foreground and background are blurred separately, without hard edges. ~0.2 ms at 1440p. |
+| `G3D_SET_MOTION_BLUR` | (on I, strength F)→I | Motion blur of the camera and of each object (animated characters included, with their own vector). `strength` = fraction of one frame's motion at 60 fps (0.5 = 180° shutter, the cinema one); it does not depend on the real fps. Works with or without TAA/FSR3. ~0.3 ms at 1440p. |
+| `G3D_SET_VOLUMETRIC_FOG` | (on I, density F, height F, falloff F, anisotropy F)→I | Volumetric fog with light shafts: the sun (with its shadows), point/spot lights and the ambient light the fog. `density` per meter (0.005–0.03), the fog thins above `height` according to `falloff` (0 = uniform), `anisotropy` −1..1 (0.6 = glows when looking towards the light). Half resolution with temporal accumulation. ~1 ms at 1080p. |
+| `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Maximum distance the fog covers (default 120 m). |
+| `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
+| `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
+| `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
+| `G3D_SET_SSAO` | `IFF`→I | Screen space ambient occlusion `(on, radius, intensity)`. |
+| `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensity)`. |
+| `G3D_IBL_REFRESH` | (—)→I | Forces the IBL to be recomputed from the current sky. |
+| `G3D_SET_OCCLUSION` | `I`→I | Hardware occlusion culling on/off. |
+| `G3D_SET_SMAA` | `I`→I | SMAA antialiasing on/off. |
+| `G3D_SET_TAA` | `I`→I | Temporal antialiasing on/off (requires HDR). Jitters the camera by a fraction of a pixel per frame and accumulates; removes jaggies and the flicker of fine details. Whatever moves on its own (entities, animated parts, GPU skinned characters) carries its own motion vector. The environment variable `G3D_TAA=0/1` forces it; `G3D_TAA_VEL=0` removes the per-object vectors (for comparison). |
+| `G3D_TAA_BLEND` | `F`→I | Weight of the new frame (0.02–1, default 0.1): lower = more stable, higher = reacts faster. |
+| `G3D_TAA_RESET` | (—)→I | Forgets the TAA history: call it on camera cuts or scene changes. |
+| `G3D_SET_FSR3` | (on I, scale F, sharpness F)→I | AMD FSR 3.1 temporal upscaling (MIT, every GPU): draws at `scale` of the resolution (0.5 performance, 0.59 balanced, 0.67 quality, 1.0 antialiasing only) and reconstructs at full resolution with per-object motion vectors. Replaces TAA, SMAA and FSR1 while active. `sharpness` 0..1 = RCAS sharpening (0 = none). Needs HDR and compute (GL 4.3 / Vulkan). `G3D_TAA_RESET` also resets its history. Environment variables: `G3D_FSR3=1`, `G3D_FSR3_SCALE`. |
+| `G3D_SET_DLSS` | (on I, quality I)→I | NVIDIA DLSS (AI temporal upscaling): `quality` 0 = DLAA (native resolution, antialiasing only), 1 = quality (67 %), 2 = balanced (58 %), 3 = performance (50 %), 4 = ultra performance (33 %). Replaces TAA and FSR. Needs Vulkan, an NVIDIA RTX GPU and the `libg3d_dlss.so` plugin next to the module (built separately only if NVIDIA's SDK is in `vendor/dlss_sdk`, see `dlss/dlss.cmake`; the SDK has its own license and is not in the repository). Without it, it enables FSR 3.1 with a similar scale. Returns 1 = DLSS, 2 = FSR 3.1 instead, 0 = off. RTX 2070 SUPER, 1080p: ~2.5 ms (transformer model) or ~1.4 ms (light). |
+| `G3D_SET_DLSS_MODEL` | `I`→I | DLSS network: 0 = NVIDIA's choice (transformer in quality/DLAA), 1 = light (CNN, ~half the cost on RTX 20/30), 2 = transformer (sharper). |
+| `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, render_scale, sharpness)` — spatial upscaling (scale < 1 = renders at less and upscales). |
+| `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configures FSR by render height. |
+| `G3D_SET_LOD` | `F`→I | Base LOD distance. |
+| `G3D_SET_CULLING` | `I`→I | Frustum culling on/off. |
+| `G3D_SET_BACKFACE_CULL` | `I`→I | Backface culling on/off. |
+| `G3D_SET_UNDERWATER` | `IFFFF`→I | Underwater effect `(on, r, g, b, density)`. |
+| `G3D_RENDER_WIDTH` | (—)→I | Current render width. |
+| `G3D_RENDER_HEIGHT` | (—)→I | Current render height. |
+
+### 6.9 Sky
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradient `(zenith rgb, horizon rgb)`. |
+| `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage, speed)`. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Low clouds `(coverage, height, size, shadow)`. |
+| `G3D_SKY_SET_TEXTURE` | `I`→I | Uses a panoramic texture as the sky. |
+| `G3D_SKY_ENABLE` | `I`→I | Enables/disables the sky. |
+
+### 6.10 Water (surface and ocean)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_WATER_CREATE` | `FFI`→I | Creates a water surface `(level, size, resolution)`. |
+| `G3D_WATER_SET_WAVES` | `FFF`→I | Wave parameters `(amplitude, frequency, speed)`. |
+| `G3D_WATER_SET_COLOR` | `FFFFFF`→I | Water color (shallow/deep). |
+| `G3D_WATER_SET_ENABLED` | `I`→I | Enables/disables the water. |
+| `G3D_WATER_SET_TEXTURE` | `I`→I | Water texture. |
+| `G3D_WATER_SET_REFLECTION` | `IF`→I | Planar reflection `(on, intensity)`. |
+| `G3D_WATER_SET_REFLECTION_FLIP` | `I`→I | Flips the reflection. |
+| `G3D_WATER_SET_SSR` | `IF`→I | Screen space reflections `(on, intensity)`. |
+| `G3D_WATER_SET_OCEAN` | `FFF`→I | Ocean mode `(dir_x, dir_z, swell_amplitude)` — swell + breakers (0 = off). |
+| `G3D_WATER_SET_TESSELLATION` | `I`→I | Tessellation of the water mesh. |
+| `G3D_WATER_RIPPLE` | `FFF`→I | Creates a ripple at `(x, z, strength)`. |
+| `G3D_WATER_SPLASH` | `FFFF`→I | Splash `(x, y, z, strength)`. |
+
+### 6.11 Rivers and waterfalls (flow)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_FLOW_ADD` | `FFFFFFFFF`→I | Water ribbon `(top x,y,z, bottom x,y,z, width, speed, tiling)` — vertical = waterfall, sloped = river. |
+| `G3D_FLOW_ADD_RIVER` | `IFFFFFFFF`→I | River over terrain `(terrain_mesh, x0, z0, x1, z1, width, y_offset, speed, tiling)`. |
+| `G3D_FLOW_SET_TEXTURE` | `I`→I | Flow texture. |
+| `G3D_FLOW_SET_COLOR` | `FFF`→I | Flow color. |
+| `G3D_FLOW_SET_CLIP` | `F`→I | Clip plane. |
+| `G3D_FLOW_CLEAR` | (—)→I | Removes all flows. |
+
+### 6.12 Fire and particles
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_FIRE_ADD` | `FFFF`→I | Adds a flame at `(x, y, z, size)` with a warm light. |
+| `G3D_FIRE_CLEAR` | (—)→I | Removes all fires. |
+| `G3D_PARTICLES_CREATE` | `FFFFFFFFFFFFFI`→I | Emitter: `(x, y, z, ext_x, ext_y, ext_z, vel_x, vel_y, vel_z, spread, gravity, size, life, count)`. |
+| `G3D_PARTICLES_SET_COLOR` | `IFFF`→I | Particle color. |
+| `G3D_PARTICLES_SET_FLOOR` | `IF`→I | Floor height (bounce/stop). |
+| `G3D_PARTICLES_CLEAR` | (—)→I | Removes all emitters. |
+
+### 6.13 Mirrors
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_MIRROR_CREATE` | `FFFFFFFF`→I | Planar mirror `(px, py, pz, normal_x, normal_y, normal_z, width, height)`. |
+| `G3D_MIRROR_SET_FLIP` | `II`→I | Flips the mirror's reflection. |
+| `G3D_MIRROR_SET_TINT` | `IFFF`→I | Mirror tint. |
+| `G3D_MIRROR_SET_DISTANCE` | `F`→I | Maximum reflection distance. |
+| `G3D_MIRROR_CLEAR` | (—)→I | Removes the mirrors. |
+
+### 6.14 Simple collision and raycast (`libmod_3d_collide.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_ENTITY_SET_COLLIDER` | `II`→I | Marks the entity as solid (adds its AABB to collision). |
+| `G3D_COLLIDE_MOVE` | `FFFFFFF`→I | Moves a cylinder with *collide-and-slide* against the boxes; result in `G3D_COLLIDE_X/Z`. |
+| `G3D_COLLIDE_X` | (—)→F | Resulting X of the last `COLLIDE_MOVE`. |
+| `G3D_COLLIDE_Z` | (—)→F | Resulting Z of the last `COLLIDE_MOVE`. |
+| `G3D_COLLIDE_FLOOR` | `FFFF`→F | Floor height under a point (vs boxes). |
+| `G3D_RAYCAST` | `FFFFFFPPP`→I | Casts a ray `(origin, dir, ...)`; hit by reference and in `G3D_RAY_*`. |
+| `G3D_RAY_HIT_X/Y/Z` | (—)→F | Hit point of the last raycast. |
+| `G3D_RAY_ENTITY` | (—)→I | Entity hit by the last raycast. |
+
+### 6.15 Character controller and kinematic physics (`libmod_3d_physics.c` / Jolt)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_CHAR_CREATE` | `FFFFF`→I | Creates a capsule *character controller* `(x, y, z, radius, height)`. |
+| `G3D_CHAR_DESTROY` | `I`→I | Destroys the controller. |
+| `G3D_CHAR_MOVE` | `IFF`→I | Sets the horizontal movement intent `(vx, vz)`. |
+| `G3D_CHAR_JUMP` | `IF`→I | Jumps with the given impulse. |
+| `G3D_CHAR_UPDATE` | `IF`→I | Integrates physics over `dt` (gravity, sliding, steps). |
+| `G3D_CHAR_SET_POSITION` | `IFFF`→I | Teleports the controller. |
+| `G3D_CHAR_SET_TUNING` | `IFF`→I | Tuning `(step height, max slope in degrees)`. |
+| `G3D_CHAR_X/Y/Z` | `I`→F | Current position of the controller. |
+| `G3D_CHAR_GROUNDED` | `I`→I | 1 if it is on the ground. |
+| `G3D_PHYSICS_SET_GRAVITY` | `F`→I | Global gravity. |
+| `G3D_COLLIDER_ADD_BOX` | `FFFFFF`→I | Adds a static AABB box `(min, max)`. |
+| `G3D_COLLIDER_ADD_MESH` | `IIFFFF`→I | Adds a submesh as static mesh collision `(model, submesh, x, y, z, scale)`. |
+| `G3D_COLLIDER_CLEAR` | (—)→I | Removes all colliders. |
+
+### 6.16 Rigid bodies (Jolt)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_RIGIDBODY_CREATE` | `FFFFFFF`→I | Creates a box rigid body `(pos, half extents, mass)`. |
+| `G3D_RIGIDBODY_CREATE_SPHERE` | `FFFFF`→I | Sphere body `(pos, radius, mass)`. |
+| `G3D_RIGIDBODY_CREATE_CAPSULE` | `FFFFFF`→I | Capsule body. |
+| `G3D_RIGIDBODY_CREATE_CYLINDER` | `FFFFFF`→I | Cylinder body. |
+| `G3D_RIGIDBODY_CREATE_CONVEX` | `FFFIIFF`→I | Convex body from geometry. |
+| `G3D_RIGIDBODY_SET_CCD` | `II`→I | Enables *continuous collision detection*. |
+| `G3D_RIGIDBODY_DESTROY` | `I`→I | Destroys the body. |
+| `G3D_RIGIDBODY_CLEAR` | (—)→I | Removes all bodies. |
+| `G3D_RIGIDBODY_STEP` | `F`→I | Advances the simulation by `dt`. |
+| `G3D_RIGIDBODY_APPLY_IMPULSE` | `IFFF`→I | Applies an impulse. |
+| `G3D_RIGIDBODY_SET_VELOCITY` | `IFFF`→I | Sets the linear velocity. |
+| `G3D_RIGIDBODY_SET_ANGULAR_VELOCITY` | `IFFF`→I | Sets the angular velocity. |
+| `G3D_RIGIDBODY_SET_BOUNCE` | `IFF`→I | Bounce/friction. |
+| `G3D_RIGIDBODY_X/Y/Z` | `I`→F | Body position. |
+| `G3D_RIGIDBODY_ANGLE_X/Y/Z` | `I`→F | Body angles. |
+| `G3D_RIGIDBODY_RENDER_X/Y/Z` | `I`→F | Interpolated position for rendering. |
+| `G3D_RIGIDBODY_GROUNDED` | `I`→I | 1 if it is resting on something. |
+| `G3D_RIGIDBODY_SET_MODEL_OFFSET` | `IFFF`→I | Visual offset of the model relative to the body. |
+| `G3D_PHYSICS_BODY_CREATE` | `IIFF`→I | (Old API) creates a body attached to an entity `(entity, shape, mass, radius)`. |
+| `G3D_PHYSICS_BODY_SET_VELOCITY` | `IFFF`→I | (Old API) body velocity. |
+| `G3D_PHYSICS_STEP` | `F`→I | (Old API) simulation step. |
+
+### 6.17 Vehicles
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_VEHICLE_CREATE` | `FFFF`→I | Creates a vehicle `(x, y, z, heading)`. |
+| `G3D_VEHICLE_DESTROY` | `I`→I | Destroys the vehicle. |
+| `G3D_VEHICLE_UPDATE` | `IFFFF`→I | Updates `(vehicle, dt, throttle, steering, brake)`. |
+| `G3D_VEHICLE_SET_GEOMETRY` | `IFFF`→I | Chassis dimensions. |
+| `G3D_VEHICLE_SET_TUNING` | `IFFFFF`→I | Tuning `(vehicle, engine, max_speed, max_steer_degrees, brake, drag)`. |
+| `G3D_VEHICLE_X/Y/Z` | `I`→F | Vehicle position. |
+| `G3D_VEHICLE_YAW/PITCH/ROLL` | `I`→F | Vehicle orientation. |
+| `G3D_VEHICLE_SPEED` | `I`→F | Current speed. |
+
+### 6.18 Instancing and *scatter* (`libmod_3d_instance.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_INSTANCES_CREATE` | `II`→I | Creates an instance group `(scene, model)`. |
+| `G3D_INSTANCES_CREATE_SKINNED` | `III`→I | Instance group with animation (skinned). |
+| `G3D_INSTANCES_ADD` | `IFFFFF`→I | Adds an instance `(pos, rot, scale…)`. |
+| `G3D_INSTANCES_SET` | `IIFFFFF`→I | Modifies instance `i`. |
+| `G3D_INSTANCES_SET_WIND` | `IF`→I | Wind sway of the group. |
+| `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (foliage). |
+| `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Culling/LOD distance of the group. |
+| `G3D_INSTANCES_CLEAR` | `I`→I | Empties the group. |
+| `G3D_INSTANCES_COUNT` | `I`→I | Number of instances. |
+| `G3D_SCATTER_MODEL` | `IIIFFFFI`→I | Scatters a model `(model, terrain, count, area, target_height, scale_var, wind, seed)`. |
+| `G3D_SCATTER_MESH` | `IIIIFFFFI`→I | Scatters a mesh `(mesh, texture, terrain, count, area, min_scale, max_scale, wind, seed)`. |
+
+### 6.19 Large worlds: rebase and streaming
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_WORLD_REBASE` | `FFF`→I | Re-anchors the world origin (precision in huge worlds). |
+| `G3D_STREAM_INIT` | `FI`→I | Initializes streaming `(tile size, radius)`. |
+| `G3D_STREAM_UPDATE` | `FF`→I | Updates with the camera position `(x, z)`; computes the tiles that enter/leave. |
+| `G3D_STREAM_LOAD_COUNT` | (—)→I | Number of tiles that just entered (to populate). |
+| `G3D_STREAM_LOAD_X/Z` | `I`→I | Coordinate of the i-th tile to load. |
+| `G3D_STREAM_UNLOAD_COUNT` | (—)→I | Number of tiles that left (to free). |
+| `G3D_STREAM_UNLOAD_X/Z` | `I`→I | Coordinate of the i-th tile to unload. |
+| `G3D_STREAM_LOADED_COUNT` | (—)→I | Number of tiles currently loaded. |
+
+### 6.20 Procedural terrain generation (`libmod_3d_worldgen.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_WORLDGEN_SET` | `IFFF`→I | Configures the generator `(seed, amplitude, frequency, sea_level)`. |
+| `G3D_WORLDGEN_HEIGHT` | `FF`→F | Procedural height at `(x, z)`. |
+| `G3D_WORLDGEN_TILE` | `IIIFIFFI`→I | Mesh of a tile `(scene, tile_x, tile_z, size, resolution, origin_x, origin_z, texture)`. |
+| `G3D_WORLDGEN_TILE_FREE` | `I`→I | Frees a tile mesh. |
+| `G3D_WORLDGEN_SET_WATER_DEPTH` | `F`→I | How deep the ocean floor sinks (1 = default, >1 = deeper). |
+| `G3D_WORLDGEN_SET_BIOME_TEXTURES` | `IIIIF`→I | Textures per biome `(sand, grass, rock, snow, scale)`. |
+
+### 6.21 `.scene` files and world queries (`libmod_3d_scenefile.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_SCENE_LOAD` | `S`→I | Loads a declarative `.scene` map (terrain, sky, lights, vegetation, models, prefabs). |
+| `G3D_SCENE_TERRAIN_HEIGHT` | `FF`→F | Scene terrain height at `(x, z)`. |
+| `G3D_SCENE_WATER_LEVEL` | (—)→F | Scene water level. |
+| `G3D_SCENE_HAS_SPAWN` | (—)→I | 1 if the scene defines a spawn point. |
+| `G3D_SCENE_SPAWN_X/Y/Z` | (—)→F | Player spawn point. |
+| `G3D_SCENE_PLAYER_RADIUS` | (—)→F | Suggested player radius. |
+| `G3D_SCENE_PLAYER_HEIGHT` | (—)→F | Suggested player height. |
+| `G3D_SCENE_PLAYER_CLIMB` | (—)→F | Suggested step height. |
+
+### 6.22 Voxel terrain (`libmod_3d_voxterrain.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_VOXTERRAIN_FLOOR` | `FFF`→F | Height of the voxel surface under `(x, y, z)`. |
+| `G3D_VOXTERRAIN_SOLID` | `FFF`→I | 1 if cell `(x,y,z)` is solid. |
+| `G3D_VOXTERRAIN_BLOCKED` | `FFFFF`→I | 1 if a movement hits solid voxels. |
+| `G3D_VOXTERRAIN_WORLDSIZE` | (—)→F | Size of the voxel world. |
+| `G3D_VOXTERRAIN_WALK` | `FFFFFFFF`→I | *Move-and-slide* against the voxel surface; result in `WALKX/Y/Z`. |
+| `G3D_VOXTERRAIN_WALKX/Y/Z` | (—)→F | Resulting position of the last `WALK`. |
+
+### 6.23 Picking (`libmod_3d_pick.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_PICK_TERRAIN` | `IFFFFI`→I | Screen→terrain ray `(camera, pixel_x, pixel_y, width, height, terrain)`; hit in `PICK_X/Y/Z`. |
+| `G3D_PICK_X/Y/Z` | (—)→F | Terrain point under the cursor. |
+
+### 6.24 Primitives and terrain editing (`libmod_3d_primitives.c` / `terrain.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_PRIMITIVE_CUBE` | (—)→I | Creates a cube mesh. |
+| `G3D_PRIMITIVE_SPHERE` | `I`→I | Creates a sphere (subdivisions). |
+| `G3D_PRIMITIVE_PLANE` | (—)→I | Creates a plane. |
+| `G3D_PRIMITIVE_TERRAIN` | `IFFFI`→I | Heightmap terrain `(grid, world_size, height, tiling, seed)`. |
+| `G3D_PRIMITIVE_CLIFFS` | `IFFFIFF`→I | Cliffs `(grid, world_size, height, tiling, seed, slope, water_floor)`. |
+| `G3D_PRIMITIVE_MOUNTAIN` | `IFFFIF`→I | Mountain `(grid, world_size, peak, tiling, seed, channel)`. |
+| `G3D_TERRAIN_GET_HEIGHT` | `IFF`→F | Terrain height at `(x, z)`. |
+| `G3D_TERRAIN_RAISE` | `IFFFF`→I | Raise/lower brush `(mesh, wx, wz, radius, strength)`. |
+| `G3D_TERRAIN_SMOOTH` | `IFFFF`→I | Smooth brush `(mesh, wx, wz, radius, amount)`. |
+| `G3D_TERRAIN_FLATTEN` | `IFFFFF`→I | Flatten brush `(mesh, wx, wz, radius, target_height, amount)`. |
+
+### 6.25 Terrain painting (`libmod_3d_paint.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_PAINT_CREATE` | `II`→I | Creates a paint canvas for a terrain. |
+| `G3D_PAINT_FILL` | `IIF`→I | Fills it with a base texture. |
+| `G3D_TERRAIN_PAINT` | `IIIFFFFF`→I | Paints `(terrain, canvas, texture, texture_tiling, wx, wz, radius, opacity)`. |
+| `G3D_PAINT_GET_TEXTURE` | `I`→I | Resulting baked texture. |
+| `G3D_PAINT_SAVE` | `IS`→I | Saves the canvas to a file. |
+
+### 6.26 Prefabs (`libmod_3d_prefab.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_PREFAB_CREATE` | `S`→I | Creates a named prefab. |
+| `G3D_PREFAB_ADD_BOX` | `IFFFFFFFFFFFFI`→I | Box piece `(prefab, px,py,pz, sx,sy,sz, rx,ry,rz, r,g,b, collider)`. |
+| `G3D_PREFAB_PIECE_TEXTURE` | `IS`→I | Texture of the last piece. |
+| `G3D_PREFAB_SAVE` | `IS`→I | Saves the prefab to a text file. |
+| `G3D_PREFAB_LOAD` | `S`→I | Loads a prefab from a file. |
+| `G3D_PREFAB_INSTANTIATE` | `IIFFFF`→I | Instantiates the prefab at `(scene, x, y, z, yaw)`. |
+| `G3D_PREFAB_COUNT` | `I`→I | Number of pieces of the prefab. |
+
+### 6.27 Cloth (`libmod_3d_cloth.c`)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_CLOTH_CREATE` | `FFIIFFF`→I | Creates a cloth `(width, height, nx, ny, px, py, pz)`. |
+| `G3D_CLOTH_PIN` | `II`→I | Pins a grid point. |
+| `G3D_CLOTH_SET_WIND` | `IFFFF`→I | Wind on the cloth. |
+| `G3D_CLOTH_SET_COLLIDER` | `IFFFF`→I | Sphere that pushes the cloth `(x, y, z, radius)`. |
+| `G3D_CLOTH_CLEAR_COLLIDER` | `I`→I | Removes the collider. |
+| `G3D_CLOTH_SET_TEXTURE` | `II`→I | Cloth texture. |
+| `G3D_CLOTH_UPDATE` | `IF`→I | Integrates the simulation over `dt`. |
+
+### 6.28 Mouse (relative capture)
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_MOUSE_CAPTURE` | `I`→I | Captures/releases the mouse (relative mode for looking around). |
+| `G3D_MOUSE_UPDATE` | (—)→I | Reads this frame's mouse delta. |
+| `G3D_MOUSE_DX` | (—)→I | X delta since the last `UPDATE`. |
+| `G3D_MOUSE_DY` | (—)→I | Y delta since the last `UPDATE`. |
+
+### 6.29 Decals (`libmod_3d_decal.c`)
+
+Marks over what is already drawn (tire tracks, footprints, stains): a ring of 4096 decals drawn in
+**a single call**, with multiplicative blending (darkens or tints the ground), fading on the GPU and fog.
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_DECAL_ADD` | `FFFFFFFFFFFF`→I | `(x, y, z, pitch, yaw, width, length, r, g, b, alpha, life)`; angles in degrees, `life` in seconds (0 = forever). It fades out during the second half of its life. When the ring is full, the oldest one is overwritten. |
+| `G3D_DECAL_CLEAR` | (—)→I | Removes all of them. |
+| `G3D_DECAL_COUNT` | (—)→I | Decals visible now. |
+
+### 6.30 AI navigation (`libmod_3d_nav.cpp`, Recast/Detour)
+
+A tiled navigation mesh built **automatically from the collision world**: the scene relief
+(`G3D_SET_TERRAIN_COLLIDER` / `.scene`), static Jolt bodies (`G3D_COLLIDER_ADD_MESH/MODEL`,
+roads) and the `G3D_COLLIDER_ADD_BOX` boxes. What is ground for physics is ground for the AI.
+Building spreads the tiles across the CPU threads (the whole GTA3 map, 1.4 million
+triangles: 0.7 s); it can be saved and loaded prebuilt (the same map: 13 ms).
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_NAV_BUILD` | `FFFFF`→I | `(radius, height, step, slope_degrees, cell)` of the reference agent; `cell` 0 = radius/2. Returns the polygons (‑1 if there is no geometry). Removes the agents. |
+| `G3D_NAV_SET_SOURCES` | `I`→I | Which geometry it uses: sum of 1 relief, 2 static Jolt, 4 boxes (default 7). |
+| `G3D_NAV_REBUILD_AREA` | `FFFF`→I | Rebuilds only the tiles of the rectangle `(minx, minz, maxx, maxz)` with the current geometry (a door, a collapsing bridge). |
+| `G3D_NAV_SAVE` / `G3D_NAV_LOAD` | `S`→I | Saves/loads the mesh (so it is not built while playing, e.g. on consoles). |
+| `G3D_NAV_CLEAR` / `G3D_NAV_READY` | (—)→I | Deletes the mesh / 1 if there is a mesh. |
+| `G3D_NAV_PATH` | `FFFFFF`→I | Path from `(sx,sy,sz)` to `(ex,ey,ez)`: number of corner points (0 = none). |
+| `G3D_NAV_PATH_X/Y/Z` | `I`→F | Point `i` of the last path. |
+| `G3D_NAV_PATH_PARTIAL` | (—)→I | 1 if the target cannot be reached and the path ends at the closest point. |
+| `G3D_NAV_NEAREST` | `FFF`→I | Nearest point on the mesh (result in `G3D_NAV_POINT_X/Y/Z`). |
+| `G3D_NAV_RANDOM` / `G3D_NAV_RANDOM_NEAR` | (—) / `FFFF`→I | Random walkable point (on the whole mesh / within a radius). For patrols and wandering. |
+| `G3D_NAV_RAYCAST` | `FFFFFF`→I | 1 if one can go in a straight line along the ground; otherwise the hit point is in `G3D_NAV_POINT_*`. |
+| `G3D_NAV_POINT_X/Y/Z` | (—)→F | Result of `NEAREST`, `RANDOM*` and `RAYCAST`. |
+| `G3D_NAV_AGENT_ADD` | `FFFFFF`→I | Agent `(x, y, z, radius, height, speed)`; placed on the mesh. Up to 256. |
+| `G3D_NAV_AGENT_TARGET` | `IFFF`→I | Target: the agent goes there by itself, avoiding the others and anticipating corners. |
+| `G3D_NAV_AGENT_STOP` / `_REMOVE` | `I`→I | Stop / remove. |
+| `G3D_NAV_AGENT_TELEPORT` | `IFFF`→I | Move instantly (keeps the target). |
+| `G3D_NAV_AGENT_SET_SPEED` | `IF`→I | Maximum speed. |
+| `G3D_NAV_AGENT_X/Y/Z`, `_VX/VY/VZ` | `I`→F | Position (already on the ground) and velocity: to place the model and choose its animation. |
+| `G3D_NAV_AGENT_STATE` | `I`→I | 0 stopped or no path, 1 moving, 2 arrived, ‑1 does not exist. |
+| `G3D_NAV_UPDATE` | `F`→I | Advances all agents by `dt` seconds (once per frame). |
+| `G3D_NAV_DEBUG` | `I`→I | Draws the mesh (dark edges = walls and drops), the agents and the last path. |
+
+```
+g3d_set_terrain_collider(ground);           // and/or g3d_collider_add_model(level, ...)
+g3d_nav_build(0.5, 2.0, 0.4, 45.0, 0.0);    // once when loading (or g3d_nav_load)
+enemy = g3d_nav_agent_add(x, y, z, 0.5, 2.0, 5.0);
+LOOP
+    g3d_nav_agent_target(enemy, player_x, player_y, player_z);
+    g3d_nav_update(1.0 / 60.0);
+    g3d_entity_set_position(model, g3d_nav_agent_x(enemy), g3d_nav_agent_y(enemy), g3d_nav_agent_z(enemy));
+    FRAME;
+END
+```
+
+### 6.31 Dents: real deformation of the bodywork (`libmod_3d_entity.c`)
+
+Really pushes in the vertices of the parts of a model placed with `G3D_MODEL_SPAWN` (crashing cars, dented
+sheet metal, a bent post). Each touched part gets **its own copy** of its mesh: other objects using the same
+model do not change. Works on GL and Vulkan (PC, web, PS5); does not touch skinned meshes or meshes with node animation.
+
+- **No cracks or seams**: the displacement depends only on the position, so the duplicated vertices of UV
+  seams and hard edges move together.
+- **Correct normals**: they are rotated with the inverse transpose of the deformation's Jacobian (faces are not
+  averaged), so hard edges stay hard and the shading of the dent is exact.
+- **Thin sheet metal**: large triangles in the area are subdivided (≈7 cm) before denting. Without this, a panel
+  with few triangles does not bend and the finer upholstery behind it pokes through.
+- The area is an ellipsoid somewhat elongated in the direction of the hit: whatever is behind the panel sinks almost
+  as much and does not show. The folds (`wrinkles`) depend only on the position on the panel.
+- Cost: about 5–12 ms per car and hit (≈100,000 vertices), all in the frame of the hit; only the changed ranges
+  are uploaded to the GPU. With `G3D_ENTITY_DENT_PREPARE` at load time, the first hit does not have to create the copies.
+- `G3D_DENT_LOG=1` in the environment prints the time of each hit by phase (`=2` also each part).
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_ENTITY_DENT` | `ISFFFFFFFFF`→I | `(root, parts, x, y, z, dx, dy, dz, radius, depth, wrinkles)`: a hit at world point `(x,y,z)`, pushing towards `(dx,dy,dz)`; `radius` and `depth` in meters (depth is limited to 0.6·radius); `wrinkles` 0 = smooth panel … 1 = very wrinkled. `parts` filters by material name like `G3D_ENTITY_SET_PART_EMISSIVE` (`""` all; `"!rueda"` all except those starting with *rueda*). Returns the dented parts. |
+| `G3D_ENTITY_DENT_LOCAL` | `ISFFFFFFFFF`→I | The same with the point and direction in the model's own space (+Z the nose of a car, +Y up). Works even if it is upside down, and a replay can apply the hits again wherever the objects are. |
+| `G3D_ENTITY_DENT_PREPARE` | `IS`→I | Creates the part copies right away (at load time): the first hit does not stutter. Returns how many. |
+| `G3D_ENTITY_DENT_RESET` | `I`→I | Leaves the model as new (only what was touched is restored; the copies stay prepared). |
+
+```
+// traffic car i is hit from behind and the player's car on the nose
+G3D_ENTITY_DENT_LOCAL(car[i],  "!rueda", 0.0, 0.6, -2.25,  0.0, 0.1, 1.0,  1.1, 0.25, 0.45);
+G3D_ENTITY_DENT_LOCAL(player,  "!rueda", 0.0, 0.55, 2.2,   0.0, 0.1, -1.0, 1.1, 0.25, 0.45);
+```
+
+### 6.32 Deformable water: wakes, hits and splashes (`libmod_3d_water_wake.c`, `libmod_3d_fx.c`)
+
+A high resolution wave field (by default 192 m with 0.6 m cells) that **follows a point** (the player's
+speedboat) and solves the wave equation on the CPU, on the render thread, once per frame and with the effects
+clock (the slow motion of `G3D_SET_TIME_SCALE` slows it down too). Everything that floats pushes the water: a hull sinks
+an ellipse, moving forward it raises the bow wave and leaves the **V wake**; whatever falls hits it (a jump, a dolphin)
+and the ripples spread, bounce, cross and die out. The engine's water reads it from a texture (unit 9):
+
+- the surface **really rises and falls**: with the wake active the water is drawn without tessellation, with the usual fine
+  grid and, on top, its own mesh for the area (up to 512 × 512) that fits the surrounding one without cracks;
+- normals come from the wake's waves (reflections and highlights bend with it) and **foam** from where they break;
+- `G3D_WATER_WAKE_HEIGHT` returns the height at a point: boats bounce on each other's wakes.
+
+The edges of the square are a sponge (waves do not bounce off the edge) and the center moves by whole cells:
+what leaves is lost and what enters is calm.
+
+| Function | Signature | Description |
+|---|---|---|
+| `G3D_WATER_WAKE_ENABLE` | `FI`→I | `(side_m, cells)`: creates the area (16…1024 cells per side); `cells` 0 turns it off and frees it. Returns 1 if it is active. |
+| `G3D_WATER_WAKE_CENTER` | `FF`→I | `(x, z)`: the center of the area (call it every frame; it helps to move it ahead or behind to see more of the wake). |
+| `G3D_WATER_WAKE_PUSH` | `FFFFFFF`→I | `(x, z, dx, dz, length, beam, depth)`: a hull in the water **this frame** (call it every frame while it floats), moving towards `(dx, dz)`. A speedboat: length 9, beam 2.2, depth 0.25…0.7 depending on the speed. |
+| `G3D_WATER_WAKE_IMPULSE` | `FFFF`→I | `(x, z, radius, force)`: a hit; force > 0 sinks the water (something falling in) and < 0 raises it (something leaving). |
+| `G3D_WATER_WAKE_HEIGHT` | `FF`→F | Height of the wake waves at `(x, z)` (0 outside the area). |
+| `G3D_WATER_WAKE_FOAM` | `FF`→F | Wake foam at `(x, z)` (0…1). |
+| `G3D_WATER_WAKE_SET_STYLE` | `FFF`→I | `(speed, damping, foam)`: wave speed in m/s (7.5), how much they are damped per second (0.3) and how much foam they leave (1). |
+| `G3D_ENTITY_SET_WAKE` | `IFFF`→I | `(entity, length, beam, height)`: **automatic wake**. Every frame the engine checks where the entity is and, if it touches the water, pushes by itself (bow, V wake according to its speed, a hit when falling in and when leaving). `height` is how much of the object can be underwater and still count. Length ≤ 0 removes it. Turns the area on by itself if it was off (160 m) and centers it on the camera unless the game calls `G3D_WATER_WAKE_CENTER`. Up to 128 entities. |
+
+With `G3D_ENTITY_SET_WAKE` it is enough to flag each boat, buoy or animal once: there is no need to call
+`G3D_WATER_WAKE_PUSH` or `G3D_WATER_WAKE_IMPULSE` every frame (they are still available for manual cases).
+
+**Contact foam**: where deep water touches an object (a wall, a rock, a hull, a pillar) a band of foam of
+about 2 m appears and breathes, like water lapping at a rock. It comes from the scene depth, so it
+works with any mesh without configuring anything.
+
+**Open sea crests**: the foam of the waves (fold of the FFT spectrum and crest height) is computed per
+pixel and only with the short waves, not with the swell: this way there are no grid-sized diamonds nor whole
+white areas when a long wave passes.
+
+**Splashes**: `G3D_FX_EMIT` has type **3 = water** (besides 0 smoke, 1 flame and 2 sparks). With palette 0
+they are drops that fall with gravity and air drag; with palette 1, mist that floats and slows down. They are sorted
+with the smoke (transparent). `(type, palette, x, y, z, vx, vy, vz, life, size0, size1, alpha, stretch, rvx, rvy, rvz)`.
+
+```
+// every frame: the area follows the speedboat and each hull pushes the water
+G3D_WATER_WAKE_CENTER(x - sin(heading) * 35.0, z - cos(heading) * 35.0);
+G3D_WATER_WAKE_PUSH(x, z, sin(heading), cos(heading), 9.0, 2.2, 0.25 + 0.45 * v / 52.0);
+// (or, once when creating it: G3D_ENTITY_SET_WAKE(boat, 9.0, 2.2, 1.2); and the engine does the rest)
+y = level + G3D_WATER_WAKE_HEIGHT(x, z);                   // floats on the others' wakes
+// when landing from a jump: the hit on the water and the splash
+G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);
+G3D_FX_EMIT(3, 0, x, y, z, vx, 8.0, vz, 1.2, 0.3, 0.8, 0.9, 0.3, 0.0, 0.0, 0.0);
+```
+
+---
+
+## Appendix A — Examples in `TEST/`
+
+There are ~45 `.PRG` demos in [`TEST/`](../TEST/) that exercise each subsystem. Some reference ones:
+
+- **`TEST_TR.PRG`** — native Tomb Raider level + playable Lara (animated FBX, room collision, third person).
+- **`TEST_CHARACTER.PRG`** — playable third person character with idle/walk/run blending (glTF).
+- **`TEST_WALK.PRG`** — first person character controller on terrain with box collision.
+- **`TEST_ANIM.PRG`** — skeletal animation player (LEFT/RIGHT switch).
+- **`TEST_WATER.PRG` / `TEST_WATERFALL.PRG`** — water, waves, waterfalls.
+- **`TEST_PHYSICS.PRG` / `TEST_FRACTURE.PRG` / `TEST_DRIVE.PRG`** — Jolt: rigid bodies, destruction, vehicles.
+- **`TEST_OPENWORLD.PRG` / `TEST_STREAM.PRG` / `TEST_GTA3_STREAM.PRG`** — large worlds (instancing + streaming).
+- **`TEST_IBL.PRG` / `TEST_SHADOW.PRG` / `TEST_FSR.PRG`** — lighting, shadows, upscaling.
+
+Build and run any of them with `bgdc X.PRG && bgdi X.dcb` from `TEST/`. Most demos are written in Spanish.
+
+---
+
+## Appendix B — Build cheat sheet
+
+```bash
+# 1) Full build of BennuGD2 + the 3D module (from the repo root)
+cd BennuGD2
+./build.sh linux                 # output: build/linux-gnu/bin/ (bgdc, bgdi, libmod_3d.so)
+
+# 2) Rebuild ONLY the module after touching the engine's C
+cd BennuGD2/build/linux-gnu
+make mod_3d                      # CMake target = mod_3d  ->  ../../bin/libmod_3d.so
+
+# 3) Build and run a demo
+cd BennuGD2/modules/libmod_3d/TEST
+bgdc TEST_TR.PRG && bgdi TEST_TR.dcb
+
+# Physics: Jolt is ON by default (vendored in third_party/jolt/). For the built-in fallback:
+#   cmake ... -DUSE_JOLT=OFF
+
+# 4) BennuGD3 (fork, module in bgdmodules/libmod_3d with this repo as the src/ submodule)
+cd BennuGD3
+git submodule update --init bgdmodules/libmod_3d/src
+./build.sh linux                 # libmod3_3d.so + libg3dnative.so in build/linux-gnu/bin/
+bgd3c game.prg && bgd3i game.dcb3            # interpreter
+bgd3c --project out/ game.prg                # native C project
+```

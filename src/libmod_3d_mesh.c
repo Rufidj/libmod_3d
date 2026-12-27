@@ -118,9 +118,10 @@ static double g3d_mesh_prof_now(void) {
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 #ifdef __vita__
-/* ---- SECTORES: la geometria de un mapa grande (miles de trozos de 128 m) entera no cabe en la memoria grafica. Se queda en
-   la del programa (la colision la usa) y cada trozo se sube cuando la camara se acerca y se suelta cuando lleva un rato
-   lejos. Como mucho PRESUPUESTO bytes nuevos por fotograma (lo de al lado entra siempre): lo lejano puede aparecer tarde. */
+/* ---- SECTORS: the whole geometry of a big map (thousands of 128 m chunks) does not fit in GPU memory. It stays in
+   the program's memory (collision uses it) and each chunk is uploaded when the camera gets close and released when it
+   has been far for a while. At most BUDGET new bytes per frame (what is right next to it always goes in): far things
+   may appear late. */
 #define VITA_RESIDENTES  4096
 #define PRESUPUESTO      (384 * 1024)
 static G3DMesh *g_res[VITA_RESIDENTES];
@@ -160,7 +161,7 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     double T[8]; int ti = 0; T[ti++] = g3d_mesh_prof_now();
 
 #ifndef VITA
-    /* Buffers y geometria por el RHI (el backend GL hace lo mismo que el codigo directo de antes) */
+    /* Buffers and geometry through the RHI (the GL backend does the same as the former direct code) */
     {
         static const rhi_vertex_layout layout = { sizeof(G3DVertex), 3, {
             { 0, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, position) },
@@ -179,7 +180,7 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     { static int n = 0; if (n++ < 12) g3d_log(G3D_LOG_DEBUG, "PROF upload#%d v=%u i=%u: vbo=%.1f ebo=%.1f geometry=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2]); }
 
     mesh->gpu_uploaded = 1;
-    if (mesh->sector) return 1;             /* se suben cientos mientras se conduce: sin registro */
+    if (mesh->sector) return 1;             /* hundreds are uploaded while driving: not logged */
 
     g3d_log(G3D_LOG_DEBUG, "TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
            (unsigned)(mesh->vertex_count * sizeof(G3DVertex) + mesh->index_count * sizeof(uint32_t)),
@@ -220,9 +221,9 @@ void g3d_mesh_update_gpu(G3DMesh *mesh) {
 }
 
 #ifndef VITA
-/* Skinning por GPU: la malla en su pose de reposo con huesos y pesos, intercalados en un solo buffer de 64 bytes por vertice
-   (posicion, normal, uv, huesos, pesos -> atributos 0, 1, 2, 7, 8; los mismos que las instancias con piel). Se crea la
-   primera vez que hace falta; skin_geo_pos es la misma sin normal ni uv, para las pasadas de sombra. NULL = no se puede. */
+/* GPU skinning: the mesh in its rest pose with bones and weights, interleaved in a single buffer of 64 bytes per vertex
+   (position, normal, uv, bones, weights -> attributes 0, 1, 2, 7, 8; the same as skinned instances). Created the first
+   time it is needed; skin_geo_pos is the same without normal or uv, for the shadow passes. NULL = not possible. */
 static const rhi_vertex_layout LAY_SKIN_MESH = { 64, 5, {
     { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 },
     { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
@@ -231,7 +232,7 @@ static const rhi_vertex_layout LAY_SKIN_MESH_POS = { 64, 3, {
 rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos) {
     if (!m || !m->skinned || !m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights || !m->vertex_count) return NULL;
     if (!m->skin_vb) {
-        if (!m->gpu_uploaded && !g3d_mesh_upload_gpu(m)) return NULL;   /* el buffer de indices es el de la malla */
+        if (!m->gpu_uploaded && !g3d_mesh_upload_gpu(m)) return NULL;   /* the index buffer is the mesh's */
         if (!m->rhi_ib) return NULL;
         uint32_t vc = m->vertex_count;
         float *buf = (float *)malloc((size_t)vc * 16 * sizeof(float));
@@ -377,7 +378,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     for (int i = g_nres - 1; i >= 0; i--) if (g_res[i] == mesh) sector_soltar(i);
 #endif
 
-    {   extern void g3d_rt_mesh_free(G3DMesh *m); g3d_rt_mesh_free(mesh); }   /* su BLAS, si la tiene */
+    {   extern void g3d_rt_mesh_free(G3DMesh *m); g3d_rt_mesh_free(mesh); }   /* its BLAS, if it has one */
 #ifndef VITA
     rhi_geometry_destroy(mesh->rhi_geo);
     rhi_buffer_destroy(mesh->rhi_vb);
@@ -406,7 +407,7 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh);
 }
 
-/* Como g3d_mesh_free para una malla que vive DENTRO de un array (las de un modelo): suelta lo suyo, no la estructura. */
+/* Like g3d_mesh_free for a mesh that lives INSIDE an array (those of a model): releases its data, not the struct. */
 void g3d_mesh_release(G3DMesh *mesh) {
     if (!mesh) return;
     G3DMesh *copia = (G3DMesh *)malloc(sizeof(G3DMesh));

@@ -393,8 +393,8 @@ extern G3D_Engine g_3d_engine;
    ============================================================================
  */
 
-/* (La API en C esta en g3d.h. Aqui habia prototipos de una primera version que
-   nunca se llegaron a implementar.) */
+/* (The C API is in g3d.h. There used to be prototypes here from a first version that
+   were never implemented.) */
 
 #ifdef __cplusplus
 }

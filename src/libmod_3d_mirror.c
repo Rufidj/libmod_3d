@@ -50,7 +50,7 @@ typedef struct {
     float tint[3];
     int flip;
     struct rhi_geometry *geo; struct rhi_buffer *rvb;
-    unsigned int fbo, tex, depth;   /* fbo/tex: espejo GL del target (depth ya lo lleva el RHI) */
+    unsigned int fbo, tex, depth;   /* fbo/tex: GL mirror of the target (the RHI already carries depth) */
     rhi_target *rt;
     int w, h;
     Vec3 aabb_min, aabb_max;   /* quad bounds, for frustum culling */

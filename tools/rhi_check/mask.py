@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Comparacion estricta: solo los pixeles que son IDENTICOS entre dos capturas de referencia (ref_a, ref_b) y por tanto
-no dependen del tiempo. En esa mascara la captura nueva debe coincidir (casi) exactamente.
+"""Strict comparison: only the pixels that are IDENTICAL between two reference captures (ref_a, ref_b) and therefore
+do not depend on time. Within that mask the new capture must match (almost) exactly.
 uso: mask.py ref_a ref_b nuevo [nuevo2 ...]"""
 import os, sys
 import numpy as np

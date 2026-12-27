@@ -38,9 +38,9 @@ void g3d_char_update(int id, float dt);
 
 /* Teleport (also zeroes velocity). */
 void g3d_char_set_position(int id, float x, float y, float z);
-/* Fuerza maxima con la que el personaje empuja los cuerpos rigidos al andar
-   contra ellos (por defecto 200). Lo pesado apenas se movera. 0 = no los mueve,
-   pero siguen cortandole el paso. */
+/* Maximum force with which the character pushes rigid bodies when walking against
+   them (200 by default). Heavy things will barely move. 0 = does not move them,
+   but they still block its way. */
 void g3d_char_set_push(int id, float fuerza);
 
 /* State read-back (feet position). Eye height = feet + height. */
@@ -58,9 +58,9 @@ void g3d_physics_set_gravity(float g);
 
 /* ---- static box colliders (AABB) ---- */
 
-/* Brazo de camara con colision: distancia SEGURA del objetivo a la camara.
-   Tiene en cuenta el terreno ademas de las cajas -- el raycast normal solo mira
-   las cajas, y por eso la camara de tercera persona se metia en las lomas. */
+/* Camera boom with collision: SAFE distance from the target to the camera.
+   It takes the terrain into account besides the boxes -- the normal raycast only
+   looks at boxes, which is why the third-person camera went into hills. */
 float g3d_camera_safe_distance(float tx, float ty, float tz,
                                float dx, float dy, float dz,
                                float dist, float radius);
@@ -133,9 +133,9 @@ void g3d_rigidbody_set_ccd(int id, int enabled);
    handle >= 0 or -1. */
 int  g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, float scale);
 
-/* Colision del modelo ENTERO (todas sus submallas en UNA forma). La malla exacta
-   es para lo que no se mueve (paredes, suelos, un nivel); la envolvente convexa
-   para lo que si (un barril, una caja): se ajusta al modelo sin dar tamanios. */
+/* Collision of the WHOLE model (all its submeshes in ONE shape). The exact mesh is
+   for what does not move (walls, floors, a level); the convex hull for what does (a
+   barrel, a crate): it fits the model without giving sizes. */
 int  g3d_collider_add_model(void *model, float x, float y, float z, float scale);
 int  g3d_collider_add_model_yaw(void *model, float x, float y, float z, float scale, float yaw_deg);
 int  g3d_rigidbody_create_convex_model(float x, float y, float z,
@@ -152,17 +152,17 @@ void g3d_rigidbody_step(float dt);                    /* advance the whole world
 
 void g3d_rigidbody_apply_impulse(int id, float ix, float iy, float iz);
 void g3d_rigidbody_set_velocity(int id, float vx, float vy, float vz);
-/* Flotacion real, repartida por el volumen sumergido: el empuje se aplica en 8
-   puntos del cuerpo, no en el centro. Asi el par que endereza y la posibilidad de
-   volcar salen solos de la forma y de las fuerzas, sin nada impuesto.
-   rel_density es relativa al agua: <1 flota, 1 a flor, >1 se hunde. 0 = desactiva. */
+/* Real buoyancy, spread over the submerged volume: the push is applied at 8 points
+   of the body, not at the center. So the righting torque and the chance of
+   capsizing come out by themselves from the shape and the forces, nothing imposed.
+   rel_density is relative to water: <1 floats, 1 at the surface, >1 sinks. 0 = off. */
 void g3d_rigidbody_set_buoyancy(int id, float water_y, float rel_density);
-/* Adrizamiento continuo: lleva el "arriba" del cuerpo hacia el del mundo. Es lo
-   que hace que lo que flota se enderece en vez de quedarse inclinado. 0 = nada. */
+/* Continuous righting: takes the body's "up" towards the world's. It is what makes
+   floating things right themselves instead of staying tilted. 0 = none. */
 void g3d_rigidbody_set_upright(int id, float strength);
-/* Impulso angular (gira sin desplazar): p.ej. enderezar lo que flota. */
+/* Angular impulse (rotates without displacing): e.g. righting what floats. */
 void g3d_rigidbody_apply_angular_impulse(int id, float ax, float ay, float az);
-/* Resistencia del medio: 0 = vacio (por defecto), ~2.5 = agua. -1 deja el valor. */
+/* Drag of the medium: 0 = vacuum (default), ~2.5 = water. -1 keeps the value. */
 void g3d_rigidbody_set_damping(int id, float lin, float ang);
 void g3d_rigidbody_set_bounce(int id, float restitution, float friction);
 

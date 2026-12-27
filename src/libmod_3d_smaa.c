@@ -35,7 +35,7 @@ static int g_enabled = 1;
 
 int g3d_smaa_enabled(void) { return g_enabled; }
 void g3d_smaa_set_enabled(int enable) {
-    const char *o = getenv("G3D_OFF");            /* depuracion: G3D_OFF=smaa manda sobre lo que pida el juego */
+    const char *o = getenv("G3D_OFF");            /* debugging: G3D_OFF=smaa overrides what the game asks for */
     if (o && strstr(o, "smaa")) enable = 0;
     g_enabled = enable ? 1 : 0;
 }
@@ -49,7 +49,7 @@ static struct {
     GLuint scene_tex, scene_fbo;     /* resolved LDR scene: SMAA's input */
     GLuint edges_tex, edges_fbo;
     GLuint blend_tex, blend_fbo;
-    rhi_target *scene_rt, *edges_rt, *blend_rt;   /* los destinos en el RHI; *_tex/_fbo son su espejo GL */
+    rhi_target *scene_rt, *edges_rt, *blend_rt;   /* the targets in the RHI; *_tex/_fbo are their GL mirror */
     rhi_geometry *geo; rhi_buffer *rvb;
     G3DShaderProgram *sh_edge, *sh_weight, *sh_blend;
 } g;

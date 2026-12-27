@@ -18,8 +18,8 @@
     "             mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x), mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y), f.z); }\n" \
     "float fbm3(vec3 p){ float s=0.0,a=0.5; for(int i=0;i<3;i++){ s+=a*vn3(p); p*=2.03; a*=0.5; } return s; }\n" \
     "float lowCloudDensity(vec3 p){\n" \
-    "  /* campo lento de 'tipos' de nube por zona: cada zona tiene su propia altura de base, su propio grosor\n" \
-    "     (estrato plano o cumulo alto), su propia cobertura y su propia forma */\n" \
+    "  /* slow field of cloud 'types' per zone: each zone has its own base height, its own thickness\n" \
+    "     (flat stratus or tall cumulus), its own coverage and its own shape */\n" \
     "  vec2 q = p.xz*0.0021 + vec2(uTime*uCloudSpeed*0.0012, uTime*uCloudSpeed*0.0005);\n" \
     "  float r1=vn3(vec3(q,1.3)), r2=vn3(vec3(q*1.7+5.1,7.7)), r3=vn3(vec3(q*0.8+11.0,3.1));\n" \
     "  float yb=uCloudBase + (r1-0.5)*uCloudThick*0.9;\n" \

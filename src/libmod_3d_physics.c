@@ -35,7 +35,7 @@ typedef struct {
     int   in_water;          /* 1 = swimming (buoyancy instead of gravity)      */
     float water_y;           /* world Y of the water surface while in_water     */
     float swim_up;           /* extra upward stroke this frame (from jump key)  */
-    float push;              /* fuerza maxima al empujar cuerpos rigidos (N)   */
+    float push;              /* maximum force when pushing rigid bodies (N)   */
 } G3DChar;
 
 typedef struct { float mn[3], mx[3]; int active; } G3DBox;
@@ -56,7 +56,7 @@ int g3d_char_create(float x, float y, float z, float radius, float height) {
         c->height = height > 0.2f ? height : 1.8f;
         c->step = 0.5f;
         c->slope_cos = cosf(48.0f * 3.14159265f / 180.0f);
-        c->push = 200.0f;        /* aparta barriles ligeros; los pesados le frenan */
+        c->push = 200.0f;        /* pushes light barrels aside; heavy ones slow it down */
         c->active = 1;
         return i;
     }
@@ -91,9 +91,9 @@ void g3d_char_set_water(int id, int in_water, float surface_y) {
     g_chars[id].water_y = surface_y;
 }
 
-/* Fuerza maxima con la que el personaje empuja los cuerpos rigidos. Cuanto mas
-   pesado sea el cuerpo menos se movera, y siempre le corta el paso a el.
-   0 = no mueve nada (pero sigue chocando). */
+/* Maximum force with which the character pushes rigid bodies. The heavier the
+   body, the less it moves, and it always blocks the character's way.
+   0 = moves nothing (but still collides). */
 void g3d_char_set_push(int id, float fuerza) {
     if (id < 0 || id >= MAX_CHARS || !g_chars[id].active) return;
     g_chars[id].push = fuerza >= 0.0f ? fuerza : 0.0f;
@@ -142,9 +142,9 @@ int g3d_collider_add_box(float minx, float miny, float minz,
     }
     return -1;
 }
-/* Mover (o redimensionar) una caja ya puesta. Hace falta para lo que se mueve:
-   un NPC que patrulla y corta el paso lleva su caja pegada, en vez de sembrar el
-   mapa de cajas fijas. */
+/* Moving (or resizing) a box already placed. Needed for what moves: an NPC that
+   patrols and blocks the way carries its box with it, instead of littering the
+   map with fixed boxes. */
 void g3d_collider_set_box(int id, float minx, float miny, float minz,
                           float maxx, float maxy, float maxz) {
     if (id < 0 || id >= MAX_BOXES || !g_boxes[id].active) return;
@@ -161,7 +161,7 @@ void g3d_collider_remove_box(int id) {
     g_boxes[id].active = 0;
 }
 
-/* Para la malla de navegacion: recorre las cajas activas (0..g3d_collider_box_max()-1). */
+/* For the navigation mesh: walks the active boxes (0..g3d_collider_box_max()-1). */
 int g3d_collider_box_max(void) { return MAX_BOXES; }
 int g3d_collider_box_get(int id, float mn[3], float mx[3]) {
     if (id < 0 || id >= MAX_BOXES || !g_boxes[id].active) return 0;
@@ -395,7 +395,7 @@ void g3d_char_update(int id, float dt) {
         }
         c->px = nxp; c->pz = nzp;
 #ifdef USE_JOLT
-        if (1)                                       /* choca; y empuja si push>0 */
+        if (1)                                       /* collides; and pushes if push>0 */
             g3d_jolt_char_push(&c->px, c->py, &c->pz, c->radius, c->height,
                                c->vx, c->vz, c->push, dt);
 #endif
@@ -425,8 +425,8 @@ void g3d_char_update(int id, float dt) {
     float nlen = sqrtf(nx*nx + ny*ny + nz*nz); if (nlen < 1e-5f) nlen = 1.0f;
     float slope_y = ny / nlen;                                /* 1 = flat, small = steep */
     int steep = slope_y < c->slope_cos;
-    /* de pie sobre una superficie que NO es el terreno (una carretera, una plataforma sobre el relieve): la pendiente del
-       terreno de debajo no cuenta, si no el personaje resbala o se frena en una cuesta por la que la carretera es llana */
+    /* standing on a surface that is NOT the terrain (a road, a platform over the relief): the slope of the terrain
+       below does not count, otherwise the character slides or slows down on a hill where the road is flat */
     if (steep && c->py > g3d_scene_terrain_height(c->px, c->pz) + 0.25f) steep = 0;
 
     /* horizontal control: full control on walkable ground, momentum + light
@@ -470,7 +470,7 @@ void g3d_char_update(int id, float dt) {
 #endif
     c->px = nxp; c->pz = nzp;
 #ifdef USE_JOLT
-    if (1)                                           /* choca; y empuja si push>0 */
+    if (1)                                           /* collides; and pushes if push>0 */
         g3d_jolt_char_push(&c->px, c->py, &c->pz, c->radius, c->height,
                            c->vx, c->vz, c->push, dt);
 #endif
@@ -544,9 +544,9 @@ typedef struct {
     Quat  orient;            /* orientation (free tumble in the air)           */
     float avx, avy, avz;     /* angular velocity (rad/s)                       */
     float inv_inertia;       /* scalar inverse inertia (box approximation)     */
-    float lin_damp, ang_damp;/* resistencia del medio (0 = vacio, agua ~2.5)   */
-    float upright;           /* fuerza de adrizamiento (0 = no se endereza)   */
-    float buoy_y, buoy_dens; /* flotacion repartida (0 = no flota)            */
+    float lin_damp, ang_damp;/* drag of the medium (0 = vacuum, water ~2.5)   */
+    float upright;           /* righting strength (0 = does not right itself)   */
+    float buoy_y, buoy_dens; /* distributed buoyancy (0 = does not float)     */
     float ox, oy, oz;        /* body-centre -> model-origin offset (render)    */
     int   grounded;
     int   active;
@@ -585,8 +585,8 @@ void g3d_rigidbody_apply_impulse(int id, float ix, float iy, float iz) {
     b->vx += ix * b->inv_mass; b->vy += iy * b->inv_mass; b->vz += iz * b->inv_mass;
     if (iy > 0.0f) b->grounded = 0;
 }
-/* Flotacion repartida por el volumen sumergido (8 celdas), igual que en Jolt: el
-   par que endereza y el vuelco salen solos de donde empuja el agua. */
+/* Buoyancy spread over the submerged volume (8 cells), as in Jolt: the righting
+   torque and capsizing come out by themselves from where the water pushes. */
 void g3d_rigidbody_set_buoyancy(int id, float water_y, float rel_density) {
     if (id<0 || id>=MAX_BODIES || !g_bodies[id].active) return;
     g_bodies[id].buoy_y = water_y;
@@ -609,7 +609,7 @@ static void apply_buoyancy(float dt) {
             if (f <= 0.0f) continue; if (f > 1.0f) f = 1.0f;
             float J = cell * f * dt;                 /* impulso vertical */
             b->vy += J * b->inv_mass;
-            /* par = r x J, con J = (0,J,0)  ->  (-r.z*J, 0, +r.x*J) */
+            /* torque = r x J, with J = (0,J,0)  ->  (-r.z*J, 0, +r.x*J) */
             b->avx += (-r.z * J) * b->inv_inertia;
             b->avz += ( r.x * J) * b->inv_inertia;
         }
@@ -728,17 +728,17 @@ void g3d_rigidbody_step(float dt) {
         G3DBody *b = &g_bodies[i];
         if (!b->active || b->inv_mass == 0.0f) continue;
         b->vy -= g_gravity * dt;
-        /* Adrizamiento: par = cross(arriba_del_cuerpo, arriba_del_mundo). Eje y
-           magnitud salen a la vez y vale para cualquier orientacion. */
+        /* Righting: torque = cross(body_up, world_up). Axis and magnitude come out at
+           once and it works for any orientation. */
         if (b->upright > 0.0f) {
             Vec3 up = quat_rotate_vec3(b->orient, vec3_make(0.0f, 1.0f, 0.0f));
             /* cross(up, (0,1,0)) = (-up.z, 0, up.x) */
             float k = b->upright * b->inv_inertia * dt;
             b->avx += -up.z * k; b->avz += up.x * k;
         }
-        /* Resistencia del medio. En el aire es 0 y no cambia nada; en el agua
-           frena, que es lo que impide que un cuerpo que flota conserve su
-           velocidad horizontal para siempre y cruce el lago patinando. */
+        /* Drag of the medium. In the air it is 0 and changes nothing; in the water it
+           brakes, which is what keeps a floating body from keeping its horizontal
+           velocity forever and skating across the lake. */
         if (b->lin_damp > 0.0f) {
             float d = 1.0f - b->lin_damp * dt; if (d < 0.0f) d = 0.0f;
             b->vx *= d; b->vy *= d; b->vz *= d;

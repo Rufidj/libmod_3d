@@ -1,12 +1,12 @@
-/* El agua tiene que RODEAR las rocas, no atravesarlas.
-   Salpicar en la roca sin desviarse es un truco: se ve la espuma pero el rio
-   sigue pasando por dentro de la piedra. Lo que se mide aqui es la desviacion
-   de verdad, con las tres cosas que la delatan:
-     - dentro de la roca no queda agua corriendo
-     - aguas arriba se amontona (choca contra algo)
-     - y por los lados pasa mas que antes (se va por donde puede)
-   Se compara el MISMO cauce con y sin roca, asi que no hay forma de que pase
-   por casualidad. */
+/* Water must flow AROUND rocks, not through them.
+   Splashing on the rock without deflecting is a trick: the foam is visible but the river
+   still passes through the stone. What is measured here is the real
+   deflection, with the three things that reveal it:
+     - no running water remains inside the rock
+     - upstream it piles up (it hits something)
+     - and more passes along the sides than before (it goes where it can)
+   THE SAME channel is compared with and without a rock, so there is no way for it to pass
+   by chance. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -23,8 +23,8 @@ static void check(const char *w, int ok, const char *d) {
     if (!ok) fails++;
 }
 
-/* Cauce en pendiente de -x a +x, con un surco en z para que el agua vaya
-   concentrada y se note lo que hace al encontrarse la piedra. */
+/* Channel sloping from -x to +x, with a groove in z so the water stays
+   concentrated and what it does on meeting the stone is noticeable. */
 static void build_river(void) {
     for (int j = 0; j < S; j++)
         for (int i = 0; i < S; i++) {
@@ -35,9 +35,9 @@ static void build_river(void) {
         }
 }
 
-/* Agua en la banda de AL LADO de la roca. Dos puntos sueltos no valen: el
-   cauce es estrecho y el agua desviada se reparte, asi que lo que cuenta es
-   cuanta hay en toda la franja lateral. */
+/* Water in the band NEXT TO the rock. Two single points are not enough: the
+   channel is narrow and the deflected water spreads, so what counts is
+   how much there is in the whole side strip. */
 static float side_water(void) {
     double sum = 0.0;
     for (float x = -6.0f; x <= 6.0f; x += 1.0f)
@@ -62,48 +62,48 @@ static void run(float *out_depth, int n_samples, const float *rock) {
 int main(void) {
     char buf[220];
 
-    /* La roca: un bloque de 8x8 en mitad del cauce, en x=0. */
+    /* The rock: an 8x8 block in the middle of the channel, at x=0. */
     const float rock[4] = { -4.0f, -4.0f, 4.0f, 4.0f };
 
-    /* --- sin roca --- */
+    /* --- without rock --- */
     run(NULL, 0, NULL);
     float free_mid    = g3d_waterfield_depth_at(0.0f, 0.0f);
     float free_up     = g3d_waterfield_depth_at(-8.0f, 0.0f);
     float free_side   = side_water();
-    printf("cauce libre: centro=%.3f  arriba=%.3f  lados=%.3f\n",
+    printf("free channel: center=%.3f  upstream=%.3f  sides=%.3f\n",
            free_mid, free_up, free_side);
-    check("el rio corre por el centro", free_mid > 0.01f, NULL);
+    check("the river runs down the middle", free_mid > 0.01f, NULL);
 
-    /* --- con roca --- */
+    /* --- with rock --- */
     run(NULL, 0, rock);
     float rock_mid  = g3d_waterfield_depth_at(0.0f, 0.0f);
     float rock_up   = g3d_waterfield_depth_at(-8.0f, 0.0f);
     float rock_side = side_water();
-    printf("con roca:    centro=%.3f  arriba=%.3f  lados=%.3f\n",
+    printf("with rock:    center=%.3f  upstream=%.3f  sides=%.3f\n",
            rock_mid, rock_up, rock_side);
 
-    printf("1. el agua no atraviesa la piedra\n");
-    snprintf(buf, sizeof buf, "%.4f dentro de la roca (antes %.4f)", rock_mid, free_mid);
-    check("dentro no corre agua", rock_mid < free_mid * 0.35f, buf);
-    check("la celda queda marcada", g3d_waterfield_obstacle_at(0.0f, 0.0f) == 1, NULL);
-    check("y justo al lado no", g3d_waterfield_obstacle_at(0.0f, 7.0f) == 0, NULL);
+    printf("1. water does not go through the stone\n");
+    snprintf(buf, sizeof buf, "%.4f inside the rock (before %.4f)", rock_mid, free_mid);
+    check("no water runs inside", rock_mid < free_mid * 0.35f, buf);
+    check("the cell is marked", g3d_waterfield_obstacle_at(0.0f, 0.0f) == 1, NULL);
+    check("and the one right next to it is not", g3d_waterfield_obstacle_at(0.0f, 7.0f) == 0, NULL);
 
-    printf("2. se amontona aguas arriba\n");
-    snprintf(buf, sizeof buf, "%.4f -> %.4f justo delante de la roca", free_up, rock_up);
-    check("sube el nivel al chocar", rock_up > free_up * 1.05f, buf);
+    printf("2. it piles up upstream\n");
+    snprintf(buf, sizeof buf, "%.4f -> %.4f right in front of the rock", free_up, rock_up);
+    check("the level rises on impact", rock_up > free_up * 1.05f, buf);
 
-    printf("3. y se va por los lados\n");
-    snprintf(buf, sizeof buf, "%.3f -> %.3f de agua en la franja lateral", free_side, rock_side);
-    check("pasa mas agua por fuera", rock_side > free_side * 1.05f, buf);
+    printf("3. and it goes around the sides\n");
+    snprintf(buf, sizeof buf, "%.3f -> %.3f of water in the side strip", free_side, rock_side);
+    check("more water passes outside", rock_side > free_side * 1.05f, buf);
 
-    printf("4. quitar la roca lo deja como estaba\n");
+    printf("4. removing the rock leaves it as it was\n");
     g3d_waterfield_set_obstacles(NULL, 0);
-    check("se libera la celda", g3d_waterfield_obstacle_at(0.0f, 0.0f) == 0, NULL);
+    check("the cell is released", g3d_waterfield_obstacle_at(0.0f, 0.0f) == 0, NULL);
     g3d_waterfield_settle(60.0f);
     float back = g3d_waterfield_depth_at(0.0f, 0.0f);
-    snprintf(buf, sizeof buf, "%.4f (libre era %.4f)", back, free_mid);
-    check("el rio vuelve al centro", back > free_mid * 0.5f, buf);
+    snprintf(buf, sizeof buf, "%.4f (free was %.4f)", back, free_mid);
+    check("the river returns to the middle", back > free_mid * 0.5f, buf);
 
-    printf("\n%s (%d fallo%s)\n", fails ? "FALLOS" : "TODO OK", fails, fails == 1 ? "" : "s");
+    printf("\n%s (%d failure%s)\n", fails ? "FAILURES" : "ALL OK", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;
 }

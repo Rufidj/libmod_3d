@@ -20,8 +20,8 @@ int g3d_scene_impl_create(const char *name) {
         return -1;
     }
 
-    /* Reutiliza el hueco de una escena destruida (sus arrays se liberan y quedan a NULL): sin esto solo se podian crear 16 escenas
-       en toda la partida, y un juego que cambia de mapa a carrera y vuelta las gasta. */
+    /* Reuses the slot of a destroyed scene (its arrays are freed and left NULL): without this only 16 scenes could be
+       created in the whole session, and a game that switches from map to race and back uses them up. */
     int scene_id = -1;
     for (int i = 0; i < g_scene_count; i++)
         if (!g_scenes[i].entity_ids) { scene_id = i; break; }
@@ -60,15 +60,15 @@ int g3d_scene_impl_destroy(int scene_id) {
     G3DScene *scene = &g_scenes[scene_id];
 
     if (!scene->entity_ids)
-        return 0;                                  /* ya estaba destruida */
+        return 0;                                  /* already destroyed */
 
-    /* Las entidades de la escena se van con ella: si no, se quedan activas (y, p. ej., ocluyen lo de la escena siguiente) */
+    /* The scene's entities go with it: otherwise they stay active (and, e.g., occlude the next scene's content) */
     g3d_entity_impl_destroy_all_in_scene(scene_id);
 
-    /* Las luces de la escena se van con ella (si no, se quedan ocupando un hueco de luz para siempre) */
+    /* The scene's lights go with it (otherwise they keep a light slot taken forever) */
     while (scene->light_ids && scene->light_count > 0) {
         int lid = scene->light_ids[scene->light_count - 1];
-        if (!g3d_light_impl_destroy(lid)) {                     /* ya estaba apagada: se quita de la lista a mano */
+        if (!g3d_light_impl_destroy(lid)) {                     /* it was already off: removed from the list by hand */
             scene->light_ids[scene->light_count - 1] = -1; scene->light_count--;
         }
     }

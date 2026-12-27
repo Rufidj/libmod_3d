@@ -1,20 +1,20 @@
-/* g3d.h - API publica en C del motor 3D, sin dependencias de BennuGD.
+/* g3d.h - public C API of the 3D engine, without BennuGD dependencies.
 
-   Cada funcion G3D_XXX del .prg tiene aqui su g3d_xxx con los mismos parametros en
-   el mismo orden. Diferencias con el .prg:
-     - los angulos van en RADIANES (el .prg usa milesimas de grado; el modulo convierte);
-     - las cadenas son char * normales y los recursos (modelos, mallas, texturas) son
-       punteros donde la funcion C ya los usaba asi (p. ej. G3DMesh *).
-   Las funciones que el .prg llama de otra forma (G3D_SKY_ENABLE -> g3d_sky_set_enabled,
-   G3D_JOLT_GROUND -> g3d_jolt_set_ground) estan en libmod_3d_exports.h, tabla de nombres.
+   Every G3D_XXX function of the .prg has its g3d_xxx here with the same parameters in
+   the same order. Differences from the .prg:
+     - angles are in RADIANS (the .prg uses thousandths of a degree; the module converts);
+     - strings are plain char * and resources (models, meshes, textures) are pointers
+       where the C function already used them that way (e.g. G3DMesh *).
+   The functions the .prg calls by another name (G3D_SKY_ENABLE -> g3d_sky_set_enabled,
+   G3D_JOLT_GROUND -> g3d_jolt_set_ground) are in libmod_3d_exports.h, the name table.
 
-   Uso sin BennuGD (ver tools/g3d_demo/cubos.c):
-     1. crear una ventana con contexto OpenGL (SDL u otra);
-     2. rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops);   (libmod_3d_rhi.h)
-     3. g3d_engine_init(ancho, alto) y g3d_renderer_set_viewport_physical(0, 0, ancho, alto);
-     4. en cada fotograma: g3d_engine_render() y presentar.
-   El modulo de BennuGD (libmod_3d.c) hace exactamente eso y ademas sincroniza los
-   procesos (locales x/y/z/angle...) con las entidades. */
+   Use without BennuGD (see tools/g3d_demo/cubos.c):
+     1. create a window with an OpenGL context (SDL or other);
+     2. g3d_engine_init(width, height) and g3d_renderer_set_viewport_physical(0, 0, width, height)
+        (the renderer registers the GL backend of the RHI itself);
+     3. every frame: g3d_engine_render() and present.
+   The BennuGD module (libmod_3d.c) does exactly that and also syncs the processes
+   (locals x/y/z/angle...) with the entities. */
 #ifndef G3D_H
 #define G3D_H
 
@@ -82,7 +82,7 @@ int g3d_engine_render(void);
 int g3d_engine_initialized(void);
 G3DCamera *g3d_bgd_camera_get(int id);
 
-#ifdef USE_JOLT   /* solo con Jolt (libmod_3d_jolt.cpp) */
+#ifdef USE_JOLT   /* Jolt only (libmod_3d_jolt.cpp) */
 void  g3d_jolt_set_ground(int on);
 float g3d_jolt_ray_dist(float ox, float oy, float oz, float dx, float dy, float dz, float maxd);
 #endif
@@ -126,7 +126,7 @@ int64_t g3d_primitive_mountain(int grid, float world_size, float peak, float til
 int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *texture);
 int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled);
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture);
-int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relieve (POM) del mapa de alturas (tipo 4): profundidad en UV */
+int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relief (POM) of the height map (type 4): depth in UV */
 int64_t g3d_texture_load(const char *filename);
 int64_t g3d_load_tr(const char *filename);
 int64_t g3d_model_load_gltf(const char *filename);
@@ -154,7 +154,7 @@ float g3d_model_height(G3DModel *model);
 float g3d_model_size(G3DModel *model);
 int64_t g3d_model_submesh(G3DModel *model, int i);
 int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type);
-int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture);   /* por nombre de material (prefijo); tipo 4 = altura, texture 0 = desde el color */
+int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture);   /* by material name (prefix); type 4 = height, texture 0 = from the color */
 int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth);
 int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass, int64_t rock, int64_t snow, float scale);
 const char *g3d_model_submesh_material_name(G3DModel *model, int i);
@@ -205,7 +205,7 @@ int64_t g3d_set_smaa(int64_t enable);
 int64_t g3d_set_fsr(int on, float scale, float sharp);
 int64_t g3d_set_fsr3(int on, float scale, float sharp);   /* FSR 3.1 temporal: escala 0.5..1, nitidez 0..1 */
 int64_t g3d_set_dlss_model(int model);                     /* DLSS: 0 automatico, 1 ligero (CNN), 2 transformer */
-int64_t g3d_set_dlss(int on, int quality);                /* DLSS: 0 DLAA .. 4 ultra rendimiento; 1 = DLSS, 2 = FSR 3.1 en su lugar */
+int64_t g3d_set_dlss(int on, int quality);                /* DLSS: 0 DLAA .. 4 ultra performance; 1 = DLSS, 2 = FSR 3.1 instead */
 int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh);
 int64_t g3d_set_fsr_height(int on, int render_h, float sharp);
 int64_t g3d_render_width(void);
@@ -217,8 +217,8 @@ int64_t g3d_set_raytracing(int64_t enabled);
 int64_t g3d_set_auto_lights(float k);
 int64_t g3d_set_sky_occlusion(float k);
 int64_t g3d_raytracing_available(void);
-int64_t g3d_gpu_integrated(void);              /* 1 = grafica integrada o por software (para elegir calidad baja) */
-int64_t g3d_set_detail_cull(float px);           /* no dibujar lo que ocupe menos de px pixeles (en 1080 lineas); 0 = todo */
+int64_t g3d_gpu_integrated(void);              /* 1 = integrated or software GPU (to choose low quality) */
+int64_t g3d_set_detail_cull(float px);           /* do not draw what covers less than px pixels (at 1080 lines); 0 = everything */
 int64_t g3d_set_tonemap(int64_t mode);                       /* 0 recorte, 1 ACES, 2 AgX, 3 Khronos PBR Neutral */
 int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed);
 int64_t g3d_set_exposure_range(float min_ev, float max_ev);
@@ -226,10 +226,10 @@ int64_t g3d_set_grading(float temperature, float tint, float contrast, float sat
 int64_t g3d_set_lens(float vignette, float grain, float chromatic);
 int64_t g3d_set_lut(const char *path, float strength);
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
-int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = obturador de 180 grados */
-int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* haces de luz: sol con sombra y luces puntuales */
-int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* hasta donde llega en el cielo (120 m) */
-int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* cuanto dispersa cada fuente (1, 1, 1) */
+int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = 180 degree shutter */
+int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* light shafts: sun with shadow and point lights */
+int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* how far it reaches into the sky (120 m) */
+int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
 int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);
@@ -243,7 +243,7 @@ int64_t g3d_watersim_set_viscosity(float scale);
 int64_t g3d_water_set_caustics(float strength);
 int64_t g3d_water_set_inland(float waves);
 int64_t g3d_water_set_underwater_look(float visibility, float shafts);
-/* caja de agua que el campo no conoce (tanque de acuario bajo tierra): camara sumergida dentro y causticas */
+/* water box unknown to the field (aquarium tank underground): camera submerged inside and caustics */
 int64_t g3d_water_volume_add(float x0, float z0, float x1, float z1, float top, float bot, float caustics, float wobble, float r, float g, float b);
 int64_t g3d_water_volume_clear(void);
 float g3d_weather_puddle(float x, float z);
@@ -277,7 +277,7 @@ int64_t g3d_camera_set_projection(int64_t camera_id, int64_t projection_type);
 int64_t g3d_camera_set_fov(int64_t camera_id, float fov);
 int64_t g3d_camera_set_clip(int64_t camera_id, float near_d, float far_d);
 
-/* pantalla 3D con una textura GL ajena (en BennuGD2: la de un GRAPH) */
+/* 3D screen with an external GL texture (in BennuGD2: the one of a GRAPH) */
 int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, float rz, float hh,
                           unsigned int gl_texture, int tex_w, int tex_h);
 

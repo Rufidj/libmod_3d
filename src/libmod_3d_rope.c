@@ -1,13 +1,13 @@
 /*
- * libmod_3d_rope.c - Cuerdas (Verlet + distancias fijas), dibujadas como tubo.
+ * libmod_3d_rope.c - Ropes (Verlet + fixed distances), drawn as a tube.
  *
- * Es la hermana pequena de la tela: las mismas particulas y las mismas reglas,
- * pero en una fila. Se dibuja como un tubo de pocos lados en vez de una linea,
- * porque una linea de un pixel desaparece de canto y no recibe luz.
+ * The little sister of cloth: the same particles and the same rules,
+ * but in a single row. It is drawn as a tube with few sides instead of a line,
+ * because a one-pixel line vanishes edge-on and receives no light.
  */
 
 #include "libmod_3d_rope.h"
-#include "libmod_3d_cloth.h"     /* comparte los empujones (g3d_push_apply) */
+#include "libmod_3d_cloth.h"     /* shares the pushes (g3d_push_apply) */
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_scene.h"
@@ -20,14 +20,14 @@
 #include <SDL.h>
 
 #define MAX_ROPES 32
-#define LADOS     6          /* lados del tubo: con 6 ya parece redonda */
-#define ITERS     6          /* con el recorrido de extremo a extremo bastan pocas */
+#define LADOS     6          /* tube sides: with 6 it already looks round */
+#define ITERS     6          /* with the end-to-end sweep a few are enough */
 
 typedef struct {
     int active;
     int n;                   /* particulas */
-    float *carga;            /* peso colgado en cada punto (se gasta cada frame) */
-    float seg;               /* longitud de cada tramo */
+    float *carga;            /* weight hanging at each point (consumed every frame) */
+    float seg;               /* length of each segment */
     float radio;
     Vec3 *pos, *prev, *pinPos;
     unsigned char *pinned;
@@ -66,7 +66,7 @@ int g3d_rope_create(float ax, float ay, float az,
     Vec3 ab = vec3_sub(b, a);
     float dist = sqrtf(ab.x * ab.x + ab.y * ab.y + ab.z * ab.z);
     if (dist < 1e-4f) { ab = vec3_make(0.0f, -1.0f, 0.0f); dist = 1.0f; }
-    /* la cuerda mide MAS que la distancia entre extremos: por eso cuelga */
+    /* the rope is LONGER than the distance between its ends: that is why it sags */
     r->seg = (dist * (1.0f + holgura)) / segmentos;
 
     r->pos    = (Vec3 *)malloc(r->n * sizeof(Vec3));
@@ -77,15 +77,15 @@ int g3d_rope_create(float ax, float ay, float az,
     for (int i = 0; i < r->n; i++) {
         float t = (float)i / (r->n - 1);
         Vec3 p = vec3_add(a, vec3_scale(ab, t));
-        /* se empieza ya con algo de panza, asi no da el latigazo del primer frame */
+        /* it starts with some sag already, so it does not whip on the first frame */
         p.y -= sinf(t * 3.14159265f) * dist * holgura * 0.5f;
         r->pos[i] = r->prev[i] = r->pinPos[i] = p;
     }
-    /* los dos extremos, fijos: es lo normal en una cuerda tendida */
+    /* both ends pinned: the normal case for a stretched rope */
     r->pinned[0] = 1;
     r->pinned[r->n - 1] = 1;
 
-    /* ---- la malla: un anillo de LADOS vertices por particula ---- */
+    /* ---- the mesh: a ring of SIDES vertices per particle ---- */
     int nv = r->n * LADOS;
     int ni = (r->n - 1) * LADOS * 6;
     G3DVertex *verts = (G3DVertex *)calloc(nv, sizeof(G3DVertex));
@@ -145,8 +145,8 @@ void g3d_rope_set_texture(int rope, unsigned int gl_handle) {
     Rope *r = get(rope); if (!r) return;
     G3DMaterial *m = g3d_material_impl_get(r->material);
     if (!m) return;
-    /* igual que la tela: se envuelve el handle de GL en una textura ligera para
-       que el pintado la pueda enganchar */
+    /* same as cloth: the GL handle is wrapped in a light texture so that
+       drawing can pick it up */
     static G3DTexture wrap[MAX_ROPES];
     wrap[rope].gl_handle = gl_handle;
     wrap[rope].gpu_uploaded = 1;
@@ -164,8 +164,8 @@ int g3d_rope_point(int rope, int punto, float *x, float *y, float *z) {
     return 1;
 }
 
-/* Acerca dos particulas a su distancia de reposo (la mitad cada una, o toda si
-   la otra esta clavada). */
+/* Brings two particles to their rest distance (half each, or all of it if
+   the other one is pinned). */
 static void satisfy(Rope *r, int a, int b) {
     Vec3 d = vec3_sub(r->pos[b], r->pos[a]);
     float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -183,12 +183,12 @@ void g3d_rope_update(int rope, float dt) {
     if (dt <= 0.0f) dt = 1.0f / 60.0f;
     if (dt > 0.05f) dt = 0.05f;
 
-    /* ---- Verlet: gravedad y viento ---- */
+    /* ---- Verlet: gravity and wind ---- */
     for (int i = 0; i < r->n; i++) {
         if (r->pinned[i]) { r->pos[i] = r->prev[i] = r->pinPos[i]; continue; }
         Vec3 p = r->pos[i];
         Vec3 v = vec3_scale(vec3_sub(p, r->prev[i]), r->damp);
-        /* la gravedad, el viento y LO QUE CUELGUE de este punto */
+        /* gravity, wind and WHATEVER HANGS from this point */
         Vec3 acc = vec3_make(r->wind.x * r->windStr,
                              -r->gravity - r->carga[i] + r->wind.y * r->windStr,
                              r->wind.z * r->windStr);
@@ -196,22 +196,22 @@ void g3d_rope_update(int rope, float dt) {
         r->pos[i] = vec3_add(vec3_add(p, v), vec3_scale(acc, dt * dt));
     }
 
-    /* ---- las distancias, varias pasadas ----
-       De ida Y DE VUELTA: recorriendo en un solo sentido, la correccion tarda
-       muchas pasadas en llegar de un extremo al otro y la cuerda se estira -- una
-       cuerda tirante quedaba colgando mas de una unidad, o sea con panza de cable
-       flojo. Alternando sentidos converge en muchas menos vueltas. */
+    /* ---- the distances, several passes ----
+       Forwards AND BACKWARDS: sweeping in a single direction, the correction takes
+       many passes to travel from one end to the other and the rope stretches -- a
+       taut rope sagged more than one unit, like a slack cable. Alternating
+       directions converges in far fewer iterations. */
     for (int it = 0; it < ITERS; it++) {
         for (int i = 0; i < r->n - 1; i++) satisfy(r, i, i + 1);
         for (int i = r->n - 2; i >= 0; i--) satisfy(r, i, i + 1);
         for (int i = 0; i < r->n; i++) if (r->pinned[i]) r->pos[i] = r->pinPos[i];
     }
-    /* ---- y el recorrido de extremo a extremo (FABRIK) ----
-       Empujar particula a particula converge muy despacio en una cadena: con 40
-       vueltas una cuerda TIRANTE seguia cediendo media unidad, o sea con panza de
-       cable flojo. Recorriendola entera desde un extremo y colocando cada
-       particula a su distancia exacta de la anterior, el largo se respeta de una
-       pasada. Se hace en los dos sentidos y se repite un par de veces. */
+    /* ---- and the end-to-end sweep (FABRIK) ----
+       Pushing particle by particle converges very slowly on a chain: with 40
+       iterations a TAUT rope still gave half a unit, like a slack cable. Walking
+       the whole rope from one end and placing each particle at its exact
+       distance from the previous one, the length holds in a single pass. It is
+       done in both directions and repeated a couple of times. */
     for (int pas = 0; pas < 3; pas++) {
         if (r->pinned[r->n - 1]) r->pos[r->n - 1] = r->pinPos[r->n - 1];
         for (int i = r->n - 2; i >= 0; i--) {
@@ -231,52 +231,51 @@ void g3d_rope_update(int rope, float dt) {
         }
     }
 
-    /* ---- ajuste global del largo ----
-       Medido: tras resolver, una cuerda tirante de 20 media 20.06 -- un 0.3% de
-       mas. Parece nada, pero en una cuerda casi tensa ese 0.3% son 0.67 de panza:
-       la curva de una cadena es asi de sensible al largo. Ningun numero de
-       pasadas locales lo quita (40 vueltas la dejaban en 0.64), asi que se corrige
-       de una vez: se mide el largo total y, si se ha pasado, se encogen TODOS los
-       tramos en la misma proporcion, reconstruyendo desde los dos extremos y
-       promediando (con los dos extremos clavados, reconstruir solo desde uno
-       dejaria el otro fuera de su sitio). */
+    /* ---- global length adjustment ----
+       Measured: after solving, a taut rope of 20 measured 20.06 -- 0.3% too
+       long. Looks like nothing, but on a nearly tight rope that 0.3% is 0.67 of sag:
+       a catenary is that sensitive to length. No number of local passes removes
+       it (40 iterations left it at 0.64), so it is corrected at once: the total
+       length is measured and, if too long, ALL segments shrink by the same ratio,
+       rebuilding from both ends and averaging (with both ends pinned, rebuilding
+       from only one would leave the other out of place). */
     if (r->pinned[0] && r->pinned[r->n - 1]) {
         Vec3 a = r->pinPos[0], b = r->pinPos[r->n - 1];
         Vec3 ab = vec3_sub(b, a);
         float vano = sqrtf(ab.x * ab.x + ab.y * ab.y + ab.z * ab.z);
         float rest = r->seg * (r->n - 1);
-        /* Si la cuerda NO da mas de si que el vano, la solucion exacta es la
-           RECTA: no hay largo sobrante con el que hacer panza. El solucionador
-           deja siempre un pelin de estirado (medido: 0.3%) y en una cuerda tensa
-           ese pelin se ve como media unidad de panza. Aqui se la lleva a la recta
-           TIRANDO, no clavando: el viento y los empujones la separan y ella
-           vuelve, que es como se porta una cuerda tensa de verdad. */
+        /* If the rope is NO longer than the span, the exact solution is the
+           STRAIGHT line: there is no spare length to sag with. The solver
+           always leaves a tiny bit of stretch (measured: 0.3%) and on a tight rope
+           that tiny bit shows as half a unit of sag. Here it is brought to the
+           straight line by PULLING, not pinning: wind and pushes move it away and it
+           comes back, which is how a really tight rope behaves. */
         if (rest <= vano * 1.002f && vano > 1e-4f) {
             for (int i = 1; i < r->n - 1; i++) {
                 if (r->pinned[i]) continue;
                 float t = (float)i / (r->n - 1);
                 Vec3 recta = vec3_add(a, vec3_scale(ab, t));
-                /* Donde cuelga peso se tira MENOS de la recta: por eso una cuerda
-                   tensa se comba justo donde le has colgado algo, y vuelve a
-                   quedarse recta si lo quitas. */
+                /* Where weight hangs it is pulled LESS towards the straight line: that is why a
+                   tight rope bends just where something hangs from it, and becomes
+                   straight again when it is removed. */
                 float k = 0.55f / (1.0f + r->carga[i] * 8.0f);
                 r->pos[i] = vec3_add(vec3_scale(r->pos[i], 1.0f - k), vec3_scale(recta, k));
             }
         }
     }
 
-    /* ---- lo que pase la aparta (los mismos empujones que las telas) ---- */
+    /* ---- whatever passes pushes it aside (the same pushes as cloth) ---- */
     g3d_push_caducar();
     for (int i = 0; i < r->n; i++) {
         if (r->pinned[i]) continue;
         g3d_push_apply(&r->pos[i].x, &r->pos[i].y, &r->pos[i].z);
     }
 
-    /* la carga se gasta: quien cuelgue algo lo dice cada frame, y si deja de
-       decirlo la cuerda se recupera sola */
+    /* the load is consumed: whoever hangs something says so every frame, and if it
+       stops saying so the rope recovers by itself */
     for (int i = 0; i < r->n; i++) r->carga[i] *= 0.5f;
 
-    /* ---- el tubo: un anillo por particula, orientado segun la cuerda ---- */
+    /* ---- the tube: one ring per particle, oriented along the rope ---- */
     if (!r->mesh || !r->mesh->vertices) return;
     for (int i = 0; i < r->n; i++) {
         Vec3 t;
@@ -285,8 +284,8 @@ void g3d_rope_update(int rope, float dt) {
         else                      t = vec3_sub(r->pos[i + 1], r->pos[i - 1]);
         float tl = sqrtf(t.x * t.x + t.y * t.y + t.z * t.z);
         if (tl < 1e-6f) t = vec3_make(0, 1, 0); else t = vec3_scale(t, 1.0f / tl);
-        /* un lado cualquiera perpendicular: si la cuerda va casi vertical, se
-           coge otro de referencia o el producto vectorial se va a cero */
+        /* any perpendicular side: if the rope is almost vertical, another
+           reference is taken or the cross product goes to zero */
         Vec3 ref = (fabsf(t.y) > 0.9f) ? vec3_make(1, 0, 0) : vec3_make(0, 1, 0);
         Vec3 s = vec3_make(t.y * ref.z - t.z * ref.y,
                            t.z * ref.x - t.x * ref.z,
@@ -305,22 +304,22 @@ void g3d_rope_update(int rope, float dt) {
             v->position[0] = p.x; v->position[1] = p.y; v->position[2] = p.z;
             v->normal[0] = nrm.x; v->normal[1] = nrm.y; v->normal[2] = nrm.z;
             v->texcoord[0] = (float)l / LADOS;
-            v->texcoord[1] = (float)i * r->seg;   /* la textura se repite a lo largo */
+            v->texcoord[1] = (float)i * r->seg;   /* the texture repeats along it */
         }
     }
-    /* La caja envolvente TIENE que rehacerse: la malla nace con los vertices a
-       cero y, si no se actualiza, el recorte por visibilidad se cree que la cuerda
-       esta en el origen del mundo y la descarta -- se veia solo cuando el origen
-       caia en pantalla, y en el juego no se veia nunca. La tela ya lo hacia. */
+    /* The bounding box MUST be rebuilt: the mesh is born with all vertices at
+       zero and, if not updated, visibility culling thinks the rope is at the
+       world origin and discards it -- it was only seen when the origin was on
+       screen, and in the game it was never seen. Cloth already did this. */
     g3d_mesh_calculate_bounds(r->mesh);
     g3d_mesh_update_gpu(r->mesh);
 }
 
 void g3d_rope_destroy(int rope) {
     Rope *r = get(rope); if (!r) return;
-    /* Sin esto la cuerda dejaba de simularse pero se quedaba pintada y quieta
-       en la escena para siempre -- borrarla en el editor no la hacia
-       desaparecer hasta reiniciar. */
+    /* Without this the rope stopped simulating but stayed drawn and still
+       in the scene forever -- deleting it in the editor did not make it
+       disappear until restarting. */
     g3d_entity_impl_destroy(r->entity);
     free(r->pos); free(r->prev); free(r->pinPos); free(r->pinned); free(r->carga);
     r->active = 0;

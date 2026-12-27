@@ -2,7 +2,7 @@
  * libmod_3d_particles.c - point-sprite particle system
  */
 
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "libmod_3d_particles.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_math.h"
@@ -37,7 +37,7 @@ static const char *part_vert =
     "uniform mat4 uProjection;\n"
     "uniform float uSize;\n"
     "uniform float uViewportH;\n"
-    "uniform float uGrowth;\n"         /* el tamano crece con la edad (humo): x(1+uGrowth) al morir */
+    "uniform float uGrowth;\n"         /* the size grows with age (smoke): x(1+uGrowth) at death */
     "out float vLife;\n"
     "void main() {\n"
     "    vLife = life;\n"
@@ -82,8 +82,8 @@ typedef struct {
     float life;             /* full lifetime */
     float floor_y;          /* particles below this respawn (vanish) */
     float color[3];
-    float rate;             /* 0..1: parte de las particulas que renacen al morir (0 = el emisor se apaga poco a poco) */
-    float growth;           /* tamano extra al final de la vida */
+    float rate;             /* 0..1: share of particles reborn when they die (0 = the emitter dies out little by little) */
+    float growth;           /* extra size at the end of life */
     float alpha;            /* opacidad maxima */
     int count;
     Particle *pool;
@@ -108,7 +108,7 @@ static struct {
     int active;
 } g_drops[G3D_MAX_DROPS];
 static int g_drops_inited = 0;
-static struct rhi_geometry *pt_geo(size_t bytes, struct rhi_buffer **vb) {   /* x,y,z + vida normalizada, dinamica */
+static struct rhi_geometry *pt_geo(size_t bytes, struct rhi_buffer **vb) {   /* x,y,z + normalized life, dynamic */
     int comps[2] = {3, 1};
     return rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, bytes, 2, comps, vb);
 }
@@ -279,7 +279,7 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
         if (!e->active)
             continue;
 #ifdef __PROSPERO__
-        {   /* lejos de la camara no se ve: ni se simula ni se sube ni se dibuja (cada subida y dibujo cuestan mucho en la consola) */
+        {   /* far from the camera it is not seen: neither simulated nor uploaded nor drawn (each upload and draw costs a lot on the console) */
             float cx = camera->position.x - e->ox, cy = camera->position.y - e->oy, cz = camera->position.z - e->oz;
             float lim = 90.0f + e->ex + e->ey + e->ez;
             if (cx * cx + cy * cy + cz * cz > lim * lim) continue;
@@ -289,7 +289,7 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
         int n = 0;
         for (int i = 0; i < e->count; i++) {
             Particle *p = &e->pool[i];
-            if (p->life <= -1.0f) {                    /* apagada: solo renace si el emisor emite */
+            if (p->life <= -1.0f) {                    /* off: only reborn if the emitter emits */
                 if (e->rate <= 0.0f || frand() > e->rate * dt / (e->life > 0.01f ? e->life : 0.01f) * 2.0f) continue;
                 respawn(e, p);
             }
@@ -310,7 +310,7 @@ void g3d_particles_update_render(G3DCamera *camera, int flip_y) {
         }
 
 #ifdef __PROSPERO__
-        /* buffer nuevo en cada subida: si la GPU aun usa el del fotograma anterior, SubData la esperaba (varios ms) */
+        /* a new buffer on each upload: if the GPU still uses the previous frame's, SubData waited for it (several ms) */
         if (n == 0) continue;
         rhi_buffer_respecify(e->rvb, (size_t)n * sizeof(float), e->buffer);
 #else

@@ -1,4 +1,4 @@
-/* Nada de la API vieja debe seguir dibujando cuando existe el campo unificado. */
+/* Nothing from the old API must keep drawing when the unified field exists. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -26,11 +26,11 @@ int main(void){
     SDL_GLContext c=SDL_GL_CreateContext(w);
     char buf[160];
 
-    printf("1. un script SIN terreno pide mar -> debe salir agua nueva\n");
+    printf("1. a script WITHOUT terrain asks for sea -> new water must appear\n");
     g3d_water_create(0.0f, 2000.0f, 200);
-    check("el campo arranca igualmente (mar abierto)", g3d_waterfield_active()==1, "");
+    check("the field starts anyway (open sea)", g3d_waterfield_active()==1, "");
 
-    printf("2. con terreno: lago y rio van al campo, no a mallas viejas\n");
+    printf("2. with terrain: lake and river go to the field, not to old meshes\n");
     g3d_waterfield_shutdown();
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float x=(float)i-64,z=(float)j-64; float r=sqrtf(x*x+z*z);
@@ -38,20 +38,20 @@ int main(void){
     }
     G3DMesh*tm=g3d_primitive_terrain_from_heights(S,WS,terr,1.0f);
     g3d_scene_set_terrain_collider(tm);
-    check("lago manual sin campo previo lo arranca",
+    check("a manual lake without a previous field starts it",
           g3d_lake_add(0.0f,0.0f,4.0f,3.0f)==0 && g3d_waterfield_active()==1, "");
-    snprintf(buf,sizeof buf,"nivel=%.2f",g3d_waterfield_level_at(0,0));
-    check("el lago esta en el campo", g3d_waterfield_level_at(0,0)>G3D_NO_WATER_TEST, buf);
-    check("NO se creo ninguna zona fluida vieja", g3d_fluid_count()==0, "");
+    snprintf(buf,sizeof buf,"level=%.2f",g3d_waterfield_level_at(0,0));
+    check("the lake is in the field", g3d_waterfield_level_at(0,0)>G3D_NO_WATER_TEST, buf);
+    check("NO old fluid zone was created", g3d_fluid_count()==0, "");
 
-    printf("3. cascada manual -> manantial en el campo, sin cintas viejas\n");
+    printf("3. manual waterfall -> spring in the field, without old ribbons\n");
     g3d_flow_clear();
     int before=g3d_waterfield_spring_count();
     g3d_waterfall_add(20.0f, 8.0f, 0.0f, 30.0f, 0.0f, 4.0f, 0.0f);
-    snprintf(buf,sizeof buf,"manantiales %d -> %d",before,g3d_waterfield_spring_count());
-    check("la cascada manual crea un manantial",
+    snprintf(buf,sizeof buf,"springs %d -> %d",before,g3d_waterfield_spring_count());
+    check("the manual waterfall creates a spring",
           g3d_waterfield_spring_count()==before+1, buf);
 
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

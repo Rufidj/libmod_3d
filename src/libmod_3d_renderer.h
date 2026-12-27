@@ -81,8 +81,8 @@ typedef struct {
     float fog_end;
 
     /* Shadow mapping: light-space view-projection from the last shadow pass */
-    Mat4 light_space_matrix;      /* sombra del sol: cascada cercana (en el atlas, izquierda) */
-    Mat4 light_space_matrix2;     /* cascada lejana (arriba a la derecha del atlas); ver g3d_renderer_shadow_pass */
+    Mat4 light_space_matrix;      /* sun shadow: near cascade (in the atlas, left) */
+    Mat4 light_space_matrix2;     /* far cascade (top right of the atlas); see g3d_renderer_shadow_pass */
 
     /* Dynamic shadow maps for up to 4 spot/point lights (torches/flashlight) */
     uint32_t spot_shadow_framebuffer[4];
@@ -198,13 +198,13 @@ void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* world-space volumetric low clouds */
-void g3d_renderer_volfog_pass(void);                    /* niebla volumetrica (haces de luz) */
-/* Niebla volumetrica: densidad (extincion por metro bajo `height`), altura de la capa, caida por metro por encima (0 = uniforme),
-   anisotropia (0 = igual en todas direcciones, 0.6 = brilla mirando hacia la luz). */
+void g3d_renderer_volfog_pass(void);                    /* volumetric fog (light shafts) */
+/* Volumetric fog: density (extinction per meter below `height`), height of the layer, falloff per meter above it
+   (0 = uniform), anisotropy (0 = the same in every direction, 0.6 = glows when looking towards the light). */
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
-void g3d_renderer_set_volumetric_fog_distance(float dist);   /* hasta donde se recorre el rayo en el cielo (120 m) */
-void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* cuanto dispersa cada fuente (1, 1, 1) */
-void g3d_renderer_rt_refl_pass(void);                    /* reflejos por rayos del suelo mojado (Vulkan + ray_query) */
+void g3d_renderer_set_volumetric_fog_distance(float dist);   /* how far the ray is walked in the sky (120 m) */
+void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* how much each source scatters (1, 1, 1) */
+void g3d_renderer_rt_refl_pass(void);                    /* ray traced reflections of the wet ground (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 
 /* Enable/disable features */
@@ -287,16 +287,16 @@ uint32_t g3d_renderer_get_culled_entities(void);
 void g3d_renderer_draw_bounding_box(Vec3 min, Vec3 max, Vec3 color);
 void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color);
 
-/* Bandera del anfitrion: si vale 1 al dibujar, el motor borra la pantalla y la pone a 0. */
+/* Host flag: if it is 1 when drawing, the engine clears the screen and sets it to 0. */
 void g3d_renderer_set_deferred_clear_flag(int *flag);
 
 #ifdef __cplusplus
 }
 #endif
 
-/* Reloj de los efectos (agua, fuego, particulas, cascadas, vegetacion, cielo...): milisegundos como SDL_GetTicks,
-   pero con escala. 0 = todo quieto (modo foto, pausa), 0.25 = camara lenta, 1 = normal. */
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+/* Effects clock (water, fire, particles, waterfalls, vegetation, sky...): milliseconds like SDL_GetTicks, but with
+   a scale. 0 = everything still (photo mode, pause), 0.25 = slow motion, 1 = normal. */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 void g3d_set_time_scale(float s);
 float g3d_get_time_scale(void);
 

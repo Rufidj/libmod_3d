@@ -15,8 +15,9 @@ extern "C" {
 
 /* Create a unit cube (1x1x1) centered at origin */
 G3DMesh *g3d_primitive_create_cube(void);
-/* Columna: caja de 1x1 de base y `blocks` de alto (centrada en el origen), con las caras laterales repitiendo la textura una vez por bloque
-   (v de 0 a blocks): una pila de bloques en UNA sola malla (translucida no acumula capas, y gasta una entidad en vez de `blocks`). */
+/* Column: box with a 1x1 base and `blocks` high (centered at the origin), with the side faces repeating the texture once
+   per block (v from 0 to blocks): a stack of blocks in ONE single mesh (translucent, it does not pile up layers, and it
+   uses one entity instead of `blocks`). */
 G3DMesh *g3d_primitive_create_column(int blocks);
 G3DMesh *g3d_primitive_create_wedge(void);
 

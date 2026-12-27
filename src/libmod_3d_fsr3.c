@@ -1,13 +1,13 @@
 /*
- * libmod_3d_fsr3.c - AMD FSR 3.1 (reescalado temporal) sobre el RHI. Ver libmod_3d_fsr3.h.
+ * libmod_3d_fsr3.c - AMD FSR 3.1 (temporal upscaling) on the RHI. See libmod_3d_fsr3.h.
  *
- * Es el host de FidelityFX (ffx_fsr3upscaler.cpp del SDK v1.1.4) reducido a lo que usa el motor: mismos recursos, mismas
- * limpiezas y el mismo orden de pasadas, con constantes y enlaces resueltos aqui. Diferencias:
- *   - profundidad de OpenGL (ndc z en [-1, 1] guardada en [0, 1]): los factores de profundidad->distancia salen de la
- *     proyeccion de la camara en vez de near/far con la formula de D3D;
- *   - las imagenes de 8 bits de AMD (acumulacion, bloqueos, mascaras) son de 16 bits flotantes (GL no ofrece r8 de escritura
- *     en todos los drivers y el RHI no las tiene);
- *   - Lanczos aproximado (sin tabla) y sin mascara reactiva ni de transparencia (por ahora valen 0).
+ * It is the FidelityFX host (ffx_fsr3upscaler.cpp of SDK v1.1.4) reduced to what the engine uses: the same resources,
+ * the same clears and the same pass order, with constants and bindings resolved here. Differences:
+ *   - OpenGL depth (ndc z in [-1, 1] stored in [0, 1]): the depth->distance factors come from the camera projection
+ *     instead of near/far with the D3D formula;
+ *   - AMD's 8-bit images (accumulation, locks, masks) are 16-bit float (GL does not offer writable r8 on every driver
+ *     and the RHI does not have them);
+ *   - approximate Lanczos (no table) and no reactive nor transparency mask (they are 0 for now).
  */
 #include "libmod_3d_fsr3.h"
 #include "libmod_3d_log.h"
@@ -32,16 +32,16 @@ static struct {
     int reset_req;
     int failed;
     G3DShaderProgram *pass[G3D_FSR3_PASS_COUNT];
-    G3DShaderProgram *clr_f[4], *clr_u;   /* limpieza de imagenes: r16f, rg16f, rgba16f/rgba32f, r32f / r32ui */
+    G3DShaderProgram *clr_f[4], *clr_u;   /* image clears: r16f, rg16f, rgba16f/rgba32f, r32f / r32ui */
     rhi_texture *t[T_COUNT];
     int spd_levels;
-    int rw, rh, ow, oh;                   /* tamanos con los que se crearon los recursos */
-    int prw, prh, pow_, poh;              /* los del fotograma anterior */
+    int rw, rh, ow, oh;                   /* sizes the resources were created with */
+    int prw, prh, pow_, poh;              /* those of the previous frame */
     unsigned int frame;                   /* recursos par/impar */
     float frame_index, phase_count;
     float jx, jy, pjx, pjy;
     int first;
-    /* lo enlazado en la pasada en curso */
+    /* what is bound in the current pass */
     rhi_texture *color, *depth, *motion;
 } F = { 0, 0.67f, 0.0f, 1 };
 
@@ -122,7 +122,7 @@ static int ensure_resources(int rw, int rh, int ow, int oh) {
     return 1;
 }
 
-/* ---- limpieza de imagenes (los "clear jobs" del host de AMD) ---- */
+/* ---- image clears (the "clear jobs" of AMD's host) ---- */
 static const char *clr_src_fmt =
     "#version 430 core\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -171,7 +171,7 @@ static int init_programs(void) {
     return 1;
 }
 
-/* recurso de AMD (nombre de la tabla generada) -> textura de este fotograma */
+/* AMD resource (name in the generated table) -> texture of this frame */
 static rhi_texture *res(const char *n, int odd) {
 #define IS(x) (!strcmp(n, x))
     if (IS("INPUT_COLOR")) return F.color;
@@ -196,7 +196,7 @@ static rhi_texture *res(const char *n, int odd) {
     return NULL;
 #undef IS
 }
-/* SRV y UAV del mismo nombre con historial: se lee el del fotograma anterior y se escribe el otro */
+/* SRV and UAV of the same name with history: the previous frame's is read and the other is written */
 static rhi_texture *res_srv(const char *n, int odd) {
     if (!strcmp(n, "ACCUMULATION")) return F.t[odd ? T_ACC_2 : T_ACC_1];
     if (!strcmp(n, "INTERNAL_UPSCALED")) return F.t[odd ? T_UPSCALED_2 : T_UPSCALED_1];
@@ -251,7 +251,7 @@ static void run_pass(int id, const Consts *c, int odd, int gx, int gy) {
     for (int i = 0; i < ps->ntex; i++) {
         rhi_texture *t = res_srv(ps->tex[i].res, odd);
         if (!t) t = F.t[T_ZERO];
-        rhi_texture_bind(t, 8 + i);                       /* unidades 8.. : no pisar las que el renderer usa para la escena */
+        rhi_texture_bind(t, 8 + i);                       /* units 8.. : do not overwrite those the renderer uses for the scene */
         rhi_uniform_int(p->rhi, ps->tex[i].glsl, 8 + i);
     }
     for (int i = 0; i < ps->nimg; i++) {
@@ -290,15 +290,15 @@ void *g3d_fsr3_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
     c.upscaleSize[0] = (float)ow; c.upscaleSize[1] = (float)oh;
     c.prevUpscaleSize[0] = (float)(F.pow_ ? F.pow_ : ow); c.prevUpscaleSize[1] = (float)(F.poh ? F.poh : oh);
     c.maxRenderSize[0] = (float)rw; c.maxRenderSize[1] = (float)rh; c.maxUpscaleSize[0] = (float)ow; c.maxUpscaleSize[1] = (float)oh;
-    /* distancia = [1] / (d - [0]) con d la profundidad guardada [0,1] de una proyeccion de OpenGL:
-       ndc = 2d - 1, distancia = m14 / (ndc + m10) -> [0] = (1 - m10) / 2, [1] = m14 / 2 */
+    /* distance = [1] / (d - [0]) with d the stored depth [0,1] of an OpenGL projection:
+       ndc = 2d - 1, distance = m14 / (ndc + m10) -> [0] = (1 - m10) / 2, [1] = m14 / 2 */
     c.devToView[0] = (1.0f - proj.m[10]) * 0.5f;
     c.devToView[1] = proj.m[14] * 0.5f;
     if (proj.m[11] == 0.0f) { c.devToView[0] = -1e6f; c.devToView[1] = 1e6f; }   /* ortografica: distancia casi constante */
     c.devToView[2] = proj.m[0] != 0.0f ? 1.0f / fabsf(proj.m[0]) : 1.0f;
     c.devToView[3] = proj.m[5] != 0.0f ? 1.0f / fabsf(proj.m[5]) : 1.0f;
     c.jitter[0] = F.jx; c.jitter[1] = F.jy; c.prevJitter[0] = F.pjx; c.prevJitter[1] = F.pjy;
-    c.mvScale[0] = 1.0f; c.mvScale[1] = 1.0f;                     /* los vectores ya vienen en UV */
+    c.mvScale[0] = 1.0f; c.mvScale[1] = 1.0f;                     /* the vectors already come in UV */
     c.downscale[0] = (float)rw / (float)ow; c.downscale[1] = (float)rh / (float)oh;
     c.tanHalfFov = c.devToView[2];                                 /* tan(fov horizontal / 2) = 1 / m0 */
     int phases = g3d_fsr3_jitter_phases(rw, ow);
@@ -312,7 +312,7 @@ void *g3d_fsr3_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
     c.frameIndex = F.frame_index;
     c.velocityFactor = 1.0f; c.reactivenessScale = 1.0f; c.shadingChangeScale = 1.0f;
     c.accAddedPerFrame = 1.0f / 3.0f; c.minDisocclusionAcc = -1.0f / 3.0f;
-    /* SPD de la piramide de luma: teselas de 64x64 del render */
+    /* SPD of the luma pyramid: 64x64 tiles of the render */
     int sgx = (rw - 1) / 64 + 1, sgy = (rh - 1) / 64 + 1;
     { int r = rw > rh ? rw : rh; float l = floorf(log2f((float)r)); c.spdMips = l < 12.0f ? l : 12.0f; }
     c.spdNumGroups = (float)(sgx * sgy); c.spdRenderSize[0] = (float)rw; c.spdRenderSize[1] = (float)rh;
@@ -331,7 +331,7 @@ void *g3d_fsr3_dispatch(void *color, void *depth, void *motion, int rw, int rh, 
         for (int l = 0, w = hw, h = hh; l < F.spd_levels; l++, w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1) clear_tex(F.t[T_SPD_MIPS], l, w, h, 0, 0, 0, 0);
         clear_tex(F.t[T_FRAME_INFO], 0, 1, 1, -1.0f, 1.0f, 0.0f, 0.0f);
     }
-    clear_tex(F.t[T_RECON_DEPTH], 0, rw, rh, 1.0f, 1.0f, 1.0f, 1.0f);    /* bits de 1.0f: la profundidad mas lejana */
+    clear_tex(F.t[T_RECON_DEPTH], 0, rw, rh, 1.0f, 1.0f, 1.0f, 1.0f);    /* bits of 1.0f: the farthest depth */
     clear_tex(F.t[T_SPD_ATOMIC], 0, 1, 1, 0, 0, 0, 0);
     for (int l = 0, w = hw, h = hh; l < F.spd_levels; l++, w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1) clear_tex(F.t[T_SPD_MIPS], l, w, h, 0, 0, 0, 0);
     g3d_shader_image_barrier();

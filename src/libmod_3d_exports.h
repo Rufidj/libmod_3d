@@ -19,8 +19,8 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     /* 3D */
     { "C_3D",                   TYPE_QWORD, C_3D},
 #ifdef __BGD3__
-    /* Plataformas que el motor soporta y BennuGD3 aun no define (mismos valores que BennuGD2), para que los
-       juegos que comparan os_id con ellas compilen igual en los dos. */
+    /* Platforms the engine supports and BennuGD3 does not define yet (same values as BennuGD2), so games
+       that compare os_id with them compile the same in both. */
     { "OS_PS5",                 TYPE_QWORD, 1006},
     { "OS_WEB",                 TYPE_QWORD, 1007},
     { "OS_VITA",                TYPE_QWORD, 1008},
@@ -35,25 +35,25 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"C3D_ENTITY",              TYPE_QWORD, 1},
     {"C3D_LIGHT",               TYPE_QWORD, 2},
     {"C3D_CAMERA",              TYPE_QWORD, 3},
-    /* Una ESPECIE sembrada (vegetacion instanciada). El proceso no es un arbol:
-       es el bosque entero de esa especie, que se dibuja de una vez. */
+    /* A scattered SPECIES (instanced vegetation). The process is not a tree: it is
+       the whole forest of that species, drawn at once. */
     {"C3D_SCATTER",             TYPE_QWORD, 4},
-    /* El agua entera del mundo: mar, lagos y rios son UN campo, asi que el
-       proceso no es "un lago" sino el agua. */
+    /* The whole water of the world: sea, lakes and rivers are ONE field, so the
+       process is not "a lake" but the water. */
     {"C3D_WATER",               TYPE_QWORD, 5},
 
-    /* Sprite 2D en el mundo 3D (personajes/objetos dibujados, estilo HD-2D):
-       el proceso pone file/graph como en 2D y el motor lo planta en la escena
-       mirando a la camara. */
+    /* 2D sprite in the 3D world (drawn characters/objects, HD-2D style): the
+       process sets file/graph as in 2D and the engine plants it in the scene
+       facing the camera. */
     {"C3D_SPRITE",              TYPE_QWORD, 6},
-    /* Una TELA (bandera, cortina, toldo): el proceso ES la tela, y su viento se
-       maneja con las locales de siempre -- 'wind' la fuerza y target_x/y/z hacia
-       donde sopla, igual que la vegetacion usa 'wind'. */
+    /* A CLOTH (flag, curtain, awning): the process IS the cloth, and its wind is
+       driven by the usual locals -- 'wind' the strength and target_x/y/z where it
+       blows towards, as vegetation uses 'wind'. */
     {"C3D_CLOTH",               TYPE_QWORD, 7},
-    /* Una CUERDA: el proceso ES la cuerda, con 'wind' y target_x/y/z igual que la tela */
+    /* A ROPE: the process IS the rope, with 'wind' and target_x/y/z like the cloth */
     {"C3D_ROPE",                TYPE_QWORD, 8},
-    {"G3D_SPRITE_UPRIGHT",      TYPE_QWORD, 0},   /* de pie (personajes) */
-    {"G3D_SPRITE_FACING",       TYPE_QWORD, 1},   /* de cara del todo (items, efectos) */
+    {"G3D_SPRITE_UPRIGHT",      TYPE_QWORD, 0},   /* upright (characters) */
+    {"G3D_SPRITE_FACING",       TYPE_QWORD, 1},   /* fully facing (items, effects) */
 
     {NULL, 0, 0}
 };
@@ -76,15 +76,15 @@ char * __bgdexport( libmod_3d, locals_def ) =
     "DOUBLE intensity=1.0;\n"
     "DOUBLE range=100.0;\n"
     "DOUBLE cone_angle=45.0;\n"
-    /* Sembrado (C3D_SCATTER): balanceo, distancia a la que deja de dibujarse y
-       si bloquea el paso. Como cualquier otro local, cambiarlos en el LOOP se
-       aplica solo en el siguiente FRAME. */
+    /* Scattering (C3D_SCATTER): sway, distance at which it stops being drawn and
+       whether it blocks the way. Like any other local, changing them in the LOOP
+       only applies on the next FRAME. */
     "DOUBLE wind=0.0;\n"
     "DOUBLE draw_dist=0.0;\n"
     "INT solid=0;\n"
-    /* Agua (C3D_WATER). En estructura para no sembrar de nombres sueltos el
-       espacio de locales de TODOS los procesos -- 'foam' o 'speed' a secas
-       chocarian con cualquier cosa. */
+    /* Water (C3D_WATER). In a struct so as not to litter the local space of ALL
+       processes with loose names -- plain 'foam' or 'speed' would clash with
+       anything. */
     "STRUCT water\n"
     "   DOUBLE waves = 0.22;\n"
     "   DOUBLE wave_len = 9.0;\n"
@@ -92,16 +92,15 @@ char * __bgdexport( libmod_3d, locals_def ) =
     "   DOUBLE foam = 0.55;\n"
     "   DOUBLE surf = 0.9;\n"
     "   DOUBLE splash = 1.4;\n"
-    /* La SIMULACION tambien: una sequia o una tormenta son cambiar esto en
-       marcha, no recompilar. -1 = no tocar lo que ya haya. */
+    /* The SIMULATION too: a drought or a storm are changing this on the fly, not
+       recompiling. -1 = do not touch what is there. */
     "   DOUBLE evaporation = -1.0;\n"
     "   DOUBLE flow = -1.0;\n"
     "END\n"
-    /* Sprite 2D en el mundo (C3D_SPRITE). El grafico se elige como en 2D con
-       file/graph; esto es solo para las HOJAS de sprites: un unico grafico
-       partido en cols x filas del que se dibuja el fotograma 'frame'. Con
-       cols = 0 se usa el grafico entero (un FPG ya trae un grafico por
-       fotograma). */
+    /* 2D sprite in the world (C3D_SPRITE). The graphic is chosen as in 2D with
+       file/graph; this is only for sprite SHEETS: a single graphic split into
+       cols x rows of which frame 'frame' is drawn. With cols = 0 the whole
+       graphic is used (an FPG already has one graphic per frame). */
     "STRUCT sprite\n"
     "   INT cols = 0;\n"
     "   INT rows = 0;\n"
@@ -689,7 +688,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     // FUNC("G3D_INIT", "II", TYPE_INT, g3d_init_bgd),
     // FUNC("G3D_SHUTDOWN", "", TYPE_INT, g3d_shutdown_bgd),
     // FUNC("G3D_RENDER", "I", TYPE_INT, g3d_render_bgd),
-    /* Sprites 2D en el mundo 3D */
+    /* 2D sprites in the 3D world */
     FUNC("G3D_SPRITE_CREATE", "IFFF", TYPE_INT, g3d_sprite_create_bgd),
     FUNC("G3D_SPRITE_DESTROY", "I", TYPE_INT, g3d_sprite_destroy_bgd),
     FUNC("G3D_SPRITE_SET_HEIGHT", "IF", TYPE_INT, g3d_sprite_set_height_bgd),
@@ -798,7 +797,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_LOAD_MD3", "S", TYPE_INT, g3d_model_load_md3_bgd),
     FUNC("G3D_LOAD_TEXTURE", "S", TYPE_INT, g3d_texture_load_bgd),
     FUNC("G3D_LIGHT_CREATE", "IFFF", TYPE_INT, g3d_light_create_bgd),
-    /* Sobrecarga sin color: lo pone color_r/g/b via el hook. */
+    /* Overload without color: color_r/g/b sets it through the hook. */
     FUNC("G3D_LIGHT_CREATE", "I", TYPE_INT, g3d_light_create_type_bgd),
     FUNC("G3D_LIGHT_SET_POSITION", "IFFF", TYPE_INT, g3d_light_set_position_bgd),
     FUNC("G3D_LIGHT_SET_DIRECTION", "IFFF", TYPE_INT, g3d_light_set_direction_bgd),
@@ -878,7 +877,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_COLLIDER_ADD_BOX", "FFFFFF", TYPE_INT, g3d_collider_add_box_bgd),
     FUNC("G3D_CAMERA_SAFE_DISTANCE", "FFFFFFFF", TYPE_FLOAT, g3d_camera_safe_distance_bgd),
     FUNC("G3D_COLLIDER_CLEAR", "", TYPE_INT, g3d_collider_clear_bgd),
-    /* deshacer lo de una escena antes de montar la siguiente */
+    /* undo what a scene built before building the next one */
     FUNC("G3D_SCATTER_CLEAR", "", TYPE_INT, g3d_scatter_clear_bgd),
     FUNC("G3D_ZONE_CLEAR", "", TYPE_INT, g3d_zone_clear_bgd),
     FUNC("G3D_WATERSIM_CLEAR_SOURCES", "", TYPE_INT, g3d_watersim_clear_sources_bgd),
@@ -904,7 +903,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_RIGIDBODY_CREATE_CONVEX", "FFFIIFF", TYPE_INT, g3d_rigidbody_create_convex_bgd),
     FUNC("G3D_RIGIDBODY_SET_CCD", "II", TYPE_INT, g3d_rigidbody_set_ccd_bgd),
     FUNC("G3D_COLLIDER_ADD_MESH", "IIFFFF", TYPE_INT, g3d_collider_add_mesh_bgd),
-    /* el modelo entero de una vez: malla exacta (fija) o envolvente (se mueve) */
+    /* the whole model at once: exact mesh (static) or hull (moving) */
     FUNC("G3D_COLLIDER_ADD_MODEL", "IFFFF", TYPE_INT, g3d_collider_add_model_bgd),
     FUNC("G3D_COLLIDER_ADD_MODEL_YAW", "IFFFFF", TYPE_INT, g3d_collider_add_model_yaw_bgd),
     FUNC("G3D_WALL_RAY", "FFFFFFF", TYPE_FLOAT, g3d_wall_ray_bgd),
@@ -975,7 +974,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATER_SET_OCEAN", "FFF", TYPE_INT, g3d_water_set_ocean_bgd),
     FUNC("G3D_WATER_SET_FIELD_MAX", "I", TYPE_INT, g3d_water_set_field_max_bgd),
     FUNC("G3D_WATER_SET_TESSELLATION", "I", TYPE_INT, g3d_water_set_tessellation_bgd),
-    /* olas de playa: intensidad, longitud (en profundidad), velocidad, subida */
+    /* beach waves: intensity, length (in depth), speed, run-up */
     FUNC("G3D_WATER_SET_SURF", "FFFF", TYPE_INT, g3d_water_set_surf_bgd),
     FUNC("G3D_WATER_SET_SURF_WAVE", "FF", TYPE_INT, g3d_water_set_surf_wave_bgd),
     FUNC("G3D_WATER_SET_FOAM", "FF", TYPE_INT, g3d_water_set_foam_bgd),
@@ -1159,11 +1158,11 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_CLOTH_CLEAR_COLLIDER", "I", TYPE_INT, g3d_cloth_clear_collider_bgd),
     FUNC("G3D_CLOTH_SET_TEXTURE", "II", TYPE_INT, g3d_cloth_set_texture_bgd),
     FUNC("G3D_CLOTH_UPDATE", "IF", TYPE_INT, g3d_cloth_update_bgd),
-    /* empujon global: lo llama quien deba apartar las telas, una vez por frame */
+    /* global push: called by whoever must push cloths aside, once per frame */
     FUNC("G3D_CLOTH_PUSH", "FFFF", TYPE_INT, g3d_cloth_push_bgd),
     FUNC("G3D_CLOTH_PUSH_CAPSULE", "FFFFFFF", TYPE_INT, g3d_cloth_push_capsule_bgd),
     FUNC("G3D_CLOTH_PIN_MOVE", "IIIFFF", TYPE_INT, g3d_cloth_pin_move_bgd),
-    /* ---- cuerdas: la tela en una dimension, dibujada como tubo ---- */
+    /* ---- ropes: cloth in one dimension, drawn as a tube ---- */
     FUNC("G3D_ROPE_CREATE", "FFFFFFIFF", TYPE_INT, g3d_rope_create_bgd),
     FUNC("G3D_ROPE_PIN", "III", TYPE_INT, g3d_rope_pin_bgd),
     FUNC("G3D_ROPE_PIN_MOVE", "IIFFF", TYPE_INT, g3d_rope_pin_move_bgd),
@@ -1177,15 +1176,15 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ROPE_SET_WIND", "IFFFF", TYPE_INT, g3d_rope_set_wind_bgd),
     FUNC("G3D_ROPE_DESTROY", "I", TYPE_INT, g3d_rope_destroy_bgd),
     FUNC("G3D_FLOW_ADD", "FFFFFFFFF", TYPE_INT, g3d_flow_add_bgd),
-    /* cascada de decorado: borde (x,y,z), hacia donde sale (dx,dz), ancho, altura de la caida -> id */
+    /* scenery waterfall: edge (x,y,z), where it leaves towards (dx,dz), width, fall height -> id */
     FUNC("G3D_CASCADE_ADD", "FFFFFFF", TYPE_INT, g3d_cascade_add_bgd),
-    FUNC("G3D_CASCADE_SET_STYLE", "IFFF", TYPE_INT, g3d_cascade_set_style_bgd),   /* caudal, niebla, espuma */
-    FUNC("G3D_CASCADE_SET_LAUNCH", "IF", TYPE_INT, g3d_cascade_set_launch_bgd),   /* m/s: salto en arco; 0 = segun caudal */
-    FUNC("G3D_SET_TIME_SCALE", "F", TYPE_INT, g3d_set_time_scale_bgd),   /* 0 = todo quieto, 0.25 = camara lenta */
+    FUNC("G3D_CASCADE_SET_STYLE", "IFFF", TYPE_INT, g3d_cascade_set_style_bgd),   /* flow, mist, foam */
+    FUNC("G3D_CASCADE_SET_LAUNCH", "IF", TYPE_INT, g3d_cascade_set_launch_bgd),   /* m/s: arcing jump; 0 = from the flow */
+    FUNC("G3D_SET_TIME_SCALE", "F", TYPE_INT, g3d_set_time_scale_bgd),   /* 0 = everything still, 0.25 = slow motion */
     FUNC("G3D_GET_TIME_SCALE", "", TYPE_FLOAT, g3d_get_time_scale_bgd),
     FUNC("G3D_WEATHER_SNOW", "F", TYPE_INT, g3d_weather_snow_bgd),   /* nieve cuajada 0..1 */
     FUNC("G3D_WEATHER_HOLE", "FFFF", TYPE_INT, g3d_weather_hole_bgd),
-    FUNC("G3D_ENTITY_SET_SNOW", "IF", TYPE_INT, g3d_entity_set_snow_bgd),   /* entidad, cuanta nieve cuaja (1 normal, 0 nada, 2 el doble) */   /* x, y, z, radio: ahi no cae nada */
+    FUNC("G3D_ENTITY_SET_SNOW", "IF", TYPE_INT, g3d_entity_set_snow_bgd),   /* entity, how much snow settles (1 normal, 0 none, 2 double) */   /* x, y, z, radius: nothing falls there */
     FUNC("G3D_REPLAY_REC", "IIF", TYPE_INT, g3d_replay_rec_bgd),   /* pistas, valores, hz */
     FUNC("G3D_REPLAY_TRACK", "II", TYPE_INT, g3d_replay_track_bgd),   /* pista, entidad */
     FUNC("G3D_REPLAY_VALUE", "IF", TYPE_INT, g3d_replay_value_bgd),
@@ -1196,13 +1195,13 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_REPLAY_SAVE", "SS", TYPE_INT, g3d_replay_save_bgd),   /* archivo, info */
     FUNC("G3D_REPLAY_LOAD", "S", TYPE_INT, g3d_replay_load_bgd),
     FUNC("G3D_REPLAY_INFO", "", TYPE_STRING, g3d_replay_info_bgd),
-    FUNC("G3D_REPLAY_PEEK", "S", TYPE_STRING, g3d_replay_peek_bgd),   /* info de un archivo sin cargarlo */
+    FUNC("G3D_REPLAY_PEEK", "S", TYPE_STRING, g3d_replay_peek_bgd),   /* info about a file without loading it */
     FUNC("G3D_REPLAY_START", "", TYPE_FLOAT, g3d_replay_start_bgd),
     FUNC("G3D_REPLAY_LENGTH", "", TYPE_FLOAT, g3d_replay_length_bgd),
     FUNC("G3D_REPLAY_FRAMES", "", TYPE_INT, g3d_replay_frames_bgd),
-    FUNC("G3D_REPLAY_APPLY", "F", TYPE_INT, g3d_replay_apply_bgd),   /* coloca las entidades atadas en t */
+    FUNC("G3D_REPLAY_APPLY", "F", TYPE_INT, g3d_replay_apply_bgd),   /* places the attached entities at t */
     FUNC("G3D_REPLAY_GET", "IF", TYPE_FLOAT, g3d_replay_get_bgd),   /* valor interpolado */
-    FUNC("G3D_REPLAY_GET_STEP", "IF", TYPE_FLOAT, g3d_replay_get_step_bgd),   /* valor sin interpolar */
+    FUNC("G3D_REPLAY_GET_STEP", "IF", TYPE_FLOAT, g3d_replay_get_step_bgd),   /* value without interpolation */
     FUNC("G3D_CASCADE_SET_COLOR", "IFFF", TYPE_INT, g3d_cascade_set_color_bgd),
     FUNC("G3D_CASCADE_REMOVE", "I", TYPE_INT, g3d_cascade_remove_bgd),
     FUNC("G3D_CASCADE_CLEAR", "", TYPE_INT, g3d_cascade_clear_bgd),
@@ -1288,7 +1287,7 @@ char * __bgdexport( libmod_3d, modules_dependency )[] = {
     NULL
 };
 
-/* Hooks del módulo */
+/* Module hooks */
 void __bgdexport( libmod_3d, module_initialize )();
 void __bgdexport( libmod_3d, module_finalize )();
 
