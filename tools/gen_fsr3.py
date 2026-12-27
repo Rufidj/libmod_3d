@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Genera libmod_3d_fsr3_shaders.h: las pasadas de computo de AMD FSR 3.1 (FidelityFX SDK v1.1.4, licencia MIT, en ffx/)
-reescritas al dialecto GLSL del RHI de libmod_3d, que compila igual en OpenGL 4.3 y, via glsl2spv, en Vulkan:
+"""Generates libmod_3d_fsr3_shaders.h: the compute passes of AMD FSR 3.1 (FidelityFX SDK v1.1.4, MIT license, in ffx/)
+rewritten to the GLSL dialect of libmod_3d's RHI, which compiles the same on OpenGL 4.3 and, via glsl2spv, on Vulkan:
 
-  - texturas separadas + sampler (texture2D, sampler2D(t, s)) -> sampler2D combinado (cada textura lleva su muestreo)
-  - bloques de constantes (cbFSR3Upscaler...) -> uniformes sueltos (el backend Vulkan los junta en su bloque)
-  - imagenes: binding = unidad de imagen propia de cada pasada (GL tiene 8), formatos de 8 bits -> 16f
-  - las mips de SPD que una pasada no usa no se declaran (la piramide de luma solo usa la 5)
+  - separate textures + sampler (texture2D, sampler2D(t, s)) -> combined sampler2D (each texture carries its sampling)
+  - constant blocks (cbFSR3Upscaler...) -> loose uniforms (the Vulkan backend gathers them into its block)
+  - images: binding = each pass's own image unit (GL has 8), 8-bit formats -> 16f
+  - SPD mips a pass does not use are not declared (the luma pyramid only uses mip 5)
 
-Cada pasada se preprocesa entera con glslangValidator -E (macros, #include, #if), asi el texto que llega al driver no
-depende de guardas de inclusion. Se escribe tambien la tabla de enlaces de cada pasada (nombre GLSL -> recurso FSR).
+Each pass is fully preprocessed with glslangValidator -E (macros, #include, #if), so the text reaching the driver does not
+depend on include guards. The binding table of each pass (GLSL name -> FSR resource) is written too.
 
-Uso: gen_fsr3.py  (desde cualquier carpeta; escribe ../libmod_3d_fsr3_shaders.h)"""
+Usage: gen_fsr3.py  (from any folder; writes ../src/libmod_3d_fsr3_shaders.h)"""
 import os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FFX = os.path.join(os.path.dirname(HERE), 'third_party', 'fsr3')
-OUT = os.path.join(os.path.dirname(HERE), 'libmod_3d_fsr3_shaders.h')
+OUT = os.path.join(os.path.dirname(HERE), 'src', 'libmod_3d_fsr3_shaders.h')
 
-# pasada -> (fichero, definiciones extra, mips de SPD que usa)
+# pass -> (file, extra defines, SPD mips it uses)
 PASSES = [
     ('PREPARE_INPUTS',        'ffx_fsr3upscaler_prepare_inputs_pass.glsl',        {}, []),
     ('LUMA_PYRAMID',          'ffx_fsr3upscaler_luma_pyramid_pass.glsl',          {}, [5]),
@@ -43,8 +43,8 @@ INT_TYPES = {'FfxInt32x2': 'vec2', 'FfxUInt32x2': 'vec2', 'FfxUInt32': 'float', 
 
 
 def transform_callbacks(src):
-    """callbacks_glsl.h de AMD -> nuestro dialecto"""
-    # 1) bloques de constantes -> uniformes sueltos
+    """AMD's callbacks_glsl.h -> our dialect"""
+    # 1) constant blocks -> loose uniforms
     def block(m):
         name, body, inst = m.group(1), m.group(2), m.group(3)
         out, fields = [], []
@@ -62,12 +62,12 @@ def transform_callbacks(src):
         for f, t, ut in fields:
             rep = '%s_%s' % (inst, f) if ut not in ('vec2', 'float') or t.startswith('FfxFloat') else '%s(%s_%s)' % (t, inst, f)
             src = re.sub(r'\b%s\.%s\b' % (inst, f), rep, src)
-    # 2) samplers sueltos fuera; texturas -> sampler2D combinados
+    # 2) loose samplers removed; textures -> combined sampler2D
     src = re.sub(r'layout\s*\(\s*set\s*=\s*0\s*,\s*binding\s*=\s*100[01]\s*\)\s*uniform\s+sampler\s+\w+\s*;', '', src)
     src = re.sub(r'layout\s*\(\s*set\s*=\s*0\s*,\s*binding\s*=\s*\w+\s*\)\s*uniform\s+utexture2D\s+(\w+)\s*;', r'uniform usampler2D \1;', src)
     src = re.sub(r'layout\s*\(\s*set\s*=\s*0\s*,\s*binding\s*=\s*\w+\s*\)\s*uniform\s+texture2D\s+(\w+)\s*;', r'uniform sampler2D \1;', src)
     src = re.sub(r'sampler2D\s*\(\s*(\w+)\s*,\s*s_\w+\s*\)', r'\1', src)
-    # 3) imagenes: unidad de la pasada (G3D_IMG_<recurso>) y formato que GL admite
+    # 3) images: unit of the pass (G3D_IMG_<resource>) and a format GL accepts
     def img(m):
         bind, fmt, qual, ty, name = m.group(1), m.group(2), m.group(3) or '', m.group(4), m.group(5)
         fmt = (fmt or '').strip()
@@ -76,7 +76,7 @@ def transform_callbacks(src):
         return 'layout(%s, binding = G3D_IMG_%s) %suniform %s %s;' % (fmt, res, qual, ty, name)
     src = re.sub(r'layout\s*\(\s*set\s*=\s*0\s*,\s*binding\s*=\s*(FSR3UPSCALER_BIND_UAV_\w+)\s*(?:,\s*(\w+)\s*)?(?:/\*[^*]*\*/\s*)?\)\s*((?:(?:coherent|writeonly|readonly)\s+)*)uniform\s+(u?image2D)\s+(\w+)\s*;',
                  img, src)
-    # 4) mips de SPD: cada una solo si la pasada la enlaza
+    # 4) SPD mips: each one only if the pass binds it
     src = re.sub(r'#if defined\(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_0\)\s*&&\s*\\\s*\n(\s*defined\(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_\d\)\s*&&\s*\\\s*\n)*\s*defined\(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_5\)',
                  '#if defined(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_5)', src)
     for n in range(6):
@@ -86,7 +86,7 @@ def transform_callbacks(src):
 
 
 def table(src_cb):
-    """recurso -> nombre GLSL de su textura (SRV) o imagen (UAV) en las callbacks ya transformadas"""
+    """resource -> GLSL name of its texture (SRV) or image (UAV) in the already transformed callbacks"""
     srv, uav = {}, {}
     for m in re.finditer(r'#if\s+defined\s*\(?\s*(FSR3UPSCALER_BIND_(SRV|UAV)_\w+)\s*\)?([\s\S]*?)#endif', src_cb):
         bind, kind, body = m.group(1), m.group(2), m.group(3)
@@ -105,11 +105,11 @@ def main():
     cb = transform_callbacks(open(os.path.join(FFX, 'gpu', 'fsr3upscaler', 'ffx_fsr3upscaler_callbacks_glsl.h')).read())
     open(os.path.join(inc, 'fsr3upscaler', 'ffx_fsr3upscaler_callbacks_glsl.h'), 'w').write(cb)
     srv_names, uav_names = table(cb)
-    out = ['/* libmod_3d_fsr3_shaders.h - GENERADO por tools/gen_fsr3.py: no editar.',
+    out = ['/* libmod_3d_fsr3_shaders.h - GENERATED by tools/gen_fsr3.py: do not edit.',
            '   AMD FidelityFX Super Resolution 3.1 (FidelityFX SDK v1.1.4), Copyright (C) 2024 Advanced Micro Devices, Inc.,',
-           '   licencia MIT (third_party/fsr3/LICENSE.txt). Pasadas reescritas al GLSL del RHI de libmod_3d. */',
+           '   MIT license (third_party/fsr3/LICENSE.txt). Passes rewritten to the GLSL of libmod_3d\'s RHI. */',
            '#ifndef LIBMOD_3D_FSR3_SHADERS_H', '#define LIBMOD_3D_FSR3_SHADERS_H', '',
-           'typedef struct { const char *glsl, *res; int unit, level; } G3DFsr3Bind;   /* level: mip de SPD (imagenes) */',
+           'typedef struct { const char *glsl, *res; int unit, level; } G3DFsr3Bind;   /* level: SPD mip (images) */',
            'typedef struct { const char *name; const char *src; int ntex, nimg; G3DFsr3Bind tex[16], img[8]; int lx, ly; } G3DFsr3Pass;', '']
     entries = []
     total = 0
@@ -123,7 +123,7 @@ def main():
                 continue
             imgs.append(u)
         if len(imgs) > 8:
-            sys.exit('%s: %d imagenes (GL admite 8)' % (pid, len(imgs)))
+            sys.exit('%s: %d images (GL allows 8)' % (pid, len(imgs)))
         defs = dict(COMMON_DEFS); defs.update(extra)
         for i, u in enumerate(imgs): defs['G3D_IMG_' + u] = str(i)
         p2 = re.sub(r'#version.*|#extension.*', '', p)
@@ -132,7 +132,7 @@ def main():
         cmd += ['-D%s=%s' % kv for kv in defs.items()] + [pf]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            sys.exit('%s: preprocesado fallido\n%s%s' % (pid, r.stdout[-3000:], r.stderr[-3000:]))
+            sys.exit('%s: preprocessing failed\n%s%s' % (pid, r.stdout[-3000:], r.stderr[-3000:]))
         body = []
         for ln in r.stdout.splitlines():
             s = ln.strip()
@@ -153,8 +153,8 @@ def main():
                 tex.append((srv_names[s], s))
         img = [(uav_names.get(u, '?'), u, i, int(u[-1]) if u.startswith('SPD_MIPS_LEVEL_') else 0) for i, u in enumerate(imgs)]
         for g, u, i, l in img:
-            if g == '?': sys.exit('%s: no encuentro la imagen de %s' % (pid, u))
-        if len(tex) > 16: sys.exit('%s: demasiadas texturas' % pid)
+            if g == '?': sys.exit('%s: cannot find the image of %s' % (pid, u))
+        if len(tex) > 16: sys.exit('%s: too many textures' % pid)
         entries.append((pid, var, tex, img, int(lx.group(1)) if lx else 8, int(ly.group(1)) if ly else 8))
     out.append('')
     out.append('enum { ' + ', '.join('G3D_FSR3_%s' % e[0] for e in entries) + ', G3D_FSR3_PASS_COUNT };')
@@ -166,7 +166,7 @@ def main():
     out.append('};')
     out.append('#endif')
     open(OUT, 'w').write('\n'.join(out) + '\n')
-    print('%s: %d pasadas, %d KB de GLSL' % (OUT, len(entries), total // 1024))
+    print('%s: %d passes, %d KB of GLSL' % (OUT, len(entries), total // 1024))
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-/* libmod_3d_rhi.c - despacho del RHI al backend elegido (ver libmod_3d_rhi.h) */
+/* libmod_3d_rhi.c - RHI dispatch to the chosen backend (see libmod_3d_rhi.h) */
 #include "g_rhi.h"
 #include <string.h>
 #include <stdio.h>
@@ -31,14 +31,14 @@ void rhi_log(int level, const char *fmt, ...) {
     fprintf(level <= 2 ? stderr : stdout, "%s%s\n", prefix[level], line);
 }
 
-/* El backend GL lo aporta libmod_3d (rhi_register_backend al cargar el modulo); el Vulkan va en libbggfx (vulkan/). */
+/* The GL backend is provided by libmod_3d (rhi_register_backend when the module loads); Vulkan lives in libbggfx (vulkan/). */
 static const rhi_backend_ops *ops_tab[2];
 static const rhi_backend_ops *B = NULL;
 static rhi_backend_id B_id = RHI_BACKEND_GL;
 void rhi_register_backend(rhi_backend_id id, const rhi_backend_ops *ops) {
     if ((int)id < 0 || (int)id > 1) return;
     ops_tab[id] = ops;
-    if (!B && id == RHI_BACKEND_GL) { B = ops; B_id = id; }   /* GL por omision mientras nadie elija otro */
+    if (!B && id == RHI_BACKEND_GL) { B = ops; B_id = id; }   /* GL by default until someone picks another */
 }
 
 uint32_t rhi_gl_texture_id(const rhi_texture *t) { return t ? B->texture_id(t) : 0; }
@@ -55,13 +55,13 @@ int rhi_select_backend(rhi_backend_id id) {
 #ifdef G3D_HAVE_VULKAN
     if (id == RHI_BACKEND_VULKAN && !ops_tab[id]) ops_tab[id] = &rhi_vk_ops;
 #endif
-    if ((int)id < 0 || (int)id > 1 || !ops_tab[id]) return -1;   /* ese backend no esta compilado (o GL sin libmod_3d) */
+    if ((int)id < 0 || (int)id > 1 || !ops_tab[id]) return -1;   /* that backend is not compiled in (or GL without libmod_3d) */
     B = ops_tab[id]; B_id = id;
     return 0;
 }
 rhi_backend_id rhi_backend_current(void) { return B_id; }
 int rhi_backend_ready(void) { return B != NULL; }
-const char *rhi_backend_name(void) { return B ? B->name : "ninguno"; }
+const char *rhi_backend_name(void) { return B ? B->name : "none"; }
 
 rhi_buffer *rhi_buffer_create(rhi_buffer_kind k, rhi_usage u, size_t size, const void *data) { return B->buffer_create(k, u, size, data); }
 void rhi_buffer_update(rhi_buffer *b, size_t off, size_t size, const void *data) { if (b) B->buffer_update(b, off, size, data); }
@@ -82,8 +82,8 @@ size_t rhi_format_level_size(rhi_format f, uint32_t w, uint32_t h) {
     if (f == RHI_FMT_RGBA8) return (size_t)w * h * 4;
     return (size_t)((w + 3) / 4) * ((h + 3) / 4) * block;
 }
-/* G3D_DUMP_SHADERS=<dir>: vuelca cada programa que se crea (una carpeta de ficheros <hash>.{vert,tesc,tese,frag,comp}) para
-   preparar el SPIR-V del backend Vulkan en tiempo de compilacion. El hash (FNV-1a 64) es la clave de busqueda. */
+/* G3D_DUMP_SHADERS=<dir>: dumps every program created (a folder of <hash>.{vert,tesc,tese,frag,comp} files) to
+   prepare the SPIR-V of the Vulkan backend at build time. The hash (FNV-1a 64) is the lookup key. */
 static uint64_t fnv64(uint64_t h, const char *s) { if (!s) return h; for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; } return h ^ 0xff; }
 uint64_t rhi_shader_hash(const char *src) { return fnv64(1469598103934665603ull, src); }
 static void dump_shaders(const rhi_program_desc *d) {
@@ -95,7 +95,7 @@ static void dump_shaders(const rhi_program_desc *d) {
         char path[512]; snprintf(path, sizeof(path), "%s/%016llx.%s", dir, (unsigned long long)rhi_shader_hash(src[i]), ext[i]);
         FILE *f = fopen(path, "wb"); if (f) { fputs(src[i], f); fclose(f); }
     }
-    char man[512]; snprintf(man, sizeof(man), "%s/programs.txt", dir);   /* una linea por programa: hash de cada etapa (0 = no hay) */
+    char man[512]; snprintf(man, sizeof(man), "%s/programs.txt", dir);   /* one line per program: hash of each stage (0 = none) */
     FILE *m = fopen(man, "ab");
     if (m) { for (int i = 0; i < 5; i++) fprintf(m, "%016llx ", (unsigned long long)(src[i] ? rhi_shader_hash(src[i]) : 0)); fputc('\n', m); fclose(m); }
 }
@@ -144,12 +144,12 @@ rhi_geometry *rhi_geometry_create_floats(rhi_usage usage, const void *data, size
 
 rhi_geometry *rhi_geometry_create_empty(void) { return B->geometry_create_multi(NULL, NULL, 0, NULL, RHI_INDEX_NONE); }
 
-/* Estado actual conocido; los backends reciben el nuevo y el anterior para aplicar solo las diferencias. */
+/* Current known state; backends receive the new one and the previous one to apply only the differences. */
 static rhi_state g_state;
 static int g_state_valid = 0;
 void rhi_set_state(const rhi_state *s) {
-    /* Mientras queden llamadas GL de estado fuera del RHI la cache no es fiable: se aplica el estado entero cada vez.
-       Poner RHI_STATE_CACHE a 1 cuando la migracion termine. */
+    /* While there are GL state calls left outside the RHI the cache is not reliable: the whole state is applied every time.
+       Set RHI_STATE_CACHE to 1 when the migration is finished. */
 #ifndef RHI_STATE_CACHE
 #define RHI_STATE_CACHE 0
 #endif
@@ -164,7 +164,7 @@ void rhi_begin_pass(rhi_target *t, int vx, int vy, int vw, int vh, int clear_fla
     if (clear_flags) B->clear(clear_flags, r, g, b, a);
 }
 
-/* Un campo: se aplica siempre (el estado anterior que se pasa al backend difiere solo en ese campo, marcado como invalido). */
+/* A field: always applied (the previous state passed to the backend differs only in that field, marked invalid). */
 #define RHI_SETTER(NAME, ARGS, MARK, SET) \
     void NAME ARGS { rhi_state p = g_state; MARK; SET; B->set_state(&g_state, &p); }
 RHI_SETTER(rhi_set_depth_test,  (int on),            p.depth_test = 0xFF,       g_state.depth_test = on ? 1 : 0)
@@ -187,7 +187,7 @@ void rhi_set_scissor(int on, int x, int y, int w, int h) {
 
 void rhi_get_viewport(int v[4]) { memcpy(v, g_vp, sizeof g_vp); }
 #ifdef __EMSCRIPTEN__
-/* WebGL: leer el estado (getParameter) es lentisimo; se reescribe el que el RHI cree tener, que deja GL igual de sincronizado */
+/* WebGL: reading state (getParameter) is very slow; the state the RHI believes it has is rewritten, which keeps GL just as in sync */
 void rhi_state_sync(void) { B->set_state(&g_state, NULL); g_state_valid = 1; B->read_viewport(g_vp); }
 #else
 void rhi_state_sync(void) { rhi_state s = g_state; B->read_state(&s); g_state = s; g_state_valid = 1; B->read_viewport(g_vp); }

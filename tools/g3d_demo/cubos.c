@@ -1,13 +1,13 @@
-/* cubos.c - el motor 3D usado desde C puro, sin BennuGD (ni bgdi, ni .prg, ni modulo).
+/* cubos.c - the 3D engine used from plain C, without BennuGD (no bgdi, no .prg, no module).
  *
- * Es web/examples/cubos.prg traducido linea a linea a la API en C (g3d.h): 60 cubos
- * que caen con Jolt sobre un suelo, con cielo, sol y sombras. Sirve de prueba de que
- * el motor ya no depende del interprete y de ejemplo para la interfaz en C de BennuGD3.
+ * It is web/examples/cubos.prg translated line by line to the C API (g3d.h): 60 cubes
+ * falling with Jolt onto a floor, with sky, sun and shadows. It proves that
+ * the engine no longer depends on the interpreter and is an example for BennuGD3's C interface.
  *
- * Compilar:  make g3d_cubos   (en la carpeta de build; destino opcional, no se compila por omision)
- * Ejecutar:  bin/g3d_cubos [fotogramas] [captura.ppm]
- *            sin argumentos abre la ventana hasta pulsar ESC; con ellos dibuja N
- *            fotogramas, guarda el ultimo en un PPM y sale (para verificarlo sin mirar).
+ * Build:  make g3d_cubos   (in the build folder; optional target, not built by default)
+ * Run:    bin/g3d_cubos [frames] [capture.ppm]
+ *         without arguments it opens the window until ESC is pressed; with them it draws N
+ *         frames, saves the last one to a PPM and exits (to verify it without looking).
  */
 #include <SDL.h>
 #include <stdio.h>
@@ -33,7 +33,7 @@ static void guardar_ppm(const char *ruta, int w, int h) {
     FILE *f = fopen(ruta, "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", w, h);
-        for (int y = h - 1; y >= 0; y--) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);   /* GL guarda de abajo arriba */
+        for (int y = h - 1; y >= 0; y--) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);   /* GL stores bottom to top */
         fclose(f);
     }
     free(px);
@@ -44,21 +44,21 @@ int main(int argc, char **argv) {
     const char *captura = argc > 2 ? argv[2] : NULL;
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
-    SDL_Window *win = SDL_CreateWindow("g3d desde C: cubos", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, SDL_WINDOW_OPENGL);
-    if (!win) { fprintf(stderr, "ventana: %s\n", SDL_GetError()); return 1; }
+    SDL_Window *win = SDL_CreateWindow("g3d from C: cubes", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, SDL_WINDOW_OPENGL);
+    if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
-    if (!gl) { fprintf(stderr, "contexto GL: %s\n", SDL_GetError()); return 1; }
+    if (!gl) { fprintf(stderr, "GL context: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
 
-    /* El motor dibuja a traves del RHI: aqui se elige el backend OpenGL (en BennuGD2 lo hace el modulo). */
+    /* The engine draws through the RHI: here the OpenGL backend is chosen (in BennuGD2 the module does it). */
     extern const rhi_backend_ops rhi_gl_ops;
     rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops);
-    if (!g3d_engine_init(W, H)) { fprintf(stderr, "g3d_engine_init fallo\n"); return 1; }
+    if (!g3d_engine_init(W, H)) { fprintf(stderr, "g3d_engine_init failed\n"); return 1; }
     g3d_renderer_set_viewport_physical(0, 0, W, H);
 
-    /* --- lo mismo que cubos.prg --- */
+    /* --- same as cubos.prg --- */
     int cam = (int)g3d_camera_create(); g3d_camera_set_active(cam);
-    int escena = (int)g3d_scene_create("prueba"); g3d_scene_set_active(escena);
+    int escena = (int)g3d_scene_create("test"); g3d_scene_set_active(escena);
     g3d_camera_set_position(cam, 12.0f, 9.0f, 16.0f); g3d_camera_look_at(cam, 0.0f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f);
     g3d_sky_set_enabled(1);
     int sol = (int)g3d_light_create_type(0); g3d_light_set_direction(sol, -0.4f, -0.8f, -0.3f); g3d_light_set_intensity(sol, 1.6f);
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 3; i++) { mat[i] = (int)g3d_material_create(); g3d_material_set_roughness(mat[i], 0.5f); }
     g3d_material_set_color(mat[0], 0.8f, 0.1f, 0.1f, 1.0f); g3d_material_set_color(mat[1], 0.1f, 0.3f, 0.8f, 1.0f); g3d_material_set_color(mat[2], 0.9f, 0.7f, 0.1f, 1.0f);
 
-    /* en el .prg cada caja es un PROCESS; en C, un par entidad + cuerpo rigido que se sincroniza en el bucle */
+    /* in the .prg each box is a PROCESS; in C, an entity + rigid body pair synced in the loop */
     int ent[NCAJAS], cuerpo[NCAJAS];
     srand(1);
     for (int i = 0; i < NCAJAS; i++) {
@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&ev))
             if (ev.type == SDL_QUIT || (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)) salir = 1;
         g3d_rigidbody_step(1.0f / 60.0f);
-        for (int i = 0; i < NCAJAS; i++) {   /* en C los angulos van en radianes en las dos llamadas: no hay conversion */
+        for (int i = 0; i < NCAJAS; i++) {   /* in C angles are in radians in both calls: no conversion */
             g3d_entity_set_position(ent[i], g3d_rigidbody_render_x(cuerpo[i]), g3d_rigidbody_render_y(cuerpo[i]), g3d_rigidbody_render_z(cuerpo[i]));
             g3d_entity_set_rotation(ent[i], g3d_rigidbody_angle_x(cuerpo[i]), g3d_rigidbody_angle_y(cuerpo[i]), g3d_rigidbody_angle_z(cuerpo[i]));
         }

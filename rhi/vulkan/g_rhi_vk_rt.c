@@ -1,49 +1,49 @@
 /*
- * g_rhi_vk_rt.c - Trazado de rayos del backend Vulkan (se incluye desde g_rhi_vk.c: usa su estado V).
+ * g_rhi_vk_rt.c - Ray tracing for the Vulkan backend (included from g_rhi_vk.c: uses its state V).
  *
- * Solo consultas de rayos (VK_KHR_ray_query) desde los shaders de siempre, sin pipelines de trazado: es lo que hay en las
- * graficas de PC con RT y lo que funciona en la PS5 (su RADV pasa todo ray_query, pero no ofrece ray_tracing_pipeline).
- *   - BLAS: una por malla (triangulos opacos). Estatica: se construye una vez. Dinamica (piel por CPU): se reajusta
- *     (refit) cada vez que cambian sus posiciones, misma topologia.
- *   - TLAS: una para la escena, rehecha en cada fotograma con las instancias (malla + matriz) que mande el motor.
- *   - Los shaders la ven como `uniform accelerationStructureEXT nombre;` (glsl2spv.py la pone en el set 1, linea 'a' del
- *     .meta); el backend enlaza ahi la TLAS del fotograma.
- * Todo se graba en el command buffer del fotograma, fuera de las pasadas, con barreras: lectura de los shaders del
- * fotograma anterior -> construccion -> lectura de los shaders de este.
+ * Only ray queries (VK_KHR_ray_query) from the usual shaders, without ray tracing pipelines: that is what PC cards
+ * with RT have and what works on PS5 (its RADV passes all of ray_query, but does not offer ray_tracing_pipeline).
+ *   - BLAS: one per mesh (opaque triangles). Static: built once. Dynamic (CPU skinned): refitted
+ *     every time its positions change, same topology.
+ *   - TLAS: one for the scene, rebuilt every frame with the instances (mesh + matrix) the engine sends.
+ *   - Shaders see it as `uniform accelerationStructureEXT name;` (glsl2spv.py puts it in set 1, line 'a' of the
+ *     .meta); the backend binds the frame's TLAS there.
+ * Everything is recorded in the frame's command buffer, outside passes, with barriers: shader reads of the
+ * previous frame -> build -> shader reads of this one.
  */
 
-typedef uint32_t rt_mem;   /* trozo de memoria del RT (ver rt_sub_alloc) */
+typedef uint32_t rt_mem;   /* piece of RT memory (see rt_sub_alloc) */
 
 struct rhi_blas {
     VkAccelerationStructureKHR as; VkBuffer buf; rt_mem mem; VkDeviceAddress addr;
     uint32_t nv, ntri; int dynamic, built;
-    /* solo dinamicas: posiciones (una copia por fotograma en vuelo), indices y memoria de trabajo propias */
+    /* dynamic only: positions (one copy per frame in flight), indices and their own scratch memory */
     VkBuffer vb[FRAMES]; rt_mem vm[FRAMES]; void *vmap[FRAMES]; VkDeviceAddress vaddr[FRAMES];
     VkBuffer sb; rt_mem sm; VkDeviceAddress saddr;
-    int last_f;                               /* dinamicas: copia de posiciones del ultimo reajuste */
-    /* geometria en la memoria de la GPU (entrada de la construccion y lo que leen los reflejos al chocar):
-       [posiciones xyz (solo estaticas)][indices uint32][uv] */
+    int last_f;                               /* dynamic: copy of the positions of the last refit */
+    /* geometry in GPU memory (build input and what reflections read on hit):
+       [xyz positions (static only)][uint32 indices][uv] */
     VkBuffer gb; rt_mem gm; VkDeviceAddress gpos, gidx, guv;
 };
 
 static struct {
-    int on;                                   /* dispositivo creado con las extensiones */
+    int on;                                   /* device created with the extensions */
     VkDeviceSize scratch_align;
-    VkAccelerationStructureKHR tlas; VkBuffer tbuf; rt_mem tmem; uint32_t tcap;   /* TLAS y su capacidad (instancias) */
-    VkBuffer tsb; rt_mem tsm; VkDeviceAddress tsaddr; VkDeviceSize tscap;         /* su memoria de trabajo */
+    VkAccelerationStructureKHR tlas; VkBuffer tbuf; rt_mem tmem; uint32_t tcap;   /* TLAS and its capacity (instances) */
+    VkBuffer tsb; rt_mem tsm; VkDeviceAddress tsaddr; VkDeviceSize tscap;         /* its scratch memory */
     VkBuffer ib[FRAMES]; rt_mem im[FRAMES]; void *imap[FRAMES]; VkDeviceAddress iaddr[FRAMES]; uint32_t icap[FRAMES];
     VkAccelerationStructureInstanceKHR *inst; uint32_t ninst, capinst;
-    uint64_t pre_frame;                       /* fotograma en que ya se puso la barrera previa a las construcciones */
-    /* reflejos: tabla de instancias (una por fotograma en vuelo) y texturas sin enlazar (indexadas en el shader), en el set 2 */
+    uint64_t pre_frame;                       /* frame in which the barrier before the builds was already recorded */
+    /* reflections: instance table (one per frame in flight) and unbound textures (indexed in the shader), in set 2 */
     int refl; uint32_t maxtex;
     VkDescriptorSetLayout dsl2; VkDescriptorPool dpool2; VkDescriptorSet set2[FRAMES];
     VkBuffer xb[FRAMES]; rt_mem xm[FRAMES]; void *xmap[FRAMES];
     uint32_t ntex, *tfree, ntfree; struct { uint32_t slot; uint64_t frame; } *tpend; uint32_t ntpend, captpend;
-    int nbuild_blas, nrefit;                  /* estadistica del fotograma (G3D_VK_FPS) */
+    int nbuild_blas, nrefit;                  /* frame statistics (G3D_VK_FPS) */
 } RT;
-/* Memoria del RT: subasignada de bloques grandes. Con un vkAllocateMemory por buffer (4 por BLAS, ~1500 en la seleccion de
-   Karts) la PS5 se quedaba sin memoria: alli cada reserva con direccion de dispositivo ocupa mucho mas de lo pedido.
-   Un rt_mem es el indice (+1) de un trozo; se libera aplazado (D_RTSUB) cuando la GPU ya no lo usa. */
+/* RT memory: suballocated from big blocks. With one vkAllocateMemory per buffer (4 per BLAS, ~1500 in the Karts
+   selection screen) the PS5 ran out of memory: there each allocation with device address takes much more than requested.
+   An rt_mem is the index (+1) of a piece; it is freed deferred (D_RTSUB) when the GPU no longer uses it. */
 #define RT_BLOCK ((VkDeviceSize)64 << 20)
 typedef struct { VkDeviceSize off, size; } rt_range;
 static struct rt_blk { VkDeviceMemory mem; VkDeviceSize size; uint32_t type; int host; char *map; rt_range *fr; int nfr, capfr; } *rtb;
@@ -64,7 +64,7 @@ static void rt_fr_insert(struct rt_blk *k, int at, VkDeviceSize off, VkDeviceSiz
     memmove(k->fr + at + 1, k->fr + at, (k->nfr - at) * sizeof(rt_range)); k->fr[at].off = off; k->fr[at].size = size; k->nfr++;
 }
 static void rt_fr_remove(struct rt_blk *k, int at) { memmove(k->fr + at, k->fr + at + 1, (k->nfr - at - 1) * sizeof(rt_range)); k->nfr--; }
-/* primer hueco que quepa (alineado) en un bloque del tipo; -1 si no hay */
+/* first free gap that fits (aligned) in a block of the type; -1 if none */
 static int rt_blk_take(int bi, VkDeviceSize size, VkDeviceSize al, VkDeviceSize *off) {
     struct rt_blk *k = &rtb[bi];
     for (int i = 0; i < k->nfr; i++) {
@@ -81,7 +81,7 @@ static int rt_blk_take(int bi, VkDeviceSize size, VkDeviceSize al, VkDeviceSize 
 static rt_mem rt_sub_alloc(VkDeviceSize size, VkDeviceSize al, uint32_t type, int host) {
     int bi = -1; VkDeviceSize off = 0;
     for (int i = 0; i < nrtb && bi < 0; i++) if (rtb[i].mem && rtb[i].type == type && rtb[i].host == host && !rt_blk_take(i, size, al, &off)) bi = i;
-    if (bi < 0) {   /* bloque nuevo */
+    if (bi < 0) {   /* new block */
         VkDeviceSize bs = size > RT_BLOCK ? (size + 0xFFFF) & ~(VkDeviceSize)0xFFFF : RT_BLOCK;
         VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
         VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, bs, type };
@@ -138,7 +138,7 @@ static void rt_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkAccessFla
     vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL); dbg_barriers++;
 }
 #define RT_SHADER_STAGES (VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
-/* antes de la primera construccion del fotograma: lo que los shaders del fotograma anterior lean de las estructuras ha terminado */
+/* before the frame's first build: whatever the previous frame's shaders read from the structures has finished */
 static VkCommandBuffer rt_begin(void) {
     VkCommandBuffer cb = rec_begin();
     if (RT.pre_frame != V.frame_no + 1) {
@@ -170,8 +170,8 @@ static void rt_blas_record(rhi_blas *b, VkDeviceAddress vaddr, VkDeviceAddress i
     if (update) RT.nrefit++; else RT.nbuild_blas++;
 }
 
-/* pos: x,y,z de cada vertice cada 'stride' bytes (G3DVertex: 32); uv: u,v con el mismo paso (NULL: sin textura en los
-   reflejos); idx: triangulos (nidx multiplo de 3) */
+/* pos: x,y,z of each vertex every 'stride' bytes (G3DVertex: 32); uv: u,v with the same stride (NULL: no texture in
+   reflections); idx: triangles (nidx a multiple of 3) */
 rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, uint32_t nv, const uint32_t *idx, uint32_t nidx, int dynamic) {
     if (!rhi_vk_rt_supported() || !pos || !idx || nv < 3 || nidx < 3) return NULL;
     rhi_blas *b = calloc(1, sizeof(*b)); b->nv = nv; b->ntri = nidx / 3; b->dynamic = dynamic;
@@ -187,14 +187,14 @@ rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, u
     bi.geometryCount = 1; bi.pGeometries = &geo;
     VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
     vkGetAccelerationStructureBuildSizesKHR(V.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &b->ntri, &sz);
-    /* la estructura */
+    /* the structure */
     if (rt_buf(sz.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, 0, &b->buf, &b->mem, NULL, NULL)) { free(b); return NULL; }
     VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, 0, 0, b->buf, 0, sz.accelerationStructureSize, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, 0 };
     if (vkCreateAccelerationStructureKHR(V.dev, &ci, NULL, &b->as) != VK_SUCCESS) { rt_buf_defer(&b->buf, &b->mem, NULL); free(b); return NULL; }
     VkAccelerationStructureDeviceAddressInfoKHR ai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, b->as };
     b->addr = vkGetAccelerationStructureDeviceAddressKHR(V.dev, &ai);
-    /* geometria: se escribe en un buffer intermedio y se copia a la memoria de la GPU, de donde la lee la construccion
-       (y los reflejos: indices y uv para la textura del punto de choque, posiciones para su normal) */
+    /* geometry: written into a staging buffer and copied to GPU memory, from where the build reads it
+       (and reflections: indices and uv for the hit point texture, positions for its normal) */
     VkDeviceSize opos = 0, oidx = dynamic ? 0 : ((VkDeviceSize)nv * 12 + 15) & ~(VkDeviceSize)15;
     VkDeviceSize ouv = (oidx + (VkDeviceSize)nidx * 4 + 15) & ~(VkDeviceSize)15, gsz = ouv + (uv ? (VkDeviceSize)nv * 8 : 0);
     VkBuffer st, vb = VK_NULL_HANDLE, sb; rt_mem stm, vm = 0, sm; void *stmap, *vmap = NULL; VkDeviceAddress sta, va = 0, sa;
@@ -215,13 +215,13 @@ rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, u
     rt_buf_defer(&st, &stm, &stmap);
     if (dynamic) rt_pack(vmap, pos, stride, nv);
     rt_blas_record(b, dynamic ? va : g0 + opos, b->gidx, rt_align(sa), 0); b->built = 1;
-    if (dynamic) {   /* se queda con la memoria de trabajo (reajustes); la copia de posiciones de este fotograma es la primera */
+    if (dynamic) {   /* keeps the scratch memory (refits); this frame's copy of positions is the first one */
         int f = V.cur; b->vb[f] = vb; b->vm[f] = vm; b->vmap[f] = vmap; b->vaddr[f] = va; b->last_f = f;
         b->sb = sb; b->sm = sm; b->saddr = rt_align(sa);
-    } else rt_buf_defer(&sb, &sm, NULL);   /* estatica: la memoria de trabajo se suelta cuando la GPU haya construido */
+    } else rt_buf_defer(&sb, &sm, NULL);   /* static: the scratch memory is released once the GPU has built it */
     return b;
 }
-/* dinamica: posiciones nuevas (misma topologia y mismo numero de vertices) -> refit en este fotograma */
+/* dynamic: new positions (same topology and same vertex count) -> refit this frame */
 void rhi_vk_blas_update(rhi_blas *b, const float *pos, size_t stride) {
     if (!b || !b->dynamic || !b->built || !pos) return;
     int f = V.cur;
@@ -238,8 +238,8 @@ void rhi_vk_blas_destroy(rhi_blas *b) {
     free(b);
 }
 
-/* --- texturas de los reflejos: un hueco por textura en un array del set 2 (sin enlazar: el shader indexa con el de la
-   instancia). Un hueco liberado no se reusa hasta que la GPU ha acabado los fotogramas que podian leerlo. */
+/* --- reflection textures: one slot per texture in a set 2 array (unbound: the shader indexes with the
+   instance's). A freed slot is not reused until the GPU has finished the frames that could read it. */
 static void rt_tex_forget(rhi_texture *t) {
     if (!t || !t->rt_slot) return;
     if (RT.ntpend == RT.captpend) { RT.captpend = RT.captpend ? RT.captpend * 2 : 64; RT.tpend = rt_xrealloc(RT.tpend, RT.captpend * sizeof(*RT.tpend)); }
@@ -249,7 +249,7 @@ static void rt_tex_forget(rhi_texture *t) {
 int rhi_vk_rt_texture_slot(rhi_texture *t) {
     if (!RT.refl || !t || !t->view || t->cube || t->depth || t->layers > 1) return -1;
     if (t->rt_slot) return t->rt_slot - 1;
-    for (uint32_t i = 0; i < RT.ntpend; ) {    /* huecos ya fuera de uso */
+    for (uint32_t i = 0; i < RT.ntpend; ) {    /* slots already out of use */
         if (RT.tpend[i].frame + FRAMES < V.frame_no) { RT.tfree = rt_xrealloc(RT.tfree, (RT.ntfree + 1) * sizeof(uint32_t)); RT.tfree[RT.ntfree++] = RT.tpend[i].slot; RT.tpend[i] = RT.tpend[--RT.ntpend]; }
         else i++;
     }
@@ -267,9 +267,9 @@ int rhi_vk_rt_texture_slot(rhi_texture *t) {
 int rhi_vk_rt_reflections(void) { return rhi_vk_rt_supported() && RT.refl; }
 
 void rhi_vk_tlas_begin(void) { RT.ninst = 0; }
-/* Lo que el shader de reflejos lee de cada instancia (std430, 48 bytes; ver g3d_rt_reflejo en libmod_3d_shader.c) */
+/* What the reflection shader reads for each instance (std430, 48 bytes; see g3d_rt_reflejo in libmod_3d_shader.c) */
 typedef struct { VkDeviceAddress pos, idx, uv; uint32_t tex, color, flags, em[2], pad; } rt_inst_gpu;   /* em: emisivo RGB en medios flotantes */
-static uint16_t rt_half(float f) {   /* float -> half (sin NaN; satura a 65504) */
+static uint16_t rt_half(float f) {   /* float -> half (no NaN; saturates at 65504) */
     if (!(f > 0.0f)) return 0;
     if (f > 65504.0f) f = 65504.0f;
     union { float f; uint32_t u; } v = { f };
@@ -278,8 +278,8 @@ static uint16_t rt_half(float f) {   /* float -> half (sin NaN; satura a 65504) 
     return (uint16_t)((e << 10) | ((v.u >> 13) & 0x3FF));
 }
 #define RT_MAXINST 16384
-/* m: matriz 4x4 por columnas (Mat4 del motor); mask: para filtrar en el shader (0xFF = todo);
-   tex: hueco de rhi_vk_rt_texture_slot (-1 = sin textura); rgba: color del material (canales en raiz cuadrada); flags: 1 = emisivo */
+/* m: 4x4 column-major matrix (engine Mat4); mask: for filtering in the shader (0xFF = all);
+   tex: slot from rhi_vk_rt_texture_slot (-1 = no texture); rgba: material color (channels as square root); flags: 1 = emissive */
 void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis) {
     if (!b || !b->built || RT.ninst >= RT_MAXINST) return;
     if (RT.ninst == RT.capinst) { RT.capinst = RT.capinst ? RT.capinst * 2 : 1024; RT.inst = rt_xrealloc(RT.inst, RT.capinst * sizeof(*RT.inst)); }
@@ -295,10 +295,10 @@ void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32
         x->em[0] = emis ? (uint32_t)rt_half(emis[0]) | ((uint32_t)rt_half(emis[1]) << 16) : 0; x->em[1] = emis ? rt_half(emis[2]) : 0;
     }
 }
-/* (re)hace la TLAS con las instancias anadidas; con cb = VK_NULL_HANDLE graba en el command buffer del fotograma */
+/* (re)builds the TLAS with the added instances; with cb = VK_NULL_HANDLE records into the frame's command buffer */
 static void rt_tlas_build_cb(VkCommandBuffer cb) {
     int f = V.cur; uint32_t n = RT.ninst;
-    /* instancias: una copia por fotograma en vuelo (la CPU escribe la de este mientras la GPU puede leer la del anterior) */
+    /* instances: one copy per frame in flight (the CPU writes this one while the GPU may read the previous one) */
     if (n > RT.icap[f] || !RT.ib[f]) {
         rt_buf_defer(&RT.ib[f], &RT.im[f], &RT.imap[f]);
         RT.icap[f] = n > 64 ? n + n / 2 : 64;
@@ -312,7 +312,7 @@ static void rt_tlas_build_cb(VkCommandBuffer cb) {
     VkAccelerationStructureBuildGeometryInfoKHR bi = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
     bi.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR; bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
     bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR; bi.geometryCount = 1; bi.pGeometries = &geo;
-    /* la TLAS crece si hacen falta mas instancias (la vieja se suelta cuando la GPU ya no la usa) */
+    /* the TLAS grows if more instances are needed (the old one is released when the GPU no longer uses it) */
     if (!RT.tlas || n > RT.tcap) {
         uint32_t cap = n > 64 ? n + n / 2 : 64;
         VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
@@ -330,7 +330,7 @@ static void rt_tlas_build_cb(VkCommandBuffer cb) {
     bi.dstAccelerationStructure = RT.tlas; bi.scratchData.deviceAddress = rt_align(RT.tsaddr);
     VkAccelerationStructureBuildRangeInfoKHR r = { n, 0, 0, 0 }; const VkAccelerationStructureBuildRangeInfoKHR *pr = &r;
     if (!cb) cb = rt_begin();
-    /* las BLAS de este fotograma terminadas -> TLAS -> la leen los shaders */
+    /* this frame's BLAS finished -> TLAS -> read by shaders */
     rt_barrier(cb, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
     vkCmdBuildAccelerationStructuresKHR(cb, 1, &bi, &pr);
@@ -346,8 +346,8 @@ void rhi_vk_tlas_build(void) {
 }
 int rhi_vk_rt_stats(int *blas_built, int *refits) { if (blas_built) *blas_built = RT.nbuild_blas; if (refits) *refits = RT.nrefit; int n = (int)RT.ninst; RT.nbuild_blas = RT.nrefit = 0; return n; }
 
-/* --- enganche con el resto del backend --- */
-/* al crear el dispositivo: que hay y que se pide (encadena las estructuras de caracteristicas en *next) */
+/* --- hookup with the rest of the backend --- */
+/* when creating the device: what is available and what is requested (chains the feature structs in *next) */
 static VkPhysicalDeviceVulkan12Features rt_f12;
 static VkPhysicalDeviceAccelerationStructureFeaturesKHR rt_fas;
 static VkPhysicalDeviceRayQueryFeaturesKHR rt_frq;
@@ -378,7 +378,7 @@ static int rt_device_ext(const char **dext, int n, void **next) {
     memset(&rt_frq, 0, sizeof(rt_frq)); rt_frq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR; rt_frq.rayQuery = VK_TRUE; rt_frq.pNext = *next;
     memset(&rt_fas, 0, sizeof(rt_fas)); rt_fas.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR; rt_fas.accelerationStructure = VK_TRUE; rt_fas.pNext = &rt_frq;
     memset(&rt_f12, 0, sizeof(rt_f12)); rt_f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES; rt_f12.bufferDeviceAddress = VK_TRUE; rt_f12.pNext = &rt_fas;
-    /* reflejos: el shader lee la geometria por direccion y la textura del objeto tocado de un array sin enlazar */
+    /* reflections: the shader reads geometry by address and the hit object's texture from an unbound array */
     uint32_t lim = p12.maxPerStageDescriptorUpdateAfterBindSamplers < p12.maxDescriptorSetUpdateAfterBindSampledImages ? p12.maxPerStageDescriptorUpdateAfterBindSamplers : p12.maxDescriptorSetUpdateAfterBindSampledImages;
     RT.maxtex = lim > 4096 ? 4096 : lim;
     RT.refl = q12.shaderSampledImageArrayNonUniformIndexing && q12.descriptorBindingSampledImageUpdateAfterBind && q12.descriptorBindingPartiallyBound
@@ -390,7 +390,7 @@ static int rt_device_ext(const char **dext, int n, void **next) {
     RT.on = 1;
     return n;
 }
-/* con el dispositivo listo: una TLAS vacia, para que un shader que la pida tenga siempre algo valido enlazado */
+/* with the device ready: an empty TLAS, so a shader asking for it always has something valid bound */
 static void rt_after_init(void) {
     if (!RT.on) return;
     RT.ninst = 0;
@@ -398,7 +398,7 @@ static void rt_after_init(void) {
     rt_tlas_build_cb(cb);
     one_end(cb);
     if (!RT.tlas) { RT.on = 0; rhi_log(2, "VK: cannot create the TLAS: no ray tracing\n"); return; }
-    if (RT.refl) {   /* set 2: tabla de instancias (por fotograma) + array de texturas */
+    if (RT.refl) {   /* set 2: instance table (per frame) + texture array */
         VkDescriptorSetLayoutBinding lb[2] = {
             { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL },
             { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096, VK_SHADER_STAGE_ALL, NULL } };

@@ -1,4 +1,4 @@
-/* Reproduce el caso del editor: llano + manantial. NO debe salir blanco. */
+/* Reproduces the editor case: plain + spring. It must NOT come out white. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -32,7 +32,7 @@ int main(void){
     glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,col,0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,dep);
-    /* llano practicamente plano, como el terreno por defecto del editor */
+    /* practically flat plain, like the editor's default terrain */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++) terr[j*S+i]=0.2f*sinf(i*0.05f)*cosf(j*0.04f);
     g3d_waterfield_init(terr,S,WS);
     g3d_waterfield_add_spring(0.0f,0.0f,10.0f);
@@ -43,7 +43,7 @@ int main(void){
     g3d_camera_look_at_impl(cam,vec3_make(0,0,0),vec3_make(0,1,0));
     g3d_camera_update(cam);
     glViewport(0,0,VW,VH);
-    glClearColor(0.10f,0.35f,0.10f,1.0f);   /* verde = "terreno" */
+    glClearColor(0.10f,0.35f,0.10f,1.0f);   /* green = "terrain" */
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     g3d_water_render(cam,0);
     unsigned char*px=malloc(VW*VH*4);
@@ -51,7 +51,7 @@ int main(void){
     long white=0,tot=VW*VH;
     for(int i=0;i<tot;i++)
         if(px[i*4]>170&&px[i*4+1]>170&&px[i*4+2]>170) white++;
-    printf("pixeles blancos (espuma): %ld de %ld = %.2f%%\n",white,tot,100.0*white/tot);
+    printf("white pixels (foam): %ld of %ld = %.2f%%\n",white,tot,100.0*white/tot);
     FILE*f=fopen("plain.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
     for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f);
     fclose(f);

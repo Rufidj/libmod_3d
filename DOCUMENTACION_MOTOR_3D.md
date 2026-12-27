@@ -319,7 +319,7 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 
 | Función | Firma | Descripción |
 |---|---|---|
-| `G3D_CAMERA_CREATE` | (—)→I | Crea una cámara; devuelve id. |
+| `G3D_CAMERA_CREATE` | (—)→I | Crea una cámara; devuelve su id (desde 1), o 0 si no se pudo. |
 | `G3D_CAMERA_SET_ACTIVE` | `I`→I | Cámara activa. |
 | `G3D_CAMERA_SET_POSITION` | `IFFF`→I | Posición de la cámara. |
 | `G3D_CAMERA_LOOK_AT` | `IFFFFFF`→I | Mira a `(tx,ty,tz)` con *up* `(ux,uy,uz)`. |
@@ -386,7 +386,7 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 
 | Función | Firma | Descripción |
 |---|---|---|
-| `G3D_LIGHT_CREATE` | `IFFF`→I | Crea luz `(tipo, r, g, b)`; tipo 0 direccional, 1 punto, 2 foco. |
+| `G3D_LIGHT_CREATE` | `IFFF`→I | Crea luz `(tipo, r, g, b)`; tipo 0 direccional, 1 punto, 2 foco. Devuelve su id (desde 1), o 0 si no se pudo. |
 | `G3D_LIGHT_SET_POSITION` | `IFFF`→I | Posición (punto/foco). |
 | `G3D_LIGHT_SET_DIRECTION` | `IFFF`→I | Dirección (direccional/foco). |
 | `G3D_LIGHT_SET_INTENSITY` | `IF`→I | Intensidad. |

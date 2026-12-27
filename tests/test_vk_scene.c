@@ -1,5 +1,5 @@
-/* Renderer completo de libmod_3d sobre el backend elegido (gl | vk): inicializa, dibuja unos fotogramas y vuelca el ultimo.
-   Uso: tests/run_vk_scene.sh */
+/* Full libmod_3d renderer on the chosen backend (gl | vk): initializes, draws a few frames and dumps the last one.
+   Usage: tests/run_vk_scene.sh */
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
 #include <GL/gl.h>
@@ -17,7 +17,7 @@
 #include "libmod_3d_sky.h"
 #include "libmod_3d_smaa.h"
 #include "libmod_3d_mesh.h"
-int gr_clear_was_deferred = 0;   /* variable de libbggfx (2D) que el renderer consulta */
+int gr_clear_was_deferred = 0;   /* libbggfx (2D) variable the renderer checks */
 #define W 960
 #define H 540
 
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
         SDL_GL_CreateContext(win);
     }
-    if (!g3d_renderer_init(W, H)) { fprintf(stderr, "renderer_init fallo\n"); return 3; }
+    if (!g3d_renderer_init(W, H)) { fprintf(stderr, "renderer_init failed\n"); return 3; }
     G3DCamera *cam = g3d_camera_impl_create(0);
     cam->position = vec3_make(0, 3, 8); cam->fov = 60; cam->near_plane = 0.1f; cam->far_plane = 200; cam->aspect_ratio = (float)W / H;
     g3d_camera_look_at_impl(cam, vec3_make(0, 0.5f, 0), vec3_make(0, 1, 0)); g3d_camera_update(cam);

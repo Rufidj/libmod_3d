@@ -1,0 +1,29 @@
+/*
+ * libmod_3d_fx.h - "Real" particle effects: smoke, flames and sparks.
+ *
+ * They are all shaded billboards (animated fbm noise) drawn in ONE single call: the game only emits
+ * particles with g3d_fx_emit and the engine moves them, grows them, colors them by age and fades them.
+ *   kind 0 = SMOKE  (normal blending, sorted far to near). pal 0 = white/dust, 1 = dark soot.
+ *   kind 1 = FLAME  (bright blending, color by temperature/age: white->yellow->orange->red).
+ *                   pal 0 = orange fire, 1 = blue fire, 2 = purple fire. stretch > 0 stretches the flame in
+ *                   the direction of its velocity (tongue of fire).
+ *   (rvx,rvy,rvz) = carrier velocity: the particle moves with v + rv but is oriented/stretched only by v
+ *   (so a flame can stick to a running kart: rv = kart velocity, v = jet backwards).
+ *   kind 2 = SPARK  (bright point stretched along its velocity). pal 0 yellow, 1 blue, 2 orange, 3 purple, 4 red, 5 green, 6 white.
+ *   kind 3 = WATER  (normal blending, with the smoke): pal 0 = spray falling with gravity (the wake of a boat, a
+ *                   splash), pal 1 = mist that floats and slows down.
+ */
+#ifndef __LIBMOD_3D_FX_H
+#define __LIBMOD_3D_FX_H
+#include "libmod_3d_camera.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float vy, float vz,
+                 float life, float size0, float size1, float alpha, float stretch, float rvx, float rvy, float rvz);
+void g3d_fx_clear(void);
+void g3d_fx_render(G3DCamera *camera, int flip_y);
+#ifdef __cplusplus
+}
+#endif
+#endif

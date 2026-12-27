@@ -1,0 +1,1340 @@
+/*
+ * libmod_3d_shader.c - Shader Compilation and Management Implementation
+ *
+ * Compiles GLSL shaders, links programs, and manages uniforms
+ */
+
+#include "libmod_3d_shader.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_glcaps.h"
+#include "libmod_3d_cloud_glsl.h"
+#include "libmod_3d_cluster.h"   /* G3D_CLUSTER_GLSL */
+#include "libmod_3d_mesh.h"   /* G3D_SKIN_MAX_BONES */
+#include <stdio.h>
+#include <SDL.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef VITA
+#include "libmod_ray_vita_gl.h"
+#else
+#ifdef _WIN32
+#include <GL/glew.h>
+#elif defined(__ANDROID__)
+#include <GLES2/gl2.h>
+#else
+/* GL_GLEXT_PROTOTYPES gives real prototypes for GL 2.0+ entry points
+   (glUniform3f, etc). Without them the compiler assumes implicit int(...)
+   declarations and promotes float args to double -> wrong uniform values. */
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
+#endif
+
+/* Compute-stage constants, guarded so this file still builds against a GLES2 or
+   GL 2.1 header set (the code using them is runtime-gated on caps->compute). */
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+#define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
+#endif
+#ifndef GL_TEXTURE_UPDATE_BARRIER_BIT
+#define GL_TEXTURE_UPDATE_BARRIER_BIT 0x00000100
+#endif
+
+/* ============================================================================
+   SHADER COMPILATION  (compiling, linking and uniforms live in the RHI: libmod_3d_rhi.h)
+   ============================================================================
+ */
+
+static G3DShaderProgram *program_from_rhi(const rhi_program_desc *d, const char *what) {
+    G3DShaderProgram *program = (G3DShaderProgram *)calloc(1, sizeof(G3DShaderProgram));
+    if (!program) return NULL;
+    program->rhi = rhi_program_create(d, program->error_log, sizeof(program->error_log));
+    if (!program->rhi) {
+        g3d_log(G3D_LOG_ERROR, "%s compilation/link failed\n%s\n", what, program->error_log);
+        free(program);
+        return NULL;
+    }
+    program->linked = 1;
+    program->id = (int)rhi_gl_program_id(program->rhi);   /* espejo transitorio */
+    return program;
+}
+
+/* PS5: the shader driver links each program slowly and modules request the
+ * same source many times (glTF submeshes, water, sky). Keep one program per
+ * distinct source pair and never free it through g3d_shader_free. */
+#if defined(__PROSPERO__)
+#define G3D_SHADER_CACHE_MAX 128
+typedef struct { char *vs; char *fs; G3DShaderProgram *prog; } G3DShaderCacheEntry;
+static G3DShaderCacheEntry g3d_shader_cache[G3D_SHADER_CACHE_MAX];
+static int g3d_shader_cache_count = 0;
+
+static int g3d_shader_is_cached(G3DShaderProgram *program) {
+    for (int i = 0; i < g3d_shader_cache_count; i++)
+        if (g3d_shader_cache[i].prog == program) return 1;
+    return 0;
+}
+#endif
+
+static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source);
+
+G3DShaderProgram *g3d_shader_create(const char *vert_source, const char *frag_source) {
+#if defined(__PROSPERO__)
+    for (int i = 0; i < g3d_shader_cache_count; i++) {
+        if (strcmp(g3d_shader_cache[i].vs, vert_source) == 0 && strcmp(g3d_shader_cache[i].fs, frag_source) == 0)
+            return g3d_shader_cache[i].prog;
+    }
+#endif
+    Uint32 sp_t0 = SDL_GetTicks();
+    G3DShaderProgram *prog = g3d_shader_create_uncached(vert_source, frag_source);
+    g3d_log(G3D_LOG_DEBUG, "TIMING shader %ums frag=\"%.40s\"\n", (unsigned)(SDL_GetTicks() - sp_t0),
+           frag_source ? frag_source : "?");
+#if defined(__PROSPERO__)
+    if (prog && g3d_shader_cache_count < G3D_SHADER_CACHE_MAX) {
+        g3d_shader_cache[g3d_shader_cache_count].vs = strdup(vert_source);
+        g3d_shader_cache[g3d_shader_cache_count].fs = strdup(frag_source);
+        g3d_shader_cache[g3d_shader_cache_count].prog = prog;
+        g3d_shader_cache_count++;
+    }
+#endif
+    return prog;
+}
+
+static G3DShaderProgram *g3d_shader_create_uncached(const char *vert_source, const char *frag_source) {
+    rhi_program_desc d = { .vertex = vert_source, .fragment = frag_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "shader program");
+    if (program) g3d_log(G3D_LOG_DEBUG, "Shader program linked successfully (id=%d)\n", program->id);
+    return program;
+}
+
+#ifndef VITA
+/* Create a program with tessellation stages: vertex + TCS + TES + fragment. Needs a
+   GL 4.0 context (GLEW provides the entry points). Returns NULL on failure. */
+G3DShaderProgram *g3d_shader_create_tess(const char *vert_source, const char *tcs_source,
+                                         const char *tes_source, const char *frag_source) {
+    rhi_program_desc d = { .vertex = vert_source, .tess_control = tcs_source, .tess_eval = tes_source, .fragment = frag_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "tess shader program");
+    if (program) g3d_log(G3D_LOG_DEBUG, "Tess shader program linked (id=%d)\n", program->id);
+    return program;
+}
+
+/* Compute program. */
+G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) {
+    if (!g3d_glcaps()->compute) {
+        g3d_log(G3D_LOG_WARN, "compute shaders unavailable on this GL context\n");
+        return NULL;
+    }
+    rhi_program_desc d = { .compute = comp_source };
+    G3DShaderProgram *program = program_from_rhi(&d, "compute shader program");
+    if (program) g3d_log(G3D_LOG_DEBUG, "Compute shader program linked (id=%d)\n", program->id);
+    return program;
+}
+
+void g3d_shader_dispatch(G3DShaderProgram *program, int gx, int gy, int gz) {
+    if (!program || !program->linked) return;
+    if (gx < 1) gx = 1; if (gy < 1) gy = 1; if (gz < 1) gz = 1;
+    rhi_dispatch(program->rhi, gx, gy, gz);
+}
+
+void g3d_shader_image_barrier(void) { rhi_image_barrier(); }
+#else
+G3DShaderProgram *g3d_shader_create_compute(const char *comp_source) { (void)comp_source; return NULL; }
+void g3d_shader_dispatch(G3DShaderProgram *p, int gx, int gy, int gz) { (void)p; (void)gx; (void)gy; (void)gz; }
+void g3d_shader_image_barrier(void) {}
+#endif
+
+void g3d_shader_free(G3DShaderProgram *program) {
+    if (!program)
+        return;
+#if defined(__PROSPERO__)
+    if (g3d_shader_is_cached(program))
+        return;
+#endif
+    rhi_program_destroy(program->rhi);
+    free(program);
+}
+
+void g3d_shader_use(G3DShaderProgram *program) {
+    if (!program || !program->linked)
+        return;
+    rhi_program_use(program->rhi);
+}
+
+/* ============================================================================
+   UNIFORM MANAGEMENT  (the location cache lives in the RHI backend)
+   ============================================================================
+ */
+
+int g3d_shader_get_uniform(G3DShaderProgram *program, const char *name) {
+    if (!program || !program->linked)
+        return -1;
+    return rhi_program_uniform_location(program->rhi, name);
+}
+
+void g3d_shader_set_mat4(G3DShaderProgram *program, const char *name, Mat4 mat) {
+    if (program) rhi_uniform_mat4(program->rhi, name, mat.m, 1);
+}
+
+/* Upload an array of Mat4 (contiguous, column-major) to a uniform array, e.g.
+   skeleton bone matrices for GPU skinning. */
+void g3d_shader_set_mat4_array(G3DShaderProgram *program, const char *name,
+                               const Mat4 *mats, int count) {
+    if (!program || !mats || count <= 0)
+        return;
+    rhi_uniform_mat4(program->rhi, name, (const float *)mats, count);
+}
+
+void g3d_shader_set_mat3(G3DShaderProgram *program, const char *name, Mat4 mat) {
+    if (!program)
+        return;
+    /* Extract 3x3 (for normal matrix) */
+    float mat3[9] = {mat.m[0], mat.m[1], mat.m[2],   mat.m[4], mat.m[5],
+                     mat.m[6], mat.m[8], mat.m[9],   mat.m[10]};
+    rhi_uniform_mat3(program->rhi, name, mat3);
+}
+
+void g3d_shader_set_vec2(G3DShaderProgram *program, const char *name, float x, float y) {
+    if (program) rhi_uniform_vec2(program->rhi, name, x, y);
+}
+void g3d_shader_set_vec3(G3DShaderProgram *program, const char *name, Vec3 vec) {
+    if (program) rhi_uniform_vec3(program->rhi, name, vec.x, vec.y, vec.z);
+}
+void g3d_shader_set_vec4(G3DShaderProgram *program, const char *name, Vec4 vec) {
+    if (program) rhi_uniform_vec4(program->rhi, name, vec.x, vec.y, vec.z, vec.w);
+}
+void g3d_shader_set_float(G3DShaderProgram *program, const char *name, float value) {
+    if (program) rhi_uniform_float(program->rhi, name, value);
+}
+void g3d_shader_set_int(G3DShaderProgram *program, const char *name, int value) {
+    if (program) rhi_uniform_int(program->rhi, name, value);
+}
+void g3d_shader_set_sampler2d(G3DShaderProgram *program, const char *name, int texture_unit) {
+    if (program) rhi_uniform_int(program->rhi, name, texture_unit);
+}
+
+/* ============================================================================
+   BUILT-IN SHADER SOURCES (Embedded)
+   ============================================================================
+ */
+
+/* Phong Lighting Vertex Shader (OpenGL 3.3+) */
+const char *g3d_shader_phong_vert_gl33 = R"glsl(
+#version 330 core
+
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 texcoord;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform mat3 uNormalMatrix;
+
+out VS_OUT {
+    vec3 position;
+    vec3 normal;
+    vec2 texcoord;
+} vs_out;
+
+void main() {
+    gl_Position = uProjection * uView * uModel * vec4(position, 1.0);
+
+    vs_out.position = vec3(uModel * vec4(position, 1.0));
+    vs_out.normal = normalize(uNormalMatrix * normal);
+    vs_out.texcoord = texcoord;
+}
+)glsl";
+
+/* Phong Lighting Fragment Shader (OpenGL 3.3+) */
+const char *g3d_shader_phong_frag_gl33 = R"glsl(
+#version 330 core
+
+in VS_OUT {
+    vec3 position;
+    vec3 normal;
+    vec2 texcoord;
+} fs_in;
+
+uniform sampler2D uAlbedoTexture;
+uniform sampler2D uNormalMap; uniform int uHasNormalMap;
+uniform sampler2D uMetalMap;  uniform int uHasMetalMap;
+uniform sampler2D uRoughMap;  uniform int uHasRoughMap;
+uniform sampler2D uHeightMap; uniform int uHasHeightMap; uniform float uParallax;   // parallax occlusion mapping (POM): white = high; uParallax = depth in UV
+uniform sampler2D uShadowMap;
+
+uniform vec3 uAlbedoColor;
+uniform float uMetallic;
+uniform float uRoughness;
+
+uniform vec3 uCameraPosition;
+uniform vec3 uAmbientLight;
+uniform float uAmbientIntensity;
+uniform int uFlipWinding;   // 1 when the GRAPH render flips Y (inverts winding)
+
+// Image based lighting captured from the sky (see libmod_3d_ibl.c). uHasIBL = 0
+// falls back to flat ambient + the analytic skyEnv gradient.
+uniform int uHasIBL;
+uniform float uIBLIntensity;
+uniform float uPrefilterMips;
+uniform samplerCube uIrradiance;
+uniform samplerCube uPrefilter;
+uniform sampler2D uBRDFLUT;
+uniform float uOpacity;     // entity opacity 0..1 (1 = opaque); < 1 -> transparent pass
+uniform vec3  uEntityColor; // per-entity RGB tint (1,1,1 = none), multiplies albedo
+uniform vec4  uWet;         // x: surface wetness, y: puddle level, z: rain falling on them, w: time (all 0 = dry)
+uniform int   uWetGround;   // 1 = this mesh is big enough to be ground (puddles form on it, not on small props)
+uniform float uSnow;        // snow cover 0..1 (G3D_WEATHER_SNOW)
+uniform sampler2D uRoof;    // roof map (libmod_3d_weather.c): height of the first thing above, per cell
+uniform float uRoofOn, uRoofCs, uRoofN, uRoofHalf; uniform vec2 uRoofCtr;
+float roofCell(vec2 c, float y) {
+    return smoothstep(0.8, 2.0, texelFetch(uRoof, ivec2(mod(c, uRoofN)), 0).r - y);
+}
+float roofCover(vec3 p) {   // 0..1: under a roof (tunnel, bridge, cave) it does not rain: neither wet nor puddles
+    if (uRoofOn < 0.5) return 0.0;
+    float d = max(abs(p.x - uRoofCtr.x), abs(p.z - uRoofCtr.y));
+    if (d > uRoofHalf) return 0.0;
+    vec2 g = p.xz / uRoofCs - 0.5, i = floor(g), f = g - i;
+    float c = mix(mix(roofCell(i, p.y), roofCell(i + vec2(1.0, 0.0), p.y), f.x),
+                  mix(roofCell(i + vec2(0.0, 1.0), p.y), roofCell(i + vec2(1.0, 1.0), p.y), f.x), f.y);
+    return c * (1.0 - smoothstep(uRoofHalf * 0.85, uRoofHalf, d));
+}
+// Sky occlusion: how much of the sky is hidden from a surface by what is above it. It looks 2 m in front of it (along its
+// normal): open air ground looks up (nothing above), a tunnel ceiling looks down (inside the tunnel) and the
+// wall towards the tunnel's hollow; a building's facade, towards the street.
+uniform float uSkyOcc;
+float skyOcclusion(vec3 p, vec3 gn) {
+    if (uSkyOcc <= 0.001) return 1.0;
+    return 1.0 - uSkyOcc * roofCover(p + gn * 2.0);
+}
+float wetHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wetCell(vec2 c) {   // integer hash: g3d_weather_puddle_at() repeats it on the CPU
+    uint h = uint(int(c.x)) * 374761393u + uint(int(c.y)) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+float wetNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(wetCell(i), wetCell(i + vec2(1.0, 0.0)), f.x),
+               mix(wetCell(i + vec2(0.0, 1.0)), wetCell(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// slope of the water surface made by the rings of falling drops (one drop per cell, two layers)
+vec2 wetRipple(vec2 p, float t) {
+    vec2 acc = vec2(0.0);
+    for (int k = 0; k < 2; k++) {
+        vec2 q = p * 1.7 + float(k) * 7.31;
+        vec2 c = floor(q), f = fract(q) - 0.5;
+        float h = wetHash(c + float(k)), ph = fract(t * 1.2 + h);
+        vec2 d = f - (vec2(wetHash(c + 3.1), wetHash(c + 9.7)) * 0.4 - 0.2);
+        float r = length(d), band = r - ph * 0.42;
+        float w = sin(band * 55.0) * smoothstep(0.09, 0.0, abs(band)) * (1.0 - ph);
+        acc += d / max(r, 0.001) * w;
+    }
+    return acc;
+}
+
+// Directional Light
+uniform vec3 uLightDirection;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+uniform mat4 uLightSpaceMatrix;
+uniform mat4 uLightSpaceMatrix2;
+uniform int uCastShadow;
+
+// Fog
+uniform int uFogEnabled;
+uniform vec3 uFogColor;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+// Extra point / spot lights (no shadows; directional above carries the shadow)
+#define MAX_PL 16
+uniform int   uNumPL;
+uniform int   uPLType[MAX_PL];    // 1 = point, 2 = spot
+uniform vec3  uPLPos[MAX_PL];
+uniform vec3  uPLDir[MAX_PL];     // spot forward direction
+uniform vec3  uPLCol[MAX_PL];
+uniform float uPLInt[MAX_PL];
+uniform float uPLRange[MAX_PL];
+uniform float uPLCosIn[MAX_PL];   // cos(inner cone half-angle)
+uniform float uPLCosOut[MAX_PL];  // cos(outer cone half-angle)
+uniform int uClustered;           // 1 = lights come from the cluster grid (libmod_3d_cluster.c), not from uPL
+)glsl" G3D_CLUSTER_GLSL R"glsl(
+// Dynamic shadow maps for up to 4 spot/point lights (torches). Each shadows the point
+// light in uPL slot uCasterSlot[k] (with clusters: its index in the grid).
+)glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n"
+#ifdef G3D_SPOT_ARRAY
+"#define SPOT_ARRAY 1\n"
+#endif
+R"glsl(
+#ifdef SPOT_ARRAY
+uniform sampler2DArray uSpotShadowMap;
+#define SPOTMAP(k) k
+#define SPOTMAP_T int
+#define SPOT_SIZE(m) textureSize(uSpotShadowMap, 0).xy
+#define SPOT_TEX(m, uv) texture(uSpotShadowMap, vec3(uv, float(m))).r
+#else
+uniform sampler2D uSpotShadowMap[MAX_SC];
+#define SPOTMAP(k) uSpotShadowMap[k]
+#define SPOTMAP_T sampler2D
+#define SPOT_SIZE(m) textureSize(m, 0)
+#define SPOT_TEX(m, uv) texture(m, uv).r
+#endif
+uniform mat4 uSpotLightSpaceMatrix[MAX_SC];
+uniform int uCasterSlot[MAX_SC];
+uniform int uNumShadowCasters;
+uniform int uSpotShadowEnabled;
+
+// Clip plane (reflection pass discards geometry behind the mirror plane):
+// uClipPlane = (nx,ny,nz,d); discard where dot(pos,n)+d < 0.
+uniform int uClipEnable;
+uniform vec4 uClipPlane;
+
+// Voxel terrain: paint grass on flats and rock/wall texture on slopes / cave walls
+// (so the painted top texture doesn't stretch down vertical surfaces).
+uniform int uTriplanar;
+uniform sampler2D uWallTexture;
+uniform int uHasWallTex;
+
+// Procedural terrain biomes: colour by world height + slope (sand -> grass ->
+// rock -> snow, dark basalt + glowing lava on volcano peaks). No textures, no
+// per-vertex data: the streamed terrain sets uBiome=1 and this paints itself.
+uniform int   uScreen;     // 1 = a video screen: shows its picture as it is (emissive)
+uniform vec3  uEmissive;   // own light of the material (glTF emissive, linear): lamps, signs, neon; tinted by the colour texture
+uniform float uScreenGain; // undoes the exposure of the resolve pass
+uniform int   uScreenAces; // the resolve pass tonemaps with ACES: pre-invert it
+uniform int   uBiome;
+uniform float uBiomeAmp;   // world height scale (band thresholds are fractions of it)
+uniform float uBiomeSea;   // sea level (world Y) subtracted from the height
+// optional real textures per band (each band independently textured or flat)
+uniform int       uHasBiomeTex;
+uniform float     uBiomeTexScale;
+uniform vec4      uBiomeTexMask;    // per band: 1 = use texture, 0 = flat colour
+uniform sampler2D uBiomeSand;
+uniform sampler2D uBiomeGrass;
+uniform sampler2D uBiomeRock;
+uniform sampler2D uBiomeSnow;
+uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
+uniform sampler2D uSplatMap;
+
+out vec4 FragColor;
+
+// cheap value noise for breaking up the flat colour bands
+float biomeHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float biomeNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = biomeHash(i), b = biomeHash(i + vec2(1,0));
+    float c = biomeHash(i + vec2(0,1)), d = biomeHash(i + vec2(1,1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Sun shadow in two cascades inside an atlas (see g3d_renderer_shadow_pass): the near one takes the left 2/3 of the width; the
+// far one, the right 1/3 (bottom half of the height). They blend at the near one's edge and the far one fades out at its limit.
+float pcfAtlas(vec2 uv, float depth, float bias) {
+    vec2 ts = 1.0 / vec2(textureSize(uShadowMap, 0));
+    float s = 0.0;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            s += depth - bias > texture(uShadowMap, uv + vec2(x, y) * ts).r ? 1.0 : 0.0;
+    return s / 9.0;
+}
+
+float calculateShadow() {
+    if (uCastShadow == 0) return 0.0;
+
+    // offset a bit along the normal (more in the far one, with bigger texels): no self-shadow bands on slopes under grazing sun
+    vec3 sn = normalize(fs_in.normal);
+    vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position + sn * 0.06, 1.0);
+    vec3 nc = n4.xyz / n4.w * 0.5 + 0.5;
+    float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;        // 0 at the center of the near cascade, 1 at its edge
+    float sN = 0.0;
+    if (en < 0.97 && nc.z <= 1.0) sN = pcfAtlas(vec2(nc.x * (2.0 / 3.0), nc.y), nc.z, 0.005);
+    if (en < 0.80) return sN;
+
+    vec4 f4 = uLightSpaceMatrix2 * vec4(fs_in.position + sn * 0.35, 1.0);
+    vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;
+    float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;
+    float sF = 0.0;
+    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1.9 m with 600 m of depth (SHADOW_FAR_DIST)
+    sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // far away: the shadow fades out instead of popping in
+    return mix(sN, sF, smoothstep(0.80, 0.96, en));
+}
+
+float calculateFog() {
+    if (uFogEnabled == 0) return 1.0;
+
+    float distance = length(fs_in.position - uCameraPosition);
+    float fogFactor = (uFogEnd - distance) / (uFogEnd - uFogStart);
+    fogFactor = clamp(fogFactor, 0.0, 1.0);
+
+    return fogFactor;
+}
+
+float calcCasterShadow(SPOTMAP_T map, mat4 lsm) {
+    vec4 ls = lsm * vec4(fs_in.position, 1.0);
+    vec3 proj = ls.xyz / ls.w;
+    proj = proj * 0.5 + 0.5;
+    if (proj.z > 1.0) return 0.0;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
+    float current = proj.z;
+    float shadow = 0.0;
+    vec2 texelSize = 1.0 / vec2(SPOT_SIZE(map));
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcf = SPOT_TEX(map, proj.xy + vec2(x, y) * texelSize);
+            shadow += current - 0.0015 > pcf ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
+}
+
+// ---- PBR (Cook-Torrance, metallic/roughness) + procedural-sky IBL ----
+const float PBR_PI = 3.14159265;
+float distGGX(float NdotH, float rough) {
+    float a = rough * rough; float a2 = a * a;
+    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / (PBR_PI * d * d);
+}
+float geomSchlick(float NdotX, float rough) {
+    float r = rough + 1.0; float k = (r * r) / 8.0;
+    return NdotX / (NdotX * (1.0 - k) + k);
+}
+vec3 fresnelSchlick(float cosT, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+}
+vec3 fresnelRough(float cosT, vec3 F0, float rough) {
+    return F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+}
+vec3 skyEnv(vec3 dir) {   // cheap environment for reflections/ambient
+    float t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    return mix(vec3(0.55, 0.60, 0.68), vec3(0.30, 0.50, 0.85), t);
+}
+// Direct-light BRDF. Diffuse is NOT divided by PI (PI folded into the light) so the
+// base brightness stays close to the old Phong look.
+vec3 pbrDirect(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, float metal, vec3 F0, vec3 radiance) {
+    float NdotL = max(dot(N, L), 0.0);
+    if (NdotL <= 0.0) return vec3(0.0);
+    vec3 H = normalize(V + L);
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotH = max(dot(N, H), 0.0);
+    float HdotV = max(dot(H, V), 0.0);
+    float D = distGGX(NdotH, rough);
+    float G = geomSchlick(NdotV, rough) * geomSchlick(NdotL, rough);
+    vec3  F = fresnelSchlick(HdotV, F0);
+    vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+    vec3 kd = (vec3(1.0) - F) * (1.0 - metal);
+    return (kd * albedo + spec) * radiance * NdotL;
+}
+)glsl"
+/* shared world-space cloud field -> lets the sun be shadowed by the low clouds */
+"uniform float uTime;\n"
+"uniform vec3 uSunDir;\n"
+G3D_CLOUD_GLSL
+R"glsl(
+void main() {
+    if (uClipEnable == 1 &&
+        dot(fs_in.position, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
+
+    // ---- parallax occlusion mapping (POM): find where the view ray hits the height map and read everything there ----
+    vec2 uvp = fs_in.texcoord;
+    float pomShadow = 1.0;
+    vec3 pomN = vec3(0.0);   // tangent-space normal derived from the height map (if there is no normal map)
+    if (uHasHeightMap == 1 && uParallax > 0.0) {
+        vec3 gN = normalize(fs_in.normal);
+        bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
+        if (!ff) gN = -gN;
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
+        vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
+        vec3 dp2p = cross(dp2, gN), dp1p = cross(gN, dp1);
+        vec3 T = normalize(dp2p * du1.x + dp1p * du2.x);
+        vec3 B = normalize(dp2p * du1.y + dp1p * du2.y);
+        vec3 Vw = normalize(uCameraPosition - fs_in.position);
+        vec3 Vt = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, gN));
+        // far away (high mip) the relief is not noticeable: it fades between mip 1 and 3.5 and stops being computed
+        vec2 hsz = vec2(textureSize(uHeightMap, 0));
+        float lod = log2(max(max(length(du1 * hsz), length(du2 * hsz)), 1e-6));
+        float pomK = 1.0 - smoothstep(1.0, 3.5, lod);
+        float pdepth = uParallax * pomK;
+        if (Vt.z > 0.0 && pomK > 0.0) {
+            float layers = mix(32.0, 8.0, clamp(Vt.z, 0.0, 1.0)) * mix(0.5, 1.0, pomK);
+            float dl = 1.0 / layers;
+            vec2 dUV = Vt.xy / max(Vt.z, 0.08) * pdepth * dl;
+            float cur = 0.0;
+            vec2 cuv = fs_in.texcoord;
+            float d = 1.0 - textureGrad(uHeightMap, cuv, du1, du2).r;
+            for (int i = 0; i < 32; i++) {
+                if (cur >= d || float(i) >= layers) break;
+                cuv -= dUV; cur += dl;
+                d = 1.0 - textureGrad(uHeightMap, cuv, du1, du2).r;
+            }
+            vec2 puv = cuv + dUV;   // refinement between the last layer above and the first one below
+            float after = d - cur, before = (1.0 - textureGrad(uHeightMap, puv, du1, du2).r) - (cur - dl);
+            float w = after / min(after - before, -1e-5);
+            uvp = mix(cuv, puv, clamp(w, 0.0, 1.0));
+            // sun self-shadowing inside the relief
+            vec3 Lw = normalize(-uLightDirection);
+            vec3 Lt = vec3(dot(Lw, T), dot(Lw, B), dot(Lw, gN));
+            if (Lt.z > 0.0 && uLightIntensity > 0.0) {
+                float d0 = 1.0 - textureGrad(uHeightMap, uvp, du1, du2).r, occ = 0.0;
+                vec2 sUV = Lt.xy / max(Lt.z, 0.08) * pdepth;
+                for (int i = 1; i <= 8; i++) {
+                    float t = float(i) / 8.0 * d0;
+                    float ds = 1.0 - textureGrad(uHeightMap, uvp + sUV * t, du1, du2).r;
+                    occ = max(occ, (d0 - t - ds) * (1.0 - float(i) / 9.0));
+                }
+                pomShadow = 1.0 - clamp(occ * 6.0, 0.0, 1.0);
+            }
+            if (uHasNormalMap == 0) {   // without a normal map: the relief's own one
+                vec2 ts = 1.0 / vec2(textureSize(uHeightMap, 0));
+                float hl = textureGrad(uHeightMap, uvp - vec2(ts.x, 0.0), du1, du2).r, hr = textureGrad(uHeightMap, uvp + vec2(ts.x, 0.0), du1, du2).r;
+                float hd = textureGrad(uHeightMap, uvp - vec2(0.0, ts.y), du1, du2).r, hu = textureGrad(uHeightMap, uvp + vec2(0.0, ts.y), du1, du2).r;
+                float k = pdepth / max(ts.x, ts.y) * 0.5;
+                pomN = normalize(vec3((hl - hr) * k, (hd - hu) * k, 1.0));
+            }
+        }
+    }
+
+    // Alpha cutout (foliage / cards): drop near-transparent texels. Opaque
+    // textures (alpha=1, and the 1x1 white default) are unaffected.
+    vec4 texel = texture(uAlbedoTexture, uvp);
+    if (texel.a < 0.5 && uScreen == 0) discard;   // a screen is always solid (black until its video gives a picture)
+
+    // Albedo = texture * tint color (a white default texture is bound when the
+    // material has no albedo map, so this yields the tint color alone)
+    vec3 albedo = texel.rgb * uAlbedoColor;
+
+    // Voxel terrain: keep the painted grass on flats, blend to procedural rock on
+    // slopes / cave walls (by the geometric up-facing normal) so nothing stretches.
+    if (uTriplanar == 1) {
+        vec3 gN = normalize(fs_in.normal);
+        float slope = 1.0 - clamp(gN.y, 0.0, 1.0);      // 0 flat -> 1 vertical
+        vec3 wp = fs_in.position;
+        vec3 rock;
+        if (uHasWallTex == 1) {
+            // triplanar: sample the wall texture on the 3 axis planes, weighted by
+            // the normal, so it never stretches on vertical cave walls
+            vec3 an = abs(gN); an /= (an.x + an.y + an.z);
+            float s = 0.12;
+            vec3 tX = texture(uWallTexture, wp.zy * s).rgb;
+            vec3 tY = texture(uWallTexture, wp.xz * s).rgb;
+            vec3 tZ = texture(uWallTexture, wp.xy * s).rgb;
+            rock = tX * an.x + tY * an.y + tZ * an.z;
+        } else {
+            float n = 0.5 + 0.25 * sin(wp.x * 0.7) * sin(wp.z * 0.6)
+                          + 0.25 * sin(wp.y * 0.9 + wp.x * 0.3);
+            n = clamp(n, 0.0, 1.0);
+            rock = mix(vec3(0.30, 0.27, 0.24), vec3(0.52, 0.48, 0.43), n);
+        }
+        albedo = mix(albedo, rock, smoothstep(0.35, 0.72, slope));
+    }
+
+    // ---- Procedural terrain biomes (height + slope) ----
+    float biomeLava = 0.0;
+    if (uBiome == 1) {
+        vec3 wp = fs_in.position;
+        float amp = max(uBiomeAmp, 1.0);
+        float r   = (wp.y - uBiomeSea) / amp;          // height in amplitude units
+        vec3  gN  = normalize(fs_in.normal);
+        float slope = 1.0 - clamp(gN.y, 0.0, 1.0);     // 0 flat -> 1 vertical
+
+        // per-fragment noise so bands aren't perfectly flat
+        float nz = biomeNoise(wp.xz * 0.02) * 0.5 + biomeNoise(wp.xz * 0.08) * 0.5;
+        r += (nz - 0.5) * 0.12;
+
+        // Per-band base colour: flat procedural, overridden by a texture where one
+        // is supplied (each band independent, so you can texture only some).
+        vec3 sand  = vec3(0.80, 0.74, 0.53);
+        vec3 grass = mix(vec3(0.28, 0.46, 0.20), vec3(0.20, 0.37, 0.15), nz);
+        vec3 rock  = mix(vec3(0.46, 0.42, 0.37), vec3(0.36, 0.32, 0.29), nz);
+        vec3 snow  = vec3(0.94, 0.95, 0.99);
+        if (uHasBiomeTex == 1) {
+            vec2 tuv = wp.xz * uBiomeTexScale;
+            if (uBiomeTexMask.x > 0.5) sand  = texture(uBiomeSand,  tuv).rgb;
+            if (uBiomeTexMask.y > 0.5) grass = texture(uBiomeGrass, tuv).rgb;
+            if (uBiomeTexMask.z > 0.5) rock  = texture(uBiomeRock,  tuv).rgb;
+            if (uBiomeTexMask.w > 0.5) snow  = texture(uBiomeSnow,  tuv).rgb;
+        }
+
+        vec3 col = sand;
+        col = mix(col, grass, smoothstep(0.06, 0.16, r));
+        col = mix(col, rock,  smoothstep(0.55, 0.95, r));
+        col = mix(col, snow,  smoothstep(1.15, 1.45, r));
+        // steep faces are always rock (no grass/snow clinging to cliffs)
+        col = mix(col, rock, smoothstep(0.50, 0.75, slope));
+
+        // volcanoes: only the ridged peaks climb this high -> dark basalt, then
+        // glowing lava right at the summit.
+        col = mix(col, vec3(0.12, 0.10, 0.10), smoothstep(1.60, 1.95, r));
+        biomeLava = smoothstep(2.30, 2.85, r);
+        col = mix(col, vec3(1.00, 0.35, 0.06), biomeLava);
+
+        albedo = col;
+    }
+
+    // ---- Ground with map blending (splat): RGBA = sand, grass, rock, snow; the rest, the own albedo ----
+    if (uSplat == 1) {
+        vec4 w = texture(uSplatMap, fs_in.texcoord);
+        w.a = 1.0 - w.a;                       // alpha stores 1 - snow (opaque = no snow)
+        vec3 wp = fs_in.position;
+        // two rotated scales so each layer's tiling is not noticeable
+        vec2 t1 = wp.xz * uBiomeTexScale;
+        vec2 t2 = mat2(0.8, -0.6, 0.6, 0.8) * wp.xz * (uBiomeTexScale * 0.31) + 0.37;
+        float nz = biomeNoise(wp.xz * 0.05);
+        vec3 col = vec3(0.0); float sw = 0.0;
+        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * mix(texture(uBiomeSand,  t1).rgb, texture(uBiomeSand,  t2).rgb, 0.3 + 0.4 * nz); sw += w.r; }
+        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * mix(texture(uBiomeGrass, t1).rgb, texture(uBiomeGrass, t2).rgb, 0.3 + 0.4 * nz); sw += w.g; }
+        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) {
+            // rock, triplanar: it does not stretch on slopes and cliffs; the second
+            // scale (large variation) only where the face points up
+            vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
+            vec3 rk = texture(uBiomeRock, t1).rgb * an.y
+                    + texture(uBiomeRock, wp.zy * uBiomeTexScale).rgb * an.x
+                    + texture(uBiomeRock, wp.xy * uBiomeTexScale).rgb * an.z;
+            col += w.b * mix(rk, texture(uBiomeRock, t2).rgb, (0.3 + 0.4 * nz) * an.y); sw += w.b;
+        }
+        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * mix(texture(uBiomeSnow,  t1).rgb, texture(uBiomeSnow,  t2).rgb, 0.3 + 0.4 * nz); sw += w.a; }
+        albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
+    }
+
+    albedo *= uEntityColor;   // per-entity RGB tint (BennuGD-style colour)
+
+    vec3 normal = normalize(fs_in.normal);
+    vec3 viewDir = normalize(uCameraPosition - fs_in.position);
+    // Two-sided shading: flip the normal on genuine BACK faces, decided by the
+    // triangle winding (gl_FrontFacing), NOT the view angle. The old view-angle
+    // test flipped grazing FRONT faces too, so a large flat ground seen from near
+    // ground level flipped to face-down right at eye level -> a hard dark seam along
+    // the horizon. flip_y (GRAPH render) inverts winding, so correct for it.
+    bool frontFace = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
+    if (!frontFace) normal = -normal;
+
+    // Tangent-space normal map WITHOUT precomputed tangents: build the TBN from the
+    // screen-space derivatives of position and UV (Schuler's cotangent frame).
+    if (uHasNormalMap == 1) {
+        vec3 nT = texture(uNormalMap, uvp).xyz * 2.0 - 1.0;
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
+        vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
+        vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
+        vec3 T = dp2p * du1.x + dp1p * du2.x;
+        vec3 B = dp2p * du1.y + dp1p * du2.y;
+        float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
+        normal = normalize(mat3(T * invmax, B * invmax, normal) * nT);
+    }
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uHasNormalMap == 0) {   // relief without a normal map: the normal comes from the heights
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);   // derivatives outside of what changes per pixel
+        vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
+        vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
+        vec3 T = normalize(dp2p * du1.x + dp1p * du2.x), B = normalize(dp2p * du1.y + dp1p * du2.y);
+        if (pomN.z > 0.0) normal = normalize(mat3(T, B, normal) * pomN);
+    }
+
+    // ---- wet surfaces and puddles (flat, upward facing; puddles only on ground meshes) ----
+    float puddle = 0.0, wetUp = 0.0;
+    vec4 wetV = uWet;
+    if (wetV.x > 0.001 || wetV.y > 0.001) wetV.xyz *= 1.0 - roofCover(fs_in.position);
+    if (wetV.x > 0.001 || wetV.y > 0.001) {
+        vec3 gN = normalize(fs_in.normal); if (!frontFace) gN = -gN;
+        wetUp = smoothstep(0.55, 0.95, gN.y);
+        albedo *= 1.0 - wetV.x * (0.18 + 0.20 * wetUp);               // wet materials look darker
+        if (wetV.y > 0.001 && uWetGround == 1) {
+            vec2 wp = fs_in.position.xz;
+            float n = wetNoise(wp * 0.13) * 0.62 + wetNoise(wp * 0.37 + 17.0) * 0.28 + wetNoise(wp * 1.1 + 5.0) * 0.10;
+            float edge = 0.97 - wetV.y * 0.47;                         // the more water, the bigger the puddles (at most about half the ground)
+            puddle = smoothstep(edge - 0.035, edge + 0.035, n) * smoothstep(0.965, 0.997, gN.y)
+                   * smoothstep(0.0, 0.10, wetV.y);                              // the first ones fade in
+            if (puddle > 0.0) {
+                vec2 rip = wetV.z > 0.001 ? wetRipple(wp, wetV.w) * wetV.z * 0.35 : vec2(0.0);
+                normal = normalize(mix(normal, vec3(rip.x, 1.0, rip.y), puddle));
+                albedo *= 1.0 - 0.45 * puddle;
+            }
+        }
+    }
+
+    // ---- snow cover: on what faces up, in drifts (noise), thicker the flatter; not under a roof ----
+    float snowK = 0.0;
+    if (uSnow > 0.001) {
+        vec3 gS = normalize(fs_in.normal); if (!frontFace) gS = -gS;
+        vec2 sq = fs_in.position.xz;
+        float sn = wetNoise(sq * 0.07) * 0.55 + wetNoise(sq * 0.31 + 7.0) * 0.30 + wetNoise(sq * 1.9 + 3.0) * 0.15;
+        float up = smoothstep(0.50, 0.92, gS.y);
+        float c = uSnow * 1.35 + (sn - 0.5) * 0.9 - (1.0 - up) * 0.6;
+        snowK = up * smoothstep(0.15, 0.55, c) * (1.0 - roofCover(fs_in.position));
+        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), snowK);
+        normal = normalize(mix(normal, gS, snowK * 0.6));
+    }
+
+    // ---- PBR lighting ----
+    vec3 N = normal;
+    vec3 V = viewDir;
+    float rough = clamp(uRoughness, 0.045, 1.0);
+    float metal = clamp(uMetallic, 0.0, 1.0);
+    if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, uvp).r, 0.045, 1.0);
+    if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, uvp).r, 0.0, 1.0);
+    rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
+    rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
+    rough = mix(rough, 0.62, snowK); metal = mix(metal, 0.0, snowK);
+    vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
+
+    float shadow = calculateShadow();
+    float shadowFactor = 1.0 - (shadow * 0.7);
+
+    // Direct: directional (sun)
+    vec3 Lo = vec3(0.0);
+    {
+        vec3 L = normalize(-uLightDirection);
+        vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
+        Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+    }
+    // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
+    //float casterMul[MAX_SC];
+    //for (int k = 0; k < MAX_SC; k++) {
+    //    casterMul[k] = 1.0;
+    //    if (uSpotShadowEnabled == 1 && k < uNumShadowCasters)
+    //        casterMul[k] = 1.0 - calcCasterShadow(uSpotShadowMap[k], uSpotLightSpaceMatrix[k]);
+    //}
+
+    // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
+    float casterMul[MAX_SC];
+    for (int k = 0; k < MAX_SC; k++) {
+        casterMul[k] = 1.0;
+    }
+
+#ifndef SPOT_ARRAY
+    if (uSpotShadowEnabled == 1) {
+        if (0 < uNumShadowCasters) casterMul[0] = 1.0 - calcCasterShadow(SPOTMAP(0), uSpotLightSpaceMatrix[0]);
+        if (1 < uNumShadowCasters) casterMul[1] = 1.0 - calcCasterShadow(SPOTMAP(1), uSpotLightSpaceMatrix[1]);
+#if MAX_SC > 2
+        if (2 < uNumShadowCasters) casterMul[2] = 1.0 - calcCasterShadow(SPOTMAP(2), uSpotLightSpaceMatrix[2]);
+        if (3 < uNumShadowCasters) casterMul[3] = 1.0 - calcCasterShadow(SPOTMAP(3), uSpotLightSpaceMatrix[3]);
+#endif
+    }
+#endif
+
+    // Direct: point / spot lights
+    if (uClustered == 1) {   // only those of this pixel's cell
+        vec4 hc = clFetch(clCell(fs_in.position));
+        int o0 = int(hc.x), nc = int(hc.y);
+        for (int j = 0; j < nc; j++) {
+            int li = clIndex(o0 + j);
+            vec4 la = clLight(li, 0), lb = clLight(li, 1);
+            vec3 toL = la.xyz - fs_in.position;
+            float d2 = dot(toL, toL);
+            if (d2 >= la.w * la.w) continue;
+            float dist = sqrt(d2);
+            vec3 L = toL / max(dist, 0.0001);
+            float att = 1.0 - dist / max(la.w, 0.0001); att *= att;
+            float spotF = 1.0;
+            if (lb.w > -1.5) {
+                vec4 lc = clLight(li, 2);
+                spotF = clamp((dot(normalize(lc.xyz), -L) - lc.w) / max(lb.w - lc.w, 0.0001), 0.0, 1.0);
+                if (spotF <= 0.0) continue;
+            }
+            if (uNumShadowCasters > 0) {   // spotlights with shadow (at most MAX_SC)
+#ifdef SPOT_ARRAY
+                if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
+                    for (int k = 0; k < MAX_SC; k++)
+                        if (k < uNumShadowCasters && uCasterSlot[k] == li) spotF *= 1.0 - calcCasterShadow(k, uSpotLightSpaceMatrix[k]);
+                }
+#else
+                for (int k = 0; k < MAX_SC; k++)
+                    if (k < uNumShadowCasters && uCasterSlot[k] == li) spotF *= casterMul[k];
+#endif
+            }
+            Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, lb.rgb * att * spotF);
+        }
+    } else
+    for (int i = 0; i < uNumPL; i++) {
+        vec3 toL = uPLPos[i] - fs_in.position;
+        float dist = length(toL);
+        vec3 L = toL / max(dist, 0.0001);
+        float att = clamp(1.0 - dist / max(uPLRange[i], 0.0001), 0.0, 1.0);
+        att = att * att;
+        float spotF = 1.0;
+        if (uPLType[i] == 2) {
+            float theta = dot(normalize(uPLDir[i]), -L);
+            spotF = clamp((theta - uPLCosOut[i]) /
+                          max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);
+        }
+        if (att * spotF <= 0.0) continue;       // this light does not reach this pixel: neither shadow nor BRDF (with 8 lights at night, most do not reach)
+        // apply the shadow map whose caster slot matches this light
+#ifdef SPOT_ARRAY
+        // with the layered texture the index can be dynamic: the shadow (9 reads) is only computed where the light reaches
+        if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
+            for (int k = 0; k < MAX_SC; k++)
+                if (k < uNumShadowCasters && uCasterSlot[k] == i) spotF *= 1.0 - calcCasterShadow(k, uSpotLightSpaceMatrix[k]);
+        }
+#else
+        for (int k = 0; k < MAX_SC; k++)
+            if (k < uNumShadowCasters && uCasterSlot[k] == i) spotF *= casterMul[k];
+#endif
+        vec3 radiance = uPLCol[i] * uPLInt[i] * att * spotF;
+        Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+    }
+
+    // Ambient / IBL. With uHasIBL the environment is the REAL sky, captured into
+    // cubemaps: cosine-convolved irradiance for diffuse and a roughness-indexed
+    // prefiltered chain + BRDF LUT for specular (split-sum). Without it, fall
+    // back to the old flat ambient + analytic gradient.
+    float NdotV = max(dot(N, V), 0.0);
+    vec3 Fenv = fresnelRough(NdotV, F0, rough);
+    vec3 kdA = (vec3(1.0) - Fenv) * (1.0 - metal);
+    vec3 R = reflect(-V, N);
+    vec3 iblDiff, iblSpec;
+    if (uHasIBL == 1) {
+        vec3 irradiance = texture(uIrradiance, N).rgb * uIBLIntensity;
+        iblDiff = irradiance * albedo * kdA;
+        vec3 pref = textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;
+        vec2 ab = texture(uBRDFLUT, vec2(NdotV, rough)).rg;
+        iblSpec = pref * (Fenv * ab.x + ab.y);
+    } else {
+        iblDiff = uAmbientLight * uAmbientIntensity * albedo * kdA;
+        iblSpec = skyEnv(R) * Fenv * (1.0 - rough * 0.6);
+    }
+    {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;
+        float occS = skyOcclusion(fs_in.position, gnO);
+        iblDiff *= occS; iblSpec *= occS; }
+    vec3 result = iblDiff + iblSpec + Lo;
+
+    // a puddle mirrors the sky, more the flatter you look at it
+    if (puddle > 0.0) {
+        vec3 Rw = reflect(-V, N); Rw.y = abs(Rw.y);
+        vec3 sky = (uHasIBL == 1) ? textureLod(uPrefilter, Rw, 0.6).rgb * uIBLIntensity : skyEnv(Rw);
+        float fres = 0.10 + 0.80 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        result = mix(result, sky, puddle * fres);
+    }
+
+    // Lava glows (emissive) so volcano summits stay bright even in shadow.
+    result += vec3(1.0, 0.32, 0.05) * biomeLava * 2.2;
+    result += uEmissive * texel.rgb * uAlbedoColor;
+
+    if (uScreen == 1) {
+        vec3 y = clamp(texel.rgb * uAlbedoColor, 0.0, 0.93);
+        vec3 x = y;
+        if (uScreenAces == 1) {
+            vec3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y;
+            x = (-b + sqrt(b * b + 4.0 * a * 0.14 * y)) / (2.0 * a);
+        }
+        result = x * uScreenGain;
+    }
+
+    // Apply fog
+    float fogFactor = calculateFog();
+    result = mix(uFogColor, result, fogFactor);
+
+    FragColor = vec4(result, uOpacity);
+}
+)glsl";
+
+/* Shadow Depth Vertex Shader (OpenGL 3.3+) */
+const char *g3d_shader_shadow_vert_gl33 = R"glsl(
+#version 330 core
+
+layout(location = 0) in vec3 position;
+
+uniform mat4 uLightSpaceMatrix;
+uniform mat4 uModel;
+
+void main() {
+    gl_Position = uLightSpaceMatrix * uModel * vec4(position, 1.0);
+}
+)glsl";
+
+/* Shadow Depth Fragment Shader (OpenGL 3.3+) */
+const char *g3d_shader_shadow_frag_gl33 = R"glsl(
+#version 330 core
+
+void main() {
+    // Depth is automatically written to gl_FragDepth
+    // Just output dummy color (not used in shadow pass)
+    gl_FragColor = vec4(1.0);
+}
+)glsl";
+
+/* GLES2 Variants (for Android/VITA) */
+const char *g3d_shader_phong_vert_gles2 = R"glsl(
+#version 100
+
+attribute vec3 position;
+attribute vec3 normal;
+attribute vec2 texcoord;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform mat3 uNormalMatrix;
+
+varying vec3 vPosition;
+varying vec3 vNormal;
+varying vec2 vTexcoord;
+
+void main() {
+    gl_Position = uProjection * uView * uModel * vec4(position, 1.0);
+
+    vPosition = vec3(uModel * vec4(position, 1.0));
+    vNormal = normalize(uNormalMatrix * normal);
+    vTexcoord = texcoord;
+}
+)glsl";
+
+const char *g3d_shader_phong_frag_gles2 = R"glsl(
+#version 100
+precision mediump float;
+
+varying vec3 vPosition;
+varying vec3 vNormal;
+varying vec2 vTexcoord;
+
+uniform sampler2D uAlbedoTexture;
+uniform vec3 uAlbedoColor;
+uniform vec3 uCameraPosition;
+uniform vec3 uAmbientLight;
+uniform float uAmbientIntensity;
+uniform int uFlipWinding;   // 1 when the GRAPH render flips Y (inverts winding)
+uniform float uOpacity;     // entity opacity 0..1 (1 = opaque); < 1 -> transparent pass
+uniform vec3  uEntityColor; // per-entity RGB tint (1,1,1 = none), multiplies albedo
+
+uniform vec3 uLightDirection;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+
+void main() {
+    vec3 albedo = texture2D(uAlbedoTexture, vTexcoord).rgb * uAlbedoColor;
+    vec3 normal = normalize(vNormal);
+
+    vec3 lightDir = normalize(-uLightDirection);
+    float diff = max(dot(normal, lightDir), 0.0);
+
+    vec3 ambient = uAmbientLight * uAmbientIntensity;
+    vec3 diffuse = uLightColor * diff * uLightIntensity;
+
+    vec3 result = albedo * (ambient + diffuse);
+
+    gl_FragColor = vec4(result, uOpacity);
+}
+)glsl";
+
+#ifdef __vita__
+/* PBR variants for the Vita (vita/gl_vita.c recognises them by their markers): with alpha test (on the Vita GPU
+   a fragment shader with discard prevents discarding hidden fragments, so it is only used on textures that really have
+   holes) and with headlights (only when a spotlight is on: during the day it costs nothing). */
+static char *vita_marcar(const char *src, const char *a, const char *b) {
+    size_t n = strlen(src);
+    char *f = (char *)malloc(n + 64);
+    if (!f) return NULL;
+    memcpy(f, src, n);
+    snprintf(f + n, 64, "\n%s%s", a, b);
+    return f;
+}
+#ifdef __cplusplus
+extern "C"
+#endif
+G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro) {
+    char *v = vita_marcar(g3d_shader_phong_vert_gl33, faro ? "// VITA_FARO\n" : "", "");
+    char *f = vita_marcar(g3d_shader_phong_frag_gl33, faro ? "// VITA_FARO\n" : "", recorte ? "// VITA_RECORTE\n" : "");
+    G3DShaderProgram *p = (v && f) ? g3d_shader_create(v, f) : NULL;
+    free(v); free(f);
+    return p;
+}
+#endif
+/* The ray traced PBR (Vulkan with ray_query only, see libmod_3d_rt.c). It is built on top of the usual text (which
+   does not change: its prebuilt SPIR-V is still valid): the extension and G3D_RT after #version, and a ray towards the sun at
+   the start of calculateShadow() against the scene (TLAS with the entities' meshes): exact shadow at any
+   distance, without cascades or jaggies. What is not in the TLAS (instanced vegetation, sprites) stays in the
+   shadow map, which with ray tracing only carries them. OpenGL never sees this text. */
+/* ---- PBR variant with ray tracing (Vulkan + VK_KHR_ray_query) ----
+   Built by patching the text of the normal PBR (which does not change: its prebuilt SPIR-V is still valid):
+   - sun shadow by a ray (replaces the shadow map for entities);
+   - with refl: real reflections on puddles, wet ground and shiny surfaces. The ray hits the scene (TLAS) and
+     the hit point is shaded with its material's texture and color (instance table and texture array in set 2,
+     see g_rhi_vk_rt.c), lit by the sun (with its shadow), the ambient and point/spot lights. */
+static const char g3d_rt_cabecera[] = "#extension GL_EXT_ray_query : require\n#define G3D_RT 1\n";
+static const char g3d_rt_cabecera_refl[] =
+"#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n#define G3D_RT_REFL 1\n";
+static const char g3d_rt_sombra_antes[] = "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n";
+static const char g3d_rt_sombra_despues[] =
+"uniform accelerationStructureEXT uTLAS;\n"
+"uniform int uRTShadow;\n"
+"float rtSunShadow() {\n"
+"    vec3 L = normalize(-uLightDirection);\n"
+"    vec3 n = normalize(fs_in.normal);\n"
+"    if (dot(n, L) < 0.0) n = -n;\n"                                       /* double-sided faces: offset towards the light side */
+"    float d = length(fs_in.position - uCameraPosition);\n"
+"    vec3 o = fs_in.position + n * (0.01 + d * 0.0004) + L * 0.005;\n"     /* off the surface itself (acne) */
+"    rayQueryEXT rq;\n"
+"    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, L, 3000.0);\n"
+"    while (rayQueryProceedEXT(rq)) {}\n"
+"    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;\n"
+"}\n"
+"float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
+"    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
+/* before main: the reflection function (needs the sky, lights and clouds already declared) */
+static const char g3d_rt_reflejo[] =
+"layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
+"layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTU { uint v[]; };\n"
+"struct RTInst { uvec2 pos; uvec2 idx; uvec2 uv; uint tex; uint color; uint flags; uint em0; uint em1; uint p2; };\n"
+"layout(std430, set = 2, binding = 0) readonly buffer RTInstBuf { RTInst rtInst[]; };\n"
+"layout(set = 2, binding = 1) uniform sampler2D uRTTex[4096];\n"
+"uniform int uRTRefl;\n"
+"vec3 rtPos(uvec2 a, uint i) { RTF p = RTF(a); return vec3(p.v[i * 3u], p.v[i * 3u + 1u], p.v[i * 3u + 2u]); }\n"
+"vec2 rtUV(uvec2 a, uint i) { RTF p = RTF(a); return vec2(p.v[i * 2u], p.v[i * 2u + 1u]); }\n"
+/* color of what is seen in direction R from P (n: normal at P, to leave the surface); miss if there is nothing */
+"vec3 rtReflect(vec3 P, vec3 n, vec3 R, vec3 miss, float tmax, bool sombra) {\n"
+"    float d = length(P - uCameraPosition);\n"
+"    vec3 o = P + n * (0.02 + d * 0.0005);\n"
+"    rayQueryEXT rq;\n"
+"    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, R, tmax);\n"
+"    while (rayQueryProceedEXT(rq)) {}\n"
+"    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return miss;\n"
+"    float t = rayQueryGetIntersectionTEXT(rq, true);\n"
+"    RTInst it = rtInst[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)];\n"
+"    uint pr = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));\n"
+"    vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, true);\n"
+"    RTU ix = RTU(it.idx);\n"
+"    uint i0 = ix.v[pr * 3u], i1 = ix.v[pr * 3u + 1u], i2 = ix.v[pr * 3u + 2u];\n"
+"    vec3 hp = o + R * t;\n"
+"    vec3 hn = -R;\n"
+"    if (it.pos != uvec2(0u)) {\n"
+"        vec3 a = rtPos(it.pos, i0), b = rtPos(it.pos, i1), c = rtPos(it.pos, i2);\n"
+"        mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);\n"
+"        vec3 gn = mat3(o2w) * cross(b - a, c - a);\n"
+"        if (dot(gn, gn) > 1e-20) hn = normalize(gn);\n"
+"    }\n"
+"    if (dot(hn, R) > 0.0) hn = -hn;\n"
+"    vec4 mc = unpackUnorm4x8(it.color);\n"
+"    vec3 alb = mc.rgb * mc.rgb;\n"                                       /* color is stored as square root (more precision in the darks) */
+"    if (it.tex != 0xFFFFFFFFu && it.uv != uvec2(0u)) {\n"
+"        vec2 uv = rtUV(it.uv, i0) * (1.0 - bc.x - bc.y) + rtUV(it.uv, i1) * bc.x + rtUV(it.uv, i2) * bc.y;\n"
+"        float lod = clamp(log2(1.0 + (d + t) * 0.08), 0.0, 9.0);\n"         /* no derivatives: level by distance */
+"        alb *= textureLod(uRTTex[nonuniformEXT(it.tex)], uv, lod).rgb;\n"
+"    }\n"
+"    if ((it.flags & 1u) != 0u) return alb;\n"                              /* screens: seen as they are */
+"    vec3 L = normalize(-uLightDirection);\n"
+"    float ndl = max(dot(hn, L), 0.0);\n"
+"    if (ndl > 0.0 && sombra) {\n"
+"        rayQueryEXT sq;\n"
+"        rayQueryInitializeEXT(sq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, hp + hn * 0.03, 0.0, L, 3000.0);\n"
+"        while (rayQueryProceedEXT(sq)) {}\n"
+"        if (rayQueryGetIntersectionTypeEXT(sq, true) != gl_RayQueryCommittedIntersectionNoneEXT) ndl *= 0.3;\n"
+"    }\n"
+"    vec3 amb = (uHasIBL == 1) ? texture(uIrradiance, hn).rgb * uIBLIntensity : uAmbientLight * uAmbientIntensity;\n"
+"    vec3 col = alb * (amb + uLightColor * uLightIntensity * ndl * cloudShadow(hp));\n"
+"    for (int i = 0; i < uNumPL; i++) {\n"                                  /* street lamps, headlights: they also light what is reflected */
+"        vec3 toL = uPLPos[i] - hp; float dist = length(toL); vec3 Lp = toL / max(dist, 0.0001);\n"
+"        float att = clamp(1.0 - dist / max(uPLRange[i], 0.0001), 0.0, 1.0); att *= att;\n"
+"        if (uPLType[i] == 2) att *= clamp((dot(normalize(uPLDir[i]), -Lp) - uPLCosOut[i]) / max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);\n"
+"        col += alb * uPLCol[i] * uPLInt[i] * att * max(dot(hn, Lp), 0.0);\n"
+"    }\n"
+"    col += vec3(unpackHalf2x16(it.em0), unpackHalf2x16(it.em1).x) * alb;\n"   /* street lamps, signs: their own light */
+"    if (uFogEnabled == 1) col = mix(uFogColor, col, clamp((uFogEnd - t) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
+"    return col;\n"
+"}\n";
+/* variant patches: { anchor, text, mode } (0 = replace the anchor, 1 = insert before, 2 = insert after) */
+typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
+static const g3d_rt_parche g3d_rt_parches[] = {
+    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 0, 0 },
+    { "void main() {\n    if (uClipEnable == 1 &&", g3d_rt_reflejo, 1, 1 },
+    /* puddles: the sky is not mixed here; its weight is recorded and the real reflection (buildings, karts, lamps, and the
+       sky if the ray hits nothing) is added by the screen pass g3d_renderer_rt_refl_pass, one ray per visible pixel */
+    { "    // a puddle mirrors the sky, more the flatter you look at it\n", "    float g3dPuddleW = 0.0;\n", 1, 1 },
+    { "        result = mix(result, sky, puddle * fres);\n",
+      /* with rays the puddle reflects more even when seen from above (exaggerated on purpose: otherwise it only shows at grazing angles) */
+      "        if (uRTRefl >= 1) g3dPuddleW = clamp(puddle * (0.45 + 0.50 * pow(1.0 - max(dot(N, V), 0.0), 2.0)), 0.0, 1.0); else result = mix(result, sky, puddle * fres);\n", 0, 1 },
+    /* shiny surfaces (paint, glass, polished metal): the environment specular becomes the scene */
+    { "    vec3 result = iblDiff + iblSpec + Lo;\n",
+      "    float g3dGlossD = length(fs_in.position - uCameraPosition);\n"   /* far away it cannot be told apart: no rays (building windows) */
+      "    if (uRTRefl >= 1 && rough < 0.4 && puddle < 0.5 && wetV.x * wetUp < 0.05 && g3dGlossD < 90.0) {\n"
+      "        vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity : skyEnv(R);\n"
+      "        vec2 ab2 = texture(uBRDFLUT, vec2(NdotV, rough)).rg;\n"
+      "        vec3 w = (uHasIBL == 1) ? (Fenv * ab2.x + ab2.y) : Fenv * (1.0 - rough * 0.6);\n"
+      "        iblSpec = mix(iblSpec, rtReflect(fs_in.position, N, R, envR, 1500.0, true) * w, (1.0 - smoothstep(0.12, 0.4, rough)) * (1.0 - smoothstep(60.0, 90.0, g3dGlossD)));\n"
+      "    }\n", 1, 1 },
+    /* the puddle weight goes in the output alpha (HDR does not use it) for the reflection pass; the rest of the wet ground
+       does not reflect the scene (it would be a mirror: the asphalt would not be seen) */
+    { "    // Lava glows (emissive)",
+      "    float g3dRefMask = (uRTRefl >= 1 && uWetGround == 1) ? g3dPuddleW : 0.0;\n", 1, 1 },
+    { "    FragColor = vec4(result, uOpacity);\n",
+      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : uOpacity);\n", 0, 1 },
+};
+static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
+    const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL;
+    if (!nl) return NULL;
+    size_t cap = strlen(src) + sizeof(g3d_rt_cabecera) + sizeof(g3d_rt_cabecera_refl) + 1;
+    for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++) cap += strlen(g3d_rt_parches[i].texto);
+    char *f = (char *)malloc(cap), *w = f;
+    if (!f) return NULL;
+    memcpy(w, src, (size_t)(nl + 1 - src)); w += nl + 1 - src;            /* #version */
+    w += sprintf(w, "%s%s", g3d_rt_cabecera, refl ? g3d_rt_cabecera_refl : "");
+    const char *r = nl + 1;
+    for (;;) {   /* the next patch to apply in the text */
+        const g3d_rt_parche *pc = NULL; const char *at = NULL;
+        for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++) {
+            if (g3d_rt_parches[i].solo_refl && !refl) continue;
+            const char *x = strstr(r, g3d_rt_parches[i].ancla);
+            if (x && (!at || x < at)) { at = x; pc = &g3d_rt_parches[i]; }
+        }
+        if (!pc) break;
+        size_t la = strlen(pc->ancla), lt = strlen(pc->texto);
+        memcpy(w, r, (size_t)(at - r)); w += at - r;
+        if (pc->modo == 1) { memcpy(w, pc->texto, lt); w += lt; memcpy(w, at, la); w += la; }
+        else if (pc->modo == 2) { memcpy(w, at, la); w += la; memcpy(w, pc->texto, lt); w += lt; }
+        else { memcpy(w, pc->texto, lt); w += lt; }
+        r = at + la;
+    }
+    strcpy(w, r);
+    /* every patch must have found its place */
+    int falta = 0;
+    for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++)
+        if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { g3d_log(G3D_LOG_ERROR, "the PBR shader changed: anchor %d of the ray-traced variant is missing\n", (int)i); falta = 1; }
+    G3DShaderProgram *p = falta ? NULL : g3d_shader_create(vert, f);
+    free(f);
+    return p;
+}
+G3DShaderProgram *g3d_shader_load_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_vert_gl33, refl); }
+/* Fragment of the wet ground reflection pass (full screen, after opaque geometry and the sky): rebuilds position and
+   normal from depth, reads from the scene alpha how much each pixel reflects and casts the ray with rtReflect.
+   Output: reflected color and its weight (blended with RHI_BLEND_ALPHA). Returns owned memory (free). */
+char *g3d_shader_rt_refl_pass_frag(void) {
+    static const char cab[] =
+        "#version 330 core\n#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n"
+        "in vec2 vUV; out vec4 F;\n"
+        "uniform sampler2D uDepth; uniform sampler2D uScene; uniform mat4 uInvViewProj; uniform vec2 uTexel;\n"
+        "uniform vec3 uCameraPosition; uniform vec3 uLightDirection; uniform vec3 uLightColor; uniform float uLightIntensity;\n"
+        "uniform vec3 uAmbientLight; uniform float uAmbientIntensity;\n"
+        "uniform int uHasIBL; uniform float uIBLIntensity; uniform samplerCube uIrradiance; uniform samplerCube uPrefilter;\n"
+        "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+        "#define MAX_PL 8\n"
+        "uniform int uNumPL; uniform int uPLType[MAX_PL]; uniform vec3 uPLPos[MAX_PL]; uniform vec3 uPLDir[MAX_PL]; uniform vec3 uPLCol[MAX_PL];\n"
+        "uniform float uPLInt[MAX_PL]; uniform float uPLRange[MAX_PL]; uniform float uPLCosIn[MAX_PL]; uniform float uPLCosOut[MAX_PL];\n"
+        "uniform float uTime; uniform vec3 uSunDir;\n"
+        "uniform accelerationStructureEXT uTLAS;\n"
+        "uniform int uVer;\n"
+        G3D_CLOUD_GLSL;
+    static const char cuerpo[] =
+        "vec3 wpos(vec2 uv, float d) { vec4 p = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }\n"
+        "void main() {\n"
+        "    float d0 = texture(uDepth, vUV).r;\n"
+        "    float m = 1.0 - texture(uScene, vUV).a;\n"
+        "    if (d0 >= 1.0 || m < 0.004) { F = vec4(0.0); return; }\n"
+        "    vec3 P = wpos(vUV, d0);\n"
+        /* the exact surface with a ray from the camera (real triangle, normal and point): deriving the normal from
+           depth gives bands, especially at high resolution (rows of pixels with the same quantized depth) */
+        "    vec3 N = vec3(0.0); bool ok = false;\n"
+        "    {\n"
+        "        vec3 dir = P - uCameraPosition; float L = length(dir); dir /= max(L, 1e-4);\n"
+        "        rayQueryEXT pq;\n"
+        "        rayQueryInitializeEXT(pq, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, uCameraPosition, 0.0, dir, L * 1.02 + 0.5);\n"
+        "        while (rayQueryProceedEXT(pq)) {}\n"
+        "        if (rayQueryGetIntersectionTypeEXT(pq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {\n"
+        "            float t = rayQueryGetIntersectionTEXT(pq, true);\n"
+        "            RTInst it = rtInst[rayQueryGetIntersectionInstanceCustomIndexEXT(pq, true)];\n"
+        "            if (it.pos != uvec2(0u) && abs(t - L) < L * 0.02 + 0.3) {\n"
+        "                uint pr = uint(rayQueryGetIntersectionPrimitiveIndexEXT(pq, true)); RTU ix = RTU(it.idx);\n"
+        "                vec3 a = rtPos(it.pos, ix.v[pr * 3u]), b = rtPos(it.pos, ix.v[pr * 3u + 1u]), c = rtPos(it.pos, ix.v[pr * 3u + 2u]);\n"
+        "                vec3 gn = mat3(rayQueryGetIntersectionObjectToWorldEXT(pq, true)) * cross(b - a, c - a);\n"
+        "                if (dot(gn, gn) > 1e-20) { N = normalize(gn); P = uCameraPosition + dir * t; ok = true; }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    if (!ok) {\n"   /* no triangle (e.g. something not in the ray traced scene): depth, straightened if it is almost floor */
+        "        vec2 ex = vec2(uTexel.x, 0.0) * 2.0, ey = vec2(0.0, uTexel.y) * 2.0;\n"
+        "        float dl = texture(uDepth, vUV - ex).r, dr = texture(uDepth, vUV + ex).r, dd = texture(uDepth, vUV - ey).r, du = texture(uDepth, vUV + ey).r;\n"
+        "        vec3 dx = abs(dr - d0) < abs(d0 - dl) ? wpos(vUV + ex, dr) - P : P - wpos(vUV - ex, dl);\n"
+        "        vec3 dy = abs(du - d0) < abs(d0 - dd) ? wpos(vUV + ey, du) - P : P - wpos(vUV - ey, dd);\n"
+        "        N = normalize(cross(dx, dy));\n"
+        "        if (abs(N.y) > 0.9) N = vec3(0.0, sign(N.y), 0.0);\n"
+        "    }\n"
+        "    vec3 V = normalize(uCameraPosition - P);\n"
+        "    if (dot(N, V) < 0.0) N = -N;\n"
+        "    vec3 R = reflect(-V, N);\n"
+        "    if (R.y <= 0.0) { F = vec4(0.0); return; }\n"
+                "    vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, 1.5).rgb * uIBLIntensity : uFogColor;\n"
+        "    vec3 rc = rtReflect(P, N, R, envR, 400.0, false);\n"
+        "    if (uFogEnabled == 1) rc = mix(uFogColor, rc, clamp((uFogEnd - length(P - uCameraPosition)) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
+        "    F = uVer == 1 ? vec4(rc, 1.0) : vec4(rc, clamp(m, 0.0, 1.0));\n"
+        "}\n";
+    size_t n = sizeof(cab) + sizeof(g3d_rt_reflejo) + sizeof(cuerpo);
+    char *f = (char *)malloc(n);
+    if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
+    return f;
+}
+/* GPU skinning of entities: the same shaders with the rest mesh deformed by the model's bones
+   (attributes 7 = bones, 8 = weights; uBones = model->joint_matrix; uSkinOffset = the model's recentering). The fragment is
+   the usual one: the variant only changes where position and normal come from. */
+#define G3D_SKIN_STR_(x) #x
+#define G3D_SKIN_STR(x) G3D_SKIN_STR_(x)
+#define G3D_SKIN_GLSL \
+    "layout(location = 7) in vec4 joints;\n" \
+    "layout(location = 8) in vec4 weights;\n" \
+    "uniform mat4 uBones[" G3D_SKIN_STR(G3D_SKIN_MAX_BONES) "];\n" \
+    "uniform vec3 uSkinOffset;\n" \
+    "uniform int uBoneCount;\n" \
+    "mat4 skinMatrix() {\n" \
+    "    float ws = weights.x + weights.y + weights.z + weights.w;\n" \
+    "    if (ws < 1e-5) return mat4(1.0);\n" \
+    "    ivec4 ji = clamp(ivec4(joints + 0.5), ivec4(0), ivec4(uBoneCount - 1));\n" \
+    "    return (weights.x * uBones[ji.x] + weights.y * uBones[ji.y] + weights.z * uBones[ji.z] + weights.w * uBones[ji.w]) / ws;\n" \
+    "}\n"
+static const char *g3d_shader_phong_skin_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    "layout(location = 1) in vec3 normal;\n"
+    "layout(location = 2) in vec2 texcoord;\n"
+    G3D_SKIN_GLSL
+    "uniform mat4 uModel;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform mat3 uNormalMatrix;\n"
+    "out VS_OUT {\n"
+    "    vec3 position;\n"
+    "    vec3 normal;\n"
+    "    vec2 texcoord;\n"
+    "} vs_out;\n"
+    "void main() {\n"
+    "    mat4 sm = skinMatrix();\n"
+    "    vec4 wp = uModel * vec4((sm * vec4(position, 1.0)).xyz + uSkinOffset, 1.0);\n"
+    "    gl_Position = uProjection * uView * wp;\n"
+    "    vs_out.position = wp.xyz;\n"
+    "    vs_out.normal = normalize(uNormalMatrix * (mat3(sm) * normal));\n"
+    "    vs_out.texcoord = texcoord;\n"
+    "}\n";
+static const char *g3d_shader_shadow_skin_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    G3D_SKIN_GLSL
+    "uniform mat4 uLightSpaceMatrix;\n"
+    "uniform mat4 uModel;\n"
+    "void main() {\n"
+    "    vec3 p = (skinMatrix() * vec4(position, 1.0)).xyz + uSkinOffset;\n"
+    "    gl_Position = uLightSpaceMatrix * uModel * vec4(p, 1.0);\n"
+    "}\n";
+/* the ray traced variant for skinned meshes deformed on the GPU (their BLAS is refitted by libmod_3d_rt.c from the CPU) */
+G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_skin_vert, refl); }
+G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type) {
+    switch (type) {
+    case G3D_SHADER_PHONG:  return g3d_shader_create(g3d_shader_phong_skin_vert, g3d_shader_phong_frag_gl33);
+    case G3D_SHADER_SHADOW: return g3d_shader_create(g3d_shader_shadow_skin_vert, g3d_shader_shadow_frag_gl33);
+    default: return NULL;
+    }
+}
+
+G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type) {
+    switch (type) {
+    case G3D_SHADER_PHONG:
+        return g3d_shader_create(g3d_shader_phong_vert_gl33,
+                                 g3d_shader_phong_frag_gl33);
+    case G3D_SHADER_SHADOW:
+        return g3d_shader_create(g3d_shader_shadow_vert_gl33,
+                                 g3d_shader_shadow_frag_gl33);
+    default:
+        return NULL;
+    }
+}

@@ -1,13 +1,13 @@
-/* Una cascada tiene que PARTIRSE al encontrarse una roca, y volver a juntarse
-   debajo. Que salpique no basta: la espuma se ve pero la cortina sigue pasando
-   por dentro de la piedra, que es justo lo que se queria arreglar.
+/* A waterfall must SPLIT when it meets a rock, and join again
+   below. Splashing is not enough: the foam is visible but the curtain still passes
+   through the stone, which is exactly what was meant to be fixed.
 
-   Lo que se mide es la geometria, comparando la MISMA cascada con y sin roca:
-     - con la roca delante la cortina se parte en tiras (mas quads)
-     - queda hueco: ninguna tira ocupa el tramo que tapa la piedra
-     - y donde golpea aparece un punto de salpicadura
-   Y lo mas importante: quitando la roca vuelve EXACTAMENTE la cortina de antes.
-   Si no, cada roca dejaria geometria de mas para siempre. */
+   What is measured is the geometry, comparing THE SAME waterfall with and without a rock:
+     - with the rock in front the curtain splits into strips (more quads)
+     - a gap remains: no strip covers the span the stone hides
+     - and where it hits a splash point appears
+   And most importantly: removing the rock brings back EXACTLY the previous curtain.
+   Otherwise, each rock would leave extra geometry forever. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -20,7 +20,7 @@
 
 #define S  129
 #define WS 128.0f
-/* Las tiras en que se parte una cortina (WF_SPLIT_COLS del modulo). */
+/* The strips a curtain is split into (the module's WF_SPLIT_COLS). */
 #define WF_COLS_TEST 4
 
 static float terr[S*S];
@@ -33,9 +33,9 @@ static void check(const char *w, int ok, const char *d) {
     if (!ok) fails++;
 }
 
-/* La geometria se rehace bajo demanda. Se fuerza pidiendo los pies, que es la
-   misma reconstruccion que hace el dibujado pero sin necesitar camara ni
-   shaders: aqui se mide la geometria, no como se pinta. */
+/* The geometry is rebuilt on demand. It is forced by asking for the feet, which is the
+   same rebuild drawing does but without needing a camera or
+   shaders: here the geometry is measured, not how it is painted. */
 static float g_feet[256 * 5];
 static int   g_nfeet = 0;
 static void rebuild(void) { g_nfeet = g3d_water_falls_feet(g_feet, 256); }
@@ -50,8 +50,8 @@ int main(void) {
                                      SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext ctx = SDL_GL_CreateContext(w);
 
-    /* Meseta con un cauce en V que lleva el agua hasta el borde del acantilado,
-       en x = 0, donde cae en seco. */
+    /* Plateau with a V channel that carries the water to the cliff edge,
+       at x = 0, where it drops straight down. */
     const float TOP = 20.0f, BOT = 4.0f;
     for (int j = 0; j < S; j++)
         for (int i = 0; i < S; i++) {
@@ -70,36 +70,36 @@ int main(void) {
     g3d_water_falls_set_obstacles(NULL, 0);
     rebuild();
     int limpio = g3d_water_falls_count();
-    snprintf(b, sizeof b, "%d cortinas", limpio);
-    check("hay cascada de la que hablar", limpio > 0, b);
-    snprintf(b, sizeof b, "%d partidas", g3d_water_falls_split_count());
-    check("sin rocas no se parte nada", g3d_water_falls_split_count() == 0, b);
+    snprintf(b, sizeof b, "%d curtains", limpio);
+    check("there is a waterfall to talk about", limpio > 0, b);
+    snprintf(b, sizeof b, "%d split", g3d_water_falls_split_count());
+    check("without rocks nothing splits", g3d_water_falls_split_count() == 0, b);
 
-    printf("1. con una roca delante, la cortina se abre\n");
-    /* Una piedra a media pared, justo en el cauce (x ~ 0, z ~ 0). */
+    printf("1. with a rock in front, the curtain opens\n");
+    /* A stone halfway down the wall, right in the channel (x ~ 0, z ~ 0). */
     const float ROCK_Y0 = 9.0f, ROCK_Y1 = 14.0f;
     float rock[6] = { -3.0f, ROCK_Y0, -4.0f, 3.0f, ROCK_Y1, 4.0f };
     g3d_water_falls_set_obstacles(rock, 1);
     rebuild();
     int conroca = g3d_water_falls_count();
-    snprintf(b, sizeof b, "%d cortinas con roca, %d sin ella", conroca, limpio);
-    check("la cortina se parte en tiras", conroca > limpio, b);
-    snprintf(b, sizeof b, "%d cortinas partidas", g3d_water_falls_split_count());
-    check("y se registra como partida", g3d_water_falls_split_count() > 0, b);
+    snprintf(b, sizeof b, "%d curtains with the rock, %d without it", conroca, limpio);
+    check("the curtain splits into strips", conroca > limpio, b);
+    snprintf(b, sizeof b, "%d split curtains", g3d_water_falls_split_count());
+    check("and is recorded as split", g3d_water_falls_split_count() > 0, b);
 
-    printf("2. y queda HUECO donde esta la piedra\n");
-    /* El hueco se comprueba CONTANDO. La roca es mas ancha que la cortina y su
-       tramo vertical cae entero dentro del salto, asi que toda tira tiene que
-       salir en exactamente DOS trozos: el de encima y el de debajo. Si alguna
-       saliera de una pieza, esa seguiria atravesando la piedra, y la cuenta no
-       daria. */
+    printf("2. and a GAP remains where the stone is\n");
+    /* The gap is checked by COUNTING. The rock is wider than the curtain and its
+       vertical span falls entirely inside the drop, so every strip must
+       come out in exactly TWO pieces: the one above and the one below. If any
+       came out in one piece, it would still go through the stone, and the count would not
+       add up. */
     int esperado = limpio * WF_COLS_TEST * 2;
-    snprintf(b, sizeof b, "%d trozos, esperados %d (%d cortinas x %d tiras x 2)",
+    snprintf(b, sizeof b, "%d pieces, expected %d (%d curtains x %d strips x 2)",
              conroca, esperado, limpio, WF_COLS_TEST);
-    check("cada tira sale en dos: encima y debajo, nada en medio",
+    check("each strip comes out in two: above and below, nothing in between",
           conroca == esperado, b);
 
-    /* Y ademas salpica donde golpea, no en el suelo. */
+    /* And it also splashes where it hits, not on the ground. */
     const float *feet = g_feet;
     int nf = g_nfeet;
     int golpe = 0; float mejor = -1e9f;
@@ -108,42 +108,42 @@ int main(void) {
         if (fx < -3.5f || fx > 3.5f || fz < -4.5f || fz > 4.5f) continue;
         if (fabsf(fy - ROCK_Y1) < 0.5f) { golpe++; if (fy > mejor) mejor = fy; }
     }
-    snprintf(b, sizeof b, "%d puntos de impacto en la cara de la roca (y=%.1f, roca hasta %.1f)",
+    snprintf(b, sizeof b, "%d impact points on the rock face (y=%.1f, rock up to %.1f)",
              golpe, mejor, ROCK_Y1);
-    check("salpica DONDE golpea, no en el suelo", golpe > 0, b);
+    check("splashes WHERE it hits, not on the ground", golpe > 0, b);
 
-    printf("3. al quitar la roca vuelve la cascada de antes\n");
+    printf("3. removing the rock brings back the previous waterfall\n");
     g3d_water_falls_set_obstacles(NULL, 0);
     rebuild();
     int vuelta = g3d_water_falls_count();
-    snprintf(b, sizeof b, "%d cortinas, antes %d", vuelta, limpio);
-    check("exactamente la misma geometria", vuelta == limpio, b);
-    snprintf(b, sizeof b, "%d partidas", g3d_water_falls_split_count());
-    check("y sin marcas de partido", g3d_water_falls_split_count() == 0, b);
+    snprintf(b, sizeof b, "%d curtains, before %d", vuelta, limpio);
+    check("exactly the same geometry", vuelta == limpio, b);
+    snprintf(b, sizeof b, "%d split", g3d_water_falls_split_count());
+    check("and without split marks", g3d_water_falls_split_count() == 0, b);
 
-    printf("3b. una roca DESPLAZADA del plano del chorro tambien lo parte\n");
-    /* Este es el caso de verdad, y el que fallaba: la cortina se guarda como un
-       plano de grosor cero, y una piedra que no lo cruce exactamente no la tocaba
-       nunca. Aqui la roca esta al lado del plano, no encima -- que es como queda
-       cualquier roca puesta a ojo en un rio que cae. */
+    printf("3b. a rock OFFSET from the stream plane splits it too\n");
+    /* This is the real case, and the one that failed: the curtain is stored as a
+       zero thickness plane, and a stone that did not cross it exactly never
+       touched it. Here the rock is next to the plane, not on it -- which is how
+       any rock placed by eye in a falling river ends up. */
     float ladeada[6] = { -0.2f, ROCK_Y0, -4.0f, 4.0f, ROCK_Y1, 4.0f };
     g3d_water_falls_set_obstacles(ladeada, 1);
     rebuild();
-    snprintf(b, sizeof b, "%d cortinas, %d partidas",
+    snprintf(b, sizeof b, "%d curtains, %d split",
              g3d_water_falls_count(), g3d_water_falls_split_count());
-    check("la parte aunque no cruce el plano exacto",
+    check("splits it even if it does not cross the exact plane",
           g3d_water_falls_split_count() > 0, b);
 
-    printf("4. una roca fuera del salto no toca nada\n");
+    printf("4. a rock outside the drop touches nothing\n");
     float lejos[6] = { 40.0f, 0.0f, 40.0f, 46.0f, 6.0f, 46.0f };
     g3d_water_falls_set_obstacles(lejos, 1);
     rebuild();
-    snprintf(b, sizeof b, "%d cortinas, %d partidas",
+    snprintf(b, sizeof b, "%d curtains, %d split",
              g3d_water_falls_count(), g3d_water_falls_split_count());
-    check("la cascada sigue entera",
+    check("the waterfall stays whole",
           g3d_water_falls_count() == limpio && g3d_water_falls_split_count() == 0, b);
 
-    printf("\n%s (%d fallo%s)\n", fails ? "FALLOS" : "TODO OK", fails, fails == 1 ? "" : "s");
+    printf("\n%s (%d failure%s)\n", fails ? "FAILURES" : "ALL OK", fails, fails == 1 ? "" : "s");
     g3d_water_falls_shutdown();
     g3d_waterfield_shutdown();
     SDL_GL_DeleteContext(ctx); SDL_DestroyWindow(w); SDL_Quit();

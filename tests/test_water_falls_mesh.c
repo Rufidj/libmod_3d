@@ -1,18 +1,18 @@
-/* La cascada la dibuja LA PROPIA MALLA del agua, no cortinas aparte.
+/* The waterfall is drawn by THE WATER MESH ITSELF, not separate curtains.
  *
- * Antes, una caida eran quads semitransparentes colgados sobre el acantilado:
- * una lamina por celda, unas setenta en una escena asentada, cada una mezclando
- * sobre la de detras. Ahora la superficie teselada baja por el acantilado ella
- * misma. Aqui se comprueba lo que eso tiene que producir:
- *   1. con las cortinas APAGADAS el agua que cae se sigue viendo;
- *   2. la espuma crece HACIA ABAJO a lo largo de toda la caida (es lo unico que
- *      distingue agua cayendo de una textura que se mueve, y solo sale bien si
- *      la caida se mide entera y no celda a celda);
- *   3. quitando la caida (pendiente imposible) esa senal desaparece -- control
- *      negativo, para que la prueba no pase por el mero hecho de haber agua;
- *   4. un lago entre colinas NO se pinta de blanco: una pendiente pronunciada
- *      del TERRENO no es una caida, y confundirlas fue el error que dejo medio
- *      mapa cubierto de cortinas la primera vez.
+ * Before, a fall was semi-transparent quads hanging over the cliff:
+ * one sheet per cell, about seventy in a settled scene, each one blending
+ * over the one behind. Now the tessellated surface goes down the cliff
+ * itself. Here what that must produce is checked:
+ *   1. with curtains OFF the falling water is still visible;
+ *   2. foam grows DOWNWARDS along the whole fall (it is the only thing that
+ *      tells falling water from a moving texture, and it only works if
+ *      the fall is measured whole and not cell by cell);
+ *   3. removing the fall (impossible slope) that signal disappears -- negative
+ *      control, so the test does not pass merely because there is water;
+ *   4. a lake between hills is NOT painted white: a steep slope
+ *      of the TERRAIN is not a fall, and mixing them up was the mistake that left half the
+ *      map covered in curtains the first time.
  */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
@@ -49,8 +49,8 @@ static void APIENTRY dbg(GLenum src, GLenum type, GLuint id, GLenum sev,
         printf("        GL DEBUG: %s\n", msg);
 }
 
-/* Brillo medio del agua dibujada dentro de un rectangulo de pantalla, y cuantos
-   pixeles ha cubierto. El fondo es negro, asi que "hay agua" es "no es negro". */
+/* Mean brightness of the water drawn inside a screen rectangle, and how many
+   pixels it covered. The background is black, so "there is water" means "not black". */
 static double band_mean(int x0, int y0, int x1, int y1, long *count) {
     long n = 0; double sum = 0.0;
     for (int y = y0; y <= y1; y++) {
@@ -67,7 +67,7 @@ static double band_mean(int x0, int y0, int x1, int y1, long *count) {
     return n ? sum / (double)n : 0.0;
 }
 
-/* Fraccion de pixeles casi blancos: lo que delata que el agua se ha lavado. */
+/* Fraction of almost white pixels: what reveals that the water got washed out. */
 static double white_fraction(void) {
     long white = 0, drawn = 0;
     for (int i = 0; i < VW * VH; i++) {
@@ -85,8 +85,8 @@ static void draw(G3DCamera *cam) {
     glReadPixels(0, 0, VW, VH, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
-/* Fila de pantalla de un punto del mundo. glReadPixels devuelve la imagen con el
-   origen ABAJO, asi que la fila que sale de aqui ya esta en ese sistema. */
+/* Screen row of a world point. glReadPixels returns the image with the
+   origin at the BOTTOM, so the row returned here is already in that system. */
 static int screen_row(G3DCamera *cam, float x, float y, float z) {
     Mat4 vp = mat4_multiply(g3d_camera_get_projection(cam), g3d_camera_get_view(cam));
     float w = vp.m[3] * x + vp.m[7] * y + vp.m[11] * z + vp.m[15];
@@ -134,11 +134,11 @@ int main(void) {
 
     char buf[200];
 
-    /* --- la escena: meseta inclinada, un escalon, y suelo -------------------
-       La meseta BAJA hacia el borde a proposito. Sobre una meseta plana el
-       manantial se reparte en circulo y se escurre por el borde del mapa mas
-       cercano antes de llegar al escalon, y no cae nada: ese error ya ha
-       costado dos pruebas. */
+    /* --- the scene: sloped plateau, a step, and ground -------------------
+       The plateau SLOPES DOWN towards the edge on purpose. On a flat plateau the
+       spring spreads in a circle and drains off the nearest map edge
+       before reaching the step, and nothing falls: that mistake has already
+       cost two tests. */
     static float cliff[S * S];
     for (int j = 0; j < S; j++)
         for (int i = 0; i < S; i++) {
@@ -147,7 +147,7 @@ int main(void) {
                              : (u < 0.48f) ? (20.4f - 18.4f * ((u - 0.45f) / 0.03f))
                                            : 2.0f;
         }
-    /* El borde cae entre u=0.45 y u=0.48, o sea x = -6.4 .. -2.56. */
+    /* The edge falls between u=0.45 and u=0.48, i.e. x = -6.4 .. -2.56. */
     const float FALL_X = -4.5f, FALL_TOP = 20.4f, FALL_BOT = 2.0f;
 
     g3d_waterfield_init(cliff, S, WS);
@@ -170,43 +170,43 @@ int main(void) {
     if (row_top < row_bot) { int t = row_top; row_top = row_bot; row_bot = t; }
     int span = row_top - row_bot;
     if (span < 30) {
-        printf("la caida no cabe en el encuadre (%d filas)\n", span);
+        printf("the fall does not fit in the frame (%d rows)\n", span);
         return 1;
     }
-    /* Tercios de la caida, dejando fuera los extremos: arriba se ve el rio de
-       la meseta y abajo la poza, y ninguno de los dos es la cortina. */
+    /* Thirds of the fall, leaving out the ends: at the top the plateau river
+       is visible and at the bottom the pool, and neither of them is the curtain. */
     int up0 = row_bot + (int)(span * 0.62f), up1 = row_bot + (int)(span * 0.88f);
     int lo0 = row_bot + (int)(span * 0.10f), lo1 = row_bot + (int)(span * 0.36f);
 
-    printf("1. la malla dibuja la caida sin cortinas\n");
+    printf("1. the mesh draws the fall without curtains\n");
     draw(cam);
     long n_up = 0, n_lo = 0;
     double mean_up = band_mean(0, up0, VW - 1, up1, &n_up);
     double mean_lo = band_mean(0, lo0, VW - 1, lo1, &n_lo);
-    snprintf(buf, sizeof buf, "%ld px arriba, %ld px abajo", n_up, n_lo);
-    check("hay agua en el acantilado con las cortinas apagadas",
+    snprintf(buf, sizeof buf, "%ld px top, %ld px bottom", n_up, n_lo);
+    check("there is water on the cliff with curtains off",
           n_up > 400 && n_lo > 400, buf);
 
-    printf("2. la espuma crece hacia abajo\n");
+    printf("2. foam grows downwards\n");
     double ratio = mean_up > 0.5 ? mean_lo / mean_up : 0.0;
-    snprintf(buf, sizeof buf, "brillo %.1f arriba -> %.1f abajo (x%.2f)",
+    snprintf(buf, sizeof buf, "brightness %.1f top -> %.1f bottom (x%.2f)",
              mean_up, mean_lo, ratio);
-    check("el pie de la cascada es mas claro que el labio", ratio > 1.10, buf);
+    check("the waterfall foot is brighter than the lip", ratio > 1.10, buf);
 
-    printf("3. control negativo: sin caida, sin cortina\n");
-    /* Una pendiente que ninguna ladera puede alcanzar: nada cuenta como caida,
-       asi que el mismo encuadre tiene que perder la senal. */
+    printf("3. negative control: no fall, no curtain\n");
+    /* A slope no hillside can reach: nothing counts as a fall,
+       so the same framing must lose the signal. */
     g3d_water_render_set_falls(1.0e6f, 1.5f, 1.0f, 1.0f);
     draw(cam);
     double off_up = band_mean(0, up0, VW - 1, up1, NULL);
     double off_lo = band_mean(0, lo0, VW - 1, lo1, NULL);
     double off_ratio = off_up > 0.5 ? off_lo / off_up : 0.0;
-    snprintf(buf, sizeof buf, "sin caida x%.2f, con caida x%.2f", off_ratio, ratio);
-    check("la senal es de la cascada y no del agua sin mas",
+    snprintf(buf, sizeof buf, "without fall x%.2f, with fall x%.2f", off_ratio, ratio);
+    check("the signal comes from the waterfall, not just from water",
           off_ratio < ratio - 0.08, buf);
     g3d_water_render_set_falls(1.0f, 1.5f, 1.0f, 1.0f);
 
-    printf("4. las cortinas viejas siguen disponibles\n");
+    printf("4. the old curtains are still available\n");
     while (glGetError() != GL_NO_ERROR) { }
     g3d_water_falls_set_curtains(1);
     draw(cam);
@@ -216,13 +216,13 @@ int main(void) {
     g3d_water_falls_set_curtains(0);
     draw(cam);
     double white_mesh = white_fraction();
-    check("dibujar las cortinas no da errores de GL", errs == 0, "");
-    snprintf(buf, sizeof buf, "cortinas %.1f%% blanco, malla %.1f%% blanco",
+    check("drawing the curtains gives no GL errors", errs == 0, "");
+    snprintf(buf, sizeof buf, "curtains %.1f%% white, mesh %.1f%% white",
              white_curtains * 100.0, white_mesh * 100.0);
-    check("una sola lamina no lava mas que el monton de quads",
+    check("a single sheet washes out no more than the pile of quads",
           white_mesh <= white_curtains + 0.02, buf);
 
-    printf("5. un lago entre colinas no es una cascada\n");
+    printf("5. a lake between hills is not a waterfall\n");
     g3d_water_render_shutdown();
     g3d_water_falls_shutdown();
     g3d_waterfield_shutdown();
@@ -231,7 +231,7 @@ int main(void) {
         for (int i = 0; i < S; i++) {
             float x = (float)i - (S - 1) * 0.5f, z = (float)j - (S - 1) * 0.5f;
             float r = sqrtf(x * x + z * z) / ((S - 1) * 0.5f);
-            /* Cuenco de paredes empinadas: el TERRENO cae mucho, el agua no. */
+            /* Bowl with steep walls: the TERRAIN drops a lot, the water does not. */
             hills[j * S + i] = 26.0f * r * r - 8.0f;
         }
     g3d_waterfield_init(hills, S, WS);
@@ -244,10 +244,10 @@ int main(void) {
     long lake = 0;
     band_mean(0, 0, VW - 1, VH - 1, &lake);
     double white_lake = white_fraction();
-    snprintf(buf, sizeof buf, "%.1f%% de blanco sobre %ld px de agua",
+    snprintf(buf, sizeof buf, "%.1f%% white over %ld px of water",
              white_lake * 100.0, lake);
-    check("el lago no se pinta de espuma", white_lake < 0.05, buf);
-    check("y sigue viendose", lake > 20000, buf);
+    check("the lake is not painted with foam", white_lake < 0.05, buf);
+    check("and is still visible", lake > 20000, buf);
 
     g3d_water_render_shutdown();
     g3d_water_falls_shutdown();
@@ -256,6 +256,6 @@ int main(void) {
     SDL_DestroyWindow(win);
     SDL_Quit();
 
-    printf(fails ? "\n%d FALLOS\n" : "\nTODO CORRECTO (%d fallos)\n", fails);
+    printf(fails ? "\n%d FAILURES\n" : "\nALL CORRECT (%d failures)\n", fails);
     return fails ? 1 : 0;
 }

@@ -44,9 +44,9 @@ if(NOT EMSCRIPTEN AND NOT IS_VITA AND NOT IS_PROSPERO)
     find_package(SDL2 REQUIRED)
     find_package(SDL2_image REQUIRED)
     find_package(OpenGL REQUIRED)
-    # En Windows (MSYS2/MinGW) las entradas GL modernas (glUniform, glCreateShader...)
-    # no las exporta opengl32; hace falta un cargador -> GLEW. En Linux no (los
-    # prototipos vienen de GL_GLEXT_PROTOTYPES), asi que solo se busca en Windows.
+    # On Windows (MSYS2/MinGW) opengl32 does not export the modern GL entry points
+    # (glUniform, glCreateShader...); a loader is needed -> GLEW. Not on Linux (the
+    # prototypes come from GL_GLEXT_PROTOTYPES), so it is only looked for on Windows.
     if(WIN32)
         find_package(GLEW REQUIRED)
     endif()
@@ -58,10 +58,10 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
-# Backend Vulkan: el RHI y su backend Vulkan viven en la capa grafica libbggpu (g_rhi.c, vulkan/), que dibuja tambien el 2D. Aqui solo
-# se define G3D_HAVE_VULKAN (con la misma opcion) para el codigo que tiene casos propios de Vulkan (fsr, ibl).
-option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
-option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
+# Vulkan backend: the RHI and its Vulkan backend live in the libbggpu graphics layer (g_rhi.c, vulkan/), which also draws 2D. Here only
+# G3D_HAVE_VULKAN is defined (with the same option) for code that has Vulkan-specific cases (fsr, ibl).
+option(G3D_VULKAN "Vulkan backend of the RHI" OFF)
+option(G3D_VK_PS5 "Vulkan backend for PS5" OFF)
 if(G3D_VK_PS5 AND IS_PROSPERO)
     add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
 elseif(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT APPLE)
@@ -130,7 +130,7 @@ if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_pa
     set(USE_JOLT OFF)
 endif()
 if(USE_JOLT AND NOT IS_VITA)
-    list(APPEND SOURCES_LIBMOD_3D libmod_3d_jolt.cpp)
+    list(APPEND SOURCES_LIBMOD_3D src/libmod_3d_jolt.cpp)
 endif()
 
 # libmod_3d_shader.c, and libmod_3d_fsr.c/libmod_3d_smaa.c (via the
@@ -139,10 +139,10 @@ endif()
 # too - none of that is valid C, so all four need the C++ front end
 # regardless of their .c extension. Harmless everywhere: CMake passes -x c++
 # for them and otherwise compiles identically.
-set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(src/libmod_3d_shader.c src/libmod_3d_fsr.c src/libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
-include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
+include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # optional DLSS (separate plugin, only with NVIDIA's SDK)
 if(TARGET g3d_dlss)
     add_dependencies(mod_3d g3d_dlss)
 endif()
@@ -155,17 +155,17 @@ if(USE_JOLT AND NOT IS_VITA)
     set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
     set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
     if(IS_PROSPERO)
-        # el perfilador de Jolt usa un thread_local con wrapper de init (_ZTH...), que el enlazador de PS5 no resuelve
+        # Jolt's profiler uses a thread_local with an init wrapper (_ZTH...), which the PS5 linker does not resolve
         set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
         set(USE_AVX512 OFF CACHE BOOL "" FORCE)
     endif()
-    set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: el compute de DX12 de Jolt pide dxcapi.h (no se usa)
+    set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: Jolt's DX12 compute needs dxcapi.h (not used)
     # Jolt is a static lib linked into our .so -> must be position-independent.
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
     add_subdirectory(third_party/jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
     set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF
-        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # cada plataforma en su carpeta: antes todas escribian en build/bin/libJolt.a y se pisaban
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # each platform in its own folder: before, all of them wrote build/bin/libJolt.a and overwrote each other
     target_compile_definitions(mod_3d PRIVATE USE_JOLT)
     target_link_libraries(mod_3d Jolt)
     set_target_properties(mod_3d PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -176,15 +176,15 @@ endif()
 # ============================================================================
 
 # ----------------------------------------------------------------------------
-# g3d: el motor SIN el modulo de BennuGD (todo menos libmod_3d.c), para usarlo
-# desde C directamente (y, mas adelante, desde la interfaz en C de BennuGD3).
-# Opcional: no se compila por omision. 'make g3d_cubos' compila la demo en C.
+# g3d: the engine WITHOUT the BennuGD module (everything but libmod_3d.c), to use it
+# from C directly (and from BennuGD3's C interface).
+# Optional: not built by default. 'make g3d_cubos' builds the C demo.
 # ----------------------------------------------------------------------------
 if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     set(SOURCES_G3D ${SOURCES_LIBMOD_3D})
-    list(REMOVE_ITEM SOURCES_G3D libmod_3d.c)
+    list(REMOVE_ITEM SOURCES_G3D src/libmod_3d.c)
     add_library(g3d STATIC EXCLUDE_FROM_ALL ${SOURCES_G3D})
-    target_include_directories(g3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(g3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
     set_target_properties(g3d PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/g3d)
     if(USE_JOLT)
@@ -206,7 +206,6 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L cpu      (no window needed)
     #   ctest --test-dir <build dir>/modules/libmod_3d -L gpu      (open a window: needs a display)
     # ------------------------------------------------------------------------
-    # tests/test_rhi_*.c, test_vk_scene.c and test_gpu2d.c have their own scripts (tests/run_*.sh).
     option(G3D_TESTS "libmod_3d: build the tests in tests/ and register them in ctest" OFF)
     if(G3D_TESTS)
         enable_testing()
@@ -218,7 +217,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
             test_water_falls_scale test_water_fft test_water_foam_excess
             test_water_foam_persist test_water_gl test_water_legacy_off test_water_no_wall
             test_water_plain_foam test_water_shore_visible test_water_splash test_water_underwater
-            test_water_wave_dir test_water_falls_rock test_water_falls_spray)
+            test_water_wave_dir test_water_falls_rock test_water_falls_spray test_rhi_texture)
         add_custom_target(g3d_tests)
         foreach(t ${G3D_TESTS_CPU} ${G3D_TESTS_GPU})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
@@ -230,6 +229,15 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         # counts the drops by intercepting the particle system (see the test)
         target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
         target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
+        # RHI checks run by hand (they compare GL against Vulkan): tests/run_rhi_vk.sh and tests/run_vk_scene.sh build them
+        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d)
+        add_custom_target(g3d_tests_rhi)
+        foreach(t ${G3D_TESTS_RHI})
+            add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
+            target_link_libraries(${t} g3d)
+            set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests)
+            add_dependencies(g3d_tests_rhi ${t})
+        endforeach()
         set_tests_properties(${G3D_TESTS_CPU} PROPERTIES LABELS cpu TIMEOUT 120)
         set_tests_properties(${G3D_TESTS_GPU} PROPERTIES LABELS gpu TIMEOUT 300)
     endif()
@@ -286,8 +294,8 @@ else()
         -lm
     )
     if(WIN32)
-        target_link_libraries(mod_3d GLEW::GLEW)   # cargador GL en Windows (MSYS2)
-        # glew.h tiene que ir ANTES que gl.h en cada fuente (mesh, texture...: usan glGenBuffers & co sin incluirlo): se fuerza la inclusion
+        target_link_libraries(mod_3d GLEW::GLEW)   # GL loader on Windows (MSYS2)
+        # glew.h must come BEFORE gl.h in every source (mesh, texture...: they use glGenBuffers & co without including it): the include is forced
         target_compile_options(mod_3d PRIVATE -include GL/glew.h)
     endif()
 endif()

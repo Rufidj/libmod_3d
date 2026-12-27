@@ -1,154 +1,160 @@
-# libmod_3d: plan de la capa RHI y del backend Vulkan
+# libmod_3d: plan of the RHI layer and the Vulkan backend
 
-Estado (2026-12-06): prototipo Vulkan hecho (ver abajo) y fase 1 EMPEZADA. Existe `libmod_3d_rhi.h/.c` (despacho por tabla de operaciones) y `libmod_3d_rhi_gl.c` (backend GL). Migrado: buffers, geometrías y texturas 2D (RGBA8 y BC1-BC7, estado de muestreo en el descriptor). `libmod_3d_texture.c` (subida directa, cadena preparada, bind, free) y el DDS de `libmod_3d_gltf.c` pasan por el RHI; `G3DTexture` guarda `rhi` y mantiene `gl_handle` como espejo (otros módulos lo rellenan a mano: cloth, rope). `libmod_3d_mesh.c` completo (G3DMesh guarda `rhi_vb/rhi_ib/rhi_geo` y mantiene `vao/vbo/ebo` como espejo TRANSITORIO para los llamantes que aún usan GL directo: renderer 4 sitios, instance, etc.). Verificado en PC con `tools/rhi_check` (menú de Karts: diferencia media 0,013–0,016 = ruido). No verificado aún: compilación en PS5/Vita/Web (rhi_gl.c usa los mismos includes que mesh.c; en Vita `libmod_ray_vita_gl.h` debe tener glGenVertexArrays/glDrawElements). GL sigue siendo el predeterminado.
+> This is the development log of the RHI (December 2026), kept as a record: each section is the state on its date.
+> The current state is the code: [`../rhi/`](../rhi/) (dispatcher and Vulkan backend, identical to
+> `modules/libbggpu` of BennuGD2) and [`../src/libmod_3d_rhi_gl.c`](../src/libmod_3d_rhi_gl.c) (OpenGL backend).
+> File names below are the ones of that time (before the sources moved to `src/` and the RHI to libbggpu).
+> Paths under `~/Escritorio/` are the author's local prototypes.
 
-## Prototipo Vulkan (hecho 2026-12-06)
-`~/Escritorio/ps5-vulkan/PS5_KartsVk` (PPSA99140): mundo del menú con sombras 2 cascadas + HDR + bloom + tonemap = 2,21 ms de GPU a 4K, 1,30 ms a 1080p (el GL de Karts no corría a 4K: comparar con 1080p). Cota inferior: faltan SSAO, SMAA, agua, clima, IBL.
+Status (2026-12-06): Vulkan prototype done (see below) and phase 1 STARTED. `libmod_3d_rhi.h/.c` exists (dispatch through an operations table) and `libmod_3d_rhi_gl.c` (GL backend). Migrated: buffers, geometries and 2D textures (RGBA8 and BC1-BC7, sampling state in the descriptor). `libmod_3d_texture.c` (direct upload, prepared chain, bind, free) and the DDS of `libmod_3d_gltf.c` go through the RHI; `G3DTexture` stores `rhi` and keeps `gl_handle` as a mirror (other modules fill it by hand: cloth, rope). `libmod_3d_mesh.c` complete (G3DMesh stores `rhi_vb/rhi_ib/rhi_geo` and keeps `vao/vbo/ebo` as a TEMPORARY mirror for the callers that still use GL directly: renderer 4 places, instance, etc.). Verified on PC with `tools/rhi_check` (Karts menu: mean difference 0.013–0.016 = noise). Not verified yet: builds for PS5/Vita/Web (rhi_gl.c uses the same includes as mesh.c; on Vita `libmod_ray_vita_gl.h` must have glGenVertexArrays/glDrawElements). GL is still the default.
 
-## Siguiente en la fase 1 (orden propuesto)
-1. (HECHO) texturas 2D. Quedan las texturas 3D/array/cubo y las de render (FBO) dentro de sky, ibl, water, smaa, fsr, mirror, fx, renderer.
-2. (HECHO la parte de libmod_3d_shader.c) `rhi_program`: compilar/enlazar (vertex, tess, fragment, compute), usar, destruir, uniformes SUELTOS por nombre con la cache de ubicaciones dentro del backend, dispatch y barrera de imagen. Decisión: los ~1.900 usos no cambian de forma; el backend Vulkan resolverá los uniformes sueltos por reflexión de SPIR-V a un bloque que sube antes de cada draw. Pendiente: los programas que otros módulos crean a mano con glCreateProgram (sky, water*, smaa, fsr, ibl, mirror, particles, fx...) y los ~35 `glUniform*` directos (renderer 28, fsr 6, water 1) que usan `g3d_shader_get_uniform`.
-3. (HECHO en gran parte) Llamantes de `G3DMesh`: renderer (4 draws), water (4, con parches `RHI_TOPO_PATCH3`), terrain (update) e `instance.c` entero (geometrías con varios buffers de vértices, uno por instancia, `rhi_draw_indexed_instanced`, `rhi_buffer_respecify`; ahora libera todo en destroy, antes se filtraban vao_shadow/all_vbo/skin_vbo/lod_*). Los draws NO desenlazan el VAO tras cada llamada: se cierra la tanda con `rhi_geometry_unbind()` (como el glBindVertexArray(0) que había). Queda el espejo `G3DMesh.vao/vbo/ebo`: ya sin usos conocidos fuera de mesh.c; borrarlo tras revisar sprite/flow/particles.
-4. sprite, particles; luego renderer, instance, ibl, smaa, fsr, water*.
+## Vulkan prototype (done 2026-12-06)
+`~/Escritorio/ps5-vulkan/PS5_KartsVk` (PPSA99140): the menu world with 2-cascade shadows + HDR + bloom + tonemap = 2.21 ms of GPU at 4K, 1.30 ms at 1080p (the GL Karts did not run at 4K: compare with 1080p). Lower bound: SSAO, SMAA, water, weather and IBL are missing.
 
-## Por qué
-El driver GL nativo de la PS5 (ps5-opengl) da ~40 fps en Karts con tormenta y noche; el PC con GL va a 60+. El intento de GL sobre Vulkan (zink + RADV) no llegó a pintar Karts (ver memoria `zink-ps5-resultado`). PS5_Vulkan ya demostró Vulkan 1.4 estable a 60 fps (PS5_VulkanTemplate, Red2Vk).
+## Next in phase 1 (proposed order)
+1. (DONE) 2D textures. Left: 3D/array/cube textures and render textures (FBO) inside sky, ibl, water, smaa, fsr, mirror, fx, renderer.
+2. (DONE the libmod_3d_shader.c part) `rhi_program`: compile/link (vertex, tess, fragment, compute), use, destroy, LOOSE uniforms by name with the location cache inside the backend, dispatch and image barrier. Decision: the ~1,900 uses do not change shape; the Vulkan backend will resolve loose uniforms through SPIR-V reflection into a block uploaded before each draw. Pending: the programs other modules create by hand with glCreateProgram (sky, water*, smaa, fsr, ibl, mirror, particles, fx...) and the ~35 direct `glUniform*` (renderer 28, fsr 6, water 1) that use `g3d_shader_get_uniform`.
+3. (Mostly DONE) Callers of `G3DMesh`: renderer (4 draws), water (4, with `RHI_TOPO_PATCH3` patches), terrain (update) and the whole `instance.c` (geometries with several vertex buffers, one per instance, `rhi_draw_indexed_instanced`, `rhi_buffer_respecify`; it now frees everything in destroy, before vao_shadow/all_vbo/skin_vbo/lod_* leaked). Draws do NOT unbind the VAO after each call: the batch is closed with `rhi_geometry_unbind()` (like the glBindVertexArray(0) that was there). The `G3DMesh.vao/vbo/ebo` mirror remains: no known uses outside mesh.c any more; remove it after checking sprite/flow/particles.
+4. sprite, particles; then renderer, instance, ibl, smaa, fsr, water*.
 
-## Tamaño medido
-- ~1.900 llamadas `gl*` en libmod_3d, 106 funciones distintas (tests `test_water_*.c` aparte).
-- Concentración: renderer 480, instance 116, water_render 113, ibl 87, smaa 76, water 59, shader 54, water_spectrum 50, sprite 50, fsr 48, weather 45, particles 42, mirror 41, fx 40.
-- Funciones más usadas: glTexParameteri, glBindTexture, glBindVertexArray, glActiveTexture, glDisable/Enable, glBindBuffer, glVertexAttribPointer, glBindFramebuffer, glDepthMask. Compute: glBindImageTexture (13), glDispatchCompute (1). Teselación: glPatchParameteri (3).
+## Why
+The native GL driver of the PS5 (ps5-opengl) gives ~40 fps in Karts with storm and night; the PC with GL runs at 60+. The GL-on-Vulkan attempt (zink + RADV) never drew Karts. PS5_Vulkan had already shown stable Vulkan 1.4 at 60 fps (PS5_VulkanTemplate, Red2Vk).
 
-## Principio de diseño
-Un RHI 1:1 sobre la máquina de estados de GL no sirve para Vulkan (pipelines, descriptor sets, render passes). El RHI se diseña a nivel de Vulkan/Metal y GL se implementa por debajo:
-- Recursos: `rhi_buffer`, `rhi_texture` (2D, 3D, array, cubo; formatos explícitos), `rhi_sampler`, `rhi_shader` (módulo por etapa), `rhi_pipeline` (shaders + vertex layout + blend + depth + cull + formatos de salida, inmutable), `rhi_target` (conjunto de adjuntos).
-- Comandos: `begin_pass(target, load/store/clear)`, `bind_pipeline`, `bind_vertex/index`, `set_uniforms(bloque)`, `bind_textures`, `draw/draw_indexed/draw_instanced`, `dispatch`, `end_pass`.
-- Uniformes por bloques (UBO) con una tabla por shader en lugar de `glGetUniformLocation` por nombre; la caché actual de ubicaciones (`g3d_shader_get_uniform`) desaparece.
-- Shaders: fuente GLSL 330/430 única, compilada a SPIR-V con glslang en tiempo de compilación para Vulkan; el backend GL sigue consumiendo el texto.
+## Measured size
+- ~1,900 `gl*` calls in libmod_3d, 106 distinct functions (`test_water_*.c` tests aside).
+- Concentration: renderer 480, instance 116, water_render 113, ibl 87, smaa 76, water 59, shader 54, water_spectrum 50, sprite 50, fsr 48, weather 45, particles 42, mirror 41, fx 40.
+- Most used functions: glTexParameteri, glBindTexture, glBindVertexArray, glActiveTexture, glDisable/Enable, glBindBuffer, glVertexAttribPointer, glBindFramebuffer, glDepthMask. Compute: glBindImageTexture (13), glDispatchCompute (1). Tessellation: glPatchParameteri (3).
 
-## Fases
-1. **Backend GL del RHI sin cambio visible.** Migrar archivo a archivo: shader, mesh, texture, sprite, particles; luego renderer, instance, ibl, smaa, fsr, water*. Criterio: capturas idénticas en PC (BGD_SHOT) y mismos fps.
-2. **Backend Vulkan sobre PS5_Vulkan** (`~/Escritorio/ps5-vulkan`): swapchain por VK_KHR_display ya resuelto en la plantilla; empezar por el pase principal + tonemap, luego sombras, SSAO, SMAA, agua. Primer hito medible: Karts menú a 60 fps en consola.
-3. **Selector de backend por título** (`g3d.cfg` o constante de compilación), GL por defecto.
+## Design principle
+An RHI that maps 1:1 onto GL's state machine is no good for Vulkan (pipelines, descriptor sets, render passes). The RHI is designed at the Vulkan/Metal level and GL is implemented underneath:
+- Resources: `rhi_buffer`, `rhi_texture` (2D, 3D, array, cube; explicit formats), `rhi_sampler`, `rhi_shader` (module per stage), `rhi_pipeline` (shaders + vertex layout + blend + depth + cull + output formats, immutable), `rhi_target` (set of attachments).
+- Commands: `begin_pass(target, load/store/clear)`, `bind_pipeline`, `bind_vertex/index`, `set_uniforms(block)`, `bind_textures`, `draw/draw_indexed/draw_instanced`, `dispatch`, `end_pass`.
+- Uniforms in blocks (UBO) with a table per shader instead of `glGetUniformLocation` by name; the current location cache (`g3d_shader_get_uniform`) goes away.
+- Shaders: a single GLSL 330/430 source, compiled to SPIR-V with glslang at build time for Vulkan; the GL backend keeps consuming the text.
 
-## Riesgos
-- Los pasos con FBO, compute y teselación (agua, IBL, SMAA) son los más largos de portar.
-- No hay garantía de 60 fps hasta ver el primer fotograma real; conviene un prototipo Vulkan mínimo con la escena del menú antes de migrar todo.
+## Phases
+1. **GL backend of the RHI with no visible change.** Migrate file by file: shader, mesh, texture, sprite, particles; then renderer, instance, ibl, smaa, fsr, water*. Criterion: identical screenshots on PC (BGD_SHOT) and same fps.
+2. **Vulkan backend on PS5_Vulkan** (`~/Escritorio/ps5-vulkan`): swapchain through VK_KHR_display already solved in the template; start with the main pass + tonemap, then shadows, SSAO, SMAA, water. First measurable milestone: Karts menu at 60 fps on the console.
+3. **Backend selector per title** (`g3d.cfg` or a build constant), GL by default.
 
-## Verificación en PC
-- `tools/rhi_check/shots.sh NOMBRE` + `cmp.py` (media global) + `mask.py` (solo píxeles estáticos). El ruido del menú entre capturas de la MISMA build varía de 0,014 a 0,025: es un control grueso, sirve para detectar roturas visibles, no diferencias sutiles.
-- El cielo (nubes) cambia con el reloj y domina el ruido: `SKIP_TOP=170` en cmp.py lo ignora; fuera del cielo el ruido es ≈0,001.
-- `tests/test_rhi_texture.c`: test GL directo del backend (lee de vuelta niveles y parámetros). Compilar con la línea de la cabecera del fichero.
+## Risks
+- The passes with FBOs, compute and tessellation (water, IBL, SMAA) are the longest to port.
+- There is no guarantee of 60 fps until the first real frame is seen; a minimal Vulkan prototype with the menu scene is worth doing before migrating everything.
+
+## Verification on PC
+- `tools/rhi_check/shots.sh NAME` + `cmp.py` (global mean) + `mask.py` (static pixels only). The menu noise between screenshots of the SAME build varies from 0.014 to 0.025: it is a coarse check, good to catch visible breakage, not subtle differences.
+- The sky (clouds) changes with the clock and dominates the noise: `SKIP_TOP=170` in cmp.py ignores it; outside the sky the noise is ≈0.001.
+- `tests/test_rhi_texture.c`: direct GL test of the backend (reads back levels and parameters). Build it with the line in the file header.
 
 
-## Estado 2026-12-06 (targets)
-mirror/smaa/fsr migrados a rhi_target (rhi_gl_target_fbo/current/bind_raw como puentes). Capturas del menu dentro del ruido (SKIP_TOP=170). Siguiente: pasadas FBO del renderer, ibl, fx, paint, water, sky, particles; Vulkan despues.
+## Status 2026-12-06 (targets)
+mirror/smaa/fsr migrated to rhi_target (rhi_gl_target_fbo/current/bind_raw as bridges). Menu screenshots within the noise (SKIP_TOP=170). Next: renderer FBO passes, ibl, fx, paint, water, sky, particles; Vulkan afterwards.
 
-Update: sombra direccional (RHI_FMT_D32F + RHI_WRAP_BORDER_WHITE) y reflexion planar del renderer migradas a rhi_target; menu y hub OK. Falta: sombras de focos (array, necesita target con capas), hdr/bloom/ssao/cloud, ibl, fx, paint, water, sky, particles.
+Update: directional shadow (RHI_FMT_D32F + RHI_WRAP_BORDER_WHITE) and the renderer's planar reflection migrated to rhi_target; menu and hub OK. Missing: spot shadows (array, needs a layered target), hdr/bloom/ssao/cloud, ibl, fx, paint, water, sky, particles.
 
-Update 2: HDR+bloom, SSAO, nubes, captura de escena (rhi_capture) y triangulo de pantalla completa (rhi_draw) del renderer migrados; menu y hub OK. rhi_target_desc.depth_sampled + rhi_target_depth. Falta: sombras de focos (array), textura de ruido/blanca, ibl, fx, paint, water*, sky, particles, weather, fire, flow, sprite, occlusion, uniforms directos.
+Update 2: the renderer's HDR+bloom, SSAO, clouds, scene capture (rhi_capture) and full-screen triangle (rhi_draw) migrated; menu and hub OK. rhi_target_desc.depth_sampled + rhi_target_depth. Missing: spot shadows (array), noise/white texture, ibl, fx, paint, water*, sky, particles, weather, fire, flow, sprite, occlusion, direct uniforms.
 Update 3: sky/sprite quad -> rhi_geometry_create_floats; rhi_uniform_vec4_array/uvec4 (fsr, water ripples).
-Update 4: fire, occlusion, mirror, particles, flow, fx migrados a rhi_geometry. Falta weather, water*, ibl, paint, spot array, ruido SSAO(RGB16F), samplers de sprite.
-Update 5: weather + water caustics -> rhi_geometry_create_empty/draw. Falta: water_render (vao/vbo/ibo, field/foam tex R32F/R16F/RGBA32F), water_spectrum (texturas RGBA32F/array + compute), water_falls, ibl (cubemap, FBO), paint, spot array, ruido SSAO.
-Update 6: texturas de datos en el RHI (R16F/R32F/RG16F/RGB16F/RGBA32F, array, cubo, storage; rhi_texture_update, rhi_texture_bind_image); water_spectrum y water_render (field/foam) migrados; water_falls migrado. Falta: ibl (cubemap+FBO por cara), paint, weather roof R32F, ssao noise RGB16F, spot array (target con capas), samplers de sprite, uniforms directos restantes.
-Update 7: paint, ssao noise (RGB16F), weather roof (R32F) migrados.
+Update 4: fire, occlusion, mirror, particles, flow, fx migrated to rhi_geometry. Missing weather, water*, ibl, paint, spot array, SSAO noise (RGB16F), sprite samplers.
+Update 5: weather + water caustics -> rhi_geometry_create_empty/draw. Missing: water_render (vao/vbo/ibo, field/foam tex R32F/R16F/RGBA32F), water_spectrum (RGBA32F/array textures + compute), water_falls, ibl (cubemap, FBO), paint, spot array, SSAO noise.
+Update 6: data textures in the RHI (R16F/R32F/RG16F/RGB16F/RGBA32F, array, cube, storage; rhi_texture_update, rhi_texture_bind_image); water_spectrum and water_render (field/foam) migrated; water_falls migrated. Missing: ibl (cubemap + FBO per face), paint, weather roof R32F, ssao noise RGB16F, spot array (layered target), sprite samplers, remaining direct uniforms.
+Update 7: paint, ssao noise (RGB16F), weather roof (R32F) migrated.
 
-## Estado 2026-12-06 (fin de sesion, fase 1 casi completa)
-Migrado al RHI (GL por debajo, capturas del menu = referencia dentro del ruido; hub sin errores): buffers, geometria (incl. vacia y de floats), texturas 2D/array/cubo/float/storage, targets (color, D32F, profundidad muestreable, vistas con nivel/capa), capturas de escena, programas, uniformes (mat/vec/int/vec4[]/uvec4), dispatch/barreras.
-Archivos ya sin GL de recursos: mesh, texture, gltf, shader, instance, terrain, smaa, fsr, mirror, sky, sprite, fire, occlusion, particles, flow, fx, weather, paint, ibl, water, water_render, water_spectrum, water_falls y las partes de recursos del renderer.
-NO verificado: Vita/PS5/Web/Windows; camino G3D_SPOT_ARRAY (solo PS5) probado en PC con -DG3D_FORCE_SPOT_ARRAY (sin focos en escena); sprites y fire no salen en las escenas de prueba.
-PENDIENTE de fase 1: ESTADO DE PIPELINE. Siguen directos en GL: glEnable/Disable (133), glDepthMask (41), glBlendFunc (25), glViewport (29), glClear (22), glBindFramebuffer (36, casi todo en el renderer), glActiveTexture+glBindTexture (180, ya hay rhi_texture_bind), glBindVertexArray (23). Plan: `rhi_state` (depth test/write/func, blend, cull, scissor) + `rhi_set_state`, y pasadas explicitas (`rhi_begin_pass(target, clear)`), sustituyendo los bloques de estado por pasada del renderer. Despues: quedan glUniform* (36, la mayoria en la ruta Vita), samplers de sprite (glGenSamplers), 3D textures.
-Luego fase 2: backend Vulkan (ver prototipo ps5-vulkan/PS5_KartsVk), fase 3: selector.
+## Status 2026-12-06 (end of session, phase 1 almost complete)
+Migrated to the RHI (GL underneath, menu screenshots = reference within the noise; hub without errors): buffers, geometry (incl. empty and float), 2D/array/cube/float/storage textures, targets (color, D32F, sampled depth, views with level/layer), scene captures, programs, uniforms (mat/vec/int/vec4[]/uvec4), dispatch/barriers.
+Files already without GL resources: mesh, texture, gltf, shader, instance, terrain, smaa, fsr, mirror, sky, sprite, fire, occlusion, particles, flow, fx, weather, paint, ibl, water, water_render, water_spectrum, water_falls and the resource parts of the renderer.
+NOT verified: Vita/PS5/Web/Windows; the G3D_SPOT_ARRAY path (PS5 only) tested on PC with -DG3D_FORCE_SPOT_ARRAY (no spot lights in the scene); sprites and fire do not appear in the test scenes.
+PENDING in phase 1: PIPELINE STATE. Still direct GL: glEnable/Disable (133), glDepthMask (41), glBlendFunc (25), glViewport (29), glClear (22), glBindFramebuffer (36, almost all in the renderer), glActiveTexture+glBindTexture (180, rhi_texture_bind already exists), glBindVertexArray (23). Plan: `rhi_state` (depth test/write/func, blend, cull, scissor) + `rhi_set_state`, and explicit passes (`rhi_begin_pass(target, clear)`), replacing the renderer's per-pass state blocks. Afterwards: glUniform* remain (36, most of them in the Vita path), sprite samplers (glGenSamplers), 3D textures.
+Then phase 2: Vulkan backend (see the ps5-vulkan/PS5_KartsVk prototype), phase 3: selector.
 
-## Decision 2026-12-06 noche: ir al backend Vulkan (el GL con RHI rinde igual: carrera 27-42 fps en PS5; g3d.cfg con renderscale 75/spot_casters 2/shadow_every 2 no cambio nada)
-Camino y riesgos, en orden:
-1. Cerrar estado de pipeline en el RHI (rhi_state + rhi_begin_pass): sin eso Vulkan no puede crear pipelines ni pasadas.
-2. El 2D (libbggfx sobre SDL_gpu/GL) es el obstaculo grande: en PS5 no pueden convivir GL y Vulkan sobre la misma pantalla. Hay que dibujar el 2D (sprites, texto, HUD) por el RHI -> batch de quads propio en libbggfx para el modo Vulkan.
-3. Backend rhi_vk.c: instancia/dispositivo RADV segun PS5_VulkanTemplate (ps5vkctl, enlace en dos pasadas), swapchain, pipelines cacheados por (programa, estado, formatos), descriptor sets, GLSL->SPIR-V en build (glslang) con reflexion para los uniformes sueltos.
-4. Titulo de runtime con Vulkan (SDL2 sin GL) + selector de backend.
-Prototipo de referencia: ~/Escritorio/ps5-vulkan/PS5_KartsVk (2,2 ms/fotograma a 4K).
-Update 8: estado de pipeline: rhi_state + setters 1:1 (rhi_set_depth_test/write/func, cull, front_cw, blend(+custom), color_write, wireframe, depth_bias, scissor), rhi_state_sync, rhi_begin_pass; todo el estado fijo migrado salvo PROGRAM_POINT_SIZE. Capturas OK. Falta viewport/clear/bindFramebuffer, texture binds, VAO.
-Update 9: viewport/clear/bind raw -> rhi_viewport/rhi_clear/rhi_gl_target_bind_raw, rhi_get_viewport; ojo: el IBL dependia del glClearColor ambiente (ahora g3d_renderer_get_clear_color explicito).
+## Decision 2026-12-06 night: go for the Vulkan backend (GL with the RHI performs the same: race 27-42 fps on PS5; g3d.cfg with renderscale 75/spot_casters 2/shadow_every 2 changed nothing)
+Path and risks, in order:
+1. Finish pipeline state in the RHI (rhi_state + rhi_begin_pass): without it Vulkan cannot create pipelines or passes.
+2. 2D (libbggfx over SDL_gpu/GL) is the big obstacle: on PS5 GL and Vulkan cannot share the same screen. 2D (sprites, text, HUD) has to be drawn through the RHI -> an own quad batch in libbggfx for Vulkan mode.
+3. Backend rhi_vk.c: RADV instance/device following PS5_VulkanTemplate (ps5vkctl, two-pass link), swapchain, pipelines cached by (program, state, formats), descriptor sets, GLSL->SPIR-V at build time (glslang) with reflection for the loose uniforms.
+4. Runtime title with Vulkan (SDL2 without GL) + backend selector.
+Reference prototype: ~/Escritorio/ps5-vulkan/PS5_KartsVk (2.2 ms/frame at 4K).
+Update 8: pipeline state: rhi_state + 1:1 setters (rhi_set_depth_test/write/func, cull, front_cw, blend(+custom), color_write, wireframe, depth_bias, scissor), rhi_state_sync, rhi_begin_pass; all fixed state migrated except PROGRAM_POINT_SIZE. Screenshots OK. Missing viewport/clear/bindFramebuffer, texture binds, VAO.
+Update 9: viewport/clear/bind raw -> rhi_viewport/rhi_clear/rhi_gl_target_bind_raw, rhi_get_viewport; note: the IBL depended on the ambient glClearColor (now an explicit g3d_renderer_get_clear_color).
 
-## Fase 2, paso 1 (2026-12-06): GLSL -> SPIR-V en build, HECHO para los programas vistos
-- `G3D_DUMP_SHADERS=<dir>` (rhi.c) vuelca cada programa creado: `<fnv64>.{vert,tesc,tese,frag,comp}` + `programs.txt` (5 hashes por linea). `rhi_shader_hash()` es la clave.
-- `tools/rhi_vk/glsl2spv.py <volcado> <salida>`: preprocesa con glslang, mete todos los uniformes sueltos (union de etapas) en un bloque std140 set 0/binding 0, samplers en set 1 (binding por orden), asigna locations a varyings/salidas/bloques de interfaz por nombre, gl_VertexID->gl_VertexIndex, gl_FragColor->salida 0; compila con glslangValidator a SPIR-V y escribe `<clave>.json` (offsets, stride de arrays, bindings). Offsets verificados contra la reflexion de glslang (0 diferencias en el PBR principal, 2112 B). Clave de programa = los 5 hashes unidos con `_`.
-- Resultado: 20/20 programas de menu+hub de Karts compilan. Faltan cubrir escenas con agua, fuego, particulas, clima, sprites, compute, tesselacion real (G3D_DUMP_SHADERS en esas) y revisar los ES/Vita (no aplica a Vulkan).
-- Siguiente: backend rhi_vk.c (instancia/dispositivo/swapchain en PC con SDL_Vulkan para iterar, luego PS5), cargando el SPIR-V+json por clave; primera prueba: triangulo texturizado por la API rhi en PC.
+## Phase 2, step 1 (2026-12-06): GLSL -> SPIR-V at build time, DONE for the programs seen
+- `G3D_DUMP_SHADERS=<dir>` (rhi.c) dumps each program created: `<fnv64>.{vert,tesc,tese,frag,comp}` + `programs.txt` (5 hashes per line). `rhi_shader_hash()` is the key.
+- `tools/rhi_vk/glsl2spv.py <dump> <output>`: preprocesses with glslang, puts all loose uniforms (union of stages) in an std140 block at set 0/binding 0, samplers in set 1 (binding by order), assigns locations to varyings/outputs/interface blocks by name, gl_VertexID->gl_VertexIndex, gl_FragColor->output 0; compiles to SPIR-V with glslangValidator and writes `<key>.json` (offsets, array strides, bindings). Offsets verified against glslang's reflection (0 differences in the main PBR, 2112 B). Program key = the 5 hashes joined with `_`.
+- Result: 20/20 programs of the Karts menu+hub compile. Still to cover: scenes with water, fire, particles, weather, sprites, compute, real tessellation (G3D_DUMP_SHADERS in those) and checking the ES/Vita ones (not applicable to Vulkan).
+- Next: backend rhi_vk.c (instance/device/swapchain on PC with SDL_Vulkan to iterate, then PS5), loading SPIR-V+json by key; first test: a textured triangle through the rhi API on PC.
 
-## Fase 2, paso 2 (2026-12-06): backend Vulkan `libmod_3d_rhi_vk.c` FUNCIONANDO en PC
-- Compilar con `-DG3D_HAVE_VULKAN` (+ `-lvulkan`); `rhi_vk_init(SDL_Window*)` (ventana SDL_WINDOW_VULKAN), `rhi_select_backend(RHI_BACKEND_VULKAN)`, y por fotograma `rhi_vk_begin_frame()` ... `rhi_vk_present()`. SPIR-V desde `$G3D_SPV_DIR` (salida de glsl2spv.py; clave = 5 hashes). `G3D_VK_SHOT=fich.ppm` vuelca el fotograma.
-- Implementado: buffers, geometrias (multi-VB, instancias), texturas 2D/cubo/array (RGBA8, BC1-7, float; mips por blit), destinos (color+D32, solo profundidad, vistas nivel/capa), pasadas perezosas (dynamic rendering, limpieza como loadOp o vkCmdClearAttachments), transiciones de layout automaticas, pipelines cacheados (programa+estado+layout vertices+formatos), uniformes sueltos -> UBO std140 en anillo con offset dinamico, samplers por descriptor set por draw, estado dinamico (viewport, scissor, bias), captura (blit/copy), z remapeado en shader.
-- Convenio de orientacion: pantalla = viewport de altura negativa (como GL); destinos fuera de pantalla = viewport normal (fila 0 abajo, uv de GL) con frontFace espejado.
-- Verificado: `tests/run_rhi_vk.sh` renderiza la misma escena (pasada fuera de pantalla muestreada, textura con mips, blend alpha, programas con uniformes y samplers) con GL y con Vulkan: DIFERENCIA 0 (pixel identico). Sin errores de capa de validacion.
-- Falta: compute/imagenes de almacenamiento (agua espectral, etc.), redimensionar ventana, memoria device-local con staging (ahora todo host-visible; subidas con cola ociosa: no actualizar una textura varias veces por fotograma), rhi_begin_pass/ibl con caras de cubo (probar), tesselacion, el resto de ops (read_state), integrar en el renderer (el host debe llamar begin_frame/present y el 2D debe pasar por el RHI), cubrir todos los shaders (G3D_DUMP_SHADERS), PS5 (surface VK_KHR_display en vez de SDL_Vulkan).
+## Phase 2, step 2 (2026-12-06): Vulkan backend `libmod_3d_rhi_vk.c` WORKING on PC
+- Build with `-DG3D_HAVE_VULKAN` (+ `-lvulkan`); `rhi_vk_init(SDL_Window*)` (SDL_WINDOW_VULKAN window), `rhi_select_backend(RHI_BACKEND_VULKAN)`, and per frame `rhi_vk_begin_frame()` ... `rhi_vk_present()`. SPIR-V from `$G3D_SPV_DIR` (output of glsl2spv.py; key = 5 hashes). `G3D_VK_SHOT=file.ppm` dumps the frame.
+- Implemented: buffers, geometries (multi-VB, instances), 2D/cube/array textures (RGBA8, BC1-7, float; mips by blit), targets (color+D32, depth only, level/layer views), lazy passes (dynamic rendering, clearing as loadOp or vkCmdClearAttachments), automatic layout transitions, cached pipelines (program+state+vertex layout+formats), loose uniforms -> std140 UBO in a ring with a dynamic offset, samplers through a descriptor set per draw, dynamic state (viewport, scissor, bias), capture (blit/copy), z remapped in the shader.
+- Orientation convention: screen = negative height viewport (like GL); off-screen targets = normal viewport (row 0 at the bottom, GL uv) with mirrored frontFace.
+- Verified: `tests/run_rhi_vk.sh` renders the same scene (sampled off-screen pass, texture with mips, alpha blend, programs with uniforms and samplers) with GL and with Vulkan: DIFFERENCE 0 (pixel identical). No validation layer errors.
+- Missing: compute/storage images (spectral water, etc.), window resize, device-local memory with staging (now everything is host-visible; uploads with an idle queue: do not update a texture several times per frame), rhi_begin_pass/ibl with cube faces (to test), tessellation, the rest of the ops (read_state), integration in the renderer (the host must call begin_frame/present and 2D must go through the RHI), covering all shaders (G3D_DUMP_SHADERS), PS5 (VK_KHR_display surface instead of SDL_Vulkan).
 
-## Fase 2, paso 3 (2026-12-06): el RENDERER COMPLETO corre sobre Vulkan en PC
-- `tests/run_vk_scene.sh`: compila todo libmod_3d (sin el envoltorio BennuGD) con -DG3D_HAVE_VULKAN y `tests/test_vk_scene.c` dibuja una escena (cielo, plano, 2 cubos, sol, sombras, IBL, HDR, SSAO, bloom, SMAA, tonemap) con GL y con Vulkan: diferencia media 0.03/255 (sin bloom 0.09 con GL sin bloom: identico). Variables del test: NOHDR NOSSAO NOBLOOM NOSMAA NOSHADOW. `G3D_VK_TRACE=1` lista pasadas/draws; `G3D_VK_DEBUG=1` uniformes inexistentes.
-- Cambios de diseno que hicieron falta: (1) command buffer del fotograma abierto bajo demanda (IBL y mapas se dibujan antes del primer begin_frame) y las subidas/copias/mips de texturas se GRABAN en ese mismo buffer (una cola ociosa las adelantaba a las pasadas ya grabadas); (2) enlazar un destino no cambia el viewport (como GL) y `rhi_target_attach` cierra la pasada; (3) los ids "GL" (texturas, destinos, buffers, VAO) y los puentes `rhi_gl_target_bind_raw/current`, `rhi_texture_bind_gl` pasan ahora por el vtable del backend: en Vulkan son ids de registro, asi el renderer (smaa/fsr/hdr con FBO "crudos") no cambia; (4) `g3d_glcaps_set_vulkan` fija las capacidades sin contexto GL (tier MID: sin compute ni teselacion todavia); (5) SMAA area/search como rhi_texture.
-- Falta para jugar sobre Vulkan: integrar con libbggfx (2D por el RHI) y el arranque (ventana SDL_WINDOW_VULKAN, begin_frame/present), compute (agua espectral) y teselacion, shaders no volcados aun, uniformes de GL crudo de Vita, memoria device-local, resize, rendimiento (hoy: un set de descriptores y un copy de UBO por draw), PS5 (VK_KHR_display).
+## Phase 2, step 3 (2026-12-06): the WHOLE RENDERER runs on Vulkan on PC
+- `tests/run_vk_scene.sh`: builds all of libmod_3d (without the BennuGD wrapper) with -DG3D_HAVE_VULKAN and `tests/test_vk_scene.c` draws a scene (sky, plane, 2 cubes, sun, shadows, IBL, HDR, SSAO, bloom, SMAA, tonemap) with GL and with Vulkan: mean difference 0.03/255 (without bloom 0.09 vs GL without bloom: identical). Test variables: NOHDR NOSSAO NOBLOOM NOSMAA NOSHADOW. `G3D_VK_TRACE=1` lists passes/draws; `G3D_VK_DEBUG=1` uniforms that do not exist.
+- Design changes that were needed: (1) the frame's command buffer is opened on demand (IBL and maps are drawn before the first begin_frame) and texture uploads/copies/mips are RECORDED into that same buffer (an idle queue moved them ahead of the passes already recorded); (2) binding a target does not change the viewport (like GL) and `rhi_target_attach` closes the pass; (3) the "GL" ids (textures, targets, buffers, VAO) and the bridges `rhi_gl_target_bind_raw/current`, `rhi_texture_bind_gl` now go through the backend vtable: in Vulkan they are registry ids, so the renderer (smaa/fsr/hdr with "raw" FBOs) does not change; (4) `g3d_glcaps_set_vulkan` sets the capabilities without a GL context (MID tier: no compute or tessellation yet); (5) SMAA area/search as rhi_texture.
+- Missing to play on Vulkan: integration with libbggfx (2D through the RHI) and startup (SDL_WINDOW_VULKAN window, begin_frame/present), compute (spectral water) and tessellation, shaders not dumped yet, raw GL uniforms of Vita, device-local memory, resize, performance (today: one descriptor set and one UBO copy per draw), PS5 (VK_KHR_display).
 
-## Fase 2, paso 4: 2D por el RHI (hecho el renderer, falta cablearlo)
-- `modules/libbggfx/g_gpu_rhi.c` (solo con -DBGD_RHI_VULKAN): renderer de sdl-gpu sobre el RHI. Lotes de quads con un programa (textura*color), anillo de vertices
-  en 2 mitades, destinos fuera de pantalla (GetTarget), blend/clip por estado, formas por triangulos, Flip = present + begin_frame.
-  NO: shaders de usuario (GPU_CompileShader -> 0), GetPixel/CopySurfaceFrom*/SaveImage/CopyImage, PrimitiveBatchV, redimensionado, bordes redondeados.
-- Prueba: `libbggfx/tests/test_gpu_rhi.c` (GPU_Init -> imagen, rotacion, destino, alpha, linea, circulo, clip; captura con G3D_VK_SHOT). Funciona en PC.
-- Cableado en g_video.c bajo BGD_RHI_VULKAN + env G3D_BACKEND=vulkan (sin SDL_WINDOW_OPENGL). Pendiente: CMake (-DBGD_RHI_VULKAN, enlazar libmod_3d_rhi*),
-  que libmod_3d use el mismo rhi_vk (hoy se inicia GL desde el contexto de sdl-gpu), shaders 2D de BennuGD (g_shaders.c) y lectura de pixeles.
+## Phase 2, step 4: 2D through the RHI (renderer done, wiring missing)
+- `modules/libbggfx/g_gpu_rhi.c` (only with -DBGD_RHI_VULKAN): an sdl-gpu renderer on top of the RHI. Quad batches with one program (texture*color), vertex ring
+  in 2 halves, off-screen targets (GetTarget), blend/clip through state, shapes as triangles, Flip = present + begin_frame.
+  NOT: user shaders (GPU_CompileShader -> 0), GetPixel/CopySurfaceFrom*/SaveImage/CopyImage, PrimitiveBatchV, resizing, rounded corners.
+- Test: `libbggfx/tests/test_gpu_rhi.c` (GPU_Init -> image, rotation, target, alpha, line, circle, clip; capture with G3D_VK_SHOT). Works on PC.
+- Wired in g_video.c under BGD_RHI_VULKAN + env G3D_BACKEND=vulkan (without SDL_WINDOW_OPENGL). Pending: CMake (-DBGD_RHI_VULKAN, link libmod_3d_rhi*),
+  libmod_3d using the same rhi_vk (today GL is started from the sdl-gpu context), BennuGD's 2D shaders (g_shaders.c) and pixel reads.
 
-## Fase 2, paso 5: el juego real (menu de Karts) corre en Vulkan en PC
-- g_gpu_rhi.c pasa a `libmod_3d_gpu2d.c` (comparte el RHI con el 3D: un solo rhi_vk por proceso). `module_initialize` de libmod_3d registra el renderer
-  si `G3D_BACKEND=vulkan`; g_video.c quita SDL_WINDOW_OPENGL en ese caso. CMake: `-DG3D_VULKAN=ON` (build/linux-gnu ya configurado asi).
-- Uso: `G3D_BACKEND=vulkan G3D_SPV_DIR=<dir con .spv> bgdi main.dcb`. Los .spv salen de `G3D_DUMP_SHADERS=<dir>` (en GL) + tools/rhi_vk/glsl2spv.py;
-  OJO: el programa 2D (VS/FS de libmod_3d_gpu2d.c) solo se vuelca arrancando el modo vulkan sin .spv; hay que convertirlo tambien.
-- Bug arreglado: limpieza pendiente por destino (antes global y se perdia al enlazar otro destino -> el 3D salia negro con 2D delante).
-- Depuracion: G3D_OFF=hdr,smaa,ssao,bloom,shadow ; G3D_VK_FPS=1 ; G3D_VK_SHOT=f.ppm (escritura atomica, bloquea cada fotograma). Menu: ~48 fps en la 2070S.
-- Pendiente: hub/carrera (agua, particulas, clima, fuego: faltan sus .spv y compute/teselacion), shaders 2D de BennuGD, GetPixel, PS5 (VK_KHR_display),
-  empaquetar los .spv, coste CPU por draw (48 fps vs 60 de tope).
+## Phase 2, step 5: the real game (Karts menu) runs on Vulkan on PC
+- g_gpu_rhi.c becomes `libmod_3d_gpu2d.c` (shares the RHI with 3D: a single rhi_vk per process). libmod_3d's `module_initialize` registers the renderer
+  if `G3D_BACKEND=vulkan`; g_video.c drops SDL_WINDOW_OPENGL in that case. CMake: `-DG3D_VULKAN=ON` (build/linux-gnu already configured like that).
+- Usage: `G3D_BACKEND=vulkan G3D_SPV_DIR=<dir with .spv> bgdi main.dcb`. The .spv files come from `G3D_DUMP_SHADERS=<dir>` (on GL) + tools/rhi_vk/glsl2spv.py;
+  NOTE: the 2D program (VS/FS of libmod_3d_gpu2d.c) is only dumped by starting vulkan mode without .spv; it has to be converted too.
+- Bug fixed: pending clear per target (it used to be global and was lost when binding another target -> 3D came out black with 2D in front).
+- Debugging: G3D_OFF=hdr,smaa,ssao,bloom,shadow ; G3D_VK_FPS=1 ; G3D_VK_SHOT=f.ppm (atomic write, blocks every frame). Menu: ~48 fps on the 2070S.
+- Pending: hub/race (water, particles, weather, fire: their .spv and compute/tessellation are missing), BennuGD's 2D shaders, GetPixel, PS5 (VK_KHR_display),
+  packaging the .spv, CPU cost per draw (48 fps vs a 60 cap).
 
-## Fase 2, paso 6: PS5 (en curso)
-Hecho (compila, sin probar en consola):
-- `libmod_3d_rhi_vk.c` con `-DG3D_VK_PS5`: funciones por volk (`volkInitializeCustom(vk_icdGetInstanceProcAddr)`), instancia con VK_KHR_display,
-  superficie por `create_display_surface` (pantalla/plano/modo w x h; `G3D_PS5_RES=WxH`, defecto 1920x1080), SPIR-V desde `/app0/spv`.
-  `libmod_3d_gpu2d.c`: sin SDL_Vulkan; tamano del destino = `rhi_vk_screen_size`. En esa build el backend es Vulkan siempre (g_video.c/libmod_3d.c).
-- CMake: `-DG3D_VK_PS5=ON` (solo PROSPERO); `PS5_VK=1 ./build.sh ps5 static one-job` -> build/x86_64-sie-ps5-vk/bin/*.a (16 archivos, OK).
-  Vendor: vendor/vulkan (volk + cabeceras Vulkan + vk_video), usado en PC y PS5 desde libbggfx.
-Falta:
-- ENLACE: el titulo Vulkan se enlaza con la receta de PS5_Vulkan (RADV .a + radv-link.sh + SDK/libc.prx propios, `ps5-native-tool`), no con native-app-boilerplate/libPS5OpenGL.
-  Hay que meter ahi main.c/app_heap/ps5_paths de BennuGD2, el runtime de BennuGD2 (.a), SDL2 de PS5 (entrada/audio/ventana sin GL), ffmpeg, Jolt, freetype, theora..., y resolver simbolos.
-  Modelo a copiar: ~/Escritorio/ps5-vulkan/PS5_KartsVk/ps5/tools/link-title.sh (enlace en dos pasadas con weak=0).
-- empaquetar SPIR-V en /app0/spv (spv_cache), game.dcb y assets; titulo NUEVO (no tocar PPSA00120).
+## Phase 2, step 6: PS5 (in progress)
+Done (builds, not tested on the console):
+- `libmod_3d_rhi_vk.c` with `-DG3D_VK_PS5`: functions through volk (`volkInitializeCustom(vk_icdGetInstanceProcAddr)`), instance with VK_KHR_display,
+  surface through `create_display_surface` (display/plane/mode w x h; `G3D_PS5_RES=WxH`, default 1920x1080), SPIR-V from `/app0/spv`.
+  `libmod_3d_gpu2d.c`: without SDL_Vulkan; target size = `rhi_vk_screen_size`. In that build the backend is always Vulkan (g_video.c/libmod_3d.c).
+- CMake: `-DG3D_VK_PS5=ON` (PROSPERO only); `PS5_VK=1 ./build.sh ps5 static one-job` -> build/x86_64-sie-ps5-vk/bin/*.a (16 files, OK).
+  Vendor: vendor/vulkan (volk + Vulkan headers + vk_video), used on PC and PS5 from libbggfx.
+Missing:
+- LINK: the Vulkan title is linked with the PS5_Vulkan recipe (RADV .a + radv-link.sh + own SDK/libc.prx, `ps5-native-tool`), not with native-app-boilerplate/libPS5OpenGL.
+  BennuGD2's main.c/app_heap/ps5_paths, the BennuGD2 runtime (.a), the PS5 SDL2 (input/audio/window without GL), ffmpeg, Jolt, freetype, theora... have to go in there, and symbols resolved.
+  Model to copy: ~/Escritorio/ps5-vulkan/PS5_KartsVk/ps5/tools/link-title.sh (two-pass link with weak=0).
+- package the SPIR-V in /app0/spv (spv_cache), game.dcb and assets; a NEW title (do not touch PPSA00120).
 
-## Fase 3 (2026-12-07): todo BennuGD2 con Vulkan (rama `vulkan`)
-- El RHI se muda a **libbggfx**, para que el 2D use Vulkan sin libmod_3d:
-  - ACTUALIZADO (2026-12-10): todo esto vive ahora en la capa grafica **libbggpu**, fuera de libbggfx. BennuGD solo habla con
-    SDL_gpu y con `bggpu.h` (`bggpu_register_renderers`, `bggpu_max_texture_size`, `bggpu_set_vsync`): ni `if vulkan` ni `gl*`.
-  - `libbggpu/g_rhi.h` / `g_rhi.c`: el despachador. Se compila siempre. `libmod_3d_rhi.h` queda como reenvío.
-  - `libbggpu/vulkan/g_rhi_vk.c`: el backend (antes `libmod_3d_rhi_vk.c`).
-  - `libbggpu/vulkan/g_gpu_vk.c`: el renderer de SDL_gpu (antes `libmod_3d_gpu2d.c`).
-  - `libmod_3d_rhi_gl.c` se queda en libmod_3d y se registra con `rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops)` en
-    `module_initialize`. Las capacidades (`g3d_glcaps`) salen de `rhi_backend_current()`.
-- Elección del backend: `BGD_BACKEND=vulkan|opengl`; `G3D_BACKEND` es el nombre antiguo. Por omisión, OpenGL en PC
-  (`BGD_BACKEND_DEFECTO_VULKAN` en libbggpu/bggpu.c). PS5 Vulkan: siempre Vulkan.
-- Orden de SDL_gpu: [Vulkan, renderers GL]. Si Vulkan no arranca (sin cargador, GPU sin 1.3, fallo de dispositivo), se cierra
-  su ventana y se sigue con OpenGL. `init_fail` deshace lo creado.
-- PC: Vulkan se carga en ejecución con volk (`volkInitializeCustom(SDL_Vulkan_GetVkGetInstanceProcAddr())`). Ni libbggpu ni
-  libmod_3d enlazan libvulkan / vulkan-1.dll. Las cabeceras están en `vendor/vulkan`, antes `vendor/ps5-vulkan`.
-- CMake: `-DG3D_VULKAN=ON`. `build.sh` lo pone en Linux y Windows; `BGD_VULKAN=0` lo quita.
-- Swapchain: se rehace al cambiar el tamaño de la ventana (`SetWindowResolution`, `SetFullscreen`, `OUT_OF_DATE`/`SUBOPTIMAL`).
-- Lectura de la GPU: `rhi_vk_read_pixels`. Entrega lo grabado, espera y sigue el fotograma; el semáforo de adquisición se
-  espera una sola vez por fotograma (`avail_used`). Da `GetPixel`, `CopySurfaceFromTarget` y `CopySurfaceFromImage`.
-  `BGD_SHOT=N` captura igual en GL y en Vulkan.
-- El SPIR-V del 2D va dentro de libbggfx (`vulkan/g_spv_builtin.h`, generado con `vulkan/spv_embed.py`): un juego 2D no
-  necesita `G3D_SPV_DIR`.
-- Probado en PC (Linux):
-  - Karts con GL y Vulkan;
-  - ocho juegos 2D con Vulkan sin libmod_3d: bennushooter, galaxian, pacman, Goody, Joselkiller, MrBike, puzsion, Zverealm;
-  - la vuelta a OpenGL sin driver Vulkan;
-  - Zverealm comparado GL contra Vulkan con BGD_SHOT.
-- Windows: Pac-Man bajo Wine con Vulkan y con GL.
-- Compila: PS5 Vulkan (sin probar en consola), Vita y web.
-- Pendiente:
-  - shaders de usuario (`g_shaders.c`, `GPU_CompileShader`) y el shader YUV de libmod_video en Vulkan;
+## Phase 3 (2026-12-07): all of BennuGD2 with Vulkan (branch `vulkan`)
+- The RHI moves to **libbggfx**, so 2D uses Vulkan without libmod_3d:
+  - UPDATED (2026-12-10): all of this now lives in the **libbggpu** graphics layer, outside libbggfx. BennuGD only talks to
+    SDL_gpu and to `bggpu.h` (`bggpu_register_renderers`, `bggpu_max_texture_size`, `bggpu_set_vsync`): neither `if vulkan` nor `gl*`.
+  - `libbggpu/g_rhi.h` / `g_rhi.c`: the dispatcher. Always built. `libmod_3d_rhi.h` stays as a forwarder.
+  - `libbggpu/vulkan/g_rhi_vk.c`: the backend (formerly `libmod_3d_rhi_vk.c`).
+  - `libbggpu/vulkan/g_gpu_vk.c`: the SDL_gpu renderer (formerly `libmod_3d_gpu2d.c`).
+  - `libmod_3d_rhi_gl.c` stays in libmod_3d and is registered with `rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops)` in
+    `module_initialize`. The capabilities (`g3d_glcaps`) come from `rhi_backend_current()`.
+- Backend choice: `BGD_BACKEND=vulkan|opengl`; `G3D_BACKEND` is the old name. By default, OpenGL on PC
+  (`BGD_BACKEND_DEFECTO_VULKAN` in libbggpu/bggpu.c). PS5 Vulkan: always Vulkan.
+- SDL_gpu order: [Vulkan, GL renderers]. If Vulkan does not start (no loader, GPU without 1.3, device failure), its
+  window is closed and OpenGL is used. `init_fail` undoes what was created.
+- PC: Vulkan is loaded at run time with volk (`volkInitializeCustom(SDL_Vulkan_GetVkGetInstanceProcAddr())`). Neither libbggpu nor
+  libmod_3d link libvulkan / vulkan-1.dll. The headers are in `vendor/vulkan`, formerly `vendor/ps5-vulkan`.
+- CMake: `-DG3D_VULKAN=ON`. `build.sh` sets it on Linux and Windows; `BGD_VULKAN=0` removes it.
+- Swapchain: rebuilt when the window size changes (`SetWindowResolution`, `SetFullscreen`, `OUT_OF_DATE`/`SUBOPTIMAL`).
+- Reading from the GPU: `rhi_vk_read_pixels`. Submits what was recorded, waits and continues the frame; the acquire semaphore is
+  waited on only once per frame (`avail_used`). Provides `GetPixel`, `CopySurfaceFromTarget` and `CopySurfaceFromImage`.
+  `BGD_SHOT=N` captures the same way on GL and on Vulkan.
+- The 2D SPIR-V is inside libbggfx (`vulkan/g_spv_builtin.h`, generated with `vulkan/spv_embed.py`): a 2D game does not
+  need `G3D_SPV_DIR`.
+- Tested on PC (Linux):
+  - Karts with GL and Vulkan;
+  - eight 2D games with Vulkan without libmod_3d: bennushooter, galaxian, pacman, Goody, Joselkiller, MrBike, puzsion, Zverealm;
+  - the fallback to OpenGL without a Vulkan driver;
+  - Zverealm compared GL against Vulkan with BGD_SHOT.
+- Windows: Pac-Man under Wine with Vulkan and with GL.
+- Builds: PS5 Vulkan (not tested on the console), Vita and web.
+- Pending:
+  - user shaders (`g_shaders.c`, `GPU_CompileShader`) and libmod_video's YUV shader on Vulkan;
   - `SaveImage`;
-  - poner Vulkan por omisión en PC cuando lo anterior esté.
+  - making Vulkan the default on PC once the above is done.
