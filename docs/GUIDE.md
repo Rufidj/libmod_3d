@@ -618,7 +618,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_PARTICLES_CLEAR` | (—)→I | Removes all emitters. |
 | `G3D_FX_EMIT` | `IIFFFFFFFFFFFFFF`→I | Emits one effect particle: `(type, palette, x, y, z, vx, vy, vz, life, size0, size1, alpha, stretch, rvx, rvy, rvz)`. |
 | `G3D_FX_CLEAR` | (—)→I | Removes all effect particles. |
-| `G3D_FX_EXPLOSION` | `FFFF`→I | Explosion at `(x, y, z, size)`: flash of light, fireball, soot column, dust, sparks, embers and hot air. `size` 1 = a car, 0.3 = a grenade, 4 = a fuel depot. |
+| `G3D_FX_EXPLOSION` | `FFFF`→I | Explosion at `(x, y, z, size)`: flash of light, fireball, soot column, dust, sparks, embers and hot air. `size` 1 = a car, 0.3 = a grenade, 4 = a fuel depot. On PC the fireball is volumetric (raymarched: it burns white to orange and turns into lit black soot); on PS Vita, or with `G3D_FX_FLAT=1` in the environment, it is made of billboards. |
 | `G3D_SET_HEAT_HAZE` | `I`→I | 0 turns off the shimmering of hot air over fires, big flames and explosions (on by default; off on Vita). |
 
 **Effect particles** (`G3D_FX_EMIT`, `libmod_3d_fx.c`). The game emits them and the engine moves, grows, colours and

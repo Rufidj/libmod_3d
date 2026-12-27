@@ -13,6 +13,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #ifndef VITA
 #define GL_GLEXT_PROTOTYPES
@@ -40,10 +41,23 @@ void g3d_fx_emit(int kind, int pal, float x, float y, float z, float vx, float v
 }
 /* ---- explosions: one call emits the whole effect; the engine keeps the flash light and the hot air ---- */
 #define FX_BOOM_MAX 16
-typedef struct { float x, y, z, size; unsigned int t0; int alive; } FxBoom;
+typedef struct { float x, y, z, size, seed; unsigned int t0; int alive; } FxBoom;
 static FxBoom g_boom[FX_BOOM_MAX];
 static int g_boom_head = 0;
 #define BOOM_LIFE 1.6f   /* seconds of light and heat */
+#define BOOM_VOL_LIFE 2.4f   /* seconds the volumetric fireball (and the soot it turns into) lasts */
+
+/* PC: the fireball is a volume (raymarched, see fx_ball_frag); PS Vita, G3D_FX_FLAT=1 or a failed shader:
+   the old billboards */
+static int g_fx_ball_ok = -1;
+static int fx_ball_volumetric(void) {
+#ifdef __vita__
+    return 0;
+#else
+    if (g_fx_ball_ok < 0) { const char *e = getenv("G3D_FX_FLAT"); g_fx_ball_ok = (e && atoi(e)) ? 0 : 1; }
+    return g_fx_ball_ok;
+#endif
+}
 
 static void rnd_dir(float *dx, float *dy, float *dz, float up_bias) {
     float x, y, z, l;
@@ -56,7 +70,8 @@ static void rnd_dir(float *dx, float *dy, float *dz, float up_bias) {
 void g3d_fx_explosion(float x, float y, float z, float size) {
     float S = size > 0.05f ? size : 1.0f, dx, dy, dz, sp;
     FxBoom *b = &g_boom[g_boom_head]; g_boom_head = (g_boom_head + 1) % FX_BOOM_MAX;
-    b->x = x; b->y = y; b->z = z; b->size = S; b->t0 = g3d_ticks(); b->alive = 1;
+    b->x = x; b->y = y; b->z = z; b->size = S; b->t0 = g3d_ticks(); b->alive = 1; b->seed = fxr();
+    if (!fx_ball_volumetric()) {
     for (int i = 0; i < 4; i++)                                   /* white-hot flash */
         g3d_fx_emit(5, 0, x + (fxr() - 0.5f) * 0.2f * S, y + (fxr() - 0.5f) * 0.2f * S, z + (fxr() - 0.5f) * 0.2f * S,
                     0, S * 0.8f, 0, 0.20f + fxr() * 0.08f, S * 1.3f, S * 2.4f, 1.0f, 0.0f, 0, 0, 0);
@@ -64,6 +79,7 @@ void g3d_fx_explosion(float x, float y, float z, float size) {
         rnd_dir(&dx, &dy, &dz, 0.35f); sp = S * (2.5f + fxr() * 4.5f);
         g3d_fx_emit(5, 0, x + dx * 0.3f * S, y + dy * 0.3f * S, z + dz * 0.3f * S, dx * sp, dy * sp, dz * sp,
                     0.45f + fxr() * 0.5f, S * (0.6f + fxr() * 0.3f), S * (1.3f + fxr() * 0.5f), 1.0f, 0.0f, 0, 0, 0);
+    }
     }
     for (int i = 0; i < 30; i++) {                                /* soot that rises out of the fireball as a column */
         rnd_dir(&dx, &dy, &dz, 0.6f); sp = S * (0.8f + fxr() * 2.8f);
@@ -378,6 +394,168 @@ static void fx_bake_noise(void) {
 struct rhi_texture *g3d_fx_noise_texture(void) { if (!g_fx_noise) fx_bake_noise(); return g_fx_noise; }
 #endif
 
+#ifndef __vita__
+/* ---- Volumetric fireball: one per explosion. A cube around the ball is drawn and, on its far faces only
+   (the face normal points away from the camera: winding-independent), a ray is marched through a 3D field
+   from where it enters the cube to where it leaves it or meets the scene. The ball expands and rises; its
+   temperature falls from the core outwards and with age, so it goes white -> yellow -> orange -> dark red
+   and turns into black soot, which hides the fire behind it, is lit by the sun and glows from inside. ---- */
+static G3DShaderProgram *g_ball_shader = NULL;
+static rhi_geometry *g_ball_geo = NULL;
+#define BALL_BOX 1.55f   /* cube half size, in ball radii */
+
+static const char *fx_ball_vert =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN;\n"
+    "uniform vec3 uC; uniform float uR; uniform float uBox; uniform mat4 uVP;\n"
+    "out vec3 vW; out vec3 vN; out vec4 vClip;\n"
+    "void main(){ vW = uC + aPos*uR*uBox; vN = aN; vClip = uVP*vec4(vW,1.0); gl_Position = vClip; }\n";
+
+static const char *fx_ball_frag =
+    "#version 330 core\n"
+    "in vec3 vW; in vec3 vN; in vec4 vClip; out vec4 F;\n"
+    "uniform vec3 uC; uniform float uR; uniform float uBox; uniform float uAge; uniform float uSeed;\n"
+    "uniform sampler2D uDepthTex; uniform int uHasDepth; uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
+    "uniform vec3 uSunW; uniform vec3 uSunColor; uniform vec3 uAmbient;\n"
+    "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+    "float h3(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }\n"
+    "float vn3(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);\n"
+    "  return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x), f.y),\n"
+    "             mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x), mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x), f.y), f.z); }\n"
+    "float fbm3(vec3 p){ float s=0.0,a=0.5; for(int i=0;i<4;i++){ s+=a*vn3(p); p=p*2.07+vec3(1.7,9.2,4.1); a*=0.5; } return s/0.9375; }\n"
+    /* the field at p (in ball radii, from the centre): density and temperature */
+    "void field(vec3 p, out float dens, out float T){\n"
+    "  float r = length(p);\n"
+    "  vec3 q = p*2.4 + vec3(uSeed*31.0, uSeed*17.0 - uAge*1.1, uSeed*7.0);\n"   /* rolls upwards */
+    "  q += 0.6*vec3(vn3(q*0.5 + 3.1), vn3(q*0.5 + 7.7), vn3(q*0.5 + 1.3)) - 0.3;\n"
+    "  float n = fbm3(q);\n"
+    "  float lump = vn3(p*1.3 + uSeed*13.0);\n"                    /* big lobes: no two balls alike */
+    "  float d = 1.0 - r + (n - 0.5)*1.5 + (lump - 0.5)*0.9 - 0.05 - uAge*0.22;\n"   /* cauliflower surface, erodes with age */
+    "  d -= max(-p.y - 0.55, 0.0)*1.5;\n"                          /* flattened underneath */
+    "  d -= smoothstep(1.15, 1.55, r)*2.5;\n"                       /* never reaches the bounds (no straight cuts) */
+    "  dens = smoothstep(0.0, 0.10, d) * (1.0 - smoothstep(0.8, BOOM_VOL_LIFE, uAge));\n"
+    "  float n2 = vn3(q*2.6 + 5.0);\n"
+    "  float cool = 0.45 + 1.3*vn3(p*2.0 + vec3(uSeed*5.0, -uAge*0.6, 0.0));\n"   /* some pockets cool sooner: fire and soot mixed */
+    "  T = (1.4 - r*1.1 + (n - 0.5)*1.9 + (n2 - 0.5)*0.6) * (1.6 - uAge*1.35*cool) + max(0.15 - uAge, 0.0)*8.0;\n"
+    "  T = clamp(T, 0.0, 1.0);\n"
+    "}\n"
+    "void main(){\n"
+    "  vec3 rdW = normalize(vW - uCamPos);\n"
+    "  if (dot(vN, rdW) <= 0.0) discard;\n"                         /* near faces: the far ones do the work */
+    "  vec3 ro = (uCamPos - uC)/uR, rd = rdW;\n"
+    "  vec3 inv = 1.0/rd, ta = (-uBox - ro)*inv, tb = (uBox - ro)*inv, mn = min(ta,tb), mx = max(ta,tb);\n"
+    "  float t0 = max(max(max(mn.x, mn.y), mn.z), 0.0), t1 = min(min(mx.x, mx.y), mx.z);\n"
+    "  if (uHasDepth == 1) {\n"
+    "    vec2 su = vClip.xy/vClip.w*0.5 + 0.5;\n"
+    "    vec4 sw = uInvViewProj*vec4(su*2.0 - 1.0, texture(uDepthTex, su).r*2.0 - 1.0, 1.0);\n"
+    "    t1 = min(t1, length(sw.xyz/sw.w - uCamPos)/uR);\n"
+    "  }\n"
+    /* a sphere of radius ~1.6 holds everything: skip the cube's empty corners */
+    "  float b = dot(ro, rd), c = dot(ro, ro) - 2.6, disc = b*b - c;\n"
+    "  if (disc <= 0.0) discard;\n"
+    "  t0 = max(t0, -b - sqrt(disc)); t1 = min(t1, -b + sqrt(disc));\n"
+    "  if (t1 <= t0) discard;\n"
+    "  const int N = 40; float dt = (t1 - t0)/float(N);\n"
+    "  float j = fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+    "  vec3 col = vec3(0.0); float tr = 1.0;\n"
+    "  vec3 glowC = vec3(1.0, 0.30, 0.06);\n"
+    "  for (int i = 0; i < N; i++) {\n"
+    "    if (tr < 0.01) break;\n"
+    "    vec3 p = ro + rd*(t0 + (float(i) + j)*dt);\n"
+    "    float dens, T; field(p, dens, T);\n"
+    "    if (dens < 0.003) continue;\n"
+    "    vec3 em = vec3(smoothstep(0.0,0.30,T), 0.88*smoothstep(0.18,0.72,T), 0.70*smoothstep(0.55,1.0,T)) * (0.35 + 2.4*T*T);\n"
+    "    float hot = smoothstep(0.13, 0.40, T);\n"
+    "    float sig = dens * mix(8.0, 4.5, hot);\n"                    /* soot is thick, the fire thinner */
+    "    float r = length(p);\n"
+    "    float sun = clamp(dot(p/max(r,0.001), uSunW)*0.5 + 0.5, 0.0, 1.0);\n"
+    "    vec3 soot = vec3(0.11, 0.105, 0.10) * (uAmbient*(0.55 + 0.6*clamp(p.y*0.5 + 0.5, 0.0, 1.0)) + uSunColor*sun*1.1)\n"
+    "              + glowC * smoothstep(0.0, 0.12, T) * 0.6;\n"                    /* lit by the fire inside */
+    "    vec3 src = mix(soot, em, hot);\n"
+    "    float a = 1.0 - exp(-sig*dt);\n"
+    "    col += tr * a * src;\n"
+    "    tr *= 1.0 - a;\n"
+    "  }\n"
+    "  if (tr > 0.997) discard;\n"
+    "  if (uFogEnabled == 1) {\n"
+    "    float fg = clamp((t0*uR - uFogStart)/max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "    col = mix(col, uFogColor*(1.0 - tr), fg*0.85);\n"
+    "  }\n"
+    "  F = vec4(col, 1.0 - tr);\n"                                     /* premultiplied */
+    "}\n";
+
+static void fx_ball_init(void) {
+    char *src = (char *)malloc(strlen(fx_ball_frag) + 64);
+    if (!src) { g_fx_ball_ok = 0; return; }
+    /* the life constant into the shader */
+    const char *at = strstr(fx_ball_frag, "BOOM_VOL_LIFE");
+    size_t pre = (size_t)(at - fx_ball_frag);
+    memcpy(src, fx_ball_frag, pre);
+    sprintf(src + pre, "%.2f%s", BOOM_VOL_LIFE, at + strlen("BOOM_VOL_LIFE"));
+    g_ball_shader = g3d_shader_create(fx_ball_vert, src);
+    free(src);
+    static const float fn[6][3] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
+    static const float c[4][2] = { {-1,-1},{1,-1},{1,1},{-1,1} };
+    static const int tri[6] = { 0,1,2, 0,2,3 };
+    float v[36 * 6]; int n = 0;
+    for (int f = 0; f < 6; f++) {
+        int ax = fn[f][0] != 0 ? 0 : (fn[f][1] != 0 ? 1 : 2), ua = (ax + 1) % 3, va = (ax + 2) % 3;
+        for (int k = 0; k < 6; k++) {
+            float P[3]; P[ax] = fn[f][ax]; P[ua] = c[tri[k]][0]; P[va] = c[tri[k]][1];
+            v[n++] = P[0]; v[n++] = P[1]; v[n++] = P[2];
+            v[n++] = fn[f][0]; v[n++] = fn[f][1]; v[n++] = fn[f][2];
+        }
+    }
+    int comps[2] = {3, 3};
+    g_ball_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, v, sizeof(v), 2, comps, NULL);
+    if (!g_ball_shader || !g_ball_geo) g_fx_ball_ok = 0;
+}
+
+/* draws the live fireballs; sun and ambient in world space */
+static void fx_ball_render(Mat4 vp, Vec3 cam, unsigned int now, const float sd[3], const float sc[3], const float amb[3]) {
+    int any = 0;
+    for (int i = 0; i < FX_BOOM_MAX; i++)
+        if (g_boom[i].alive && (float)(now - g_boom[i].t0) / 1000.0f < BOOM_VOL_LIFE) { any = 1; break; }
+    if (!any) return;
+    if (!g_ball_shader && g_fx_ball_ok) fx_ball_init();
+    if (!g_ball_shader) return;
+    G3DShaderProgram *sh = g_ball_shader;
+    g3d_shader_use(sh);
+    g3d_shader_set_mat4(sh, "uVP", vp);
+    g3d_shader_set_float(sh, "uBox", BALL_BOX);
+    int has_depth = g3d_renderer_fresh_scene_depth();
+    g3d_shader_set_int(sh, "uHasDepth", has_depth);
+    if (has_depth) { g3d_renderer_bind_scene_depth(2); g3d_shader_set_int(sh, "uDepthTex", 2); }
+    g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(vp));
+    g3d_shader_set_vec3(sh, "uCamPos", cam);
+    g3d_shader_set_vec3(sh, "uSunW", vec3_make(sd[0], sd[1], sd[2]));
+    g3d_shader_set_vec3(sh, "uSunColor", vec3_make(sc[0], sc[1], sc[2]));
+    g3d_shader_set_vec3(sh, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
+    int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
+    g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+    g3d_shader_set_int(sh, "uFogEnabled", fen);
+    g3d_shader_set_vec3(sh, "uFogColor", fcol);
+    g3d_shader_set_float(sh, "uFogStart", fst);
+    g3d_shader_set_float(sh, "uFogEnd", fnd);
+    /* the cube's far faces may lie inside walls or the ground: with the scene depth the shader stops the ray */
+    rhi_set_blend(RHI_BLEND_PREMUL); rhi_set_depth_test(has_depth ? 0 : 1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
+    for (int i = 0; i < FX_BOOM_MAX; i++) {
+        FxBoom *b = &g_boom[i]; if (!b->alive) continue;
+        float age = (float)(now - b->t0) / 1000.0f;
+        if (age >= BOOM_VOL_LIFE) continue;
+        float S = b->size;
+        float R = S * (0.40f + 1.15f * (1.0f - expf(-age * 4.5f)));        /* expands fast, then slows */
+        Vec3 C = vec3_make(b->x, b->y + S * (0.25f + 0.95f * age), b->z);  /* and rises */
+        g3d_shader_set_vec3(sh, "uC", C);
+        g3d_shader_set_float(sh, "uR", R);
+        g3d_shader_set_float(sh, "uAge", age);
+        g3d_shader_set_float(sh, "uSeed", b->seed);
+        rhi_draw(g_ball_geo, RHI_TOPO_TRIANGLES, 0, 36);
+    }
+    rhi_set_depth_test(1);
+}
+#endif
+
 static void ensure_fx_gl(void) {
     if (g_fx_shader) return;
 #ifdef __vita__
@@ -474,6 +652,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         FxBoom *b = &g_boom[i]; if (!b->alive) continue;
         float age = (float)(now - b->t0) / 1000.0f;
         if (age < BOOM_LIFE) g3d_heat_source(b->x, b->y, b->z, b->size * 3.0f, b->size * (3.0f + 2.0f * age), 1.0f - age / BOOM_LIFE);
+        if (age < BOOM_VOL_LIFE && fx_ball_volumetric()) live++;
     }
     if (!live) return;
 
@@ -494,6 +673,7 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
 #else
     g3d_shader_use(g_fx_shader);
     g3d_shader_set_mat4(g_fx_shader, "uVP", vp);
+    float sd[3] = { 0 }, sc[3] = { 0 }, amb[3] = { 0 };
     {
         G3DShaderProgram *sh = g_fx_shader;
         if (g_fx_noise) rhi_texture_bind(g_fx_noise, 3);
@@ -503,7 +683,6 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         if (has_depth) { g3d_renderer_bind_scene_depth(2); g3d_shader_set_int(sh, "uDepthTex", 2); }
         g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(vp));
         g3d_shader_set_vec3(sh, "uCamPos", camera->position);
-        float sd[3] = { 0 }, sc[3] = { 0 }, amb[3] = { 0 };
         g3d_sky_get_sun(sd, sc);
         g3d_sky_get_ambient(amb);
         if (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2] < 1e-6f) { sd[0] = 0.35f; sd[1] = 0.82f; sd[2] = 0.45f; }
@@ -548,6 +727,14 @@ void g3d_fx_render(G3DCamera *camera, int flip_y) {
         rhi_set_blend(RHI_BLEND_ALPHA);
         rhi_draw(g_fx_geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)n * 6);
     }
+#ifndef __vita__
+    /* ---- volumetric fireballs: over the soot behind them, under the flames and sparks ---- */
+    if (fx_ball_volumetric()) {
+        fx_ball_render(vp, camera->position, now, sd, sc, amb);
+        g3d_shader_use(g_fx_shader);
+        rhi_set_depth_test(1); rhi_set_depth_write(0); rhi_set_cull(RHI_CULL_NONE);
+    }
+#endif
     /* ---- flames and sparks: "bright" blending (premultiplied, partly additive) ---- */
 #ifdef __vita__
     g3d_shader_use(g_fx_shader);
