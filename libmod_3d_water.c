@@ -1513,6 +1513,14 @@ void g3d_water_shutdown(void) {
     g_water.initialized = 0;
 }
 
+/* Removes all the water, the field built over the terrain included: the next G3D_WATER_CREATE starts from scratch
+   over the terrain registered then. */
+void g3d_water_destroy(void) {
+    g3d_water_shutdown();
+    g3d_waterfield_shutdown();
+    g_field_is_open_sea = 0;
+}
+
 /* ===================================================================================================================
    ESTELA AUTOMATICA: lo que se mueve por el agua la deforma solo (g3d_entity_set_wake)
    Cada fotograma (g3d_water_wake_auto, desde el render) mira las entidades marcadas: si tocan el agua empujan la

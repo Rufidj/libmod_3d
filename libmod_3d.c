@@ -1355,6 +1355,11 @@ int64_t g3d_water_set_color_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_color(dr, dg, db, sr, sg, sb);
     return 1;
 }
+int64_t g3d_water_destroy_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_destroy();
+    return 1;
+}
+
 int64_t g3d_water_set_enabled_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_set_enabled((int)params[0]);
     return 1;
