@@ -9,7 +9,7 @@
 
 #define CGLTF_IMPLEMENTATION
 static double g3d_prof_now(void);
-#include "third_party/cgltf.h"
+#include "../third_party/cgltf.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"

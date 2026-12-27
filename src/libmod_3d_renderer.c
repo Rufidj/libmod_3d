@@ -193,6 +193,11 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
 
     g3d_log(G3D_LOG_INFO, "Initializing renderer: %ux%u\n", width, height);
 
+    /* The GL backend of the RHI lives in this engine. The BennuGD module registers it when it is loaded; programs that use
+       the engine straight from C (g3d.h, the editor, the tests) did not, and the first shader crashed. Registering it
+       again is harmless, and it does not replace a backend already chosen (Vulkan). */
+    { extern const rhi_backend_ops rhi_gl_ops; rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops); }
+
 #if defined(_WIN32) && !defined(VITA)
     /* Carga las entradas GL modernas (el contexto ya es actual en este punto). */
     /* Con Vulkan no hay contexto GL y GLEW dejaria NULL las entradas GL 2.0+; aun quedan llamadas GL sueltas (glActiveTexture...)

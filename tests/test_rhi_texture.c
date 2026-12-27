@@ -1,6 +1,6 @@
 /* Test del backend GL del RHI: sube un DDS comprimido y una cadena RGBA8 y lee los datos de vuelta.
-   cc tests/test_rhi_texture.c libmod_3d_rhi.c libmod_3d_rhi_gl.c -I. $(sdl2-config --cflags --libs) -lGL -o /tmp/test_rhi_texture
-   uso: test_rhi_texture fichero.dds */
+   Built with -DG3D_TESTS=ON (in ctest without arguments: RGBA8 only).
+   Usage: test_rhi_texture [file.dds]   (with a DDS it also uploads it and reads every level back) */
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
 #include <GL/gl.h>

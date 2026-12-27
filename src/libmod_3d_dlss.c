@@ -10,7 +10,7 @@
 #include "libmod_3d_dlss.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_rhi.h"
-#include "dlss/g3d_dlss_plugin.h"
+#include "../dlss/g3d_dlss_plugin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
