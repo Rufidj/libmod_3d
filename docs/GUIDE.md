@@ -609,12 +609,30 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 
 | Function | Signature | Description |
 |---|---|---|
-| `G3D_FIRE_ADD` | `FFFF`→I | Adds a flame at `(x, y, z, size)` with a warm light. |
+| `G3D_FIRE_ADD` | `FFFF`→I | Adds a fire at `(x, y, z, size)`: three layers of flame with tongues, a flickering warm light, grey smoke and embers. |
 | `G3D_FIRE_CLEAR` | (—)→I | Removes all fires. |
 | `G3D_PARTICLES_CREATE` | `FFFFFFFFFFFFFI`→I | Emitter: `(x, y, z, ext_x, ext_y, ext_z, vel_x, vel_y, vel_z, spread, gravity, size, life, count)`. |
 | `G3D_PARTICLES_SET_COLOR` | `IFFF`→I | Particle color. |
 | `G3D_PARTICLES_SET_FLOOR` | `IF`→I | Floor height (bounce/stop). |
 | `G3D_PARTICLES_CLEAR` | (—)→I | Removes all emitters. |
+| `G3D_FX_EMIT` | `IIFFFFFFFFFFFFFF`→I | Emits one effect particle: `(type, palette, x, y, z, vx, vy, vz, life, size0, size1, alpha, stretch, rvx, rvy, rvz)`. |
+| `G3D_FX_CLEAR` | (—)→I | Removes all effect particles. |
+
+**Effect particles** (`G3D_FX_EMIT`, `libmod_3d_fx.c`). The game emits them and the engine moves, grows, colours and
+fades them, all in one draw call. `(rvx, rvy, rvz)` is the velocity of whatever carries them (a kart): they move
+with `v + rv` but are oriented and stretched only by `v`.
+
+| Type | Palette | What it is |
+|---|---|---|
+| 0 smoke | 0 white/dust, 1 black soot, 2 grey (wood) | Lit by the sun and the sky (it has relief, a bright side and a shadow side), breaks into wisps as it ages; young soot glows with the fire under it. |
+| 1 flame | 0 orange, 1 blue, 2 purple | Blackbody colour in HDR (the hot core blooms); `stretch > 0` makes a tongue along `v`. |
+| 2 spark | 0 yellow, 1 blue, 2 orange, 3 purple, 4 red, 5 green, 6 white | Bright point stretched along its velocity; falls with gravity. |
+| 3 water | 0 spray, 1 mist | See 6.32. |
+| 4 ember | as the spark | Carried up by hot air, swirling and flickering. |
+
+Smoke, flames and water fade where they meet the ground or a wall (soft particles, from the depth of the
+scene) and go into the fog. On the PS5 the depth copy for this is off unless the water already made one (it costs ~2 ms there); a line
+`fx_depth=1` in `/app0/data/g3d.cfg` turns it on.
 
 ### 6.13 Mirrors
 
@@ -949,7 +967,7 @@ works with any mesh without configuring anything.
 pixel and only with the short waves, not with the swell: this way there are no grid-sized diamonds nor whole
 white areas when a long wave passes.
 
-**Splashes**: `G3D_FX_EMIT` has type **3 = water** (besides 0 smoke, 1 flame and 2 sparks). With palette 0
+**Splashes**: `G3D_FX_EMIT` has type **3 = water** (see 6.12 for the other types). With palette 0
 they are drops that fall with gravity and air drag; with palette 1, mist that floats and slows down. They are sorted
 with the smoke (transparent). `(type, palette, x, y, z, vx, vy, vz, life, size0, size1, alpha, stretch, rvx, rvy, rvz)`.
 

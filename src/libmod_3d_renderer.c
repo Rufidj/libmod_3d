@@ -692,9 +692,11 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h);
 #endif
 
 void rhi_gl_gpupass_frame(void);
+static unsigned int g_frame_serial = 1, g_depth_serial = 0;   /* depth copy of THIS frame? (soft particles) */
 void g3d_renderer_begin_frame(void) {
     if (!g_renderer.initialized)
         return;
+    g_frame_serial++;
     if (rhi_backend_current() == RHI_BACKEND_GL) rhi_gl_gpupass_frame();
 
 #ifndef VITA
@@ -1172,12 +1174,31 @@ uint32_t g3d_renderer_capture_depth(void) {
     g_renderer.scene_depth_cap = rhi_capture(g_renderer.scene_depth_cap, RHI_FMT_D32F, cx, cy, (int)w, (int)h);
     g_renderer.scene_depth_tex = rhi_gl_texture_id(g_renderer.scene_depth_cap);
     g_renderer.scene_depth_w = w; g_renderer.scene_depth_h = h;
+    g_depth_serial = g_frame_serial;
     return g_renderer.scene_depth_tex;
 #else
     return 0;
 #endif
 }
 uint32_t g3d_renderer_scene_depth_texture(void) { return g_renderer.scene_depth_tex; }
+/* Depth of the opaque scene for this frame, for soft particles (smoke and flames that fade where they
+   meet the ground or a wall instead of cutting it with a hard line). Reuses the water's copy when it was
+   already taken this frame; otherwise takes one. Returns 0 if there is none (Vita; PS5 unless
+   cfg fx_depth=1, where the copy is a CPU blit of ~2 ms). */
+int g3d_renderer_fresh_scene_depth(void) {
+#ifdef __vita__
+    return 0;
+#else
+    if (g_depth_serial == g_frame_serial && g_renderer.scene_depth_tex) return 1;
+#ifdef __PROSPERO__
+    if (!g3d_dev_cfg("fx_depth", 0)) return 0;
+#else
+    if (!g3d_dev_cfg("fx_depth", 1)) return 0;
+#endif
+    g3d_renderer_capture_depth();
+    return g_depth_serial == g_frame_serial && g_renderer.scene_depth_tex;
+#endif
+}
 
 void g3d_renderer_set_underwater(int on, float r, float g, float b, float strength) {
     g_renderer.underwater = on ? 1 : 0;
