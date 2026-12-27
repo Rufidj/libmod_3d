@@ -1,7 +1,8 @@
 // explosions.prg - a fuel depot at dusk goes up in a chain of explosions, then starts over. ESC quits.
 // A comet falls out of the sky wrapped in fire, tears a glowing hole through the clouds and lands behind the depot:
-// the shock wave and the burning rocks it throws blow up the big tank, the tanker wagon (which dents and tips over)
-// and a chain of fuel barrels.
+// the shock wave blows a hole in the concrete wall (its blocks come loose and fly, the ones left hanging fall),
+// and the burning rocks it throws blow up the big tank, the tanker wagon (which dents and tips over) and a chain of
+// fuel barrels.
 // Burning debris with physics (Jolt), scorch marks, dents and charring, fires that keep burning, a shaking camera.
 // Keys: SPACE = an explosion among the barrels, R = start over, C = orbiting / close camera.
 //
@@ -23,6 +24,8 @@ CONST
     MAXB = 40;      // barrels and crates: pushed by the blasts, barrels explode
     MAXD = 170;     // flying debris
     MAXP = 120;     // fixed props (rebuilt on every cycle)
+    MAXW = 128;     // concrete blocks of the back wall: it can be blown apart
+    WALL_Z = -17.0; WALL_HALF = 17.0; WALL_ROWS = 5; WALL_BH = 0.8; WALL_BL = 1.7; WALL_T = 0.6;   // its size and its blocks
     CYCLE = 21.0;   // seconds before it starts over
     COMET_T0 = 1.0; COMET_FALL = 3.0; COMET_SIZE = 9.0;                 // the comet: when it appears, how long it falls, how big
     COMET_X0 = 70.0; COMET_Y0 = 110.0; COMET_Z0 = -150.0;               // from high and far away ...
@@ -45,6 +48,7 @@ GLOBAL
     float hole_x; float hole_y; float hole_z; float hole_ex; float hole_ey; float hole_ez; float hole_r; float hole_heat; int hole_open;
     int mdl_comet; int comet; int comet_root; int comet_light; float comet_glow; int m_rock; int m_hot;
     float shake; float cam_x; float cam_z;
+    int w_ent[MAXW]; int w_body[MAXW]; int w_state[MAXW]; int w_row[MAXW]; float w_x[MAXW]; float w_y[MAXW]; float w_hx[MAXW]; int nw;   // state: 1 standing, 2 loose
 END
 
 FUNCTION float frand(float a, float b)
@@ -160,6 +164,87 @@ BEGIN
     return -1;
 END
 
+// ---- the back wall: concrete blocks laid in a running bond, each one fixed until something knocks it out ----
+FUNCTION int build_wall()
+PRIVATE int r; float x0; float x1; float a; float b; END
+BEGIN
+    nw = 0;
+    FOR (r = 0; r < WALL_ROWS; r++)
+        x0 = -WALL_HALF - (r % 2) * WALL_BL * 0.5;                    // every other row shifted half a block
+        WHILE (x0 < WALL_HALF AND nw < MAXW)
+            a = x0; IF (a < -WALL_HALF) a = -WALL_HALF; END
+            b = x0 + WALL_BL; IF (b > WALL_HALF) b = WALL_HALF; END
+            w_x[nw] = (a + b) * 0.5; w_hx[nw] = (b - a) * 0.5; w_y[nw] = WALL_BH * (r + 0.5); w_row[nw] = r; w_state[nw] = 1;
+            w_ent[nw] = g3d_entity_spawn(scene, 0, w_x[nw], w_y[nw], WALL_Z);
+            g3d_entity_set_mesh(w_ent[nw], cube); g3d_entity_set_material(w_ent[nw], m_concrete);
+            g3d_entity_set_scale(w_ent[nw], w_hx[nw] * 2.0 - 0.03, WALL_BH - 0.03, WALL_T);   // a thin dark joint between blocks
+            w_body[nw] = g3d_rigidbody_create(w_x[nw], w_y[nw], WALL_Z, w_hx[nw], WALL_BH * 0.5, WALL_T * 0.5, 0.0);
+            nw++;
+            x0 = b;
+        END
+    END
+    return nw;
+END
+
+// a block comes loose: its fixed body becomes a moving one (concrete: 2400 kg/m3), with dust and chips
+FUNCTION int wall_free(int i, float vx, float vy, float vz)
+PRIVATE float m; END
+BEGIN
+    IF (w_state[i] != 1) return 0; END
+    g3d_rigidbody_destroy(w_body[i]);
+    m = 2400.0 * w_hx[i] * 2.0 * WALL_BH * WALL_T;
+    w_body[i] = g3d_rigidbody_create(w_x[i], w_y[i], WALL_Z, w_hx[i] - 0.015, WALL_BH * 0.5 - 0.015, WALL_T * 0.5, m);
+    g3d_rigidbody_set_model_offset(w_body[i], 0.0, 0.0, 0.0);
+    g3d_rigidbody_set_bounce(w_body[i], 0.05, 0.8);                       // concrete: hardly bounces, does not slide
+    g3d_rigidbody_set_velocity(w_body[i], vx, vy, vz);
+    IF (vx * vx + vy * vy + vz * vz > 1.0)
+        g3d_rigidbody_set_angular_velocity(w_body[i], frand(-3.0, 3.0), frand(-2.0, 2.0), frand(-3.0, 3.0));
+        g3d_fx_emit(0, 2, w_x[i], w_y[i], WALL_Z, vx * 0.15, 0.4, vz * 0.15, frand(2.0, 3.5), 0.8, 3.2, 0.45, 0.0, 0.0, 0.0, 0.0);
+        IF (rand(0, 1) == 0) debris(w_x[i], w_y[i], WALL_Z, frand(0.12, 0.25), frand(4.0, 8.0), m_concrete, 0.0); END
+    END
+    w_state[i] = 2;
+    return 1;
+END
+
+// blocks left with nothing under them fall
+FUNCTION int wall_settle()
+PRIVATE int i; int j; int held; int changed; END
+BEGIN
+    changed = 1;
+    WHILE (changed)
+        changed = 0;
+        FOR (i = 0; i < nw; i++)
+            IF (w_state[i] == 1 AND w_row[i] > 0)
+                held = 0;
+                FOR (j = 0; j < nw AND NOT held; j++)
+                    IF (w_state[j] == 1 AND w_row[j] == w_row[i] - 1 AND abs(w_x[j] - w_x[i]) < w_hx[i] + w_hx[j] - 0.1) held = 1; END
+                END
+                IF (NOT held) wall_free(i, frand(-0.3, 0.3), 0.0, frand(-0.3, 0.3)); changed = 1; END
+            END
+        END
+    END
+    return 1;
+END
+
+// a blast at (x, y, z) knocks out the blocks closer than 'hitr', thrown away from it (faster the closer they are)
+FUNCTION int wall_hit(float qx, float qy, float qz, float hitr, float speed)
+PRIVATE int i; int n; float dx; float dy; float dz; float d; float sp; END
+BEGIN
+    FOR (i = 0; i < nw; i++)
+        IF (w_state[i] == 1)
+            dx = w_x[i] - qx; dy = w_y[i] - qy; dz = WALL_Z - qz;
+            d = sqrt(dx * dx + dy * dy + dz * dz) + 0.01;
+            IF (d < hitr * frand(0.93, 1.0))                            // a ragged edge, not a clean circle
+                sp = speed * (0.35 + 0.65 * clamp((hitr - d) / (hitr * 0.12), 0.0, 1.0)) * frand(0.8, 1.15);
+                wall_free(i, dx / d * sp, dy / d * sp + sp * 0.35, dz / d * sp);
+                n++;
+            END
+        END
+    END
+    IF (n) wall_settle(); END
+    return n;
+END
+
 // the blast wave: the closer, the harder (a change of speed, so heavy and light things fly alike)
 FUNCTION int push(int body, float mass, float qx, float qy, float qz, float power, float scale)
 PRIVATE float dx; float dy; float dz; float d; float k; END
@@ -190,6 +275,8 @@ BEGIN
         END
     END
     FOR (i = 0; i < MAXD; i++) IF (d_used[i]) push(d_body[i], d_mass[i], qx, qy, qz, power, 0.5); END END
+    FOR (i = 0; i < nw; i++) IF (w_state[i] == 2) push(w_body[i], 2400.0 * w_hx[i] * 2.0 * WALL_BH * WALL_T, qx, qy, qz, power, 0.4); END END
+    wall_hit(qx, qy, qz, 0.9 * power + 0.6, 4.0 + power * 2.0);       // close enough, it knocks blocks out of the wall
     n = 2 + power * 4;
     FOR (i = 0; i < n; i++)
         IF (rand(0, 9) < 4) debris(qx, qy + 0.3, qz, frand(0.15, 0.35) * (0.6 + power * 0.4), frand(7.0, 14.0) * (0.7 + power * 0.15), m_char, frand(1.5, 3.5));
@@ -217,6 +304,7 @@ BEGIN
     FOR (i = 0; i < MAXD; i++) IF (d_used[i]) g3d_entity_destroy(d_ent[i]); d_used[i] = 0; END END
     FOR (i = 0; i < np; i++) IF (p_ent[i] > 0) g3d_entity_destroy(p_ent[i]); END END
     FOR (i = 0; i < nm; i++) g3d_model_despawn(p_mdl[i]); END
+    FOR (i = 0; i < nw; i++) g3d_entity_destroy(w_ent[i]); w_state[i] = 0; END nw = 0;
     np = 0; nm = 0; tanker = 0; cistern[0] = 0; cistern[1] = 0; comet = 0; comet_root = 0; comet_glow = 0.0;
     g3d_light_set_intensity(comet_light, 0.0);
     g3d_cloud_hole(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); hole_open = 0; hole_r = 0.0;
@@ -230,9 +318,11 @@ BEGIN
     // ground and the depot's back wall (also solid for the physics)
     prop(cube, m_ground, 0.0, -0.5, -4.0, 140.0, 1.0, 140.0);
     g3d_rigidbody_create(0.0, -0.5, -4.0, 70.0, 0.5, 70.0, 0.0);
-    prop(cube, m_concrete, 0.0, 2.0, -17.0, 34.0, 4.0, 0.6);
-    g3d_rigidbody_create(0.0, 2.0, -17.0, 17.0, 2.0, 0.3, 0.0);
-    FOR (i = 0; i < 6; i++) prop(cube, m_concrete, -15.0 + i * 6.0, 2.2, -16.5, 0.5, 4.4, 0.5); END
+    build_wall();
+    FOR (i = 0; i < 6; i++)                                              // its pillars stay up
+        prop(cube, m_concrete, -15.0 + i * 6.0, 2.2, -16.5, 0.5, 4.4, 0.5);
+        g3d_rigidbody_create(-15.0 + i * 6.0, 2.2, -16.5, 0.25, 2.2, 0.25, 0.0);
+    END
     // the big spherical tank on four legs (the sphere primitive has radius 1)
     tank[0] = prop(sphere, m_tank, 5.0, 5.2, -11.0, 3.2, 3.2, 3.2);
     tank[1] = prop(cube, m_steel, 3.0, 1.2, -13.0, 0.35, 2.6, 0.35);
@@ -415,6 +505,7 @@ BEGIN
                 END
             ELSE                                                          // impact
                 blast(COMET_X1, 1.0, COMET_Z1, 7.0);
+                wall_hit(-2.5, 1.0, COMET_Z1, 26.4, 13.0);                    // the shock wave blows a hole in the wall towards us (where the tanks do not hide it)
                 FOR (i = 0; i < 72; i++)                                  // a ring of dust racing out along the ground
                     a = i * 5000.0;
                     g3d_fx_emit(0, 0, COMET_X1 + cos(a) * 4.0, 0.8, COMET_Z1 + sin(a) * 4.0, cos(a) * 26.0, 1.0, sin(a) * 26.0,
@@ -445,6 +536,7 @@ BEGIN
         END
         IF (stage == 3 AND t > T_HIT + 0.6)                               // a rock hits the big spherical tank
             blast(5.0, 5.2, -11.0, 4.5);
+            wall_hit(5.0, 3.0, -11.0, 8.0, 9.0);                            // and knocks the wall behind it outwards
             FOR (i = 0; i < 5; i++) g3d_entity_destroy(tank[i]); END
             g3d_rigidbody_destroy(tank_body);
             FOR (i = 0; i < 16; i++) debris(5.0 + frand(-2.0, 2.0), 5.0 + frand(-1.0, 2.0), -11.0 + frand(-2.0, 2.0), frand(0.6, 1.3), frand(9.0, 20.0), m_char, frand(2.5, 5.0)); END
@@ -532,6 +624,7 @@ BEGIN
         FOR (i = 0; i < MAXB; i++)
             IF (b_used[i]) g3d_entity_follow_body(b_ent[i], b_body[i]); END
         END
+        FOR (i = 0; i < nw; i++) IF (w_state[i] == 2) g3d_entity_follow_body(w_ent[i], w_body[i]); END END
         nf++;
         FOR (i = 0; i < MAXD; i++)
             IF (d_used[i])
