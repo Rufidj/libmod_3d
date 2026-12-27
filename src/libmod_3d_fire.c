@@ -105,11 +105,126 @@ static const char *fire_frag =
     "  F = vec4(em * a, a * 0.22);\n"                  /* premultiplied: glows, and the cool tips veil a little */
     "}\n";
 
+#ifndef __vita__
+/* Volumetric flame: the same temperature field, but in 3D. A box around the fire is drawn and, on its far
+   faces only (winding-independent: the face normal must point away from the camera), a ray is marched
+   from where it enters the box to where it leaves it or meets the scene. Emission is integrated along
+   the ray, so the core glows more than the thin edges and the flame keeps its body from every angle. */
+#define FIRE_BOX_HW 0.62f   /* box half width and height, in fire sizes */
+#define FIRE_BOX_H  2.10f
+static G3DShaderProgram *g_firev_shader = NULL;
+static rhi_geometry *g_firev_geo = NULL;
+static int g_fire_flat = -1;   /* G3D_FIRE_FLAT=1: the old billboards (comparison, slow GPUs) */
+
+static const char *firev_vert =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 aPos; layout(location=1) in vec3 aN;\n"   /* aPos in [-1,1]x[0,1]x[-1,1] */
+    "uniform vec3 uBase; uniform float uSize; uniform float uHW; uniform float uH; uniform mat4 uViewProj;\n"
+    "out vec3 vW; out vec3 vN; out vec4 vClip;\n"
+    "void main(){\n"
+    "  vW = uBase + uSize * vec3(aPos.x*uHW, aPos.y*uH - 0.02, aPos.z*uHW); vN = aN;\n"
+    "  vClip = uViewProj * vec4(vW, 1.0); gl_Position = vClip;\n"
+    "}\n";
+
+static const char *firev_frag =
+    "#version 330 core\n"
+    "in vec3 vW; in vec3 vN; in vec4 vClip; out vec4 F;\n"
+    "uniform vec3 uBase; uniform float uSize; uniform float uHW; uniform float uH;\n"
+    "uniform float uTime; uniform float uSeed; uniform int uSteps; uniform float uGain;\n"
+    "uniform sampler2D uDepthTex; uniform int uHasDepth; uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
+    "uniform int uFogEnabled; uniform float uFogStart; uniform float uFogEnd;\n"
+    "float h3(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }\n"
+    "float vn3(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);\n"
+    "  return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x), f.y),\n"
+    "             mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x), mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x), f.y), f.z); }\n"
+    "float fbm3(vec3 p){ float s=0.0,a=0.5; for(int i=0;i<3;i++){ s+=a*vn3(p); p=p*2.03+vec3(1.7,9.2,4.1); a*=0.5; } return s/0.875; }\n"
+    /* temperature at p (fire sizes, origin at the base): a narrowing, swaying column lifted into tongues */
+    "float temp(vec3 p, float t, out float h){\n"
+    "  h = p.y/1.9;\n"
+    /* the whole fire wavers: the tongues bend, they are not noise added on top (it would average out along the ray) */
+    "  vec3 wq = vec3(p.x*2.0, p.y*1.3 - t*1.7, p.z*2.0) + uSeed*7.0;\n"
+    "  vec2 xz = p.xz + (vec2(vn3(wq), vn3(wq + vec3(5.2,1.3,7.1))) - 0.5) * 0.32 * (0.25 + h);\n"
+    "  float T0 = 0.0;\n"
+    "  for (int k = 0; k < 4; k++) {\n"                                 /* a tall central tongue and three around it */
+    "    float fk = float(k), an = fk*2.0944 + uSeed*6.2832;\n"
+    "    float rr = k == 0 ? 0.0 : 0.24;\n"
+    "    float ph = vn3(vec3(t*(1.5 + 0.35*fk) + fk*3.7, uSeed*11.0, fk*2.1));\n"   /* each one pulses on its own */
+    "    float Hk = (k == 0 ? 1.9 : 0.85 + 0.55*fract(fk*0.618 + uSeed)) * (0.6 + 0.8*ph);\n"
+    "    float hk = p.y / Hk;\n"
+    "    if (hk >= 1.0) continue;\n"
+    "    vec2 sw = (vec2(vn3(vec3(hk*1.6 - t*1.3, fk*7.0 + uSeed*5.0, 0.5)), vn3(vec3(hk*1.6 - t*1.15, fk*7.0 + uSeed*5.0, 4.5))) - 0.5) * 0.5 * hk;\n"
+    "    vec2 c = vec2(cos(an), sin(an)) * rr * (1.0 - 0.4*hk) + sw;\n"  /* they sway apart, each its own way */
+    "    float w = mix(k == 0 ? 0.25 : 0.16, 0.012, hk);\n"             /* a cone that ends in a point */
+    "    float tk = sqrt(max(1.0 - length(xz - c)/w, 0.0)) * (1.0 - 0.6*hk) * mix(0.72, 1.0, smoothstep(0.0, 0.3, hk));\n"   /* hottest on the axis, a little above the root */
+    "    T0 = max(T0, tk);\n"
+    "  }\n"
+    "  vec3 q = vec3(p.x*6.0, p.y*2.2 - t*3.2, p.z*6.0) + uSeed*3.0;\n"   /* fine flicker */
+    "  T0 += (vn3(q) - 0.5) * 0.22 * step(0.001, T0);\n"
+    "  return clamp(T0*1.1, 0.0, 1.0) * smoothstep(0.0, 0.06, h);\n"
+    "}\n"
+    "void main(){\n"
+    "  vec3 rdW = normalize(vW - uCamPos);\n"
+    "  if (dot(vN, rdW) <= 0.0) discard;\n"                              /* near faces: the far ones do the work */
+    "  vec3 ro = (uCamPos - uBase) / uSize, rd = rdW;\n"
+    "  vec3 bmin = vec3(-uHW, -0.02, -uHW), bmax = vec3(uHW, uH - 0.02, uHW);\n"
+    "  vec3 inv = 1.0 / rd, ta = (bmin - ro)*inv, tb = (bmax - ro)*inv, mn = min(ta,tb), mx = max(ta,tb);\n"
+    "  float t0 = max(max(max(mn.x, mn.y), mn.z), 0.0), t1 = min(min(mx.x, mx.y), mx.z);\n"
+    "  if (uHasDepth == 1) {\n"
+    "    vec2 su = vClip.xy / vClip.w * 0.5 + 0.5;\n"
+    "    vec4 sw = uInvViewProj * vec4(su * 2.0 - 1.0, texture(uDepthTex, su).r * 2.0 - 1.0, 1.0);\n"
+    "    t1 = min(t1, length(sw.xyz / sw.w - uCamPos) / uSize);\n"
+    "  }\n"
+    "  if (t1 <= t0) discard;\n"
+    "  float dt = (t1 - t0) / float(uSteps);\n"
+    "  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+    "  float tm = uTime + uSeed*10.0;\n"
+    "  vec3 col = vec3(0.0); float tr = 1.0;\n"
+    "  for (int i = 0; i < 48; i++) {\n"
+    "    if (i >= uSteps || tr < 0.02) break;\n"
+    "    float h; float T = temp(ro + rd*(t0 + (float(i) + j)*dt), tm, h);\n"
+    "    if (T < 0.04) continue;\n"
+    "    float a = smoothstep(0.07, 0.24, T);\n"
+    "    vec3 em = vec3(smoothstep(0.0,0.30,T), 0.88*smoothstep(0.18,0.72,T), 0.70*smoothstep(0.55,1.0,T));\n"
+    "    em *= 0.5 + 1.9*T*T;\n"
+    "    em += vec3(0.10,0.25,0.95) * (1.0 - smoothstep(0.02, 0.20, h)) * smoothstep(0.35, 0.8, T) * 0.7;\n"   /* blue root */
+    "    float k = a * dt * uGain;\n"
+    "    col += tr * em * k;\n"
+    "    tr *= 1.0 - clamp(k * 0.22, 0.0, 1.0);\n"                        /* the cool tips veil a little */
+    "  }\n"
+    "  if (uFogEnabled == 1) col *= 1.0 - 0.85*clamp((t0*uSize - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "  if (tr > 0.999 && dot(col, col) < 1e-6) discard;\n"
+    "  F = vec4(col, 1.0 - tr);\n"                                       /* premultiplied */
+    "}\n";
+#endif
+
 static void ensure_fire_gl(void) {
     if (g_fire_shader) return;
     g_fire_shader = g3d_shader_create(fire_vert, fire_frag);
     float quad[8] = { -0.5f,0.0f,  0.5f,0.0f,  -0.5f,1.0f,  0.5f,1.0f };
     { int comps[1] = {2}; g_fire_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 1, comps, NULL); }
+#ifndef __vita__
+    { const char *e = getenv("G3D_FIRE_FLAT"); g_fire_flat = (e && atoi(e)) ? 1 : 0; }
+    if (!g_fire_flat) {
+        g_firev_shader = g3d_shader_create(firev_vert, firev_frag);
+        /* a box [-1,1]x[0,1]x[-1,1]: 6 faces x 2 triangles, each vertex with its face's outward normal */
+        static const float fn[6][3] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
+        float v[36*6]; int n = 0;
+        for (int f = 0; f < 6; f++) {
+            float N[3] = { fn[f][0], fn[f][1], fn[f][2] };
+            int ax = N[0] != 0 ? 0 : (N[1] != 0 ? 1 : 2), ua = (ax + 1) % 3, va = (ax + 2) % 3;
+            float c[4][2] = { {-1,-1},{1,-1},{1,1},{-1,1} };
+            static const int tri[6] = { 0,1,2, 0,2,3 };
+            for (int k = 0; k < 6; k++) {
+                float P[3]; P[ax] = N[ax]; P[ua] = c[tri[k]][0]; P[va] = c[tri[k]][1];
+                v[n++] = P[0]; v[n++] = P[1] * 0.5f + 0.5f; v[n++] = P[2];   /* y to [0,1] */
+                v[n++] = N[0]; v[n++] = N[1]; v[n++] = N[2];
+            }
+        }
+        int comps[2] = {3, 3};
+        g_firev_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, v, sizeof(v), 2, comps, NULL);
+        if (!g_firev_shader || !g_firev_geo) g_fire_flat = 1;
+    }
+#endif
 }
 #endif
 
@@ -218,6 +333,42 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
     rhi_set_depth_test(1);
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
+#ifndef __vita__
+    if (!g_fire_flat && nvis) {
+        /* volumetric: the box's far faces may lie inside walls or the ground, so with the scene depth at hand
+           the occlusion is done in the shader (the ray stops at the scene) and the depth test is off */
+        G3DShaderProgram *vs = g_firev_shader;
+        int has_depth = g3d_renderer_fresh_scene_depth();
+        g3d_shader_use(vs);
+        g3d_shader_set_mat4(vs, "uViewProj", vp);
+        g3d_shader_set_float(vs, "uTime", t);
+        g3d_shader_set_float(vs, "uHW", FIRE_BOX_HW);
+        g3d_shader_set_float(vs, "uH", FIRE_BOX_H);
+        g3d_shader_set_float(vs, "uGain", 2.4f);
+        g3d_shader_set_int(vs, "uHasDepth", has_depth);
+        if (has_depth) { g3d_renderer_bind_scene_depth(2); g3d_shader_set_int(vs, "uDepthTex", 2); }
+        g3d_shader_set_mat4(vs, "uInvViewProj", mat4_inverse(vp));
+        g3d_shader_set_vec3(vs, "uCamPos", cp);
+        int fen = 0; Vec3 fcol; float fst = 0.0f, fnd = 1.0f;
+        g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+        g3d_shader_set_int(vs, "uFogEnabled", fen);
+        g3d_shader_set_float(vs, "uFogStart", fst);
+        g3d_shader_set_float(vs, "uFogEnd", fnd);
+        rhi_set_depth_test(has_depth ? 0 : 1);
+        for (int i = 0; i < g_nfire; i++) {
+            Fire *f = &g_fires[i];
+            if (!vis[i]) continue;
+            if (vis[i] == 2) g3d_heat_source(wp[i].x, wp[i].y + f->size * 0.5f, wp[i].z, f->size * 1.5f, f->size * 3.4f, 0.85f);
+            g3d_shader_set_vec3(vs, "uBase", wp[i]);
+            g3d_shader_set_float(vs, "uSize", f->size);
+            g3d_shader_set_float(vs, "uSeed", f->seed);
+            g3d_shader_set_int(vs, "uSteps", vis[i] == 2 ? 44 : 20);
+            rhi_draw(g_firev_geo, RHI_TOPO_TRIANGLES, 0, 36);
+        }
+        rhi_set_depth_test(1);
+        nvis = 0;   /* the billboards below are skipped */
+    }
+#endif
     /* three layers: the main column and two smaller ones to the sides, each with its own noise */
     static const float lay_off[3] = { 0.0f, -0.22f, 0.24f }, lay_w[3] = { 0.95f, 0.62f, 0.58f },
                        lay_h[3] = { 1.9f, 1.25f, 1.15f }, lay_seed[3] = { 0.0f, 0.37f, 0.71f };
@@ -252,7 +403,10 @@ void g3d_fire_render(G3DCamera *camera, int flip_y) {
             g3d_fx_emit(0, 2, fx + (frnd()-0.5f)*S*0.3f, fy + S*1.25f, fz + (frnd()-0.5f)*S*0.3f,
                         (frnd()-0.5f)*0.25f, 0.9f + frnd()*0.5f, (frnd()-0.5f)*0.25f,
                         3.5f + frnd()*1.5f, S*0.45f, S*2.4f, 0.32f, 0.0f, 0.0f, 0.0f, 0.0f);
-            /* a licking tongue at the base gives the fire body and movement */
+            /* a licking tongue at the base gives the fire body and movement (the volumetric flame has its own) */
+#ifndef __vita__
+            if (!g_fire_flat) continue;
+#endif
             float a = frnd() * 6.2832f, r = frnd() * S * 0.22f;
             g3d_fx_emit(1, 0, fx + cosf(a)*r, fy + S*0.15f, fz + sinf(a)*r,
                         (frnd()-0.5f)*0.2f, S*(1.1f + frnd()*0.6f), (frnd()-0.5f)*0.2f,

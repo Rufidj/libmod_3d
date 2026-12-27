@@ -159,6 +159,10 @@ static const char *fx_frag =
     /* uNoise: baked tileable gradient-noise fbm (r = detail, g/b = warp, a = low-frequency relief); one
        texture read instead of dozens of noise evaluations per pixel. 8 noise cells per texture repeat. */
     "vec4 NZ(vec2 q){ return texture(uNoise, q * 0.125); }\n"
+    "float h3(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }\n"
+    "float vn3(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);\n"
+    "  return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x), f.y),\n"
+    "             mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x), mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x), f.y), f.z); }\n"
     "float billow(vec2 p, float seed, float age){\n"
     "  float r2 = dot(p,p); vec2 q = p*1.3 + vec2(seed*17.0, seed*9.0 + age*0.6);\n"
     "  return sqrt(max(1.0 - r2, 0.0))*0.9 + NZ(q).a*1.3;\n"
@@ -226,16 +230,30 @@ static const char *fx_frag =
     "    vec4 wz = NZ(q*0.7 + vec2(age, -age));\n"
     "    float n = NZ(q + 0.8*wz.gb).r;\n"
     "    float n2 = NZ(p*5.5 + vec2(seed*41.0, -age*7.0)).a;\n"
-    "    if (kind==1 && stretched < 0.5) {\n"              /* upright flame, as the campfire: a narrowing column lifted into tongues */
-    "      float cx = vUV.x - 0.5, v = vUV.y, t = uTime*(0.9 + seed*0.3) + seed*10.0;\n"
-    "      vec2 fq = vec2(cx*2.6 + seed*7.0, v*2.0 - t*1.9);\n"
-    "      fq += 1.2*(NZ(fq*0.8 + vec2(0.0, -t*0.5)).gb - 0.5);\n"
-    "      float fn = NZ(fq*1.5).r;\n"
-    "      float sway = (NZ(vec2(v*1.5 - t*1.2, seed*3.0)).r - 0.5)*0.45*v;\n"
-    "      float wd = mix(0.42, 0.06, pow(v, 0.8));\n"
-    "      float shape = 1.0 - smoothstep(0.0, 1.0, abs(cx - sway)/wd);\n"
-    "      T = clamp(shape*1.3 - v*0.95 + (fn - 0.5)*1.6, 0.0, 1.0) * smoothstep(0.0, 0.12, v) * clamp(1.2 - age*1.1, 0.0, 1.0);\n"
-    "      body = -1.0;\n"
+    "    if (kind==1 && stretched < 0.5) {\n"              /* upright flame: the quad is its cross-section; the ray is marched */
+    "      float cx = vUV.x - 0.5, v = vUV.y, t = uTime*(0.9 + seed*0.3) + seed*10.0;\n"   /* through its depth, in 3D */
+    "      vec2 sw = (vec2(vn3(vec3(v*1.8 - t*1.4, seed*3.0, 0.5)), vn3(vec3(v*1.8 - t*1.2, seed*3.0 + 5.0, 2.5))) - 0.5)*0.75*v;\n"
+    "      float wd = mix(0.44, 0.20, pow(v, 1.5));\n"
+    "      if (abs(cx - sw.x) > wd*1.6 + 0.08) discard;\n"
+    "      vec3 col = vec3(0.0); float tr = 1.0, fade = clamp(1.2 - age*1.1, 0.0, 1.0) * smoothstep(0.0, 0.10, v) * (1.0 - smoothstep(0.40, 0.95, v));\n"
+    "      for (int i = 0; i < 8; i++) {\n"
+    "        vec3 P = vec3(cx, v, (float(i) + 0.5)/8.0 - 0.5);\n"
+    "        vec3 q = vec3(P.x*2.8, P.y*2.0 - t*1.9, P.z*2.8) + seed*7.0;\n"
+    "        q.xz += 0.7*(vec2(vn3(q*0.8), vn3(q*0.8 + 3.1)) - 0.5);\n"
+    "        float n = vn3(q*1.5)*0.78 + vn3(q*3.1 + 1.7)*0.22;\n"
+    "        float shape = 1.0 - smoothstep(0.0, 1.0, length(P.xz - sw)/wd);\n"
+    "        float Ti = clamp(shape*1.45 - v*1.05 + (n - 0.5)*(0.9 + 0.5*v), 0.0, 1.0) * fade;\n"
+    "        float ai = smoothstep(0.06, 0.30, Ti);\n"
+    "        if (ai < 0.002) continue;\n"
+    "        vec3 e = vec3(smoothstep(0.0,0.30,Ti), 0.88*smoothstep(0.18,0.72,Ti), 0.70*smoothstep(0.55,1.0,Ti)) * (0.32 + 1.15*Ti*Ti);\n"
+    "        float k = ai * 0.30;\n"                         /* 1/8 of the depth, a little denser than the old sheet */
+    "        col += tr * e * k * 1.4; tr *= 1.0 - k*0.5;\n"
+    "      }\n"
+    "      float A = (1.0 - tr) * alpha * soft(max(size*0.35, 0.1));\n"
+    "      if (A < 0.003) discard;\n"
+    "      col *= alpha * soft(max(size*0.35, 0.1)) * (1.0 - fogf()*0.85);\n"
+    "      F = vec4(col, A*0.8);\n"
+    "      return;\n"
     "    } else if (stretched > 0.5) {\n"                  /* tongue: wide at the origin (x=0), thin at the tip (x=1) */
     "      float t = vUV.x; float wd = pow(max(1.0-t,0.0),0.7)*0.95 + 0.04;\n"
     "      body = (1.0 - smoothstep(0.2, 1.0, abs(p.y)/wd + (n-0.5)*0.8)) * smoothstep(0.0,0.07,t) * (1.0 - smoothstep(0.5,1.0,t));\n"
@@ -598,7 +616,7 @@ static int emit_quad(float *o, const FxP *p, float size, float alpha, Vec3 cR, V
     if (st < 0.5f && p->kind == 1) {                      /* flame: upright and taller than wide, anchored near its base */
         float hl = sqrtf(cR.x * cR.x + cR.z * cR.z);
         if (hl > 0.05f) A = vec3_make(cR.x / hl, 0.0f, cR.z / hl);
-        B = vec3_make(0.0f, 1.0f, 0.0f); lb = size * (1.3f + 1.4f * p->seed); la = size * (1.1f - 0.3f * p->seed); lift = lb * 0.35f;
+        B = vec3_make(0.0f, 1.0f, 0.0f); lb = size * (1.15f + 0.8f * p->seed); la = size * (1.15f - 0.2f * p->seed); lift = lb * 0.35f;
     }
     if (st < 0.5f && p->kind == 0) {                      /* smoke turns slowly */
         float ang = p->seed * 6.2832f + u * (p->seed - 0.5f) * 3.0f, c = cosf(ang), s = sinf(ang);
