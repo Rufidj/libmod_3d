@@ -21,6 +21,10 @@ extern "C" {
    g3d_decal_clear). Returns its slot (0..G3D_DECAL_MAX-1); when the ring is full the oldest gives up its place. */
 int  g3d_decal_add(float x, float y, float z, float pitch, float yaw, float width, float length,
                    float r, float g, float b, float alpha, float life);
+/* The same, but round (an ellipse width x length) with a ragged edge and denser in the middle: burns, splashes,
+   puddles, craters. Each one has its own edge. */
+int  g3d_decal_add_round(float x, float y, float z, float pitch, float yaw, float width, float length,
+                         float r, float g, float b, float alpha, float life);
 void g3d_decal_clear(void);
 int  g3d_decal_count(void);   /* cuantas siguen vivas */
 void g3d_decal_render(G3DCamera *camera, int flip_y);

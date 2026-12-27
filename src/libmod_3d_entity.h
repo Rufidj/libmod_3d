@@ -127,6 +127,7 @@ G3DEntity *g3d_entity_impl_get(int entity_id);
 /* Transform */
 int g3d_entity_impl_set_position(int entity_id, float x, float y, float z);
 int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float roll);
+int g3d_entity_impl_set_rotation_quat(int entity_id, float x, float y, float z, float w);
 int g3d_entity_impl_get_rotation(int entity_id, float *pitch, float *yaw, float *roll);
 int g3d_entity_impl_set_scale(int entity_id, float sx, float sy, float sz);
 
@@ -179,6 +180,7 @@ int g3d_model_spawn(int scene_id, void *model, float x, float y, float z,
 void g3d_entity_impl_shutdown(void);
 
 int g3d_entity_impl_set_part_emissive(int root, const char *name, float r, float g, float b);
+int g3d_entity_impl_set_part_burnt(int root, const char *name, float amount);   /* 0 as it was .. 1 charred */
 
 #ifdef __cplusplus
 }

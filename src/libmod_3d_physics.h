@@ -180,6 +180,9 @@ float g3d_rigidbody_angle_z(int id);
 /* Model placement for bottom-origin models: centres the model on the body and
    rotates it about its centre (use these for g3d_entity_set_position). */
 float g3d_rigidbody_render_x(int id);
+/* Where to draw the body: render position (as g3d_rigidbody_render_*) and orientation as a quaternion (x, y, z, w).
+   Without Euler angles, which near 90 degrees of pitch (a long thing lying on its side) are unstable. */
+int   g3d_rigidbody_get_transform(int id, float pos[3], float quat[4]);
 float g3d_rigidbody_render_y(int id);
 float g3d_rigidbody_render_z(int id);
 /* Offset from the body centre to the model's origin (default (0,hy,0) for a

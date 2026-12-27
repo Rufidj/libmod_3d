@@ -572,7 +572,8 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradient `(zenith rgb, horizon rgb)`. |
 | `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage, speed)`. |
-| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Low clouds `(coverage, height, size, shadow)`. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Low volumetric clouds you can fly through `(coverage 0..1, base height, thickness, wind speed)`; they cast shadows on the ground. Need HDR. |
+| `G3D_CLOUD_HOLE` | `IFFFFFFFF`→I | `(slot, x0, y0, z0, x1, y1, z1, radius, heat)`: punches a tube through the low clouds from one point to the other (a comet, a plane, a missile going through), with a ragged edge; the sun shines through it onto the ground. `heat` > 0 makes its edges glow orange from inside. Two slots (0, 1); `radius` 0 closes it. Call it again every frame to make it grow or move. |
 | `G3D_SKY_SET_TEXTURE` | `I`→I | Uses a panoramic texture as the sky. |
 | `G3D_SKY_ENABLE` | `I`→I | Enables/disables the sky. |
 
@@ -702,6 +703,7 @@ a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the d
 | `G3D_RIGIDBODY_RENDER_X/Y/Z` | `I`→F | Interpolated position for rendering. |
 | `G3D_RIGIDBODY_GROUNDED` | `I`→I | 1 if it is resting on something. |
 | `G3D_RIGIDBODY_SET_MODEL_OFFSET` | `IFFF`→I | Visual offset of the model relative to the body. |
+| `G3D_ENTITY_FOLLOW_BODY` | `II`→I | `(entity, body)`: the entity takes the body's render position and its orientation as is (a quaternion). Call it every frame after `G3D_RIGIDBODY_STEP`. Better than `ANGLE_X/Y/Z` + `G3D_ENTITY_SET_ROTATION`: Euler angles wobble near 90° of pitch (a long thing lying on its side). |
 | `G3D_PHYSICS_BODY_CREATE` | `IIFF`→I | (Old API) creates a body attached to an entity `(entity, shape, mass, radius)`. |
 | `G3D_PHYSICS_BODY_SET_VELOCITY` | `IFFF`→I | (Old API) body velocity. |
 | `G3D_PHYSICS_STEP` | `F`→I | (Old API) simulation step. |
@@ -856,6 +858,7 @@ Marks over what is already drawn (tire tracks, footprints, stains): a ring of 40
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_DECAL_ADD` | `FFFFFFFFFFFF`→I | `(x, y, z, pitch, yaw, width, length, r, g, b, alpha, life)`; angles in degrees, `life` in seconds (0 = forever). It fades out during the second half of its life. When the ring is full, the oldest one is overwritten. |
+| `G3D_DECAL_ADD_ROUND` | `FFFFFFFFFFFF`→I | Same arguments, but round (an ellipse `width` × `length`) with a ragged edge and denser in the middle: burns, splashes, puddles, craters. Each one gets its own edge. |
 | `G3D_DECAL_CLEAR` | (—)→I | Removes all of them. |
 | `G3D_DECAL_COUNT` | (—)→I | Decals visible now. |
 
@@ -927,6 +930,7 @@ model do not change. Works on GL and Vulkan (PC, web, PS5); does not touch skinn
 | `G3D_ENTITY_DENT_LOCAL` | `ISFFFFFFFFF`→I | The same with the point and direction in the model's own space (+Z the nose of a car, +Y up). Works even if it is upside down, and a replay can apply the hits again wherever the objects are. |
 | `G3D_ENTITY_DENT_PREPARE` | `IS`→I | Creates the part copies right away (at load time): the first hit does not stutter. Returns how many. |
 | `G3D_ENTITY_DENT_RESET` | `I`→I | Leaves the model as new (only what was touched is restored; the copies stay prepared). |
+| `G3D_ENTITY_SET_PART_BURNT` | `ISF`→I | `(root, parts, amount)`: chars the pieces of a spawned model after a fire or an explosion, 0 = as they were … 1 = black soot, rough, no shine. It works from the original values (it can rise little by little or go back to 0). `parts` as above. With `G3D_ENTITY_SET_PART_EMISSIVE` on top, the wreck still glows hot. |
 
 ```
 // traffic car i is hit from behind and the player's car on the nose
