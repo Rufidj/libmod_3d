@@ -10,6 +10,9 @@
  *   (rvx,rvy,rvz) = carrier velocity: the particle moves with v + rv but is oriented/stretched only by v
  *   (so a flame can stick to a running kart: rv = kart velocity, v = jet backwards).
  *   kind 2 = SPARK  (bright point stretched along its velocity). pal 0 yellow, 1 blue, 2 orange, 3 purple, 4 red, 5 green, 6 white.
+ *   kind 4 = EMBER  (glowing ember carried up by hot air, swirling and flickering). Same palette as the spark.
+ *   Smoke pal 2 = grey wood smoke. Smoke is lit by the sun and the sky; everything fades softly where it meets
+ *   the scene (soft particles) and goes into the fog.
  *   kind 3 = WATER  (normal blending, with the smoke): pal 0 = spray falling with gravity (the wake of a boat, a
  *                   splash), pal 1 = mist that floats and slows down.
  */
