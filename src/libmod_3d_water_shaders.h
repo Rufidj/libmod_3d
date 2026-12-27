@@ -146,7 +146,10 @@ static const char *g3d_water_glsl_common =
     "    vec2 uv = waterFieldUV(worldXZ);\n"
     "    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {\n"
     "        if (uSeaLevel < -1.0e29) return vec4(0.0, -1.0, 0.0, 0.0);\n"
-    "        return vec4(uSeaLevel, 100.0, 0.0, 0.0);\n"
+    /* past the border the sea keeps the depth it had at the nearest cell of the field */
+    "        vec2 half_cell = 0.5 / vec2(textureSize(uFieldTex, 0));\n"
+    "        float last = texture(uFieldTex, clamp(uv, half_cell, 1.0 - half_cell)).y;\n"
+    "        return vec4(uSeaLevel, last > 0.0 ? last : 100.0, 0.0, 0.0);\n"
     "    }\n"
     "    return texture(uFieldTex, uv);\n"
     "}\n"
