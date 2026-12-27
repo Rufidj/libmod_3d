@@ -339,6 +339,7 @@ int64_t g3d_water_set_field_max_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_tessellation_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_surf_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_surf_wave_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_curl_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_foam_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_splash_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_watersim_settle_bgd(INSTANCE *my, int64_t *params);
@@ -364,6 +365,7 @@ int64_t g3d_fluid_style_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fluid_kind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fluid_add_file_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_level_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_surf_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_lake_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_lake_add_r_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_river_begin_bgd(INSTANCE *my, int64_t *params);
@@ -1004,6 +1006,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATER_SET_TESSELLATION", "I", TYPE_INT, g3d_water_set_tessellation_bgd),
     /* beach waves: intensity, length (in depth), speed, run-up */
     FUNC("G3D_WATER_SET_SURF", "FFFF", TYPE_INT, g3d_water_set_surf_bgd),
+    FUNC("G3D_WATER_SET_CURL", "F", TYPE_INT, g3d_water_set_curl_bgd),
     FUNC("G3D_WATER_SET_SURF_WAVE", "FF", TYPE_INT, g3d_water_set_surf_wave_bgd),
     FUNC("G3D_WATER_SET_FOAM", "FF", TYPE_INT, g3d_water_set_foam_bgd),
     FUNC("G3D_WATER_SET_SPLASH", "FF", TYPE_INT, g3d_water_set_splash_bgd),
@@ -1080,6 +1083,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_FLUID_KIND", "I", TYPE_INT, g3d_fluid_kind_bgd),
     FUNC("G3D_FLUID_ADD_FILE", "SF", TYPE_INT, g3d_fluid_add_file_bgd),
     FUNC("G3D_WATER_LEVEL_AT", "FF", TYPE_FLOAT, g3d_water_level_at_bgd),
+    FUNC("G3D_WATER_SURF_HEIGHT", "FF", TYPE_FLOAT, g3d_water_surf_height_bgd),
     FUNC("G3D_WATER_WAKE_ENABLE", "FI", TYPE_INT, g3d_water_wake_enable_bgd),
     FUNC("G3D_WATER_WAKE_CENTER", "FF", TYPE_INT, g3d_water_wake_center_bgd),
     FUNC("G3D_WATER_WAKE_PUSH", "FFFFFFF", TYPE_INT, g3d_water_wake_push_bgd),

@@ -462,6 +462,8 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | Función | Firma | Descripción |
 |---|---|---|
 | `G3D_WATER_CREATE` | `FFI`→I | Crea una superficie de agua `(nivel, tamaño, resolución)`. |
+| `G3D_WATER_SET_CURL` | `F` | Rompiente con rulo y masa de agua donde cae (`amount` > 0 lo activa, 0 lo apaga). Necesita rompiente activa (`G3D_WATER_SET_SURF` y `G3D_WATER_SET_SURF_WAVE`). |
+| `G3D_WATER_SURF_HEIGHT` | `FF`→F | Altura de la rompiente de playa sobre el nivel del mar en `(x, z)`, en este instante (la misma ola que se dibuja, sin el labio). |
 | `G3D_WATER_DESTROY` | ``→I | Elimina toda el agua, incluido el campo calculado sobre el terreno. Después, `G3D_WATER_CREATE` la crea desde cero sobre el terreno actual. |
 | `G3D_WATER_SET_WAVES` | `FFF`→I | Parámetros de olas `(amplitud, frecuencia, velocidad)`. |
 | `G3D_WATER_SET_COLOR` | `FFFFFF`→I | Color del agua (poco/mucho fondo). |

@@ -11,6 +11,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_water_wake.h"
+#include "libmod_3d_water_render.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_host.h"     /* BennuGD2 or BennuGD3 (with __BGD3__) */
 #include <SDL.h>
@@ -1127,6 +1128,11 @@ int64_t g3d_water_set_surf_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_water_set_surf(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return __r;
 }
+int64_t g3d_water_set_curl_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_set_curl(*(float *)&params[0]);
+    return 1;
+}
+
 int64_t g3d_water_set_surf_wave_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_water_set_surf_wave(*(float *)&params[0], *(float *)&params[1]);
     return __r;
@@ -1405,6 +1411,10 @@ int64_t g3d_water_wake_foam_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_water_wake_set_style_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_wake_set_style(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
+}
+int64_t g3d_water_surf_height_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_water_surf_height(*(float *)&params[0], *(float *)&params[1]);
+    return (int64_t) * (int32_t *)&v;
 }
 int64_t g3d_water_level_at_bgd(INSTANCE *my, int64_t *params) {
     float v = g3d_water_level_at(*(float *)&params[0], *(float *)&params[1]);

@@ -62,7 +62,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
 /* Base patch counts. Tessellation subdivides each patch further on the GPU, so
    the tessellated grid starts far coarser than the one that has to carry all of
    its detail in real vertices. */
-#define WR_PATCHES_TESS 96
+#define WR_PATCHES_TESS 128
 #define WR_PATCHES_FLAT 320
 #define WR_FINE_EXTENT 1600.0f   /* side of the fine grid around the camera (without tessellation): 5 m per square */
 
@@ -112,6 +112,8 @@ static struct {
     int   swash_failed;
     float surf_amount, surf_freq, surf_speed, surf_runup;
     float surf_height, surf_dir_x, surf_dir_z;
+    float curl;                                  /* > 0: draw the breaking lip of the surf */
+    struct rhi_geometry *cgeo; struct rhi_buffer *cvb, *cib; int cgeo_count;
 
     /* Falling water, drawn by this same mesh. */
     float fall_slope;        /* level drop per unit that counts as falling */
@@ -232,6 +234,76 @@ static int wr_build_shaders(void) {
 /* --------------------------------------------------------------------------
    The grid
    -------------------------------------------------------------------------- */
+
+#define WR_CURL_NU 384
+#define WR_CURL_NS 20
+
+static float wr_surf_short(void) {
+    float x = (R.surf_freq - 0.3f) / 0.4f;
+    x = x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+    return x * x * (3.0f - 2.0f * x);
+}
+/* the same bend as surfBend() in the shader */
+static float wr_surf_bend(float u, float w, float t) {
+    return 0.22f * sinf(u * 0.083f + 1.7f * sinf(u * 0.031f)) + 0.10f * sinf(u * 0.21f - t * 0.17f)
+         + wr_surf_short() * 0.25f * sinf(u * 0.17f + 0.2f * w + 1.5f * sinf(u * 0.06f - 0.09f * w));
+}
+
+/* Which stretch of the shore has crest n rolling over (curl) or landing (spray)? Same maths as the vertex shader,
+   sampled every few metres: most crests are doing neither, and their strips are not worth drawing. */
+static void wr_crest_active(int n, float half, float t, float curl[2], float spray[2]) {
+    curl[0] = spray[0] = 1e9f; curl[1] = spray[1] = -1e9f;
+    float dx = R.surf_dir_x, dz = R.surf_dir_z, f = R.surf_freq;
+    for (float u = -half; u <= half + 0.01f; u += 3.0f) {
+        float target = (float)n + 0.25f + t * R.surf_speed;
+        float lo = -half, hi = half;
+        float glo = -g3d_waterfield_depth_at(dx * lo + dz * u, dz * lo - dx * u) * f + lo * f * 0.1f + wr_surf_bend(u, lo, t);
+        float ghi = -g3d_waterfield_depth_at(dx * hi + dz * u, dz * hi - dx * u) * f + hi * f * 0.1f + wr_surf_bend(u, hi, t);
+        if (glo > target || ghi < target) continue;
+        float w = 0.0f;
+        for (int i = 0; i < 14; i++) {
+            w = 0.5f * (lo + hi);
+            float ph = -g3d_waterfield_depth_at(dx * w + dz * u, dz * w - dx * u) * f + w * f * 0.1f + wr_surf_bend(u, w, t);
+            if (ph > target) hi = w; else lo = w;
+        }
+        float d = g3d_waterfield_depth_at(dx * w + dz * u, dz * w - dx * u);
+        if (d <= 0.3f) continue;
+        float height = 0.72f + 0.28f * sinf(u * 0.057f + 2.0f * sinf(u * 0.023f + t * 0.11f));
+        float raw = R.surf_height * R.surf_amount / powf(d > 0.45f ? d : 0.45f, 0.25f);
+        float br = raw / fmaxf(0.78f * d, 0.001f) * (0.55f + 0.45f * height);
+        if (br > 0.60f && br < 2.95f) { if (u < curl[0]) curl[0] = u; curl[1] = u; }
+        if (br > 1.13f && br < 3.65f) { if (u < spray[0]) spray[0] = u; spray[1] = u; }
+    }
+}
+
+/* The curl ribbon: x runs along a crest (0..1), z from the crest to the tip of the lip (0..1). */
+static int wr_build_curl(void) {
+    enum { NU = WR_CURL_NU, NS = WR_CURL_NS };
+    static float v[(NU + 1) * (NS + 1) * 3];
+    static unsigned int ix[NU * NS * 6];
+    for (int j = 0; j <= NS; j++)
+        for (int i = 0; i <= NU; i++) {
+            float *p = &v[(j * (NU + 1) + i) * 3];
+            p[0] = (float)i / NU; p[1] = 0.0f; p[2] = (float)j / NS;
+        }
+    int k = 0;
+    for (int i = 0; i < NU; i++)            /* column by column: a stretch of shore is one contiguous range */
+        for (int j = 0; j < NS; j++) {
+            unsigned int a = (unsigned int)(j * (NU + 1) + i), b = a + 1, d = a + NU + 1, e = d + 1;
+            ix[k++] = a; ix[k++] = d; ix[k++] = b;
+            ix[k++] = b; ix[k++] = d; ix[k++] = e;
+        }
+    rhi_vertex_layout lay = {0};
+    lay.stride = 3 * sizeof(float); lay.attr_count = 1;
+    lay.attrs[0].location = 0; lay.attrs[0].components = 3; lay.attrs[0].type = RHI_ATTR_FLOAT;
+    R.cvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, sizeof(v), v);
+    R.cib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, sizeof(ix), ix);
+    R.cgeo = rhi_geometry_create(&lay, R.cvb, R.cib, RHI_INDEX_U32);
+    R.cgeo_count = k;
+    return R.cgeo != NULL;
+}
+
+void g3d_water_set_curl(float amount) { R.curl = amount; }
 
 /* A flat lattice of quads over `extent` world units centred on the origin. With
    tessellation each quad is a 4-vertex patch the GPU subdivides; otherwise the
@@ -1022,8 +1094,14 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
        the field it just wrote. */
     if (wr_run && !g3d_dev_cfg_pub("nofoam", 0)) wr_foam_update(t);
 
-    G3DShaderProgram *sh = tess ? R.prog : R.prog_flat;
+    /* second pass: the curl ribbon, with the flat program and the same uniforms */
+    int curl = R.curl > 0.0f && R.surf_amount > 0.0f && R.surf_height > 0.0f && R.prog_flat &&
+               (R.cgeo || wr_build_curl());
+    for (int pass = 0; pass < (curl ? 3 : 1); pass++) {   /* water, curl, spray */
+    G3DShaderProgram *sh = (tess && !pass) ? R.prog : R.prog_flat;
     g3d_shader_use(sh);
+    g3d_shader_set_vec4(sh, "uCurl", vec4_make((float)pass, 0.0f, 0.0f, 0.0f));
+    g3d_shader_set_float(sh, "uDepthOnly", 0.0f);
 
     g3d_shader_set_mat4(sh, "uView", view);
     g3d_shader_set_mat4(sh, "uProjection", proj);
@@ -1193,7 +1271,38 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     rhi_set_depth_write(0);
     rhi_set_cull(RHI_CULL_NONE);
 
-    if (tess) {
+    /* A tall wave hides part of itself. Blending without depth let the triangles behind show through in mesh order, as
+       hard polygons: with surf, lay the depth down first and then blend only the nearest surface. */
+    int prepass = pass < 2 && R.surf_amount > 0.0f && R.surf_height > 0.0f;   /* spray only blends */
+    for (int z = 0; z <= prepass; z++) {
+    if (prepass) {
+        rhi_set_color_write(z);
+        g3d_shader_set_float(sh, "uDepthOnly", z ? 0.0f : 1.0f);
+        rhi_set_depth_write(!z);
+        rhi_set_depth_func(z ? RHI_DEPTH_LEQUAL : RHI_DEPTH_LESS);
+    }
+    if (pass) {
+        /* one ribbon per crest that can be inside the water: the phase spans these numbers */
+        float half = g3d_waterfield_world_size() * 0.5f;   /* only where the depth is known, not the whole sea */
+        int first = (int)floorf(-R.surf_freq * (30.0f + half * 0.1f) - t * R.surf_speed) - 1;
+        int last = (int)ceilf(R.surf_freq * half * 0.1f - t * R.surf_speed) + 1;
+        if (last - first > 64) first = last - 64;
+        for (int n = first; n <= last; n++) {
+            float cr[2], sp[2];
+            wr_crest_active(n, half, t, cr, sp);
+            float *r = pass == 2 ? sp : cr;
+            if (r[0] > r[1]) continue;                  /* this crest is not breaking anywhere */
+            int i0 = (int)floorf((r[0] - 3.0f + half) / (2.0f * half) * WR_CURL_NU);
+            int i1 = (int)ceilf((r[1] + 3.0f + half) / (2.0f * half) * WR_CURL_NU);
+            if (i0 < 0) i0 = 0;
+            if (i1 > WR_CURL_NU) i1 = WR_CURL_NU;
+            for (int shell = 0; shell < (pass == 2 ? 4 : 1); shell++) {   /* the spray bank has body: nested shells */
+                g3d_shader_set_vec4(sh, "uCurl", vec4_make((float)pass, (float)n, half, (float)shell));
+                rhi_draw_indexed(R.cgeo, RHI_TOPO_TRIANGLES, (uint32_t)((i1 - i0) * WR_CURL_NS * 6),
+                                 (uint32_t)(i0 * WR_CURL_NS * 6));
+            }
+        }
+    } else if (tess) {
         rhi_draw_indexed(R.geo, RHI_TOPO_PATCH4, (uint32_t)R.index_count, 0);
     } else {
         g3d_shader_set_vec4(sh, "uWakeHole", wake ? vec4_make(wox + wsz * 0.5f, woz + wsz * 0.5f, wsz * 0.5f, 0.0f)
@@ -1228,6 +1337,9 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
             rhi_draw_indexed(R.wgeo, RHI_TOPO_TRIANGLES, (uint32_t)R.wgeo_count, 0);
         }
     }
+    }   /* depth, colour */
+    if (prepass) rhi_set_depth_func(RHI_DEPTH_LESS);
+    }   /* passes */
     rhi_geometry_unbind();
 
     rhi_set_depth_write(1);
@@ -1371,3 +1483,35 @@ void g3d_water_render_set_sea_extent(float m) { (void)m; }
 void g3d_water_render_shutdown(void) {}
 
 #endif
+
+/* Height of the beach surf over the sea level at a point, now. It mirrors surfHeightAt() of the shaders (without the
+   lip that pitches forward): whatever changes there has to change here. 0 outside the field or where it is dry. */
+float g3d_water_surf_height(float x, float z) {
+    if (R.surf_amount <= 0.0f || R.surf_height <= 0.0f) return 0.0f;
+    float depth = g3d_waterfield_depth_at(x, z);
+    if (depth <= 0.0f) return 0.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
+    float dep = -depth * R.surf_freq;
+    float dir = (x * R.surf_dir_x + z * R.surf_dir_z) * R.surf_freq * 0.1f;
+    float ph = dep + dir - t * R.surf_speed;
+    float amp = R.surf_height * R.surf_amount / powf(depth > 0.45f ? depth : 0.45f, 0.25f);
+    if (amp > 0.78f * depth) amp = 0.78f * depth;
+    float f2 = R.surf_freq * R.surf_freq;
+    float steep = 0.6f / (f2 > 0.001f ? f2 : 0.001f);
+    if (amp > steep) amp = steep;
+    float u = x * R.surf_dir_z - z * R.surf_dir_x;
+    ph += wr_surf_bend(u, x * R.surf_dir_x + z * R.surf_dir_z, t);
+    {   /* surfGroup() */
+        float a = R.surf_height + 0.5f, b = 3.0f * R.surf_height + 1.6f;
+        float n = (depth - a) / (b - a); n = n < 0.0f ? 0.0f : (n > 1.0f ? 1.0f : n);
+        float fr = ph + 0.25f - floorf(ph + 0.25f);
+        float m = (fr - 0.55f) / 0.45f; m = m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m);
+        float k = floorf(ph + 0.25f) + m * m * (3.0f - 2.0f * m);
+        float v = sinf(u * 0.22f + k * 2.4f + 1.9f * sinf(u * 0.047f + k * 4.1f));
+        float g = (v + 0.4f) / 1.25f; g = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
+        float s = wr_surf_short();
+        amp *= (1.0f - s * n * n * (3.0f - 2.0f * n)) * (1.0f - s + s * (0.05f + 1.15f * g * g * (3.0f - 2.0f * g)));
+    }
+    amp *= 0.72f + 0.28f * sinf(u * 0.057f + 2.0f * sinf(u * 0.023f + t * 0.11f));
+    return (1.3f * powf(0.5f + 0.5f * sinf(ph * 6.2831853f), 4.0f - 1.6f * wr_surf_short()) - 0.3f) * amp;
+}

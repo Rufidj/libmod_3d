@@ -71,6 +71,8 @@ void g3d_water_render_set_surf(float amount, float wavelength, float speed,
    waves feel the bottom they refract and turn to face the shore anyway, which is
    what real ones do. */
 void g3d_water_render_set_surf_wave(float height, float direction_deg);
+float g3d_water_surf_height(float x, float z);
+void g3d_water_set_curl(float amount);
 
 /* Underwater look while the camera is submerged: how far you can see, and how
    strong the shafts of sunlight are (0 = none). */
