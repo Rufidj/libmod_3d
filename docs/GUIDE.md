@@ -451,6 +451,12 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 |---|---|---|
 | `G3D_LOAD_GLTF` | `S`→I | Loads `.gltf`/`.glb` (mesh+PBR+skeleton+animations). The recommended path for characters. |
 | `G3D_LOAD_OBJ` | `S`→I | Loads Wavefront `.obj` (static). |
+| `G3D_LOAD_WLD` | `SIF`→I | Loads a DIV Games Studio 2 mode 8 map (`.wld`) as a static model: `(file, fpg, scale)`. The textures are the graphics of a BennuGD FPG (loaded with `fpg_load`) by code; `scale` = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m). Walls are raised on both sides, floors and ceilings from the wall graph. |
+| `G3D_WLD_FLAG_X` / `_Y` / `_Z` | `I`→F | Position of flag `n` of the last `.wld` (where the map's author placed things). |
+| `G3D_WLD_FLOOR` / `G3D_WLD_CEIL` | `FF`→F | Floor / ceiling height of the last `.wld` at `(x, z)`. |
+| `G3D_WLD_SKY_TEXTURE` | `I`→I | The background graphic of the last `.wld` from that FPG, as a texture for `G3D_SKY_SET_TEXTURE` (0 if none). |
+| `G3D_WLD_LIGHTS` | `FFFF`→I | Automatic lights in the covered rooms of the last `.wld`: `(strength, r, g, b)`; 0 = off, r,g,b 0 = warm white. Returns how many. |
+| `G3D_WLD_LIGHT_COUNT` | →I | How many of those lights there are. |
 | `G3D_LOAD_FBX` | `S`→I | Loads FBX (static/skinned/animated, via ufbx). |
 | `G3D_LOAD_MD3` | `S`→I | Loads MD3 models (Quake III). |
 | `G3D_LOAD_TR` | `S`→I | Loads a native Tomb Raider level (TR1–TR5); returns the level model. |

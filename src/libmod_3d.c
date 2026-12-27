@@ -536,6 +536,83 @@ int64_t g3d_model_load_obj_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[0]);
     return __r;
 }
+/* ---- DIV2 mode 8 maps (.wld): the textures are the graphics of a BennuGD FPG, by code ---- */
+static void *g3d_wld_texture_from_fpg(void *user, int code, int *w, int *h) {
+    int64_t fpg = *(int64_t *)user;
+    GRAPH *gr = bitmap_get(fpg, code);
+    if (!gr) return NULL;
+    SDL_Surface *s = (SDL_Surface *)gr->surface;
+    int locked = 0;
+#ifdef __BGD3__
+    if (!s) { s = (SDL_Surface *)bgc_gfx_bitmap_lock(gr); locked = s != NULL; }   /* the graphic only lives on the GPU */
+#endif
+    if (!s) return NULL;
+    SDL_Surface *c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0);    /* R,G,B,A bytes */
+#ifdef __BGD3__
+    if (locked) bgc_gfx_bitmap_unlock(gr);
+#endif
+    if (!c) return NULL;
+    int cw = c->w, ch = c->h;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)cw * ch * 4);
+    if (!rgba) { SDL_FreeSurface(c); return NULL; }
+    SDL_LockSurface(c);
+    for (int y = 0; y < ch; y++) {
+        memcpy(rgba + (size_t)y * cw * 4, (uint8_t *)c->pixels + (size_t)y * c->pitch, (size_t)cw * 4);
+        for (int x = 0; x < cw; x++) rgba[((size_t)y * cw + x) * 4 + 3] = 255;   /* map surfaces are opaque (colour 0 too) */
+    }
+    SDL_UnlockSurface(c);
+    SDL_FreeSurface(c);
+    char name[32]; snprintf(name, sizeof(name), "wld_fpg%d_%d", (int)fpg, code);
+    G3DTexture *t = g3d_texture_create_from_data(name, (uint32_t)cw, (uint32_t)ch, 4, rgba);
+    free(rgba);
+    if (!t) return NULL;
+    g3d_texture_upload_gpu(t);
+    *w = cw; *h = ch;
+    return t;
+}
+/* G3D_LOAD_WLD(file, fpg, scale): a DIV2 .wld as a static model; scale = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m) */
+int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *__S0 = (const char *)string_get(params[0]);
+    int64_t fpg = params[1];
+    G3DModel *m = g3d_wld_load(__S0, *(float *)&params[2], g3d_wld_texture_from_fpg, &fpg);
+    if (!m) g3d_load_failed(__func__, __S0);
+    string_discard(params[0]);
+    return m ? (int64_t)(intptr_t)m : -1;
+}
+static int64_t g3d_wld_flag_axis(int number, int axis) {
+    float v[3] = { 0, 0, 0 };
+    g3d_wld_flag(number, &v[0], &v[1], &v[2]);
+    return (int64_t) * (int32_t *)&v[axis];
+}
+int64_t g3d_wld_flag_x_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_flag_axis((int)params[0], 0); }
+int64_t g3d_wld_flag_y_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_flag_axis((int)params[0], 1); }
+int64_t g3d_wld_flag_z_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_flag_axis((int)params[0], 2); }
+int64_t g3d_wld_floor_bgd(INSTANCE *my, int64_t *params) {
+    float f = 0, c = 0;
+    g3d_wld_heights(*(float *)&params[0], *(float *)&params[1], &f, &c);
+    return (int64_t) * (int32_t *)&f;
+}
+int64_t g3d_wld_ceil_bgd(INSTANCE *my, int64_t *params) {
+    float f = 0, c = 0;
+    g3d_wld_heights(*(float *)&params[0], *(float *)&params[1], &f, &c);
+    return (int64_t) * (int32_t *)&c;
+}
+/* G3D_WLD_SKY_TEXTURE(fpg): the background graphic of the last .wld as a texture (for G3D_SKY_SET_TEXTURE); 0 if none */
+int64_t g3d_wld_sky_texture_bgd(INSTANCE *my, int64_t *params) {
+    int code = g3d_wld_sky_code();
+    if (code <= 0) return 0;
+    int64_t fpg = params[0];
+    int w = 0, h = 0;
+    void *t = g3d_wld_texture_from_fpg(&fpg, code, &w, &h);
+    return t ? (int64_t)(intptr_t)t : 0;
+}
+/* G3D_WLD_LIGHTS(strength, r, g, b): lights of the covered rooms of the last .wld (0 = off; r,g,b 0 = warm white) */
+int64_t g3d_wld_lights_bgd(INSTANCE *my, int64_t *params) {
+    g3d_wld_set_lights(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+    return g3d_wld_light_count();
+}
+int64_t g3d_wld_light_count_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_light_count(); }
 int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
