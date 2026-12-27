@@ -164,8 +164,12 @@ CMake wrapper (`CMakeLists.txt` + `libmod_3d.bgdn`) around this repository, whic
 
 ### 3b.1 Requirements
 
-- A desktop build (Linux or Windows) with OpenGL and the **SDL_gpu backend** of bgdcore. Static builds and Android
-  are skipped (CMake prints why and builds the rest of BennuGD3).
+- A desktop build (Linux or Windows) with OpenGL and the **SDL_gpu backend** of bgdcore. Static builds (consoles, web)
+  and Android are skipped: CMake prints why and builds the rest of BennuGD3. In a static build an empty `mod_3d` library is
+  left so the interpreter still links; a program that imports `libmod_3d` does not compile there.
+- Android is not supported yet. The engine draws with desktop OpenGL 3.3+/4.x or Vulkan; on Android it would need the
+  GLES 3 paths (used today by the BennuGD2 web and Vita builds) or BennuGD3's Vulkan renderer, and none of it has been
+  built or tested there. The PS5 uses the native C library instead (`bgd3c -t c`), not the static interpreter.
 - The same dependencies as in BennuGD2 (SDL2, SDL2_image, OpenGL); Jolt, Recast, etc. come from `third_party/`.
 - The submodule checked out: `git submodule update --init bgdmodules/libmod_3d/src`.
 
