@@ -1743,14 +1743,24 @@ void g3d_renderer_ssao_pass(void) {
 static struct { rhi_target *rt; G3DShaderProgram *csh; int pend; } g_rt_refl;
 static void rt_refl_composite_draw(void);
 
+/* the holes punched through the low clouds (g3d_cloud_hole), for every shader that samples them */
+static void set_cloud_holes(G3DShaderProgram *sh) {
+    const float *h = g3d_cloud_holes();
+    g3d_shader_set_vec4(sh, "uCloudHole0A", (Vec4){ h[0], h[1], h[2], h[3] });
+    g3d_shader_set_vec4(sh, "uCloudHole0B", (Vec4){ h[4], h[5], h[6], h[7] });
+    g3d_shader_set_vec4(sh, "uCloudHole1A", (Vec4){ h[8], h[9], h[10], h[11] });
+    g3d_shader_set_vec4(sh, "uCloudHole1B", (Vec4){ h[12], h[13], h[14], h[15] });
+}
+
 /* ---- world-space volumetric LOW clouds (fly-through, depth-aware) ---- */
 static const char *cloud_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uDepth;\n"
     "uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
-    "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbient; uniform float uTime;\n"
+    "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbient; uniform float uTime; uniform float uFrame;\n"
     G3D_CLOUD_GLSL
+    "float hgp(float c, float g){ float g2=g*g; return (1.0-g2)/pow(1.0+g2-2.0*g*c,1.5); }\n"
     "void main(){\n"
     "  vec2 uv = vUV;\n"
     "  vec4 nf = uInvViewProj*vec4(uv*2.0-1.0, 1.0, 1.0); vec3 far = nf.xyz/nf.w;\n"
@@ -1758,26 +1768,32 @@ static const char *cloud_frag =
     "  float sd = texture(uDepth, uv).r; float maxT;\n"
     "  if (sd < 1.0){ vec4 ns=uInvViewProj*vec4(uv*2.0-1.0, sd*2.0-1.0, 1.0); vec3 ws=ns.xyz/ns.w; maxT=length(ws-uCamPos); }\n"
     "  else maxT = 8000.0;\n"
-    "  float yb=uCloudBase-0.5*uCloudThick, yt=uCloudBase+1.8*uCloudThick;\n"
+    "  float yb=uCloudBase-0.3*uCloudThick, yt=uCloudBase+4.0*uCloudThick;\n"   /* towers reach ~3.65x */
     "  float T=1.0; vec3 scat=vec3(0.0);\n"
     "  if (abs(rd.y) > 1e-4){\n"
     "    float ta=(yb-uCamPos.y)/rd.y, tb=(yt-uCamPos.y)/rd.y;\n"
     "    float d0=max(min(ta,tb),0.0), d1=min(max(ta,tb),maxT);\n"
     "    if (d1>d0){\n"
-    "      int N=36; float dtS=(d1-d0)/float(N);\n"
-    "      float jit=h13(vec3(gl_FragCoord.xy,uTime))*dtS;\n"
+    "      int N=36+int(28.0*(1.0-abs(rd.y))); float dtS=(d1-d0)/float(N);\n"
+    /* interleaved gradient noise, a different offset every frame: the temporal pass adds them up */
+    "      float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));\n"
+    "      float jit=fract(ign+uFrame*0.618034)*dtS;\n"
     "      vec3 sunN=normalize(uSunDir); vec3 sunC=uSunColor*3.0;\n"
+    "      float cs=dot(rd,sunN); float phase=0.6+0.4*min(mix(hgp(cs,0.6),hgp(cs,-0.25),0.3),3.0);\n"   /* silver lining + a little back light */
     "      for(int i=0;i<N;i++){\n"
     "        float t=d0+(float(i)+0.5)*dtS+jit; vec3 p=uCamPos+rd*t;\n"
     "        float dens=lowCloudDensity(p);\n"
     "        if (dens>0.01){\n"
-    "          float ls=0.0; float lstep=uCloudThick*0.24;\n"
-    "          for(int j=0;j<3;j++) ls+=lowCloudDensity(p+sunN*lstep*float(j+1));\n"
-    "          float light=exp(-ls*0.9);\n"
-    "          float hg=0.5+0.5*pow(max(dot(rd,sunN),0.0),6.0);\n"
-    "          vec3 cc=uAmbient*0.7 + sunC*light*hg;\n"
-    "          float a=dens*dtS*0.05;\n"
-    "          scat += T*a*cc; T*=exp(-dens*dtS*0.05);\n"
+    /* light towards the sun in growing steps; Beer + a softer term for the light scattered many times
+       (without it the inside of a big cloud is black and flat); powder: thin edges hold less light */
+    "          float ls=0.0; float lstep=uCloudThick*0.08; float lt=0.0;\n"
+    "          for(int j=0;j<4;j++){ float st=lstep*float(j+1); lt+=st; ls+=lowCloudDensity(p+sunN*(lt-0.5*st))*st; }\n"
+    "          float light=max(exp(-ls*0.2), 0.16*exp(-ls*0.03));\n"
+    "          light*=0.45+0.55*(1.0-exp(-dens*6.0));\n"
+    "          float hh=clamp((p.y-yb)/(1.4*uCloudThick),0.0,1.0);\n"                   /* darker bases, bright tops */
+    "          vec3 cc=uAmbient*mix(0.45,1.1,hh*hh*(3.0-2.0*hh)) + sunC*light*phase*0.65 + vec3(6.0,2.2,0.6)*cloudHoleHeat(p);\n"
+    "          float a=1.0-exp(-dens*dtS*0.08);\n"                       /* energy-conserving step */
+    "          scat += T*a*cc; T*=1.0-a;\n"
     "          if (T<0.02) break;\n"
     "        }\n"
     "      }\n"
@@ -1785,6 +1801,29 @@ static const char *cloud_frag =
     "  }\n"
     "  F = vec4(scat, T);\n"                 /* blend GL_ONE, GL_SRC_ALPHA -> dst*T + scat */
     "}\n";
+
+/* Temporal accumulation of the clouds: this frame's raymarch (few steps, jittered) mixed with the history moved
+   to where it was last frame (reprojected at the cloud layer, or at the scene if it is closer), clamped to the
+   neighbourhood of this frame so nothing leaves a trail. Many frames of samples, at the cost of one. */
+static const char *cloud_temporal_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uCur; uniform sampler2D uHist; uniform sampler2D uDepth;\n"
+    "uniform mat4 uInvViewProj; uniform mat4 uPrevViewProj; uniform vec3 uCamPos;\n"
+    "uniform float uCloudMid; uniform vec2 uTexel; uniform float uHistOK;\n"
+    "void main(){\n"
+    "  vec4 cur=texture(uCur,vUV); vec4 mn=cur, mx=cur;\n"
+    "  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec4 s=texture(uCur,vUV+vec2(x,y)*uTexel); mn=min(mn,s); mx=max(mx,s); }\n"
+    "  vec4 nf=uInvViewProj*vec4(vUV*2.0-1.0,1.0,1.0); vec3 rd=normalize(nf.xyz/nf.w-uCamPos);\n"
+    "  float t=abs(rd.y)>1e-4 ? (uCloudMid-uCamPos.y)/rd.y : 4000.0; if (t<=0.0) t=4000.0;\n"
+    "  float sd=texture(uDepth,vUV).r;\n"
+    "  if (sd<1.0){ vec4 ns=uInvViewProj*vec4(vUV*2.0-1.0,sd*2.0-1.0,1.0); t=min(t,length(ns.xyz/ns.w-uCamPos)); }\n"
+    "  vec4 pc=uPrevViewProj*vec4(uCamPos+rd*t,1.0); vec2 puv=pc.xy/pc.w*0.5+0.5;\n"
+    "  float w=(uHistOK>0.5 && pc.w>0.0 && puv.x>0.0 && puv.y>0.0 && puv.x<1.0 && puv.y<1.0) ? 0.9 : 0.0;\n"
+    "  vec4 h=clamp(texture(uHist,puv),mn,mx);\n"
+    "  F=mix(cur,h,w);\n"
+    "}\n";
+static rhi_target *g_cl_hist[2]; static int g_cl_cur, g_cl_hist_ok; static Mat4 g_cl_prev_vp; static float g_cl_frame;
 
 /* Upscale composite: samples the half-res (scat,T) target; the GL_ONE,GL_SRC_ALPHA
    blend then does dst*T + scat, identical to the full-res path. */
@@ -1799,9 +1838,10 @@ void g3d_renderer_cloud_pass(void) {
     float cover, base, thick, speed;
     if (!g3d_sky_low_clouds(&cover, &base, &thick, &speed)) return;   /* off -> skip */
 
-    static G3DShaderProgram *sh = NULL, *csh = NULL;
+    static G3DShaderProgram *sh = NULL, *csh = NULL, *tsh = NULL;
     if (!sh)  { sh = g3d_shader_create(post_vert, cloud_frag); ensure_fs_quad(); }
     if (!csh) { csh = g3d_shader_create(post_vert, cloud_composite_frag); }
+    if (!tsh) { tsh = g3d_shader_create(post_vert, cloud_temporal_frag); }
     if (!sh || !csh) return;
 
     /* Half-res target (1/4 the pixels for the expensive raymarch). */
@@ -1816,15 +1856,19 @@ void g3d_renderer_cloud_pass(void) {
         g_renderer.cloud_fbo = rhi_gl_target_fbo(g_renderer.cloud_rt);
         g_renderer.cloud_tex = rhi_gl_texture_id(rhi_target_color(g_renderer.cloud_rt));
         g_renderer.cloud_w = hw; g_renderer.cloud_h = hh;
+        for (int k = 0; k < 2; k++) { rhi_target_destroy(g_cl_hist[k]); g_cl_hist[k] = rhi_target_create(&td); }
+        g_cl_hist_ok = 0;
     }
 
     Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
     if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
     Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
-    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 vp = mat4_multiply(proj, view);
+    Mat4 invvp = mat4_inverse(vp);
     Mat4 invview = mat4_inverse(view);
     Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);   /* world camera pos */
     float sdir[3], scol[3], amb[3];
+    g_cl_frame += 1.0f; if (g_cl_frame > 4096.0f) g_cl_frame = 0.0f;
     g3d_sky_get_sun(sdir, scol); g3d_sky_get_ambient(amb);
 
     /* Pass 1: raymarch into the half-res target (overwrite, no blend). */
@@ -1844,7 +1888,31 @@ void g3d_renderer_cloud_pass(void) {
     g3d_shader_set_float(sh, "uCloudSpeed", speed);
     g3d_shader_set_float(sh, "uCloudBase", base);
     g3d_shader_set_float(sh, "uCloudThick", thick);
+    g3d_shader_set_float(sh, "uFrame", g_cl_frame);
+    set_cloud_holes(sh);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+
+    /* Pass 1b: temporal accumulation into the history (ping-pong) */
+    rhi_target *acc = g_renderer.cloud_rt;
+    static int taa_on = -1;
+    if (taa_on < 0) { const char *e = getenv("G3D_CLOUD_TAA"); taa_on = (e && e[0] == '0') ? 0 : 1; }   /* 0: to compare */
+    if (taa_on && tsh && g_cl_hist[0] && g_cl_hist[1]) {
+        int prev = g_cl_cur, cur = 1 - g_cl_cur;
+        rhi_target_bind(g_cl_hist[cur]);
+        rhi_viewport(0, 0, hw, hh);
+        g3d_shader_use(tsh);
+        rhi_texture_bind(rhi_target_color(g_renderer.cloud_rt), 0); g3d_shader_set_int(tsh, "uCur", 0);
+        rhi_texture_bind(rhi_target_color(g_cl_hist[prev]), 1);    g3d_shader_set_int(tsh, "uHist", 1);
+        rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 2);   g3d_shader_set_int(tsh, "uDepth", 2);
+        g3d_shader_set_mat4(tsh, "uInvViewProj", invvp);
+        g3d_shader_set_mat4(tsh, "uPrevViewProj", g_cl_hist_ok ? g_cl_prev_vp : vp);
+        g3d_shader_set_vec3(tsh, "uCamPos", cam);
+        g3d_shader_set_float(tsh, "uCloudMid", base + 1.0f * thick);
+        g3d_shader_set_vec2(tsh, "uTexel", 1.0f / (float)hw, 1.0f / (float)hh);
+        g3d_shader_set_float(tsh, "uHistOK", g_cl_hist_ok ? 1.0f : 0.0f);
+        rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+        acc = g_cl_hist[cur]; g_cl_cur = cur; g_cl_hist_ok = 1; g_cl_prev_vp = vp;
+    }
 
     /* Pass 2: composite (bilinear upscale) into HDR with the cloud blend.
        HDR is at render size, so the viewport must be too. */
@@ -1853,7 +1921,7 @@ void g3d_renderer_cloud_pass(void) {
     rt_refl_composite_draw();                /* the wet ground reflection, below the clouds */
     rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);   /* dst*T + scat */
     g3d_shader_use(csh);
-    rhi_texture_bind(rhi_target_color(g_renderer.cloud_rt), 0); g3d_shader_set_int(csh, "uClouds", 0);
+    rhi_texture_bind(rhi_target_color(acc), 0); g3d_shader_set_int(csh, "uClouds", 0);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_blend(RHI_BLEND_NONE);
@@ -1961,7 +2029,7 @@ void g3d_renderer_rt_refl_pass(void) {
         g3d_sky_low_clouds(&cover, &base, &thick, &speed);
         g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f); g3d_shader_set_vec3(sh, "uSunDir", sun_toward);
         g3d_shader_set_float(sh, "uCloudCover", cover); g3d_shader_set_float(sh, "uCloudBase", base);
-        g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); }
+        g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); set_cloud_holes(sh); }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     /* 2: the blend over the scene is left pending: the clouds pass does it in its pass over the HDR (or
@@ -3377,6 +3445,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uCloudBase", base);
         g3d_shader_set_float(shader, "uCloudThick", thick);
         g3d_shader_set_float(shader, "uCloudSpeed", speed);
+        set_cloud_holes(shader);
     }
 
     /* Extra point / spot lights: with the cluster grid (the view of this draw is the main camera's), each pixel walks

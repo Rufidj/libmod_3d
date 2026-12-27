@@ -664,15 +664,23 @@ int   g3d_rigidbody_grounded(int id) {
     return g_ps->GetBodyInterface().IsActive(g_rb[id].id) ? 0 : 1;   /* asleep ~ at rest */
 }
 
-/* orientation as engine Euler (replicates libmod_3d_math.c quat_to_euler so the
-   result matches g3d_entity_set_rotation exactly, like the custom backend) */
+/* orientation as engine Euler: the same as libmod_3d_math.c quat_to_euler (order Yaw(Y)*Pitch(X)*Roll(Z)), so the
+   result goes straight into g3d_entity_set_rotation. It used the aerospace ZYX convention (roll around X), which
+   only looked right on cubes and spheres: a long body (a wagon, a log) tipped on its side was drawn standing on
+   its end, half under the ground. */
 static void jrb_euler(int id, float *pitch, float *yaw, float *roll) {
     Quat q = jrb_rot(id);
     float x = q.GetX(), y = q.GetY(), z = q.GetZ(), w = q.GetW();
-    *roll  = std::atan2(2.0f*(w*x + y*z), 1.0f - 2.0f*(x*x + y*y));
-    float sinp = 2.0f*(w*y - z*x);
-    *pitch = std::fabs(sinp) >= 1.0f ? std::copysign(1.57079633f, sinp) : std::asin(sinp);
-    *yaw   = std::atan2(2.0f*(w*z + x*y), 1.0f - 2.0f*(y*y + z*z));
+    float sp = 2.0f * (w * x - y * z);
+    if (sp > 1.0f) sp = 1.0f; else if (sp < -1.0f) sp = -1.0f;
+    *pitch = std::asin(sp);
+    if (std::fabs(sp) > 0.99999f) {                 /* gimbal lock: the whole horizontal turn is read as yaw */
+        *yaw  = std::atan2(-2.0f * (x * z - w * y), 1.0f - 2.0f * (x * x + z * z));
+        *roll = 0.0f;
+    } else {
+        *yaw  = std::atan2(2.0f * (x * z + w * y), 1.0f - 2.0f * (x * x + y * y));
+        *roll = std::atan2(2.0f * (x * y + w * z), 1.0f - 2.0f * (x * x + z * z));
+    }
 }
 float g3d_rigidbody_angle_x(int id) { if(!jrb_ok(id))return 0.0f; float p,y,r; jrb_euler(id,&p,&y,&r); return p; }
 float g3d_rigidbody_angle_y(int id) { if(!jrb_ok(id))return 0.0f; float p,y,r; jrb_euler(id,&p,&y,&r); return y; }
@@ -685,6 +693,13 @@ static Vec3 jrb_render(int id) {
     return Vec3((float)p.GetX() - off.GetX(), (float)p.GetY() - off.GetY(), (float)p.GetZ() - off.GetZ());
 }
 float g3d_rigidbody_render_x(int id) { return jrb_ok(id) ? jrb_render(id).GetX() : 0.0f; }
+int g3d_rigidbody_get_transform(int id, float pos[3], float quat[4]) {
+    if (!jrb_ok(id)) return 0;
+    Vec3 p = jrb_render(id); Quat q = jrb_rot(id);
+    pos[0] = p.GetX(); pos[1] = p.GetY(); pos[2] = p.GetZ();
+    quat[0] = q.GetX(); quat[1] = q.GetY(); quat[2] = q.GetZ(); quat[3] = q.GetW();
+    return 1;
+}
 float g3d_rigidbody_render_y(int id) { return jrb_ok(id) ? jrb_render(id).GetY() : 0.0f; }
 float g3d_rigidbody_render_z(int id) { return jrb_ok(id) ? jrb_render(id).GetZ() : 0.0f; }
 

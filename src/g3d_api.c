@@ -1092,6 +1092,18 @@ int64_t g3d_material_set_emissive(int material_id, float r, float g, float b) {
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b) {
     return g3d_entity_impl_set_part_emissive((int)root, name, r, g, b);
 }
+/* The entity takes the place and orientation of a rigid body (render position + quaternion): one call per frame,
+   and no Euler angles, which near 90 degrees of pitch wobble (a long thing lying on its side). */
+int64_t g3d_entity_follow_body(int64_t entity, int64_t body) {
+    float p[3], q[4];
+    if (!g3d_rigidbody_get_transform((int)body, p, q)) return 0;
+    g3d_entity_impl_set_position((int)entity, p[0], p[1], p[2]);
+    return g3d_entity_impl_set_rotation_quat((int)entity, q[0], q[1], q[2], q[3]);
+}
+/* Charring of those pieces after a fire or an explosion (0 = as they were .. 1 = soot); see entity.c */
+int64_t g3d_entity_set_part_burnt(int64_t root, const char *name, float amount) {
+    return g3d_entity_impl_set_part_burnt((int)root, name, amount);
+}
 /* Wheels: spin (rolling) and steering of the pieces of a spawned model, in radians; see entity.c */
 /* Rotation of pieces around any axis and pivot (steering wheel, gauge needles...), in radians; see entity.c */
 int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang) {

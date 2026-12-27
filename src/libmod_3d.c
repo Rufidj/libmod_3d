@@ -943,6 +943,13 @@ int64_t g3d_entity_set_part_emissive_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[1]);
     return __r;
 }
+int64_t g3d_entity_follow_body_bgd(INSTANCE *my, int64_t *params) { return g3d_entity_follow_body(params[0], params[1]); }
+int64_t g3d_entity_set_part_burnt_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_entity_set_part_burnt(params[0], __S1, *(float *)&params[2]);
+    string_discard(params[1]);
+    return __r;
+}
 int64_t g3d_physics_body_create_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_physics_body_create(params[0], params[1], *(float *)&params[2], *(float *)&params[3]);
     return __r;
@@ -992,6 +999,11 @@ int64_t g3d_sky_set_clouds_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params) {
     g3d_sky_set_low_clouds(*(float *)&params[0], *(float *)&params[1],
                            *(float *)&params[2], *(float *)&params[3]);
+    return 1;
+}
+int64_t g3d_cloud_hole_bgd(INSTANCE *my, int64_t *params) {
+    float f[8]; for (int i = 0; i < 8; i++) f[i] = *(float *)&params[i + 1];
+    g3d_cloud_hole((int)params[0], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
     return 1;
 }
 int64_t g3d_sky_set_texture_bgd(INSTANCE *my, int64_t *params) {
@@ -1235,6 +1247,10 @@ int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params) {
     return g3d_decal_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
                          *(float *)&params[5], *(float *)&params[6], *(float *)&params[7], *(float *)&params[8], *(float *)&params[9],
                          *(float *)&params[10], *(float *)&params[11]);
+}
+int64_t g3d_decal_add_round_bgd(INSTANCE *my, int64_t *params) {
+    float f[12]; for (int i = 0; i < 12; i++) f[i] = *(float *)&params[i];
+    return g3d_decal_add_round(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
 }
 int64_t g3d_decal_clear_bgd(INSTANCE *my, int64_t *params) { g3d_decal_clear(); return 1; }
 int64_t g3d_decal_count_bgd(INSTANCE *my, int64_t *params) { return g3d_decal_count(); }

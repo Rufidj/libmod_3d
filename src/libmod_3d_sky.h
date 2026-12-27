@@ -33,6 +33,10 @@ void g3d_sky_set_low_clouds(float cover, float base, float thick, float speed);
 
 /* Accessors used by the renderer's volumetric pass and the scene shader (cloud shadows). */
 int  g3d_sky_low_clouds(float *cover, float *base, float *thick, float *speed);
+/* A hole through the low clouds: a tube (x0,y0,z0)-(x1,y1,z1) of 'radius' (0 = none), 'heat' = glow of its edges.
+   Slots 0 and 1. g3d_cloud_holes(): the 16 floats (per slot: x0 y0 z0 radius x1 y1 z1 heat) for the shaders. */
+void g3d_cloud_hole(int slot, float x0, float y0, float z0, float x1, float y1, float z1, float radius, float heat);
+const float *g3d_cloud_holes(void);
 void g3d_sky_get_sun(float dir[3], float col[3]);
 void g3d_sky_get_ambient(float amb[3]);
 

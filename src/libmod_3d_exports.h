@@ -273,6 +273,8 @@ int64_t g3d_material_set_metallic_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_emissive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_set_part_burnt_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_entity_follow_body_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_turn_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_entity_dent_bgd(INSTANCE *my, int64_t *params);
@@ -297,6 +299,7 @@ int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_gradient_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_clouds_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloud_hole_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_enabled_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_mouse_capture_bgd(INSTANCE *my, int64_t *params);
@@ -537,6 +540,7 @@ int64_t g3d_set_heat_haze_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_jolt_ground_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_fx_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_add_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_decal_add_round_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_decal_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_nav_set_sources_bgd(INSTANCE *my, int64_t *params);
@@ -858,6 +862,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_ROUGHNESS", "IF", TYPE_INT, g3d_material_set_roughness_bgd),
     FUNC("G3D_MATERIAL_SET_EMISSIVE", "IFFF", TYPE_INT, g3d_material_set_emissive_bgd),
     FUNC("G3D_ENTITY_SET_PART_EMISSIVE", "ISFFF", TYPE_INT, g3d_entity_set_part_emissive_bgd),
+    FUNC("G3D_ENTITY_SET_PART_BURNT", "ISF", TYPE_INT, g3d_entity_set_part_burnt_bgd),
+    FUNC("G3D_ENTITY_FOLLOW_BODY", "II", TYPE_INT, g3d_entity_follow_body_bgd),
     FUNC("G3D_ENTITY_SET_PART_TURN", "ISFF", TYPE_INT, g3d_entity_set_part_turn_bgd),
     FUNC("G3D_ENTITY_SET_PART_AXIS", "ISFFFFFFF", TYPE_INT, g3d_entity_set_part_axis_bgd),
     FUNC("G3D_ENTITY_DENT", "ISFFFFFFFFF", TYPE_INT, g3d_entity_dent_bgd),
@@ -874,6 +880,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SKY_SET_GRADIENT", "FFFFFF", TYPE_INT, g3d_sky_set_gradient_bgd),
     FUNC("G3D_SKY_SET_CLOUDS", "FF", TYPE_INT, g3d_sky_set_clouds_bgd),
     FUNC("G3D_SKY_SET_LOW_CLOUDS", "FFFF", TYPE_INT, g3d_sky_set_low_clouds_bgd),
+    FUNC("G3D_CLOUD_HOLE", "IFFFFFFFF", TYPE_INT, g3d_cloud_hole_bgd),
     FUNC("G3D_CHAR_CREATE", "FFFFF", TYPE_INT, g3d_char_create_bgd),
     FUNC("G3D_CHAR_DESTROY", "I", TYPE_INT, g3d_char_destroy_bgd),
     FUNC("G3D_CHAR_MOVE", "IFF", TYPE_INT, g3d_char_move_bgd),
@@ -1045,6 +1052,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_FX_EXPLOSION", "FFFF", TYPE_INT, g3d_fx_explosion_bgd),   /* x, y, z, size (1 = a car) */
     FUNC("G3D_SET_HEAT_HAZE", "I", TYPE_INT, g3d_set_heat_haze_bgd),   /* 0 = no shimmering air over fires */
     FUNC("G3D_DECAL_ADD", "FFFFFFFFFFFF", TYPE_INT, g3d_decal_add_bgd),
+    FUNC("G3D_DECAL_ADD_ROUND", "FFFFFFFFFFFF", TYPE_INT, g3d_decal_add_round_bgd),
     FUNC("G3D_DECAL_CLEAR", "", TYPE_INT, g3d_decal_clear_bgd),
     FUNC("G3D_DECAL_COUNT", "", TYPE_INT, g3d_decal_count_bgd),
     FUNC("G3D_NAV_SET_SOURCES", "I", TYPE_INT, g3d_nav_set_sources_bgd),

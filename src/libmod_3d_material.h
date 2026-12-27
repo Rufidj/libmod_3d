@@ -59,7 +59,8 @@ typedef struct {
     int active;
     int from_spawn; /* 1 = created by g3d_model_spawn: freed when the scene of its entities is destroyed */
     float emissive[3]; /* emissive light (linear, added to the mesh's): headlights, tail lights, neons */
-    int emis_own;      /* 1 = a piece's own copy (g3d_entity_impl_set_part_emissive) */
+    int emis_own;      /* 1 = a piece's own copy (g3d_entity_impl_set_part_emissive / _burnt) */
+    float orig_color[3], orig_metallic, orig_roughness;   /* that copy's values before any burn */
 } G3DMaterial;
 
 typedef struct G3DSplatSet { void *map; void *layer[4]; float scale; } G3DSplatSet;

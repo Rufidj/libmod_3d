@@ -159,6 +159,7 @@ static struct {
     float cloud_speed;
     float low_cover;          /* world-space low layer you can fly through (0 = off) */
     float low_base, low_thick, low_speed;
+    float hole[2][8];         /* g3d_cloud_hole: x0 y0 z0 radius  x1 y1 z1 heat */
     float sun_dir[3], sun_col[3];   /* cached from the directional light each frame */
 } g_sky = {0};
 
@@ -215,6 +216,16 @@ void g3d_sky_set_low_clouds(float cover, float base, float thick, float speed) {
     g_sky.low_thick = thick > 1.0f ? thick : 1.0f;
     g_sky.low_speed = speed > 0.0f ? speed : 1.0f;
 }
+
+/* A hole punched through the low clouds: a tube from (x0,y0,z0) to (x1,y1,z1), 'radius' meters (0 = closes it),
+   'heat' > 0 makes its edges glow orange (what a fireball leaves behind). Two slots. */
+void g3d_cloud_hole(int slot, float x0, float y0, float z0, float x1, float y1, float z1, float radius, float heat) {
+    if (slot < 0 || slot > 1) return;
+    float *h = g_sky.hole[slot];
+    h[0] = x0; h[1] = y0; h[2] = z0; h[3] = radius > 0.0f ? radius : 0.0f;
+    h[4] = x1; h[5] = y1; h[6] = z1; h[7] = heat > 0.0f ? heat : 0.0f;
+}
+const float *g3d_cloud_holes(void) { return &g_sky.hole[0][0]; }
 
 /* accessors for the renderer's volumetric cloud pass + the scene shader's cloud shadow */
 int  g3d_sky_low_clouds(float *cover, float *base, float *thick, float *speed) {

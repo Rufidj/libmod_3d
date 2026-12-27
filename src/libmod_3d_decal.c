@@ -33,8 +33,8 @@ static float reloj(void) {                     /* the current one even if this f
     return (float)g_dc_t;
 }
 
-int g3d_decal_add(float x, float y, float z, float pitch, float yaw, float width, float length,
-                  float r, float g, float b, float alpha, float life) {
+static int decal_put(float x, float y, float z, float pitch, float yaw, float width, float length,
+                     float r, float g, float b, float alpha, float life, float shape) {
     if (!g_dc_buf) { g_dc_buf = (float *)calloc((size_t)G3D_DECAL_MAX * DQ, sizeof(float)); if (!g_dc_buf) return -1; }
     int s = g_dc_head; g_dc_head = (g_dc_head + 1) % G3D_DECAL_MAX;
     if (g_dc_used < G3D_DECAL_MAX) g_dc_used++;
@@ -50,11 +50,24 @@ int g3d_decal_add(float x, float y, float z, float pitch, float yaw, float width
         o[0] = p.x; o[1] = p.y; o[2] = p.z;
         o[3] = r; o[4] = g; o[5] = b; o[6] = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
         o[7] = t; o[8] = g_dc_vida[s];
-        o[9] = cx[k] + 0.5f; o[10] = cz[k] + 0.5f; o[11] = 0.0f;
+        o[9] = cx[k] + 0.5f; o[10] = cz[k] + 0.5f; o[11] = shape;
     }
     if (s < g_dc_sucio_min) g_dc_sucio_min = s;
     if (s > g_dc_sucio_max) g_dc_sucio_max = s;
     return s + 1;
+}
+
+int g3d_decal_add(float x, float y, float z, float pitch, float yaw, float width, float length,
+                  float r, float g, float b, float alpha, float life) {
+    return decal_put(x, y, z, pitch, yaw, width, length, r, g, b, alpha, life, 0.0f);
+}
+
+/* Round with a ragged edge, darker in the middle; each one gets its own edge (the fraction carries a seed). */
+int g3d_decal_add_round(float x, float y, float z, float pitch, float yaw, float width, float length,
+                        float r, float g, float b, float alpha, float life) {
+    static unsigned int seed = 0x9e3779b9u;
+    seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+    return decal_put(x, y, z, pitch, yaw, width, length, r, g, b, alpha, life, 1.0f + (float)(seed % 1000u) / 1001.0f);
 }
 
 void g3d_decal_clear(void) {
@@ -75,21 +88,29 @@ static const char *dc_vert =
     "#version 330 core\n"
     "layout(location=0) in vec3 aPos; layout(location=1) in vec4 aTinte; layout(location=2) in vec2 aT; layout(location=3) in vec3 aUV;\n"
     "uniform mat4 uVP; uniform float uTime; uniform vec3 uCam; uniform vec3 uFog;\n"   /* fog: on, start, end */
-    "out vec4 vTinte; out vec2 vUV;\n"
+    "out vec4 vTinte; out vec2 vUV; out float vShape;\n"
     "void main(){\n"
     "  float edad = uTime - aT.x;\n"
     "  float a = aTinte.a;\n"
     "  if (aT.y > 0.0) a *= clamp(2.0 * (1.0 - edad / aT.y), 0.0, 1.0);\n"    /* the second half of its life fades out */
     "  if (uFog.x > 0.5) a *= clamp((uFog.z - distance(aPos, uCam)) / max(uFog.z - uFog.y, 0.001), 0.0, 1.0);\n"
-    "  vTinte = vec4(aTinte.rgb, a); vUV = aUV.xy;\n"
+    "  vTinte = vec4(aTinte.rgb, a); vUV = aUV.xy; vShape = aUV.z;\n"
     "  gl_Position = a > 0.002 ? uVP * vec4(aPos, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);\n"   /* expired: off screen */
     "}\n";
 static const char *dc_frag =
     "#version 330 core\n"
-    "in vec4 vTinte; in vec2 vUV; out vec4 F;\n"
+    "in vec4 vTinte; in vec2 vUV; in float vShape; out vec4 F;\n"
     "void main(){\n"
-    "  vec2 b = min(vUV, 1.0 - vUV);\n"                       /* soft edges: no straight cuts at the ends */
-    "  float a = vTinte.a * smoothstep(0.0, 0.12, b.x) * smoothstep(0.0, 0.06, b.y);\n"
+    "  float a;\n"
+    "  if (vShape < 0.5) {\n"                                 /* strip: soft edges, no straight cuts at the ends */
+    "    vec2 b = min(vUV, 1.0 - vUV);\n"
+    "    a = vTinte.a * smoothstep(0.0, 0.12, b.x) * smoothstep(0.0, 0.06, b.y);\n"
+    "  } else {\n"                                            /* round: ragged edge (per-decal seed), denser inside */
+    "    vec2 p = vUV * 2.0 - 1.0; float d = length(p); float an = atan(p.y, p.x); float sd = fract(vShape) * 40.0;\n"
+    "    float e = 0.80 + 0.09 * sin(an * 5.0 + sd) + 0.06 * sin(an * 11.0 + sd * 1.7) + 0.04 * sin(an * 23.0 + sd * 2.3);\n"
+    "    float streak = 0.5 + 0.5 * sin(an * 17.0 + sd * 3.1);\n"   /* rays thrown out by the blast */
+    "    a = vTinte.a * (1.0 - smoothstep(e - 0.25 - 0.15 * streak, e + 0.03, d)) * (1.0 - 0.35 * d);\n"
+    "  }\n"
     "  F = vec4(mix(vec3(1.0), vTinte.rgb, a), 1.0);\n"      /* blend: destination * F (the destination alpha is not touched) */
     "}\n";
 

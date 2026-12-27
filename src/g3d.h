@@ -179,6 +179,8 @@ int64_t g3d_material_set_metallic(int material_id, float value);
 int64_t g3d_material_set_roughness(int material_id, float value);
 int64_t g3d_material_set_emissive(int material_id, float r, float g, float b);
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b);
+int64_t g3d_entity_set_part_burnt(int64_t root, const char *name, float amount);
+int64_t g3d_entity_follow_body(int64_t entity, int64_t body);
 int64_t g3d_entity_set_part_turn(int64_t root, const char *name, float spin, float steer);
 int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
 int64_t g3d_entity_dent(int64_t root, const char *name, float x, float y, float z, float dx, float dy, float dz, float radius, float depth, float wrinkles);

@@ -657,6 +657,14 @@ float g3d_rigidbody_angle_z(int id) { if(id<0||id>=MAX_BODIES||!g_bodies[id].act
 /* Placement for a bottom-origin model (feet at the model origin, e.g. loaded via
    g3d_model_spawn): centre - R*(0,hy,0). Puts the model's centre at the body
    centre so it rests on the ground AND tumbles about its centre. */
+int g3d_rigidbody_get_transform(int id, float pos[3], float quat[4]) {
+    if (id < 0 || id >= MAX_BODIES || !g_bodies[id].active) return 0;
+    G3DBody *b = &g_bodies[id];
+    Vec3 o = quat_rotate_vec3(b->orient, vec3_make(b->ox, b->oy, b->oz));
+    pos[0] = b->px - o.x; pos[1] = b->py - o.y; pos[2] = b->pz - o.z;
+    quat[0] = b->orient.x; quat[1] = b->orient.y; quat[2] = b->orient.z; quat[3] = b->orient.w;
+    return 1;
+}
 float g3d_rigidbody_render_x(int id) { if(id<0||id>=MAX_BODIES||!g_bodies[id].active)return 0.0f; G3DBody*b=&g_bodies[id]; Vec3 o=quat_rotate_vec3(b->orient, vec3_make(b->ox,b->oy,b->oz)); return b->px - o.x; }
 float g3d_rigidbody_render_y(int id) { if(id<0||id>=MAX_BODIES||!g_bodies[id].active)return 0.0f; G3DBody*b=&g_bodies[id]; Vec3 o=quat_rotate_vec3(b->orient, vec3_make(b->ox,b->oy,b->oz)); return b->py - o.y; }
 float g3d_rigidbody_render_z(int id) { if(id<0||id>=MAX_BODIES||!g_bodies[id].active)return 0.0f; G3DBody*b=&g_bodies[id]; Vec3 o=quat_rotate_vec3(b->orient, vec3_make(b->ox,b->oy,b->oz)); return b->pz - o.z; }

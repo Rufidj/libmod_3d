@@ -102,7 +102,10 @@ void g3d_fx_frame_lights(Vec3 cam) {
         L->pos = vec3_make(b->x, b->y + b->size * (0.6f + age), b->z);
         L->dir = vec3_make(0, -1, 0);
         L->col[0] = 1.0f; L->col[1] = 0.62f - 0.2f * age / BOOM_LIFE; L->col[2] = 0.28f - 0.15f * age / BOOM_LIFE;
-        L->intensity = 12.0f * b->size * expf(-age * 5.0f) + 1.5f * b->size * (1.0f - age / BOOM_LIFE);
+        /* the range already grows with the size: with the intensity growing as much, a big one (a depot, a comet)
+           left the whole screen white for a second. sqrt: the same for size 1, a third for size 7 */
+        float si = sqrtf(b->size);
+        L->intensity = 12.0f * si * expf(-age * 5.0f) + 1.5f * si * (1.0f - age / BOOM_LIFE);
         L->range = 10.0f + 12.0f * b->size; L->cone = 0.0f;
     }
 }

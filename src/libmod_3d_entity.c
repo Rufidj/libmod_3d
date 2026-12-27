@@ -204,6 +204,17 @@ int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float ro
     return 1;
 }
 
+/* Rotation straight from a quaternion (x, y, z, w): what a physics body gives, without going through Euler angles. */
+int g3d_entity_impl_set_rotation_quat(int entity_id, float x, float y, float z, float w) {
+    G3DEntity *entity = g3d_entity_impl_get(entity_id);
+    if (!entity)
+        return 0;
+    Quat q; q.x = x; q.y = y; q.z = z; q.w = w;
+    entity->rotation = quat_normalize(q);
+    entity->world_matrix_dirty = 1;
+    return 1;
+}
+
 int g3d_entity_impl_set_collider(int entity_id, int solid) {
     G3DEntity *e = g3d_entity_impl_get(entity_id);
     if (!e) return 0;
@@ -504,25 +515,51 @@ static PartCache *part_find(int root, const char *name) {
     return pc;
 }
 
+/* The piece's own copy of its material (made once; shared materials are not touched). */
+static G3DMaterial *part_own_material(G3DEntity *e) {
+    G3DMaterial *m = g3d_material_impl_get(e->material_id);
+    if (m && m->emis_own) return m;
+    int nm = g3d_material_impl_create();
+    G3DMaterial *c = g3d_material_impl_get(nm);
+    if (!c) return NULL;
+    m = g3d_material_impl_get(e->material_id);   /* (the pool does not move, but just in case) */
+    if (m) { *c = *m; c->id = nm; c->active = 1; }
+    c->from_spawn = 1; c->emis_own = 1;
+    c->orig_color[0] = c->color[0]; c->orig_color[1] = c->color[1]; c->orig_color[2] = c->color[2];
+    c->orig_metallic = c->metallic; c->orig_roughness = c->roughness;
+    e->material_id = nm;
+    return c;
+}
+
 int g3d_entity_impl_set_part_emissive(int root, const char *name, float r, float g, float b) {
     if (root < 0 || root >= g_entity_count || !g_entities[root].active) return 0;
     int n = 0;
     PartCache *pc = part_find(root, name ? name : "");
     int cnt = pc->n < 0 ? -pc->n : pc->n;
     for (int k = 0; k < cnt; k++) {
-        G3DEntity *e = &g_entities[pc->ids[k]];
-        G3DMaterial *m = g3d_material_impl_get(e->material_id);
-        if (!m || !m->emis_own) {               /* own copy of the material (once) */
-            int nm = g3d_material_impl_create();
-            G3DMaterial *c = g3d_material_impl_get(nm);
-            if (!c) continue;
-            m = g3d_material_impl_get(e->material_id);   /* (the pool does not move, but just in case) */
-            if (m) { *c = *m; c->id = nm; c->active = 1; }
-            c->from_spawn = 1; c->emis_own = 1;
-            e->material_id = nm;
-            m = c;
-        }
+        G3DMaterial *m = part_own_material(&g_entities[pc->ids[k]]);
+        if (!m) continue;
         m->emissive[0] = r > 0.0f ? r : 0.0f; m->emissive[1] = g > 0.0f ? g : 0.0f; m->emissive[2] = b > 0.0f ? b : 0.0f;
+        n++;
+    }
+    return n;
+}
+
+/* Burns the pieces 'name' of a spawned model: 0 = as they were ... 1 = charred (almost black soot, rough, no shine).
+   Works from the original values, so it can go up little by little or back to 0. */
+int g3d_entity_impl_set_part_burnt(int root, const char *name, float amount) {
+    if (root < 0 || root >= g_entity_count || !g_entities[root].active) return 0;
+    float a = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    static const float soot[3] = { 0.035f, 0.030f, 0.026f };
+    int n = 0;
+    PartCache *pc = part_find(root, name ? name : "");
+    int cnt = pc->n < 0 ? -pc->n : pc->n;
+    for (int k = 0; k < cnt; k++) {
+        G3DMaterial *m = part_own_material(&g_entities[pc->ids[k]]);
+        if (!m) continue;
+        for (int c = 0; c < 3; c++) m->color[c] = m->orig_color[c] + (soot[c] - m->orig_color[c]) * a;
+        m->metallic = m->orig_metallic * (1.0f - a);
+        m->roughness = m->orig_roughness + (0.95f - m->orig_roughness) * a;
         n++;
     }
     return n;
