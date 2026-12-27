@@ -643,11 +643,19 @@ static float wf_substep(float h) {
             /* Nothing flows out of solid rock. */
             if (W.obst && W.obst[c]) { W.fL[c] = W.fR[c] = W.fT[c] = W.fB[c] = 0.0f; continue; }
 
-            float hc = W.route[c] + dc;
-            float sL = (i > 0)     ? (W.route[c - 1] + W.d[c - 1]) : W.route[c];
-            float sR = (i < S - 1) ? (W.route[c + 1] + W.d[c + 1]) : W.route[c];
-            float sT = (j > 0)     ? (W.route[c - S] + W.d[c - S]) : W.route[c];
-            float sB = (j < S - 1) ? (W.route[c + S] + W.d[c + S]) : W.route[c];
+            /* Under the sea the pits of the ground are already full: the surface there is ground plus depth. Adding the
+               depth to the routing height, which fills them in, would pile the sea up into a wall of water. */
+#define WF_GROUND(k) ((has_sea && W.terr[k] < W.sea) ? W.terr[k] : W.route[k])
+            float own = WF_GROUND(c);
+            float hc = own + dc;
+            /* With a sea, what lies past the map edge is sea, not dry ground: draining into it there would leave a
+               step between the field and the ocean drawn around it. */
+            float off = (has_sea && W.sea > own) ? W.sea : own;
+            float sL = (i > 0)     ? (WF_GROUND(c - 1) + W.d[c - 1]) : off;
+            float sR = (i < S - 1) ? (WF_GROUND(c + 1) + W.d[c + 1]) : off;
+            float sT = (j > 0)     ? (WF_GROUND(c - S) + W.d[c - S]) : off;
+            float sB = (j < S - 1) ? (WF_GROUND(c + S) + W.d[c + S]) : off;
+#undef WF_GROUND
 
             float acc = h * WF_GRAVITY;
             float nL = (W.fL[c] + acc * (hc - sL)) * damp; if (nL < 0.0f) nL = 0.0f;

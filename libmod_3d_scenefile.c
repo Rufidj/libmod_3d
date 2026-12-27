@@ -124,6 +124,8 @@ int g3d_scene_set_terrain_collider(G3DMesh *m) {
     g_scene_H = H;
     g_scene_side = side;
     g_scene_ws = m->terrain_world_size > 0.0f ? m->terrain_world_size : 400.0f;
+    /* a water field already built over the previous relief has to follow this one */
+    if (g3d_waterfield_active()) g3d_waterfield_set_terrain(g_scene_H);
     return 1;
 }
 
