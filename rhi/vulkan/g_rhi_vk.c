@@ -862,7 +862,7 @@ static int vk_spv_autogen(const rhi_program_desc *d, const char *dir) {
     const char *td = getenv("TEMP"); snprintf(tmp, sizeof(tmp), "%s\\bgd_spv_%s", td ? td : ".", key + 80);
     { char c[512]; snprintf(c, sizeof(c), "mkdir \"%s\" 2>nul", tmp); system(c); }
 #else
-    snprintf(tmp, sizeof(tmp), "/tmp/bgd_spv_%d_%s", (int)getpid(), key + 80); mkdir(tmp, 0700);
+    const char *td = getenv("TMPDIR"); snprintf(tmp, sizeof(tmp), "%s/bgd_spv_%d_%s", td && *td ? td : "/tmp", (int)getpid(), key + 80); mkdir(tmp, 0700);
 #endif
     char path[600];
     for (int i = 0; i < 5; i++) {
@@ -878,7 +878,8 @@ static int vk_spv_autogen(const rhi_program_desc *d, const char *dir) {
 #ifdef _WIN32
     snprintf(cmd, sizeof(cmd), "python \"%s\" \"%s\" \"%s\" >nul 2>&1", conv, tmp, dir);
 #else
-    snprintf(cmd, sizeof(cmd), "python3 '%s' '%s' '%s' >/dev/null 2>&1; rm -rf '%s'", conv, tmp, dir, tmp);
+    if (getenv("G3D_SPV_KEEP")) snprintf(cmd, sizeof(cmd), "python3 '%s' '%s' '%s' >>'%s/convert.log' 2>&1", conv, tmp, dir, tmp);
+    else snprintf(cmd, sizeof(cmd), "python3 '%s' '%s' '%s' >/dev/null 2>&1; rm -rf '%s'", conv, tmp, dir, tmp);
 #endif
     rhi_log(3, "VK: compiling program %s to SPIR-V in %s\n", key, dir);
     system(cmd);
