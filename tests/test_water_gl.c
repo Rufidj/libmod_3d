@@ -220,6 +220,9 @@ int main(void) {
     g3d_water_render_shutdown();
     g3d_waterfield_shutdown();
     g3d_waterfield_init(terr, S, WS);
+    /* The waves follow the effects clock: freeze it so both captures share the
+       same phase (a slow software rasterizer lets seconds pass between them). */
+    g3d_set_time_scale(0.0f);
 
     g3d_waterfield_set_sea_level(-1.0f);
     g3d_waterfield_settle(2.0f);
@@ -238,6 +241,7 @@ int main(void) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     g3d_water_render(cam, 0);
     glReadPixels(0, 0, VW, VH, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    g3d_set_time_scale(1.0f);
 
     long differing = 0;
     for (int i = 0; i < VW * VH; i++) {
