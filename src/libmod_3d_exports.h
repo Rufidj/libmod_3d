@@ -26,6 +26,23 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     { "OS_VITA",                TYPE_QWORD, 1008},
 #endif
 
+    /* id 0 in the destroy functions */
+    {"ALL_CAMERA",          TYPE_INT,   0},
+    {"ALL_LIGHT",           TYPE_INT,   0},
+    {"ALL_ENTITY",          TYPE_INT,   0},
+    {"ALL_MATERIAL",        TYPE_INT,   0},
+    {"ALL_SCENE",           TYPE_INT,   0},
+    {"ALL_SPRITE",          TYPE_INT,   0},
+    {"ALL_ANIMATOR",        TYPE_INT,   0},
+    {"ALL_CHAR",            TYPE_INT,   0},
+    {"ALL_ROAD",            TYPE_INT,   0},
+    {"ALL_COLLIDER_BOX",    TYPE_INT,   0},
+    {"ALL_VEHICLE",         TYPE_INT,   0},
+    {"ALL_RIGIDBODY",       TYPE_INT,   0},
+    {"ALL_ROPE",            TYPE_INT,   0},
+    {"ALL_CASCADE",         TYPE_INT,   0},
+    {"ALL_NAV_AGENT",       TYPE_INT,   0},
+
     /* Light types */
     {"G3D_LIGHT_DIRECTIONAL",   TYPE_INT,   0},
     {"G3D_LIGHT_POINT",         TYPE_INT,   1},
@@ -318,6 +335,7 @@ int64_t g3d_set_detail_cull_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_auto_lights_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_error_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_strict_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_check_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_sky_occlusion_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_log_level_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_ssr_bgd(INSTANCE *my, int64_t *params);
@@ -719,6 +737,9 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ENTITY_SET_PARENT", "II", TYPE_INT, g3d_entity_set_parent_bgd),
     FUNC("G3D_ENTITY_SET_SHADOW", "II", TYPE_INT, g3d_entity_set_shadow_bgd),
     FUNC("G3D_CAMERA_CREATE", "", TYPE_INT, g3d_camera_create_bgd),
+    FUNC("G3D_CAMERA_DESTROY", "I", TYPE_INT, g3d_camera_free_bgd),
+    FUNC("G3D_LIGHT_DESTROY", "I", TYPE_INT, g3d_light_destroy_bgd),
+    FUNC("G3D_MATERIAL_DESTROY", "I", TYPE_INT, g3d_material_destroy_bgd),
     FUNC("G3D_CAMERA_SET_ACTIVE", "I", TYPE_INT, g3d_camera_set_active_bgd),
     FUNC("G3D_CAMERA_SET_POSITION", "IFFF", TYPE_INT, g3d_camera_set_position_bgd),
     FUNC("G3D_CAMERA_LOOK_AT", "IFFFFFF", TYPE_INT, g3d_camera_look_at_bgd),
@@ -1278,6 +1299,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_AUTO_LIGHTS", "F", TYPE_INT, g3d_set_auto_lights_bgd),
     FUNC("G3D_ERROR", "", TYPE_STRING, g3d_error_bgd),
     FUNC("G3D_SET_STRICT", "I", TYPE_INT, g3d_set_strict_bgd),
+    FUNC("G3D_SET_CHECK", "I", TYPE_INT, g3d_set_check_bgd),
     FUNC("G3D_SET_SKY_OCCLUSION", "F", TYPE_INT, g3d_set_sky_occlusion_bgd),
     FUNC("G3D_SET_LOG_LEVEL", "I", TYPE_INT, g3d_set_log_level_bgd),     /* 0 off, 1 errors, 2 + warnings (default), 3 + info, 4 + debug (PERF, TIMING); returns the previous one */
     FUNC(NULL, NULL, 0, NULL)};

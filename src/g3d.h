@@ -265,6 +265,8 @@ float g3d_rope_y(int64_t rope, int64_t punto);
 float g3d_rope_z(int64_t rope, int64_t punto);
 int64_t g3d_light_create_type(int64_t type);
 int64_t g3d_light_create(int type, float r, float g, float b);
+int64_t g3d_light_destroy(int light_id);
+int64_t g3d_material_destroy(int material_id);
 int64_t g3d_light_set_position(int light_id, float x, float y, float z);
 int64_t g3d_light_set_direction(int light_id, float dx, float dy, float dz);
 int64_t g3d_light_set_intensity(int light_id, float intensity);

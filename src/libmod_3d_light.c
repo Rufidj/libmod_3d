@@ -26,7 +26,7 @@ int g3d_light_impl_create(int type, float r, float g, float b) {
     if (light_id < 0) {
         if (g_light_count >= G3D_LIGHT_CAP) {
             g3d_log(G3D_LOG_ERROR, "Max lights reached\n");
-            return 0;
+            return -1;
         }
         light_id = g_light_count++;
     }

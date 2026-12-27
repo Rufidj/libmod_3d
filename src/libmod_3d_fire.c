@@ -133,7 +133,7 @@ int g3d_fire_add_owned(float x, float y, float z, float size, int owner) {
     f->base_int = 3.0f + f->size * 1.5f;
     f->active = 1; f->owner = owner;
     f->smoke_acc = f->spark_acc = 0.0f;
-    return g_nfire++;
+    return ++g_nfire;
 }
 int g3d_fire_add(float x, float y, float z, float size) { return g3d_fire_add_owned(x, y, z, size, -1); }
 

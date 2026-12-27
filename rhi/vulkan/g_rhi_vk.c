@@ -143,7 +143,9 @@ typedef struct { char name[48]; char type[24]; int count, binding; } sentry;
 struct rhi_program {
     VkShaderModule mod[5]; int has[5]; uint64_t key_hash;
     uentry *u; int nu; sentry *s; int ns; int block; uint8_t *blk; int dirty;
-    int16_t *nh; uint32_t nhmask;   /* name hash table: >= 0 uniform, <= -2 sampler -(i+2), -1 empty */
+    /* name table with a list per bucket: nh = first name of each bucket, nnext = the one after each name (-1 = none).
+       Names are numbered uniforms first, then samplers. */
+    int16_t *nh, *nnext; uint32_t nhmask;
     int sunit[MAX_SAMP][8];                                         /* texture unit per sampler [binding][index] */
     VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES][UBO_CH];
     uint32_t in_mask;   /* vertex shader input locations (read from the SPIR-V) */
@@ -813,11 +815,11 @@ static int name_lookup(const rhi_program *p, const char *name, int *idx) {
     size_t n = 0; while (name[n] && name[n] != '[') n++;
     *idx = name[n] == '[' ? atoi(name + n + 1) : 0;
     if (!p->nh) return -1;
-    for (uint32_t h = name_hash(name, n) & p->nhmask; ; h = (h + 1) & p->nhmask) {
-        int e = p->nh[h]; if (e == -1) return -1;
-        const char *nm = e >= 0 ? p->u[e].name : p->s[-e - 2].name;
-        if (!strncmp(nm, name, n) && nm[n] == 0) return e;
+    for (int i = p->nh[name_hash(name, n) & p->nhmask]; i >= 0; i = p->nnext[i]) {
+        const char *nm = i < p->nu ? p->u[i].name : p->s[i - p->nu].name;
+        if (!strncmp(nm, name, n) && nm[n] == 0) return i < p->nu ? i : -((i - p->nu) + 2);   /* <= -2: sampler -(i+2) */
     }
+    return -1;
 }
 /* SPIR-V embedded in libbggfx (2D): a 2D-only game does not need the shaders folder. See spv_embed.py. */
 #include "g_spv_builtin.h"
@@ -955,10 +957,11 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     p->blk = calloc(1, (size_t)(p->block > 0 ? p->block : 16));
     {   uint32_t sz = 16; while (sz < (uint32_t)(p->nu + p->ns) * 2u) sz <<= 1;
         p->nh = malloc(sz * sizeof(int16_t)); memset(p->nh, 0xff, sz * sizeof(int16_t)); p->nhmask = sz - 1;
+        p->nnext = malloc(((size_t)(p->nu + p->ns) + 1) * sizeof(int16_t));
         for (int i = 0; i < p->nu + p->ns; i++) {
             const char *nm = i < p->nu ? p->u[i].name : p->s[i - p->nu].name;
-            uint32_t h = name_hash(nm, strlen(nm)) & p->nhmask; while (p->nh[h] != -1) h = (h + 1) & p->nhmask;
-            p->nh[h] = (int16_t)(i < p->nu ? i : -((i - p->nu) + 2));
+            uint32_t h = name_hash(nm, strlen(nm)) & p->nhmask;
+            p->nnext[i] = p->nh[h]; p->nh[h] = (int16_t)i;
         } }
     /* layouts: set 0 = UBO dinamico, set 1 = samplers combinados */
     VkDescriptorSetLayoutBinding b0 = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL, NULL };
@@ -1001,7 +1004,7 @@ static void vk_program_destroy(rhi_program *p) {
     if (p->pl) vkDestroyPipelineLayout(V.dev, p->pl, NULL);
     if (p->dsl0) vkDestroyDescriptorSetLayout(V.dev, p->dsl0, NULL);
     if (p->dsl1) vkDestroyDescriptorSetLayout(V.dev, p->dsl1, NULL);
-    free(p->u); free(p->s); free(p->blk); free(p->nh); free(p);
+    free(p->u); free(p->s); free(p->blk); free(p->nh); free(p->nnext); free(p);
 }
 static void vk_program_use(rhi_program *p) { V.prog = p; }
 /* Vulkan has no locations: >= 0 only says the uniform (or sampler) exists in the program */

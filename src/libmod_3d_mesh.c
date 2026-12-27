@@ -451,6 +451,7 @@ void g3d_model_add_mesh(G3DModel *model, G3DMesh *mesh) {
         return;
 
     /* Allocate or realloc mesh array */
+    g3d_handle_del_meshes(model);   /* the array may move */
     G3DMesh *new_meshes =
         (G3DMesh *)realloc(model->meshes,
                            (model->mesh_count + 1) * sizeof(G3DMesh));
@@ -495,6 +496,7 @@ void g3d_model_free(G3DModel *model) {
     {   extern void g3d_animator_destroy_model(G3DModel *m); g3d_animator_destroy_model(model); }
 
     g3d_handle_del(model);
+    g3d_handle_del_meshes(model);
     for (uint32_t i = 0; i < model->mesh_count; i++) {
         g3d_mesh_release(&model->meshes[i]);
     }

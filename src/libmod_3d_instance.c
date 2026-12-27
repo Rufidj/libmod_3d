@@ -395,7 +395,7 @@ static void ensure_all_uploaded(Group *gr) {
 int g3d_instances_create(void *mesh, void *texture) {
     if (!mesh || !inst_init()) return -1;
     int idx = -1;
-    for (int i = 0; i < MAX_GROUPS; i++)
+    for (int i = 1; i < MAX_GROUPS; i++)
         if (!g_inst.g[i].active) { idx = i; break; }
     if (idx < 0) return -1;
     Group *gr = &g_inst.g[idx];
@@ -428,7 +428,7 @@ int g3d_instances_create_skinned(void *mesh, void *texture, void *model) {
     if (!m || !mo || !inst_init()) return -1;
     if (!m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights) return -1;  /* not skinnable */
     int idx = -1;
-    for (int i = 0; i < MAX_GROUPS; i++)
+    for (int i = 1; i < MAX_GROUPS; i++)
         if (!g_inst.g[i].active) { idx = i; break; }
     if (idx < 0) return -1;
     Group *gr = &g_inst.g[idx];

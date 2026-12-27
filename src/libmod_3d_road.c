@@ -57,7 +57,7 @@ static int ok(int r) { return r >= 0 && r < G3D_ROAD_MAX && g_road[r].active; }
 static int built(int r) { return ok(r) && g_road[r].built && g_road[r].ns >= 2; }
 
 int g3d_road_create(int closed) {
-    for (int i = 0; i < G3D_ROAD_MAX; i++) {
+    for (int i = 1; i < G3D_ROAD_MAX; i++) {
         if (g_road[i].active) continue;
         free(g_road[i].s);
         memset(&g_road[i], 0, sizeof(Road));

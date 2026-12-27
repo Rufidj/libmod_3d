@@ -221,7 +221,7 @@ static int flow_register(const float *vdata, int vcount, int cols, int rows,
     q->foam = g_flow.foam > 0.0f ? g_flow.foam : 1.0f;
     q->active = 1;
     free(idata);
-    return g_flow.count++;
+    return ++g_flow.count;
 }
 #endif
 
@@ -307,7 +307,8 @@ int g3d_waterfall_add(float tx, float ty, float tz, float bx, float bz, float wi
            rebuilds its water on every edit, and an untagged spring per rebuild
            accumulates without bound -- which floods the whole map. */
         float rate = width > 0.5f ? width * 0.6f : 0.6f;
-        return g3d_waterfield_add_spring_tagged(tx, tz, rate, G3D_WF_TAG_WATERFALL) >= 0 ? 0 : -1;
+        int spring = g3d_waterfield_add_spring_tagged(tx, tz, rate, G3D_WF_TAG_WATERFALL);
+        return spring >= 0 ? spring + 1 : -1;
     }
 
     /* base: terrain at (bx,bz), or the water surface if any (higher) */

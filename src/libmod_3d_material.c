@@ -16,7 +16,7 @@ int g3d_material_impl_create(void) {
     /* Reuse a freed slot first so long-running games that spawn/despawn a lot
        (particles, fracture chunks, projectiles) don't exhaust the pool. */
     int material_id = -1;
-    for (int i = 0; i < g_material_count; i++) {
+    for (int i = 1; i < g_material_count; i++) {
         if (!g_materials[i].active) { material_id = i; break; }
     }
     if (material_id < 0) {
@@ -24,6 +24,7 @@ int g3d_material_impl_create(void) {
             g3d_log(G3D_LOG_ERROR, "Max materials reached\n");
             return -1;
         }
+        if (g_material_count == 0) g_material_count = 1;   /* id 0 is never handed out: it means all / none */
         material_id = g_material_count++;
     }
     G3DMaterial *mat = &g_materials[material_id];

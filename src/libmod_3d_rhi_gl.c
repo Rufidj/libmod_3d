@@ -535,17 +535,13 @@ static uint32_t gl_target_fbo(const rhi_target *t) { return t ? t->fbo : 0; }
 #define GL_TEXTURE_UPDATE_BARRIER_BIT 0x00000100
 #endif
 
-/* Cache of uniform locations. Generously sized: the PBR program declares 68 uniforms and the indexed ones
-   (uPLPos[i], uSpotShadowMap[k]...) are one name each; with a small cache every set would fall back to
-   glGetUniformLocation ON EVERY draw. Misses (-1) are stored too. Looked up by hash, not by strcmp. */
-#define RHI_MAX_UNIFORMS 256
+/* Cache of uniform locations, one per program: a table with a list per bucket. The PBR program declares 68 uniforms and
+   the indexed ones (uPLPos[i], uSpotShadowMap[k]...) are one name each. Misses (-1) are stored too. */
+#define RHI_UNIFORM_BUCKETS 256     /* power of two */
+typedef struct rhi_uniform { struct rhi_uniform *next; unsigned int hash; int location; char name[]; } rhi_uniform;
 struct rhi_program {
     GLuint id;
-    int locations[RHI_MAX_UNIFORMS];
-    unsigned int hashes[RHI_MAX_UNIFORMS];
-    char names[RHI_MAX_UNIFORMS][64];
-    int count;
-    unsigned short slot[RHI_MAX_UNIFORMS * 2];   /* open hash table: index+1 into the arrays above (0 = free) */
+    rhi_uniform *bucket[RHI_UNIFORM_BUCKETS];
 };
 unsigned int rhi_uloc_gl_calls = 0, rhi_uloc_full = 0;
 
@@ -662,7 +658,12 @@ static void gl_park_samplers(GLuint prog) {
 #endif
 }
 
-static void gl_program_destroy(rhi_program *p) { if (p->id) glDeleteProgram(p->id); free(p); }
+static void gl_program_destroy(rhi_program *p) {
+    if (p->id) glDeleteProgram(p->id);
+    for (int i = 0; i < RHI_UNIFORM_BUCKETS; i++)
+        while (p->bucket[i]) { rhi_uniform *u = p->bucket[i]; p->bucket[i] = u->next; free(u); }
+    free(p);
+}
 static void gl_program_use(rhi_program *p) { glUseProgram(p->id); }
 
 static unsigned int uniform_hash(const char *s) {
@@ -672,19 +673,17 @@ static unsigned int uniform_hash(const char *s) {
 }
 static int gl_attrib_location(rhi_program *p, const char *name) { return glGetAttribLocation(p->id, name); }
 static int gl_uniform_location(rhi_program *p, const char *name) {
-    unsigned int h = uniform_hash(name), m = RHI_MAX_UNIFORMS * 2 - 1, k = h & m;
-    for (; p->slot[k]; k = (k + 1) & m) {      /* it used to be a linear search: with ~60 uniforms per draw it weighed a lot in wasm */
-        int i = p->slot[k] - 1;
-        if (p->hashes[i] == h && strcmp(p->names[i], name) == 0) return p->locations[i];
-    }
+    unsigned int h = uniform_hash(name);
+    rhi_uniform **link = &p->bucket[h & (RHI_UNIFORM_BUCKETS - 1)];
+    for (; *link; link = &(*link)->next)
+        if ((*link)->hash == h && strcmp((*link)->name, name) == 0) return (*link)->location;
     int loc = glGetUniformLocation(p->id, name);
     rhi_uloc_gl_calls++;
-    if (p->count >= RHI_MAX_UNIFORMS) rhi_uloc_full++;
-    if (p->count < RHI_MAX_UNIFORMS) {
-        p->locations[p->count] = loc; p->hashes[p->count] = h;
-        strncpy(p->names[p->count], name, 63); p->names[p->count][63] = 0;
-        p->count++; p->slot[k] = (unsigned short)p->count;
-    }
+    size_t len = strlen(name) + 1;
+    rhi_uniform *u = (rhi_uniform *)malloc(sizeof(*u) + len);
+    if (!u) { rhi_uloc_full++; return loc; }
+    u->next = NULL; u->hash = h; u->location = loc; memcpy(u->name, name, len);
+    *link = u;
     return loc;
 }
 static void gl_uniform_mat4(rhi_program *p, const char *n, const float *m, int c) { int l = gl_uniform_location(p, n); if (l >= 0) glUniformMatrix4fv(l, c, GL_FALSE, m); }

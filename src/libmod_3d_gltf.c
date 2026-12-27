@@ -1487,6 +1487,7 @@ void g3d_gltf_unload(G3DModel *model) {
     /* out of the shared model cache: otherwise the next load would return this already freed pointer */
     for (int i = g_gltf_shared_count - 1; i >= 0; i--)
         if (g_gltf_shared[i].model == model) g_gltf_shared[i] = g_gltf_shared[--g_gltf_shared_count];
+    g3d_handle_del_meshes(model);
     for (uint32_t i = 0; i < model->mesh_count; i++) g3d_mesh_release(&model->meshes[i]);
     free(model->meshes); model->meshes = NULL; model->mesh_count = 0;
     char marca[300];
@@ -1536,6 +1537,7 @@ void g3d_gltf_free(G3DModel *model) {
     free(model->node_global);
     if (model->node_name) { for (int i = 0; i < model->node_count; i++) free(model->node_name[i]); free(model->node_name); }
     free(model->joint_node); free(model->inverse_bind); free(model->joint_matrix);
+    g3d_handle_del_meshes(model);
     if (model->meshes)
         g3d_mesh_free(model->meshes);
     free(model);

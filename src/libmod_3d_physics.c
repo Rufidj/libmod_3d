@@ -47,7 +47,7 @@ static float   g_gravity = 24.0f;
 /* ------------------------------------------------------------------------- */
 
 int g3d_char_create(float x, float y, float z, float radius, float height) {
-    for (int i = 0; i < MAX_CHARS; i++) {
+    for (int i = 1; i < MAX_CHARS; i++) {
         if (g_chars[i].active) continue;
         G3DChar *c = &g_chars[i];
         memset(c, 0, sizeof(*c));
@@ -129,7 +129,7 @@ void g3d_physics_set_gravity(float g) {
 
 int g3d_collider_add_box(float minx, float miny, float minz,
                          float maxx, float maxy, float maxz) {
-    for (int i = 0; i < MAX_BOXES; i++) {
+    for (int i = 1; i < MAX_BOXES; i++) {
         if (g_boxes[i].active) continue;
         g_boxes[i].mn[0] = minx < maxx ? minx : maxx;
         g_boxes[i].mn[1] = miny < maxy ? miny : maxy;
@@ -195,7 +195,7 @@ typedef struct {
 static G3DVehicle g_veh[MAX_VEHICLES];
 
 int g3d_vehicle_create(float x, float y, float z, float heading) {
-    for (int i = 0; i < MAX_VEHICLES; i++) {
+    for (int i = 1; i < MAX_VEHICLES; i++) {
         if (g_veh[i].active) continue;
         G3DVehicle *v = &g_veh[i];
         memset(v, 0, sizeof(*v));
@@ -556,7 +556,7 @@ static G3DBody g_bodies[MAX_BODIES];
 
 int g3d_rigidbody_create(float x, float y, float z,
                          float hx, float hy, float hz, float mass) {
-    for (int i = 0; i < MAX_BODIES; i++) {
+    for (int i = 1; i < MAX_BODIES; i++) {
         if (g_bodies[i].active) continue;
         G3DBody *b = &g_bodies[i];
         memset(b, 0, sizeof(*b));

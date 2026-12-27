@@ -54,7 +54,7 @@ int g3d_decal_add(float x, float y, float z, float pitch, float yaw, float width
     }
     if (s < g_dc_sucio_min) g_dc_sucio_min = s;
     if (s > g_dc_sucio_max) g_dc_sucio_max = s;
-    return s;
+    return s + 1;
 }
 
 void g3d_decal_clear(void) {

@@ -1,10 +1,9 @@
 /*
  * libmod_3d_handle.c - Registry of live objects (see libmod_3d_handle.h).
  *
- * An open addressing hash set keyed by address (value = type), plus a dense
- * list of the live models, used to accept meshes that are elements of a
- * model's mesh array (those arrays are allocated in one block and reallocated
- * while loading, so their elements are not registered one by one).
+ * A hash table keyed by address (value = type), with a list per bucket. The meshes that
+ * are elements of a model's mesh array are registered when the program asks for
+ * them (G3D_MODEL_MESH, G3D_MODEL_SUBMESH) and removed with the model.
  */
 #include "libmod_3d_handle.h"
 #include "libmod_3d_log.h"
@@ -17,123 +16,64 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SLOT_EMPTY ((uintptr_t)0)
-#define SLOT_DEAD  ((uintptr_t)1)   /* removed: keeps the probe chain going */
+/* A list per bucket, as the instances of bgdcore: a lookup only walks the objects with its own hash */
+#define HASH_SIZE 1048576u          /* power of two: mask 0xFFFFF, 8 MB of heads (only the touched pages use RAM) */
 
-typedef struct { uintptr_t key; int type; } Slot;
+typedef struct Node { uintptr_t key; int type; struct Node *next; } Node;
 
+static char g_last_error[256];
+static int  g_strict;
+static int  g_check = 1;            /* G3D_SET_CHECK */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static Slot     *g_slots;
-static size_t    g_cap;             /* power of two */
-static size_t    g_used;            /* live + dead slots */
-static size_t    g_live;
-static G3DModel **g_models;
-static size_t    g_model_count, g_model_cap;
+static Node *g_bucket[HASH_SIZE];
 
-static size_t hash_ptr(uintptr_t p) {
-    uint64_t x = (uint64_t)p;
-    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
-    return (size_t)x;
-}
+/* The hash of the instances of bgdcore: malloc gives addresses that are multiples of 16, so those 4 bits are dropped */
+#define HASH_PTR(p)  ((size_t)((((uint64_t)(uintptr_t)(p)) >> 4) & (HASH_SIZE - 1)))
 
-static Slot *find(uintptr_t key) {
-    if (!g_cap) return NULL;
-    size_t m = g_cap - 1, i = hash_ptr(key) & m;
-    for (;;) {
-        Slot *s = &g_slots[i];
-        if (s->key == SLOT_EMPTY) return NULL;
-        if (s->key == key) return s;
-        i = (i + 1) & m;
-    }
-}
-
-static int grow(void) {
-    size_t ncap = g_cap ? g_cap * 2 : 1024;
-    if (g_live * 4 < g_cap) ncap = g_cap;      /* mostly dead slots: rehash in place */
-    Slot *ns = (Slot *)calloc(ncap, sizeof(Slot));
-    if (!ns) return 0;
-    for (size_t i = 0; i < g_cap; i++) {
-        uintptr_t k = g_slots[i].key;
-        if (k == SLOT_EMPTY || k == SLOT_DEAD) continue;
-        size_t j = hash_ptr(k) & (ncap - 1);
-        while (ns[j].key != SLOT_EMPTY) j = (j + 1) & (ncap - 1);
-        ns[j] = g_slots[i];
-    }
-    free(g_slots);
-    g_slots = ns; g_cap = ncap; g_used = g_live;
-    return 1;
-}
-
-static void model_list_add(G3DModel *m) {
-    if (g_model_count == g_model_cap) {
-        size_t nc = g_model_cap ? g_model_cap * 2 : 64;
-        G3DModel **n = (G3DModel **)realloc(g_models, nc * sizeof(*n));
-        if (!n) return;                         /* its meshes just will not validate */
-        g_models = n; g_model_cap = nc;
-    }
-    g_models[g_model_count++] = m;
-}
-
-static void model_list_del(const G3DModel *m) {
-    for (size_t i = 0; i < g_model_count; i++)
-        if (g_models[i] == m) { g_models[i] = g_models[--g_model_count]; return; }
+/* the link that points to the node of this address (to read it or unlink it), or to the NULL at the end of its list */
+static inline Node **find(uintptr_t key) {
+    Node **link = &g_bucket[HASH_PTR(key)];
+    while (*link && (*link)->key != key) link = &(*link)->next;
+    return link;
 }
 
 void g3d_handle_add(int type, const void *p) {
     if (!p || type <= G3D_HT_NONE || type >= G3D_HT_COUNT) return;
     uintptr_t key = (uintptr_t)p;
     pthread_mutex_lock(&g_lock);
-    Slot *s = find(key);
-    if (s) {                                    /* same address again (re-registered) */
-        if (s->type == G3D_HT_G3DModel && type != G3D_HT_G3DModel) model_list_del((const G3DModel *)p);
-        if (s->type != G3D_HT_G3DModel && type == G3D_HT_G3DModel) model_list_add((G3DModel *)p);
-        s->type = type;
-        pthread_mutex_unlock(&g_lock);
-        return;
+    Node **link = find(key);
+    if (*link) {                                /* same address again (re-registered) */
+        (*link)->type = type;
+    } else {
+        Node *n = (Node *)malloc(sizeof(Node));
+        Node **head = &g_bucket[HASH_PTR(key)];  /* new ones go first */
+        if (n) { n->key = key; n->type = type; n->next = *head; *head = n; }
     }
-    if ((g_used + 1) * 4 >= g_cap * 3 && !grow()) { pthread_mutex_unlock(&g_lock); return; }
-    size_t m = g_cap - 1, i = hash_ptr(key) & m;
-    while (g_slots[i].key != SLOT_EMPTY && g_slots[i].key != SLOT_DEAD) i = (i + 1) & m;
-    if (g_slots[i].key == SLOT_EMPTY) g_used++;
-    g_slots[i].key = key; g_slots[i].type = type;
-    g_live++;
-    if (type == G3D_HT_G3DModel) model_list_add((G3DModel *)p);
     pthread_mutex_unlock(&g_lock);
 }
 
 void g3d_handle_del(const void *p) {
     if (!p) return;
     pthread_mutex_lock(&g_lock);
-    Slot *s = find((uintptr_t)p);
-    if (s) {
-        if (s->type == G3D_HT_G3DModel) model_list_del((const G3DModel *)p);
-        s->key = SLOT_DEAD; s->type = 0;
-        g_live--;
-    }
+    Node **link = find((uintptr_t)p);
+    Node *n = *link;
+    if (n) { *link = n->next; free(n); }
     pthread_mutex_unlock(&g_lock);
-}
-
-static int valid_locked(int type, const void *p) {
-    Slot *s = find((uintptr_t)p);
-    if (s) return s->type == type;
-    if (type != G3D_HT_G3DMesh) return 0;
-    /* element of the mesh array of a live model */
-    uintptr_t a = (uintptr_t)p;
-    for (size_t i = 0; i < g_model_count; i++) {
-        const G3DModel *m = g_models[i];
-        if (!m->meshes || !m->mesh_count) continue;
-        uintptr_t b = (uintptr_t)m->meshes, e = b + (uintptr_t)m->mesh_count * sizeof(G3DMesh);
-        if (a >= b && a < e && (a - b) % sizeof(G3DMesh) == 0) return 1;
-    }
-    return 0;
 }
 
 int g3d_handle_valid(int type, const void *p) {
     if (!p) return 0;
     pthread_mutex_lock(&g_lock);
-    int ok = valid_locked(type, p);
+    Node *n = *find((uintptr_t)p);
+    int ok = n && n->type == type;
     pthread_mutex_unlock(&g_lock);
     return ok;
+}
+
+void g3d_handle_del_meshes(const void *model) {
+    const G3DModel *m = (const G3DModel *)model;
+    if (!m || !m->meshes) return;
+    for (uint32_t i = 0; i < m->mesh_count; i++) g3d_handle_del(&m->meshes[i]);
 }
 
 static const char *type_name(int type) {
@@ -166,11 +106,19 @@ static void program_name(const char *fn, char *out, size_t n) {
 void *g3d_handle_get(int type, int64_t value, const char *fn) {
     if (value == 0 || value == -1) return NULL; /* "none" and the -1 of a failed load (tagged pointers are < 0) */
     void *p = (void *)(intptr_t)value;
+    if (!g_check) return p;                       /* the program answers for its identifiers */
     if (g3d_handle_valid(type, p)) return p;
     char name[96];
     program_name(fn ? fn : "?", name, sizeof name);
-    g3d_raise(G3D_ERR_INVALID_HANDLE, "%s: %lld is not a valid %s (already freed, or not a %s)",
-              name, (long long)value, type_name(type), type_name(type));
+    /* not an error of the program: the function just returns false. G3D_ERROR() tells why, and only a
+       program that asked for it (G3D_SET_STRICT) gets it raised. */
+    snprintf(g_last_error, sizeof g_last_error, "%s: %lld is not a valid %s (already freed, or not a %s)",
+             name, (long long)value, type_name(type), type_name(type));
+    if (g_strict) {
+        char msg[sizeof g_last_error];
+        memcpy(msg, g_last_error, sizeof msg);
+        g3d_raise(G3D_ERR_INVALID_HANDLE, "%s", msg);
+    }
     return NULL;
 }
 
@@ -178,10 +126,8 @@ void *g3d_handle_get(int type, int64_t value, const char *fn) {
 
 /* bgc_rt_error_raise: bgdcore/rterror.h, included by libmod_3d_handle.h in BennuGD3 */
 
-static char g_last_error[256];
-static int  g_strict;
-
 const char *g3d_last_error(void) { return g_last_error; }
+void g3d_set_check(int on) { g_check = on ? 1 : 0; }
 void g3d_set_strict(int on) { g_strict = on ? 1 : 0; }
 int  g3d_strict(void) { return g_strict; }
 
