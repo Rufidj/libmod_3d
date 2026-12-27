@@ -595,6 +595,8 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_WATER_SET_TEXTURE` | `I`→I | Water texture. |
 | `G3D_WATER_SET_REFLECTION` | `IF`→I | Planar reflection `(on, intensity)`. |
 | `G3D_WATER_SET_REFLECTION_FLIP` | `I`→I | Flips the reflection. |
+| `G3D_WATER_SET_CURL` | `F`→I | Breaking waves that curl over and drop a mass of water where they fall (`amount` > 0 turns it on, 0 off). Needs the beach surf on (`G3D_WATER_SET_SURF` and `G3D_WATER_SET_SURF_WAVE`). |
+| `G3D_WATER_SURF_HEIGHT` | `FF`→F | Height of the beach surf above sea level at `(x, z)` right now (the same wave that is drawn, without the lip). |
 | `G3D_WATER_SET_SSR` | `IF`→I | Screen space reflections `(on, intensity)`. |
 | `G3D_WATER_SET_OCEAN` | `FFF`→I | Ocean mode `(dir_x, dir_z, swell_amplitude)` — swell + breakers (0 = off). |
 | `G3D_WATER_SET_TESSELLATION` | `I`→I | Tessellation of the water mesh. |
