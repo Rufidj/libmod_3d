@@ -2551,7 +2551,7 @@ void g3d_renderer_forward_pass(void) {
 
     G3DCamera *camera = g_renderer.active_camera;
     g3d_camera_update(camera);
-    {   static int nof = -1; if (nof < 0) nof = getenv("G3D_NOFRUSTUM") != NULL;   /* pruebas: sin descarte por la vista */
+    {   static int nof = -1; if (nof < 0) nof = getenv("G3D_NOFRUSTUM") != NULL;   /* tests: no view frustum culling */
         if (nof) g_renderer.frustum_culling_enabled = 0; }
     if (g_renderer.frustum_culling_enabled)
         g3d_camera_update_frustum(camera);
@@ -3308,7 +3308,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
         }
-        {   extern float g3d_weather_sky_occlusion(void);   /* bajo techo, seco y sin la luz del cielo */
+        {   extern float g3d_weather_sky_occlusion(void);   /* under a roof: dry and without the sky's light */
             if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
             else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }

@@ -304,9 +304,9 @@ float roofCover(vec3 p) {   // 0..1: under a roof (tunnel, bridge, cave) it does
                   mix(roofCell(i + vec2(0.0, 1.0), p.y), roofCell(i + vec2(1.0, 1.0), p.y), f.x), f.y);
     return c * (1.0 - smoothstep(uRoofHalf * 0.85, uRoofHalf, d));
 }
-// Oclusion del cielo: cuanto le tapa el cielo a una superficie lo que tiene encima. Se mira 2 m por delante de ella (en su
-// normal): el suelo al aire libre mira hacia arriba (nada encima), el techo de un tunel hacia abajo (dentro del tunel) y la
-// pared hacia el hueco del tunel; la fachada de un edificio, hacia la calle.
+// Sky occlusion: how much of the sky is hidden from a surface by what is above it. It looks 2 m in front of it (along its
+// normal): open air ground looks up (nothing above), a tunnel ceiling looks down (inside the tunnel) and the
+// wall towards the tunnel's hollow; a building's facade, towards the street.
 uniform float uSkyOcc;
 float skyOcclusion(vec3 p, vec3 gn) {
     if (uSkyOcc <= 0.001) return 1.0;

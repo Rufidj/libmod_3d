@@ -141,9 +141,9 @@ static float  g_roof_shelter = 0.0f;
 static GLuint g_roof_tex = 0; static rhi_texture *g_roof_rhi = NULL;
 
 static int roof_mod(int a) { a %= ROOF_N; return a < 0 ? a + ROOF_N : a; }
-/* Oclusion del cielo: bajo techo (tunel, puente, soportal, cueva) la luz ambiente y la del cielo (IBL) bajan. Usa este mismo
-   mapa, asi que con ella encendida se mantiene al dia aunque no llueva. 0 = apagada; 1 = bajo techo no llega nada del cielo.
-   G3D_SKY_OCC=<0..1> la fija (pruebas). */
+/* Sky occlusion: under a roof (tunnel, bridge, arcade, cave) the ambient light and the sky's light (IBL) go down. It uses this same
+   map, so while it is on the map is kept up to date even when it does not rain. 0 = off; 1 = nothing of the sky reaches under a roof.
+   G3D_SKY_OCC=<0..1> sets it (tests). */
 static float g_sky_occ = -1.0f;
 float g3d_weather_sky_occlusion(void) {
     if (g_sky_occ < 0.0f) { const char *e = getenv("G3D_SKY_OCC"); g_sky_occ = e ? (float)atof(e) : 0.75f; }

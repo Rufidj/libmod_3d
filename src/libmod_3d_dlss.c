@@ -30,7 +30,7 @@ static void *dl_open(const char *p) { return (void *)LoadLibraryA(p); }
 static void *dl_sym(void *l, const char *n) { return (void *)GetProcAddress((HMODULE)l, n); }
 static void dl_close(void *l) { FreeLibrary((HMODULE)l); }
 static const char *dl_error(void) { static char b[48]; snprintf(b, sizeof(b), "LoadLibrary: error %lu", (unsigned long)GetLastError()); return b; }
-/* ruta de este modulo (libg3dnative.dll / libmod3_3d.dll), para buscar el complemento a su lado */
+/* path of this module (libg3dnative.dll / libmod3_3d.dll), to look for the plugin next to it */
 static int dl_self_path(char *out, size_t n) {
     HMODULE m = NULL;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(void *)&dl_self_path, &m)) return 0;
@@ -51,7 +51,7 @@ static int dl_self_path(char *out, size_t n) {
     return 1;
 }
 #endif
-/* deja en p solo la carpeta (acepta / y \\) */
+/* leaves only the folder in p (accepts / and \\) */
 static void dl_dirname(char *p) {
     char *a = strrchr(p, '/'), *b = strrchr(p, '\\');
     if (b && (!a || b > a)) a = b;
