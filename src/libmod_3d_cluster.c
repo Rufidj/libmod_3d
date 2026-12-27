@@ -1,4 +1,4 @@
-/* libmod_3d_cluster.c - luces por clusters (ver libmod_3d_cluster.h) */
+/* libmod_3d_cluster.c - clustered lights (see libmod_3d_cluster.h) */
 #include "libmod_3d_cluster.h"
 #include "libmod_3d_light.h"
 #include "libmod_3d_shader.h"
@@ -13,22 +13,22 @@
 #define CZ G3D_CL_Z
 #define NCL (CX * CY * CZ)
 #define TEXW 1024
-#define MAX_LIGHTS 4096          /* luces del fotograma en la rejilla como mucho */
-#define MAX_ENTRIES (1 << 20)    /* apuntes luz-celda como mucho (4 por texel) */
+#define MAX_LIGHTS 4096          /* at most this many lights of the frame in the grid */
+#define MAX_ENTRIES (1 << 20)    /* at most this many light-cell entries (4 per texel) */
 
 static struct {
-    int on;                      /* -1 sin mirar el entorno */
+    int on;                      /* -1 = environment not read yet */
     rhi_texture *grid, *lights;
     uint32_t grid_h, lights_h;
     float *gbuf, *lbuf;
     size_t gcap, lcap;
     int *cnt, *off, *rng;
-    uint32_t *pairs; int pcap;   /* (celda << 12) | luz de cada apunte */        /* por celda: cuantas y donde empiezan; por luz: x0 x1 y0 y1 z0 z1 */
+    uint32_t *pairs; int pcap;   /* (cell << 12) | light of each entry */        /* per cell: how many and where they start; per light: x0 x1 y0 y1 z0 z1 */
     int rcap;
     Mat4 view, proj, vp;
     float z[4];
     int valid, n;
-    int lid_slot[G3D_LIGHT_CAP]; /* luz del juego -> indice en la rejilla */
+    int lid_slot[G3D_LIGHT_CAP]; /* game light -> index in the grid */
 } C = { -1 };
 
 int g3d_cluster_enabled(void) {
@@ -58,10 +58,10 @@ static int grow(float **b, size_t *cap, size_t need) {
 static void xform(const Mat4 *m, const float p[3], float o[4]) {
     for (int r = 0; r < 4; r++) o[r] = m->m[r] * p[0] + m->m[4 + r] * p[1] + m->m[8 + r] * p[2] + m->m[12 + r];
 }
-static float g_box[NCL][6];   /* caja de cada celda en espacio de vista (min xyz, max xyz) */
+static float g_box[NCL][6];   /* box of each cell in view space (min xyz, max xyz) */
 static void cell_boxes(const Mat4 *P) {
     Mat4 ip = mat4_inverse(*P);
-    static float A[(CX + 1) * (CY + 1)][3], B[(CX + 1) * (CY + 1)][3];   /* cada esquina de baldosa en el plano cercano y el lejano */
+    static float A[(CX + 1) * (CY + 1)][3], B[(CX + 1) * (CY + 1)][3];   /* each tile corner on the near and the far plane */
     for (int j = 0; j <= CY; j++) for (int i = 0; i <= CX; i++) {
         float x = -1.0f + 2.0f * i / CX, y = -1.0f + 2.0f * j / CY;
         for (int e = 0; e < 2; e++) {
@@ -73,7 +73,7 @@ static void cell_boxes(const Mat4 *P) {
     }
     float zs[CZ + 1];
     for (int k = 0; k <= CZ; k++) zs[k] = C.z[3] > 0.5f ? C.z[0] * expf((float)k / C.z[1]) : C.z[0] + (float)k / C.z[2];
-    zs[0] = C.z[3] > 0.5f ? 0.0f : zs[0] - 1e4f;     /* lo de antes del primer corte y despues del ultimo cae en ellos */
+    zs[0] = C.z[3] > 0.5f ? 0.0f : zs[0] - 1e4f;     /* what is before the first slice and after the last falls into them */
     zs[CZ] = zs[CZ] * 4.0f + 1e4f;
     for (int zz = 0; zz < CZ; zz++) for (int yy = 0; yy < CY; yy++) for (int xx = 0; xx < CX; xx++) {
         float *bx = g_box[(zz * CY + yy) * CX + xx];
@@ -111,16 +111,16 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
     if (persp) { n = P->m[14] / (P->m[10] - 1.0f); f = P->m[14] / (P->m[10] + 1.0f); }
     else       { n = (P->m[14] + 1.0f) / P->m[10]; f = (P->m[14] - 1.0f) / P->m[10]; }
     if (!(n > 0.0f) || !(f > n)) { if (persp) return; if (!(f > n)) return; }
-    float rn = n;   /* el plano cercano de verdad (descartar y recortar); n queda para los cortes */
-    if (persp) {   /* los cortes, donde hay que repartir: lo de antes de 0,5 m cae en el primero y lo de mas de 400 m en el ultimo */
+    float rn = n;   /* the real near plane (discard and clip); n is kept for the slices */
+    if (persp) {   /* the slices, where the distribution is needed: what is closer than 0.5 m falls into the first and beyond 400 m into the last */
         if (n < 0.5f) n = 0.5f;
         if (f > 400.0f) f = 400.0f;
         if (f < n * 4.0f) f = n * 4.0f;
     }
     C.z[0] = n; C.z[1] = persp ? (float)CZ / logf(f / n) : 0.0f; C.z[2] = (float)CZ / (f - n); C.z[3] = persp ? 1.0f : 0.0f;
     C.view = *view; C.proj = *proj; C.vp = mat4_multiply(*proj, *view);
-    {   Mat4 pb = *proj; pb.m[8] = 0.0f; pb.m[9] = 0.0f;   /* sin el desplazamiento del TAA (camaras simetricas) */
-        if (persp && (fabsf(proj->m[8]) > 0.01f || fabsf(proj->m[9]) > 0.01f)) pb = *proj;   /* asimetrica de verdad: tal cual */
+    {   Mat4 pb = *proj; pb.m[8] = 0.0f; pb.m[9] = 0.0f;   /* without the TAA offset (symmetric cameras) */
+        if (persp && (fabsf(proj->m[8]) > 0.01f || fabsf(proj->m[9]) > 0.01f)) pb = *proj;   /* truly asymmetric: as is */
         static Mat4 last; static int have = 0;
         if (!have || memcmp(&last, &pb, sizeof(Mat4)) != 0) { cell_boxes(&pb); last = pb; have = 1; }
     }
@@ -135,7 +135,7 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
     memset(C.cnt, 0, NCL * sizeof(int));
     int np = 0;
 
-    /* las luces a su textura: 3 texels cada una (pos+alcance, color*intensidad+cos interior, direccion+cos exterior) */
+    /* the lights into their texture: 3 texels each (pos+range, color*intensity+inner cos, direction+outer cos) */
     if (!grow(&C.lbuf, &C.lcap, (size_t)(nl * 3 + TEXW) * 4)) return;
     for (int i = 0; i < nl; i++) {
         const G3DFrameLight *l = g3d_frame_light(i);
@@ -148,14 +148,14 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
         q[8] = l->dir.x; q[9] = l->dir.y; q[10] = l->dir.z; q[11] = spot ? cosf(outer * 0.5f * 3.14159265f / 180.0f) : 0.0f;
         if (l->lid >= 0 && l->lid < G3D_LIGHT_CAP && C.lid_slot[l->lid] < 0) C.lid_slot[l->lid] = i;
 
-        /* las celdas que toca su esfera: cortes por la profundidad, baldosas por la caja proyectada */
+        /* the cells its sphere touches: slices by depth, tiles by the projected box */
         int *R = C.rng + i * 6; R[0] = 1; R[1] = 0;   /* vacia */
         float c[4], p3[3] = { l->pos.x, l->pos.y, l->pos.z }, r = l->range;
         xform(view, p3, c);
         float zc = -c[2], z0 = zc - r, z1 = zc + r;
         if (z1 < rn || r <= 0.0f) continue;
         int x0 = 0, x1 = CX - 1, y0 = 0, y1 = CY - 1;
-        {   /* las 8 esquinas de su caja, recortada al plano cercano (lo de detras no se ve), proyectadas */
+        {   /* the 8 corners of its box, clipped to the near plane (what is behind is not seen), projected */
             float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
             for (int k = 0; k < 8; k++) {
                 float v[4] = { c[0] + ((k & 1) ? r : -r), c[1] + ((k & 2) ? r : -r), c[2] + ((k & 4) ? r : -r), 1.0f };
@@ -167,16 +167,16 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
                 cx /= cw; cy /= cw;
                 if (cx < mnx) mnx = cx; if (cx > mxx) mxx = cx; if (cy < mny) mny = cy; if (cy > mxy) mxy = cy;
             }
-            if (mxx < -1.0f || mnx > 1.0f || mxy < -1.0f || mny > 1.0f) continue;   /* fuera de la pantalla */
+            if (mxx < -1.0f || mnx > 1.0f || mxy < -1.0f || mny > 1.0f) continue;   /* off screen */
             x0 = (int)floorf((mnx * 0.5f + 0.5f) * CX); x1 = (int)floorf((mxx * 0.5f + 0.5f) * CX);
             y0 = (int)floorf((mny * 0.5f + 0.5f) * CY); y1 = (int)floorf((mxy * 0.5f + 0.5f) * CY);
             if (x0 < 0) x0 = 0; if (x1 > CX - 1) x1 = CX - 1; if (y0 < 0) y0 = 0; if (y1 > CY - 1) y1 = CY - 1;
         }
         R[0] = x0; R[1] = x1; R[2] = y0; R[3] = y1; R[4] = slice_of(z0); R[5] = slice_of(z1);
-        float rr = r * 1.02f + 0.02f;   /* las cajas son sin el desplazamiento del TAA (menos de un pixel): un poco de margen */
+        float rr = r * 1.02f + 0.02f;   /* the boxes are without the TAA offset (less than a pixel): a little margin */
         for (int zz = R[4]; zz <= R[5]; zz++) for (int yy = y0; yy <= y1; yy++) for (int xx = x0; xx <= x1; xx++) {
             int k = (zz * CY + yy) * CX + xx;
-            if (!cell_hit(k, c, rr)) continue;   /* la esfera contra la caja de la celda */
+            if (!cell_hit(k, c, rr)) continue;   /* the sphere against the cell box */
             if (np == C.pcap) { int nc = C.pcap ? C.pcap * 2 : 16384; uint32_t *q2 = (uint32_t *)realloc(C.pairs, (size_t)nc * sizeof(uint32_t)); if (!q2) break; C.pairs = q2; C.pcap = nc; }
             C.pairs[np++] = ((uint32_t)k << 12) | (uint32_t)i;
             C.cnt[k]++;
@@ -192,13 +192,13 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj) {
     if (!grow(&C.gbuf, &C.gcap, (gtex + TEXW) * 4)) return;
     for (int k = 0; k < NCL; k++) { float *h = C.gbuf + (size_t)k * 4; h[0] = (float)C.off[k]; h[1] = (float)C.cnt[k]; h[2] = h[3] = 0.0f; }
     float *idx = C.gbuf + (size_t)NCL * 4;
-    int *fill = C.off;   /* se reutiliza como cursor: la cabecera ya esta escrita */
-    for (int p = 0; p < np; p++) {   /* en orden de luz: cada celda las recibe en el mismo orden que antes */
+    int *fill = C.off;   /* reused as a cursor: the header is already written */
+    for (int p = 0; p < np; p++) {   /* in light order: each cell receives them in the same order as before */
         int k = (int)(C.pairs[p] >> 12), e = fill[k];
-        if (e - (int)C.gbuf[(size_t)k * 4] >= (int)C.gbuf[(size_t)k * 4 + 1]) continue;   /* celda llena (tope global) */
+        if (e - (int)C.gbuf[(size_t)k * 4] >= (int)C.gbuf[(size_t)k * 4 + 1]) continue;   /* full cell (global cap) */
         idx[e] = (float)(C.pairs[p] & 4095u); fill[k] = e + 1;
     }
-    /* a las texturas: filas enteras de 1024 texels (lo que sobra de la ultima fila no se lee) */
+    /* into the textures: whole rows of 1024 texels (the rest of the last row is not read) */
     uint32_t grows = (uint32_t)((gtex + TEXW - 1) / TEXW), lrows = (uint32_t)(((size_t)nl * 3 + TEXW - 1) / TEXW);
     if (lrows < 1) lrows = 1;
     if (!ensure_tex(&C.grid, &C.grid_h, grows) || !ensure_tex(&C.lights, &C.lights_h, lrows)) return;

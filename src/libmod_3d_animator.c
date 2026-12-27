@@ -1,10 +1,10 @@
 /*
- * libmod_3d_animator.c - Animador de personajes (ver libmod_3d_animator.h).
+ * libmod_3d_animator.c - Character animator (see libmod_3d_animator.h).
  *
- * Cada capa tiene un estado actual (animacion, tiempo, velocidad y, si la hay, su pareja de mezcla sincronizada) y el
- * estado del que viene mientras dura el fundido; ambos avanzan a la vez y se mezclan por nodo (lerp en traslacion y
- * escala, slerp en rotacion). La capa 0 es el cuerpo entero; las demas se mezclan encima con su peso y su mascara.
- * Despues va la IK sobre las transformaciones globales y al final se cierra la pose (huesos + piel por GPU o CPU).
+ * Each layer has a current state (animation, time, speed and, if any, its synchronized blend partner) and the
+ * state it comes from while the fade lasts; both advance together and are blended per node (lerp for translation and
+ * scale, slerp for rotation). Layer 0 is the whole body; the others are blended on top with their weight and mask.
+ * Then IK runs on the global transforms and finally the pose is closed (bones + skin on GPU or CPU).
  */
 #include "libmod_3d_animator.h"
 #include "libmod_3d_anim.h"
@@ -21,9 +21,9 @@ typedef struct { int anim, loop, banim; float time, speed, bw; } AnState;
 
 typedef struct {
     AnState cur, prev;
-    float fade, fade_dur;        /* fundido prev -> cur: fade/fade_dur = peso de cur */
-    float w, w_target, w_rate;   /* peso de la capa (la 0 siempre 1) */
-    float *mask;                 /* por nodo, 0..1; NULL = todo */
+    float fade, fade_dur;        /* crossfade prev -> cur: fade/fade_dur = weight of cur */
+    float w, w_target, w_rate;   /* layer weight (layer 0 always 1) */
+    float *mask;                 /* per node, 0..1; NULL = everything */
     int finished;
 } AnLayer;
 
@@ -32,14 +32,14 @@ typedef struct {
     int node;
     float tgt[3], pole[3], w, max_ang;
     int has_pole;
-    Vec3 fwd;                    /* mirar: eje local del nodo que apunta hacia delante */
+    Vec3 fwd;                    /* look-at: local axis of the node that points forward */
     int fwd_ok;
 } AnIK;
 
 typedef struct {
     G3DModel *m;
     int entity;
-    int draw_ent;                /* la entidad que dibuja el modelo (con su escala): la raiz o una hija de G3D_MODEL_SPAWN */
+    int draw_ent;                /* the entity that draws the model (with its scale): the root or a child of G3D_MODEL_SPAWN */
     AnLayer L[G3D_ANIMATOR_LAYERS];
     AnIK ik[G3D_ANIMATOR_IK];
     int nodes;
@@ -99,8 +99,8 @@ void g3d_animator_destroy_model(G3DModel *model) {
     for (int i = 0; i < AN_MAX; i++) if (g_an[i] && g_an[i]->m == model) g3d_animator_destroy(i);
 }
 
-/* G3D_MODEL_SPAWN crea una raiz vacia (posicion y giro) y una hija por submalla con la escala que da la altura pedida:
-   las cuentas de IK y root motion tienen que hacerse con la matriz de la hija, que es con la que se dibuja. */
+/* G3D_MODEL_SPAWN creates an empty root (position and rotation) and one child per submesh with the scale that gives the
+   requested height: IK and root motion math must use the child's matrix, which is the one it is drawn with. */
 void g3d_animator_set_entity(int an, int entity) {
     Animator *a = get(an);
     if (!a) return;
@@ -165,7 +165,7 @@ void g3d_animator_mask(int an, int layer, int node) {
     if (node < 0 || node >= a->nodes) return;
     L->mask = (float *)calloc(a->nodes, sizeof(float));
     if (!L->mask) return;
-    for (int n = 0; n < a->nodes; n++)          /* el nodo y todo lo que cuelga de el */
+    for (int n = 0; n < a->nodes; n++)          /* the node and everything hanging from it */
         for (int p = n, guard = 0; p >= 0 && guard < a->nodes; p = a->m->node_parent[p], guard++)
             if (p == node) { L->mask[n] = 1.0f; break; }
 }
@@ -210,13 +210,13 @@ void g3d_animator_ik_off(int an, int slot) { AnIK *k = ik_of(an, slot); if (k) k
 
 /* ---- muestreo ---- */
 
-/* Pose de un estado (con su pareja sincronizada) en T/R/S; Tb/Rb/Sb de apoyo. */
+/* Pose of a state (with its synchronized partner) in T/R/S; Tb/Rb/Sb as scratch. */
 static void sample_state(Animator *a, const AnState *st, Vec3 *T, Quat *R, Vec3 *S, Vec3 *Tb, Quat *Rb, Vec3 *Sb) {
     G3DModel *m = a->m;
     g3d_anim_sample(m, st->anim, st->time, st->loop, T, R, S);
     if (st->banim < 0 || st->bw <= 0.001f) return;
     float da = dur(m, st->anim), db = dur(m, st->banim);
-    float ph = da > 1e-6f ? st->time / da : 0.0f;              /* el mismo punto del ciclo en las dos */
+    float ph = da > 1e-6f ? st->time / da : 0.0f;              /* the same point of the cycle in both */
     g3d_anim_sample(m, st->banim, ph * db, st->loop, Tb, Rb, Sb);
     float w = st->bw;
     for (int n = 0; n < a->nodes; n++) {
@@ -226,12 +226,12 @@ static void sample_state(Animator *a, const AnState *st, Vec3 *T, Quat *R, Vec3 
     }
 }
 
-/* Avanza un estado; devuelve cuantas vueltas dio (para el root motion) y marca *fin si una animacion de una vez acabo. */
+/* Advances a state; returns how many loops it made (for root motion) and sets *fin if a one-shot animation ended. */
 static int advance(Animator *a, AnState *st, float dt, int *fin) {
     float da = dur(a->m, st->anim);
     if (st->anim < 0 || da <= 1e-6f) return 0;
     float d = da;
-    if (st->banim >= 0) d = da + (dur(a->m, st->banim) - da) * st->bw;   /* duracion del ciclo mezclado */
+    if (st->banim >= 0) d = da + (dur(a->m, st->banim) - da) * st->bw;   /* duration of the blended cycle */
     float adv = dt * st->speed * (d > 1e-6f ? da / d : 1.0f);
     st->time += adv;
     int vueltas = 0;
@@ -245,7 +245,7 @@ static int advance(Animator *a, AnState *st, float dt, int *fin) {
     return vueltas;
 }
 
-/* Desplazamiento local del hueso raiz entre t0 y t1 con `vueltas` ciclos completos en medio */
+/* Local displacement of the root bone between t0 and t1 with `vueltas` complete cycles in between */
 static Vec3 root_disp(G3DModel *m, int anim, int root, float t0, float t1, int vueltas) {
     if (anim < 0) return vec3_make(0, 0, 0);
     Vec3 d = vec3_sub(g3d_anim_node_translation(m, anim, root, t1), g3d_anim_node_translation(m, anim, root, t0));
@@ -268,8 +268,8 @@ static Vec3 state_root_disp(Animator *a, const AnState *st, float t0, int vuelta
     return d;
 }
 
-/* Inversa de una matriz afin (3x3 + traslacion). mat4_inverse da la identidad por debajo de G3D_EPSILON de determinante,
-   y los rigs de Mixamo llevan escalas de 0,0017 (det ~5e-9): aqui solo se rechaza el 0 de verdad. */
+/* Inverse of an affine matrix (3x3 + translation). mat4_inverse gives the identity below G3D_EPSILON of determinant,
+   and Mixamo rigs carry scales of 0.0017 (det ~5e-9): here only a true 0 is rejected. */
 static Mat4 affine_inverse(Mat4 M) {
     const float *a = M.m;
     float c00 = a[5] * a[10] - a[9] * a[6], c01 = a[9] * a[2] - a[1] * a[10], c02 = a[1] * a[6] - a[5] * a[2];
@@ -288,7 +288,7 @@ static Mat4 affine_inverse(Mat4 M) {
 
 /* ---- IK ---- */
 
-/* Punto del juego -> espacio de los nodos (el de node_global, sin el recentrado del modelo) */
+/* Game point -> node space (that of node_global, without the model recentering) */
 static Vec3 to_model(Animator *a, const float *p) {
     Vec3 v = vec3_make(p[0], p[1], p[2]);
     if (a->draw_ent >= 0) {
@@ -302,11 +302,11 @@ static Vec3 vnorm(Vec3 v) { float l = sqrtf(vec3_dot(v, v)); return l > 1e-8f ? 
 static float vlen(Vec3 v) { return sqrtf(vec3_dot(v, v)); }
 static float angle_between(Vec3 a, Vec3 b) { return acosf(clampf(vec3_dot(vnorm(a), vnorm(b)), -1.0f, 1.0f)); }
 
-/* Giro en el mundo -> giro local de un nodo cuya rotacion global es gr: local' = local * (gr^-1 * g * gr) */
+/* World rotation -> local rotation of a node whose global rotation is gr: local' = local * (gr^-1 * g * gr) */
 static Quat local_from_global(Quat local, Quat gr, Quat g) {
     return quat_normalize(quat_multiply(local, quat_multiply(quat_conjugate(gr), quat_multiply(g, gr))));
 }
-/* El giro mas corto que lleva la direccion u a la v */
+/* The shortest rotation that takes direction u to v */
 static Quat from_to(Vec3 u, Vec3 v) {
     Vec3 ax = vec3_cross(u, v);
     float ang = angle_between(u, v);
@@ -314,9 +314,9 @@ static Quat from_to(Vec3 u, Vec3 v) {
     return quat_from_axis_angle(vnorm(ax), ang);
 }
 
-/* Dos huesos, en dos pasos: (1) doblar la rodilla/codo hasta que la distancia cadera-pie sea la de cadera-objetivo
-   (o el maximo, con la pierna recta, si no llega); (2) girar la cadera para que el pie apunte al objetivo. La rodilla se
-   dobla en el plano que forman la pierna y el polo (si no hay, el plano en que ya estaba doblada). */
+/* Two bones, in two steps: (1) bend the knee/elbow until the hip-foot distance equals hip-target
+   (or the maximum, with the leg straight, if it does not reach); (2) rotate the hip so the foot points to the target. The knee
+   bends in the plane formed by the leg and the pole (if none, the plane it was already bent in). */
 static void solve_two_bone(Animator *a, AnIK *k) {
     G3DModel *m = a->m;
     int c = k->node, b = c >= 0 ? m->node_parent[c] : -1, r = b >= 0 ? m->node_parent[b] : -1;
@@ -326,34 +326,34 @@ static void solve_two_bone(Animator *a, AnIK *k) {
     if (lab < 1e-6f || lcb < 1e-6f) return;
     float eps = 1e-4f * (lab + lcb);
     float lat = clampf(vlen(vec3_sub(t, pa)), fabsf(lab - lcb) + eps, lab + lcb - eps);
-    /* plano de la flexion */
+    /* bending plane */
     Vec3 ca = vec3_sub(pc, pa);
     Vec3 d = k->has_pole ? vec3_sub(to_model(a, k->pole), pa) : vec3_sub(pb, pa);
     Vec3 axis = vec3_cross(ca, d);
     if (vlen(axis) < 1e-6f * vlen(ca) * (vlen(d) + 1e-6f)) axis = vec3_cross(vec3_sub(t, pa), vec3_make(0, 0, 1));   /* recta: hacia delante */
     if (vlen(axis) < 1e-12f) axis = vec3_make(1, 0, 0);
     axis = vnorm(axis);
-    /* (1) el angulo de la rodilla que da esa distancia (ley del coseno) */
+    /* (1) the knee angle that gives that distance (law of cosines) */
     float want = acosf(clampf((lab * lab + lcb * lcb - lat * lat) / (2.0f * lab * lcb), -1.0f, 1.0f));
     float now = angle_between(vec3_sub(pa, pb), vec3_sub(pc, pb));
     Vec3 cb = vec3_sub(pc, pb), ab = vec3_sub(pa, pb);
     Quat g1 = quat_from_axis_angle(axis, now - want);
     Vec3 cb1 = quat_rotate_vec3(g1, cb);
     if (fabsf(angle_between(ab, cb1) - want) > fabsf(angle_between(ab, quat_rotate_vec3(quat_conjugate(g1), cb)) - want)) {
-        g1 = quat_conjugate(g1);                                  /* era el otro sentido */
+        g1 = quat_conjugate(g1);                                  /* it was the other direction */
         cb1 = quat_rotate_vec3(g1, cb);
     }
     Quat a_gr = quat_normalize(mat4_get_rotation(m->node_global[r]));
     Quat b_gr = quat_normalize(mat4_get_rotation(m->node_global[b]));
     Quat nb = local_from_global(m->node_cur_r[b], b_gr, g1);
-    /* (2) apuntar: con la rodilla ya doblada el pie quedaria en pb + cb1 */
+    /* (2) aim: with the knee already bent the foot would end at pb + cb1 */
     Quat g2 = from_to(vec3_sub(vec3_add(pb, cb1), pa), vec3_sub(t, pa));
     Quat na = local_from_global(m->node_cur_r[r], a_gr, g2);
     m->node_cur_r[r] = k->w >= 0.999f ? na : quat_slerp(m->node_cur_r[r], na, k->w);
     m->node_cur_r[b] = k->w >= 0.999f ? nb : quat_slerp(m->node_cur_r[b], nb, k->w);
 }
 
-/* Mirar: el eje del nodo que en la pose de reposo apunta hacia delante del modelo (+Z) se gira hacia el objetivo */
+/* Look-at: the node axis that points to the model's front (+Z) in the rest pose is rotated towards the target */
 static void solve_look_at(Animator *a, AnIK *k) {
     G3DModel *m = a->m;
     int n = k->node;
@@ -377,11 +377,11 @@ static void solve_look_at(Animator *a, AnIK *k) {
     m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
 }
 
-/* Solo la parte 3x3 de una matriz (columnas) por un vector */
+/* Only the 3x3 part of a matrix (columns) times a vector */
 static Vec3 mat3_mul(const float *g, Vec3 v) {
     return vec3_make(g[0] * v.x + g[4] * v.y + g[8] * v.z, g[1] * v.x + g[5] * v.y + g[9] * v.z, g[2] * v.x + g[6] * v.y + g[10] * v.z);
 }
-/* Global de un nodo a partir de la pose de trabajo (node_global aun no esta al dia a mitad de mezcla) */
+/* Global of a node from the working pose (node_global is not up to date in the middle of blending) */
 static Mat4 chain_global(G3DModel *m, int n) {
     Mat4 g = mat4_identity();
     for (int guard = 0; n >= 0 && guard < m->node_count; n = m->node_parent[n], guard++)
@@ -389,7 +389,7 @@ static Mat4 chain_global(G3DModel *m, int n) {
     return g;
 }
 
-/* ---- el fotograma ---- */
+/* ---- the frame ---- */
 
 void g3d_animator_update(int an, float dt) {
     Animator *a = get(an);
@@ -397,7 +397,7 @@ void g3d_animator_update(int an, float dt) {
     G3DModel *m = a->m;
     int nn = a->nodes;
     a->rd[0] = a->rd[1] = a->rd[2] = 0.0f;
-    Vec3 rdl = vec3_make(0, 0, 0);       /* root motion, en el espacio del padre del hueso raiz */
+    Vec3 rdl = vec3_make(0, 0, 0);       /* root motion, in the space of the root bone's parent */
 
     for (int l = 0; l < G3D_ANIMATOR_LAYERS; l++) {
         AnLayer *L = &a->L[l];
@@ -427,12 +427,12 @@ void g3d_animator_update(int an, float dt) {
             rdl = d;
         }
 
-        /* la pose de la capa: la 0 directa en la de trabajo; las demas aparte y luego encima */
+        /* the layer pose: layer 0 straight into the working pose; the others separately and then on top */
         Vec3 *T = l == 0 ? m->node_cur_t : a->T1; Quat *R = l == 0 ? m->node_cur_r : a->R1; Vec3 *S = l == 0 ? m->node_cur_s : a->S1;
         if (has_cur) sample_state(a, &L->cur, T, R, S, a->T2, a->R2, a->S2);
         if (has_prev) {
             sample_state(a, &L->prev, a->T3, a->R3, a->S3, a->T2, a->R2, a->S2);
-            if (!has_cur) {          /* se apaga la capa: lo que queda es la anterior con el peso que le falta */
+            if (!has_cur) {          /* the layer is fading out: what remains is the previous one with the missing weight */
                 memcpy(T, a->T3, sizeof(Vec3) * nn); memcpy(R, a->R3, sizeof(Quat) * nn); memcpy(S, a->S3, sizeof(Vec3) * nn);
                 lw *= 1.0f - f;
             } else if (f < 1.0f) {
@@ -446,9 +446,9 @@ void g3d_animator_update(int an, float dt) {
         if (l == 0) {
             if (m->root_node >= 0) {
                 int r = m->root_node;
-                if (a->root_motion) {              /* el avance horizontal sale de la pose y se entrega aparte */
-                    /* "horizontal" es el plano XZ del MODELO, no el de los ejes locales del hueso: en los rigs de Mixamo
-                       el padre (Armature) va girado 90 grados y la Z local de la cadera es la vertical */
+                if (a->root_motion) {              /* the horizontal advance is taken out of the pose and delivered separately */
+                    /* "horizontal" is the XZ plane of the MODEL, not that of the bone's local axes: in Mixamo rigs
+                       the parent (Armature) is rotated 90 degrees and the hip's local Z is the vertical */
                     Mat4 P = chain_global(m, m->node_parent[r]);
                     Vec3 dl = vec3_sub(m->node_cur_t[r], m->node_base_t[r]);
                     Vec3 dm = mat3_mul(P.m, dl);
@@ -475,14 +475,14 @@ void g3d_animator_update(int an, float dt) {
         AnIK *k = &a->ik[i];
         if (!k->kind || k->w <= 0.0f || k->node < 0 || k->node >= nn) continue;
         if (k->kind == 1) solve_two_bone(a, k); else solve_look_at(a, k);
-        g3d_anim_globals(m);                 /* la siguiente ve el resultado de esta */
+        g3d_anim_globals(m);                 /* the next one sees the result of this one */
     }
 
     if (a->root_motion && m->root_node >= 0) {
-        /* del espacio del padre del hueso raiz al del modelo y, con entidad, al mundo */
+        /* from the space of the root bone's parent to the model's and, with an entity, to the world */
         int p = m->node_parent[m->root_node];
         Vec3 d = p >= 0 ? mat3_mul(m->node_global[p].m, rdl) : rdl;
-        d.y = 0.0f;                          /* el vertical se queda en la pose (saltos, agacharse) */
+        d.y = 0.0f;                          /* the vertical stays in the pose (jumps, crouching) */
         if (a->draw_ent >= 0) {
             Mat4 w = g3d_entity_impl_get_world_matrix(a->draw_ent);
             d = mat3_mul(w.m, d);

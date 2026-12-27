@@ -1,9 +1,9 @@
-/* El agua rodeada de relieve debe SEGUIR VIENDOSE.
-   La superficie se atenua donde el agua cae (una cascada la dibuja aparte), y ese
-   test de pendiente se midio una vez contra celdas SECAS -- que guardan la altura
-   del terreno, no un nivel de agua. Junto a cualquier orilla con relieve eso
-   parece un desnivel enorme, y en una escena de charcas entre colinas el agua
-   desaparecia entera. */
+/* Water surrounded by relief must STILL BE VISIBLE.
+   The surface fades where the water falls (a waterfall draws it separately), and that
+   slope test was once measured against DRY cells -- which store the terrain
+   height, not a water level. Next to any shore with relief that
+   looks like a huge drop, and in a scene of ponds between hills the water
+   disappeared entirely. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -41,13 +41,13 @@ int main(void){
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,col,0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,dep);
 
-    /* colinas marcadas con valles entre ellas: mucha orilla con relieve */
+    /* pronounced hills with valleys between them: lots of shore with relief */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float x=i*0.16f, z=j*0.16f;
         terr[j*S+i] = 9.0f*sinf(x)*cosf(z) + 4.0f*sinf(x*2.3f+1.7f);
     }
     g3d_waterfield_init(terr,S,WS);
-    g3d_waterfield_set_sea_level(0.0f);   /* solo se llenan los valles */
+    g3d_waterfield_set_sea_level(0.0f);   /* only the valleys are filled */
     g3d_waterfield_settle(6.0f);
 
     G3DCamera*cam=g3d_camera_impl_create(0);
@@ -64,11 +64,11 @@ int main(void){
     long lit=0; for(int i=0;i<VW*VH;i++) if(px[i*4]+px[i*4+1]+px[i*4+2] > 24) lit++;
     char b[160];
     double pct=100.0*lit/(VW*VH);
-    snprintf(b,sizeof b,"%.1f%% del frame",pct);
-    printf("1. charcas entre colinas\n");
-    check("el agua entre relieve se sigue viendo", pct > 8.0, b);
+    snprintf(b,sizeof b,"%.1f%% of the frame",pct);
+    printf("1. ponds between hills\n");
+    check("water within relief is still visible", pct > 8.0, b);
     FILE*f=fopen("shore.ppm","wb"); fprintf(f,"P6\n%d %d\n255\n",VW,VH);
     for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f);
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

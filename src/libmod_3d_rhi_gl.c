@@ -1,4 +1,4 @@
-/* libmod_3d_rhi_gl.c - backend OpenGL del RHI. Comportamiento identico al GL que usaba mesh.c antes. */
+/* libmod_3d_rhi_gl.c - OpenGL backend of the RHI. Behaves exactly like the GL mesh.c used before. */
 #include "libmod_3d_rhi.h"
 #include <stdlib.h>
 
@@ -46,9 +46,9 @@ static GLenum gl_target(rhi_buffer_kind k) {
     }
 }
 
-/* Los indices se cargan por GL_ELEMENT_ARRAY_BUFFER: WebGL no deja enlazar como indices un buffer que haya estado
-   en GL_ARRAY_BUFFER (antes se cargaban por ahi y en el navegador no se dibujaba ninguna malla). Enlazarlo cambiaria
-   el EBO del VAO activo: se carga con el VAO 0 y luego se deja el que hubiera. */
+/* Indices are loaded through GL_ELEMENT_ARRAY_BUFFER: WebGL does not allow binding as indices a buffer that has been
+   on GL_ARRAY_BUFFER (they used to be loaded that way and in the browser no mesh was drawn). Binding it would change
+   the EBO of the active VAO: it is loaded with VAO 0 and then the previous one is left. */
 static GLint idx_begin(const rhi_buffer *b) {
     GLint vao = 0;
     if (b->target != GL_ELEMENT_ARRAY_BUFFER) return 0;
@@ -79,7 +79,7 @@ static void gl_buffer_update(rhi_buffer *b, size_t offset, size_t size, const vo
     GLint vao = idx_begin(b);
     glBindBuffer(t, b->id);
 #ifdef __vita__
-    /* en vitaGL, SubData de un buffer en uso copia antes todo el contenido viejo: se pide uno nuevo entero */
+    /* in vitaGL, SubData on a buffer in use first copies all the old content: a whole new one is requested */
     if (offset == 0 && size == b->size) glBufferData(t, (GLsizeiptr)size, data, GL_DYNAMIC_DRAW);
     else
 #endif
@@ -156,7 +156,7 @@ static GLenum gl_topo(rhi_topology t) {
                  case RHI_TOPO_TRIANGLE_STRIP: return GL_TRIANGLE_STRIP; default: return GL_TRIANGLES; }
 }
 
-static int glpq_draws;   /* draws (para G3D_GL_GPUPASS) */
+static int glpq_draws;   /* draws (for G3D_GL_GPUPASS) */
 static void gl_draw_indexed(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first) { glpq_draws++;
     const size_t isz = g->index_type == RHI_INDEX_U16 ? 2 : 4;
     glBindVertexArray(g->vao);
@@ -185,7 +185,7 @@ static GLenum gl_filter(rhi_filter f, rhi_mip_mode m, int is_min) {
     if (is_min && m == RHI_MIP_LINEAR) return f == RHI_FILTER_LINEAR ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
     return f == RHI_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
 }
-/* Filtrado anisotropo (x16 o lo que admita la GPU; G3D_ANISO=n): las texturas vistas de canto no se emborronan. */
+/* Anisotropic filtering (x16 or whatever the GPU allows; G3D_ANISO=n): textures seen edge-on do not blur. */
 #ifndef GL_TEXTURE_MAX_ANISOTROPY
 #define GL_TEXTURE_MAX_ANISOTROPY 0x84FE
 #endif
@@ -238,7 +238,7 @@ static GLenum gl_compressed(rhi_format f) {
 #ifndef GL_RGB16F
 #define GL_RGB16F 0x881B
 #endif
-/* formato de datos (float): interno, externo y tipo de los pixeles que se suben; 0 si no lo es */
+/* data format (float): internal, external and type of the uploaded pixels; 0 if it is not one */
 static int gl_data_format(rhi_format f, GLenum *in, GLenum *ex) {
     switch (f) {
         case RHI_FMT_R16F:    *in = GL_R16F;    *ex = GL_RED;  return 1;
@@ -277,8 +277,9 @@ static rhi_texture *gl_texture_create(const rhi_texture_desc *d) {
     }
     GLenum in, ex;
     if (gl_data_format(d->format, &in, &ex)) {
-        /* Reserva TODOS los niveles: pedir un filtro con mips sobre una textura que solo tiene el 0 la deja incompleta, y una
-           textura incompleta no solo muestrea raro: glGetTexImage devuelve basura, que parece un compute roto. */
+        /* Allocates ALL the levels: asking for a mipmapped filter on a texture that only has level 0 leaves it incomplete,
+           and an incomplete texture does not only sample oddly: glGetTexImage returns garbage, which looks like a
+           broken compute. */
         uint32_t lv = d->mip_levels ? d->mip_levels : 1;
         uint32_t w = d->width, h = d->height;
         GLenum ty = d->format == RHI_FMT_R32UI ? GL_UNSIGNED_INT : GL_FLOAT;
@@ -328,7 +329,7 @@ static void gl_texture_upload_level(rhi_texture *t, uint32_t level, uint32_t w, 
     if (t->format == RHI_FMT_RGBA8)
         glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
 #ifndef VITA
-    else if (t->format == RHI_FMT_RG8 || t->format == RHI_FMT_R8) {   /* tablas de datos (SMAA): filas sin relleno */
+    else if (t->format == RHI_FMT_RG8 || t->format == RHI_FMT_R8) {   /* data tables (SMAA): rows without padding */
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         if (t->format == RHI_FMT_RG8) glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RG8, (GLsizei)w, (GLsizei)h, 0, GL_RG, GL_UNSIGNED_BYTE, data);
         else glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_R8, (GLsizei)w, (GLsizei)h, 0, GL_RED, GL_UNSIGNED_BYTE, data);
@@ -340,8 +341,8 @@ static void gl_texture_upload_level(rhi_texture *t, uint32_t level, uint32_t w, 
 }
 static void gl_texture_generate_mips(rhi_texture *t) { GLenum T = t->target ? t->target : GL_TEXTURE_2D; glBindTexture(T, t->id); glGenerateMipmap(T); }
 static void gl_texture_bind(rhi_texture *t, int unit) { glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(t->target ? t->target : GL_TEXTURE_2D, t->id); }
-/* Registro id GL -> rhi_texture, para que el codigo que aun maneja ids sueltos pueda enlazar por el RHI. Se rellena
-   en rhi_gl_texture_id() (el unico punto por el que escapa un id) y se limpia al destruir. */
+/* GL id -> rhi_texture registry, so code that still handles loose ids can bind through the RHI. Filled in
+   rhi_gl_texture_id() (the only point through which an id escapes) and cleared on destroy. */
 static rhi_texture **g_reg; static uint32_t g_reg_n;
 static void reg_set(uint32_t id, rhi_texture *t) {
     if (!id || id > (1u << 20)) return;
@@ -353,7 +354,7 @@ static void reg_set(uint32_t id, rhi_texture *t) {
 static void reg_clear(const rhi_texture *t) { if (t && t->id && t->id < g_reg_n && g_reg[t->id] == t) g_reg[t->id] = NULL; }
 static void gl_texture_destroy(rhi_texture *t) { reg_clear(t); if (t->id) glDeleteTextures(1, &t->id); free(t); }
 
-/* ============================ Destinos de render ============================ */
+/* ============================ Render targets ============================ */
 #ifndef VITA
 #ifndef GL_RGBA16F
 #define GL_RGBA16F 0x881A
@@ -461,7 +462,7 @@ static void gl_target_attach(rhi_target *t, rhi_texture *tex, uint32_t level, ui
 static void gl_target_destroy(rhi_target *t) { (void)t; }
 static void gl_target_bind(rhi_target *t) { (void)t; }
 #endif
-/* viewport, limpiar y enlazar framebuffers crudos existen tambien en Vita (vitaGL) */
+/* viewport, clear and binding raw framebuffers also exist on Vita (vitaGL) */
 static void gl_viewport(int x, int y, int w, int h) { glViewport(x, y, w, h); }
 static void gl_clear(int flags, float r, float g, float b, float a) {
     GLbitfield m = 0;
@@ -469,8 +470,8 @@ static void gl_clear(int flags, float r, float g, float b, float a) {
     if (flags & RHI_CLEAR_DEPTH) m |= GL_DEPTH_BUFFER_BIT;
     glClear(m);
 }
-/* G3D_GL_GPUPASS=1 (Linux de escritorio): marca de tiempo de GPU en cada cambio de framebuffer, para comparar con G3D_VK_GPUPASS.
-   Cada tramo va hasta el siguiente cambio: lo dibujado en ese framebuffer. */
+/* G3D_GL_GPUPASS=1 (desktop Linux): GPU timestamp at each framebuffer change, to compare with G3D_VK_GPUPASS.
+   Each span lasts until the next change: what was drawn into that framebuffer. */
 #if defined(__linux__) && !defined(VITA) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && defined(GL_TIMESTAMP)
 #define GLPQ 96
 static int glpq_on = -1, glpq_set, glpq_n[2], glpq_frames, glpq_d0; static GLuint glpq_q[2][GLPQ]; static char glpq_lab[2][GLPQ][40]; static GLuint glpq_last = 0xffffffffu;
@@ -481,8 +482,8 @@ static void glpq_mark(const char *lab) {
 static void glpq_mark_fbo(GLuint fbo) {
     if (glpq_on <= 0 || fbo == glpq_last) return;
     char lab[40]; GLint w = 0, h = 0;
-    if (glpq_last == 0) snprintf(lab, sizeof(lab), "pantalla");
-    else {   /* el framebuffer que se deja (aun enlazado): tamano de su color o, si no tiene, de su profundidad */
+    if (glpq_last == 0) snprintf(lab, sizeof(lab), "screen");
+    else {   /* the framebuffer being left (still bound): size of its color or, if it has none, of its depth */
         GLint ot = 0, nm = 0, att = GL_COLOR_ATTACHMENT0;
         glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &ot);
         if (ot == GL_NONE) { att = GL_DEPTH_ATTACHMENT; glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &ot); }
@@ -502,7 +503,7 @@ void rhi_gl_gpupass_frame(void) {
         fprintf(stderr, "GL-GPUPASS total=%.2fms\n", (double)(ts[n - 1] - ts[0]) / 1e6);
         for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) / 1e6; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, glpq_lab[glpq_set][i]); }
     }
-    glpq_n[glpq_set] = 0; { GLint cur = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &cur); glpq_mark("inicio"); glpq_last = (GLuint)cur; }
+    glpq_n[glpq_set] = 0; { GLint cur = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &cur); glpq_mark("start"); glpq_last = (GLuint)cur; }
 }
 #else
 static void glpq_mark_fbo(GLuint fbo) { (void)fbo; }
@@ -514,7 +515,7 @@ static rhi_texture *gl_target_color(rhi_target *t) { return t ? t->color : NULL;
 static rhi_texture *gl_target_depth(rhi_target *t) { return t ? t->depth_tex : NULL; }
 static uint32_t gl_target_fbo(const rhi_target *t) { return t ? t->fbo : 0; }
 
-/* ============================ Programas de shader ============================ */
+/* ============================ Shader programs ============================ */
 #ifndef GL_COMPUTE_SHADER
 #define GL_COMPUTE_SHADER 0x91B9
 #endif
@@ -534,9 +535,9 @@ static uint32_t gl_target_fbo(const rhi_target *t) { return t ? t->fbo : 0; }
 #define GL_TEXTURE_UPDATE_BARRIER_BIT 0x00000100
 #endif
 
-/* Cache de ubicaciones de uniformes. Dimensionada de sobra: el programa PBR declara 68 uniformes y los indexados
-   (uPLPos[i], uSpotShadowMap[k]...) son un nombre cada uno; con una cache pequena cada set caeria a
-   glGetUniformLocation EN CADA draw. Los fallos (-1) tambien se guardan. Se busca por hash, no por strcmp. */
+/* Cache of uniform locations. Generously sized: the PBR program declares 68 uniforms and the indexed ones
+   (uPLPos[i], uSpotShadowMap[k]...) are one name each; with a small cache every set would fall back to
+   glGetUniformLocation ON EVERY draw. Misses (-1) are stored too. Looked up by hash, not by strcmp. */
 #define RHI_MAX_UNIFORMS 256
 struct rhi_program {
     GLuint id;
@@ -544,7 +545,7 @@ struct rhi_program {
     unsigned int hashes[RHI_MAX_UNIFORMS];
     char names[RHI_MAX_UNIFORMS][64];
     int count;
-    unsigned short slot[RHI_MAX_UNIFORMS * 2];   /* tabla hash abierta: indice+1 en los arrays de arriba (0 = libre) */
+    unsigned short slot[RHI_MAX_UNIFORMS * 2];   /* open hash table: index+1 into the arrays above (0 = free) */
 };
 unsigned int rhi_uloc_gl_calls = 0, rhi_uloc_full = 0;
 
@@ -597,7 +598,7 @@ static rhi_program *gl_program_create(const rhi_program_desc *d, char *err, size
         free(p);
         p = NULL;
     }
-    /* Los objetos de shader ya no hacen falta una vez enlazado (o fallado): se borran. */
+    /* The shader objects are no longer needed once linked (or failed): they are deleted. */
     for (i = 0; i < n; i++) { if (p) glDetachShader(p->id, st[i]); glDeleteShader(st[i]); }
     return p;
 }
@@ -613,7 +614,7 @@ static unsigned int uniform_hash(const char *s) {
 static int gl_attrib_location(rhi_program *p, const char *name) { return glGetAttribLocation(p->id, name); }
 static int gl_uniform_location(rhi_program *p, const char *name) {
     unsigned int h = uniform_hash(name), m = RHI_MAX_UNIFORMS * 2 - 1, k = h & m;
-    for (; p->slot[k]; k = (k + 1) & m) {      /* antes era una busqueda lineal: con ~60 uniforms por draw pesaba mucho en wasm */
+    for (; p->slot[k]; k = (k + 1) & m) {      /* it used to be a linear search: with ~60 uniforms per draw it weighed a lot in wasm */
         int i = p->slot[k] - 1;
         if (p->hashes[i] == h && strcmp(p->names[i], name) == 0) return p->locations[i];
     }
@@ -640,9 +641,9 @@ static void gl_uniform_v4(rhi_program *p, const char *n, int c, const float *v) 
 static void gl_uniform_u4(rhi_program *p, const char *n, const uint32_t *v) { int l = gl_uniform_location(p, n); if (l >= 0) glUniform4uiv(l, 1, v); }
 static void gl_dispatch(rhi_program *p, int gx, int gy, int gz) { (void)p; glDispatchCompute((GLuint)gx, (GLuint)gy, (GLuint)gz); }
 static void gl_image_barrier(void) {
-    /* TEXTURE_UPDATE importa tanto como los otros dos: sin el, lo escrito con imageStore no esta garantizado como
-       visible para glGetTexImage, glTexSubImage ni glGenerateMipmap (devuelve basura en la primera lectura tras el
-       dispatch y parece un compute roto en vez de la barrera que falta). */
+    /* TEXTURE_UPDATE matters as much as the other two: without it, what was written with imageStore is not guaranteed to
+       be visible to glGetTexImage, glTexSubImage nor glGenerateMipmap (it returns garbage on the first read after the
+       dispatch and looks like a broken compute instead of the missing barrier). */
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 }
 static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int w, int h) {
@@ -660,9 +661,9 @@ static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int
     }
 #ifdef __EMSCRIPTEN__
     if (depth) {
-        /* WebGL2 no copia profundidad con glCopyTexImage2D (la textura quedaba vacia y las cascadas, que se funden
-           con lo que tienen detras, no se veian): se copia con glBlitFramebuffer a una textura del MISMO formato
-           que la profundidad de los targets (DEPTH_COMPONENT24). */
+        /* WebGL2 does not copy depth with glCopyTexImage2D (the texture stayed empty and the waterfalls, which blend with
+           what is behind them, were not visible): it is copied with glBlitFramebuffer to a texture of the SAME format
+           as the targets' depth (DEPTH_COMPONENT24). */
         static GLuint cap_fbo = 0;
         if (!cap_fbo) glGenFramebuffers(1, &cap_fbo);
         GLint src = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &src);
@@ -683,7 +684,7 @@ static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int
 #endif
     glBindTexture(GL_TEXTURE_2D, t->id);
     if (w != t->w || h != t->h || fmt != t->format) {
-        /* GL_RGB si el destino es 8 bits: asi lo hacia el codigo original; RGBA16F evita la conversion por CPU de la PS5 */
+        /* GL_RGB if the target is 8-bit: that is how the original code did it; RGBA16F avoids the PS5 CPU conversion */
         GLenum in = depth ? GL_DEPTH_COMPONENT24 : fmt == RHI_FMT_RGBA16F ? GL_RGBA16F : GL_RGB;
         glCopyTexImage2D(GL_TEXTURE_2D, 0, in, x, y, w, h, 0);
         t->w = w; t->h = h; t->format = fmt;
@@ -695,7 +696,7 @@ static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int
 }
 #else
 static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int w, int h) { (void)fmt; (void)x; (void)y; (void)w; (void)h; return t; }
-/* PS Vita: los shaders los maneja vitaGL aparte; aqui solo objetos mudos para que el resto funcione igual que antes. */
+/* PS Vita: vitaGL handles the shaders separately; here only dummy objects so the rest works as before. */
 static rhi_program *gl_program_create(const rhi_program_desc *d, char *err, size_t errn) { (void)d; (void)err; (void)errn; rhi_program *p = (rhi_program *)calloc(1, sizeof(*p)); if (p) p->id = 1; return p; }
 static void gl_program_destroy(rhi_program *p) { free(p); }
 static void gl_program_use(rhi_program *p) { (void)p; }
@@ -712,7 +713,7 @@ static void gl_image_barrier(void) {}
 #endif
 
 
-/* ============================ Estado de pipeline ============================ */
+/* ============================ Pipeline state ============================ */
 static GLenum gl_bf(uint8_t f) {
     static const GLenum m[] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
                                 GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA_SATURATE };
@@ -781,7 +782,7 @@ static void gl_read_state(rhi_state *o) {
                  : (s == GL_ONE && d == GL_ONE) ? RHI_BLEND_ONE_ONE : (s == GL_ONE && d == GL_SRC_ALPHA) ? RHI_BLEND_ONE_SRCALPHA : RHI_BLEND_ALPHA;
     }
     glGetBooleanv(GL_COLOR_WRITEMASK, b); o->color_write_off = b[0] ? 0 : 1;
-#if !defined(VITA) && defined(GL_POLYGON_MODE)          /* GLES (web) no tiene modo alambre */
+#if !defined(VITA) && defined(GL_POLYGON_MODE)          /* GLES (web) has no wireframe mode */
     glGetIntegerv(GL_POLYGON_MODE, v); o->wireframe = v[0] == GL_LINE ? 1 : 0;
 #endif
     if (glIsEnabled(GL_POLYGON_OFFSET_FILL)) { GLfloat f; glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &f); o->bias_factor = f; glGetFloatv(GL_POLYGON_OFFSET_UNITS, &f); o->bias_units = f; }
@@ -807,7 +808,7 @@ const rhi_backend_ops rhi_gl_ops = {
 static uint32_t gl_buffer_id(const rhi_buffer *b) { return b ? b->id : 0; }
 static uint32_t gl_geometry_vao(const rhi_geometry *g) { return g ? g->vao : 0; }
 static uint32_t gl_texture_id(const rhi_texture *t) { if (t) reg_set(t->id, (rhi_texture *)t); return t ? t->id : 0; }
-/* enlaza por RHI si el id viene de una textura del RHI; si no (id ajeno, p. ej. SDL_gpu), GL directo */
+/* binds through the RHI if the id comes from an RHI texture; otherwise (foreign id, e.g. SDL_gpu), direct GL */
 static void gl_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) {
     GLenum T = t->target ? t->target : GL_TEXTURE_2D;
     glActiveTexture(GL_TEXTURE0); glBindTexture(T, t->id);

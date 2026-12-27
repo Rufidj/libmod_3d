@@ -221,7 +221,7 @@ Mat4 g3d_camera_get_projection(G3DCamera *camera) {
         return mat4_identity();
 
     Mat4 p = camera->projection_matrix;
-    g3d_taa_apply_jitter(&p);          /* TAA: solo mientras se dibuja la escena */
+    g3d_taa_apply_jitter(&p);          /* TAA: only while the scene is being drawn */
     return p;
 }
 

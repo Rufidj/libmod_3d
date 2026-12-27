@@ -23,11 +23,11 @@
 extern "C" {
 #endif
 
-/* Carpeta desde la que resolver las rutas de los assets. Lo GUARDADO es siempre
-   una ruta relativa al proyecto ("Assets/pino.glb"), que es lo que necesita un
-   juego: se ejecuta desde la carpeta del proyecto. El editor no -- corre desde
-   su propio directorio -- asi que le dice aqui donde esta el proyecto. Con eso
-   el mismo fichero vale para los dos. */
+/* Folder from which asset paths are resolved. What is SAVED is always
+   a path relative to the project ("Assets/pino.glb"), which is what a
+   game needs: it runs from the project folder. The editor does not -- it runs from
+   its own directory -- so it tells here where the project is. With that
+   the same file works for both. */
 void g3d_scatter_set_base(const char *dir);
 
 /* Drop everything scattered (and its instance groups). */
@@ -39,34 +39,34 @@ void g3d_scatter_clear(void);
 int g3d_scatter_add(const char *asset, float x, float y, float z,
                     float yaw_deg, float scale);
 
-/* Balanceo de una ESPECIE. Un pino se mece; una roca no. Aplicarlo al sembrado
-   entero por igual es lo que dejaba las piedras balanceandose. */
+/* Sway of a SPECIES. A pine sways; a rock does not. Applying it to the whole
+   scatter equally is what left stones swaying. */
 void  g3d_scatter_set_kind_wind(const char *asset, float wind);
 float g3d_scatter_get_kind_wind(int kind);
 
-/* A que distancia deja de dibujarse una especie (0 = lo que traiga el motor,
-   250 unidades). Junto con g3d_instances_set_lod_distance -- que cambia a una
-   malla de bajo poligono a lo lejos y viene APAGADA -- es lo que sostiene un
-   bosque de miles de copias. */
-/* Si una especie bloquea el paso. Los colisionadores estaticos del motor son un
-   array acotado (512 cajas), asi que esto es para troncos y rocas grandes, no
-   para hierba: g3d_scatter_solid_placed() dice cuantos entraron de verdad. */
-/* Indice de una especie por su asset (la crea si hace falta). Es lo que ata un
-   PROCESS de BennuGD a su bosque: se guarda en la local `entity`. */
+/* Distance at which a species stops being drawn (0 = engine default,
+   250 units). Together with g3d_instances_set_lod_distance -- which switches to a
+   low-poly mesh in the distance and comes OFF by default -- it is what sustains a
+   forest of thousands of copies. */
+/* Whether a species blocks the way. The engine's static colliders are a
+   bounded array (512 boxes), so this is for trunks and big rocks, not
+   for grass: g3d_scatter_solid_placed() tells how many actually fitted. */
+/* Index of a species by its asset (creates it if needed). This is what ties a
+   BennuGD PROCESS to its forest: it is stored in the `entity` local. */
 int  g3d_scatter_group(const char *asset);
 
-/* Vuelca los ajustes de una especie por indice. Lo usa el hook de procesos en
-   cada frame, con los locales wind / draw_dist / solid. */
+/* Dumps the settings of a species by index. Used by the process hook
+   every frame, with the wind / draw_dist / solid locals. */
 void g3d_scatter_kind_apply(int kind, float wind, float dist, int solid);
 
 void g3d_scatter_set_kind_solid(const char *asset, int solid);
 int  g3d_scatter_get_kind_solid(int kind);
 int  g3d_scatter_solid_placed(void);
 
-/* Editar un ejemplar ya sembrado: moverlo, girarlo, cambiarle el tamano o
-   quitarlo. `g3d_scatter_pick` da el mas cercano a un punto del suelo, que es
-   como se seleciona uno con el raton. Tras editar hay que volver a
-   g3d_scatter_build(). */
+/* Edit an already scattered instance: move it, rotate it, resize it or
+   remove it. `g3d_scatter_pick` gives the one nearest to a ground point, which is
+   how one is selected with the mouse. After editing, call
+   g3d_scatter_build() again. */
 int g3d_scatter_set(int kind, int index, float x, float y, float z,
                     float yaw_deg, float scale);
 int g3d_scatter_remove(int kind, int index);
@@ -85,16 +85,16 @@ int g3d_scatter_build(float wind_scale);
 int g3d_scatter_count(void);
 int g3d_scatter_kinds(void);
 
-/* Leer lo sembrado: especie por especie y colocacion por colocacion. Existe
-   para poder COMPROBAR que lo guardado vuelve exacto -- un conteo correcto con
-   las posiciones mal es el fallo que no se ve hasta que ya perdiste el trabajo.
-   `out5` recibe { x, y, z, yaw, escala }. */
+/* Read what was scattered: species by species and placement by placement. It exists
+   so one can CHECK that what was saved comes back exact -- a correct count with
+   wrong positions is the bug that goes unseen until the work is already lost.
+   `out5` receives { x, y, z, yaw, scale }. */
 const char *g3d_scatter_kind_asset(int kind);
 int  g3d_scatter_kind_count(int kind);
 int  g3d_scatter_get(int kind, int index, float *out5);
 
-/* Cuantos grupos de instancias ocupa una especie: uno por pieza del modelo
-   (tronco, hojas...), saltando las cascaras de contorno. */
+/* How many instance groups a species takes: one per model piece
+   (trunk, leaves...), skipping outline shells. */
 int  g3d_scatter_kind_groups(int kind);
 
 /* The placements file. Binary, one block per kind. Saving with nothing

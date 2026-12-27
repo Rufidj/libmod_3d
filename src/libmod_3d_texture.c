@@ -36,14 +36,14 @@ static void auto_normal_forget(G3DTexture *t);
 static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
     if (!surface) return NULL;
 
-    /* Una PNG con paleta (8 bits, "indexada") decodifica con BytesPerPixel=1,
-       igual que una en escala de grises -- pero ese byte no es un nivel de
-       gris, es el INDICE de un color en la paleta. Tratado como gris (lo que
-       hace el resto de esta funcion para channels==1), una paleta con pocos
-       colores (indices bajos, 0..40 por ejemplo) sale casi negra sea cual sea
-       el color real que apunte cada indice. Se convierte a RGBA primero, que
-       ya resuelve la paleta a colores de verdad, y el resto de la funcion
-       trabaja igual que con cualquier PNG/JPG sin paleta. */
+    /* A paletted PNG (8 bit, "indexed") decodes with BytesPerPixel=1,
+       just like a grayscale one -- but that byte is not a gray
+       level, it is the INDEX of a color in the palette. Treated as gray (what
+       the rest of this function does for channels==1), a palette with few
+       colors (low indices, 0..40 for example) comes out almost black whatever
+       the real color each index points to. It is converted to RGBA first, which
+       already resolves the palette into real colors, and the rest of the function
+       works as with any PNG/JPG without a palette. */
     if (surface->format->palette) {
         SDL_Surface *conv = SDL_ConvertSurfaceFormat(surface, SDL_PIXELFORMAT_ABGR8888, 0);
         SDL_FreeSurface(surface);
@@ -238,8 +238,8 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
         return 1;  /* Already uploaded */
 
 #ifndef VITA
-    /* Filtro trilineal con mipmaps: quita el aliasing de minificacion (el "ruido" de una textura detallada en bucle
-       hacia el horizonte). */
+    /* Trilinear filtering with mipmaps: removes minification aliasing (the "noise" of a detailed tiled texture
+       towards the horizon). */
     {
         rhi_texture_desc d = { RHI_FMT_RGBA8, texture->width, texture->height, 0,
                                { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_LINEAR, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
@@ -249,7 +249,7 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
         texture->gl_handle = rhi_gl_texture_id(texture->rhi);   /* espejo transitorio */
     }
 #ifdef __vita__
-    {   /* se apunta si la textura tiene huecos (alfa < 128) */
+    {   /* recorded if the texture has holes (alpha < 128) */
         size_t n = (size_t)texture->width * texture->height, k;
         for (k = 0; k < n && texture->data[k * 4 + 3] >= 128; k++) ;
         g_vita_huecos[texture->gl_handle & 4095] = k < n;
@@ -352,8 +352,8 @@ static void upload_prepared(PendingTex *p) {
 void g3d_texture_defer_upload(G3DTexture *tex) {
     if (!tex || !tex->data || tex->gpu_uploaded) return;
 #ifdef __vita__
-    /* vitaGL solo reserva niveles de mipmap hasta que el lado MENOR llega a 1; subir la cadena completa a mano en una
-       textura no cuadrada escribe fuera de la reserva y pisa otras texturas. Aqui los genera vitaGL. */
+    /* vitaGL only allocates mipmap levels until the SMALLER side reaches 1; uploading the full chain by hand on a
+       non-square texture writes past the allocation and overwrites other textures. Here vitaGL generates them. */
     g3d_texture_upload_gpu(tex);
     return;
 #endif
@@ -397,7 +397,7 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit) {
 
 #ifndef VITA
     if (texture->rhi) { rhi_texture_bind(texture->rhi, texture_unit); return; }
-    glActiveTexture(GL_TEXTURE0 + texture_unit);      /* handle GL puesto a mano por otro modulo */
+    glActiveTexture(GL_TEXTURE0 + texture_unit);      /* GL handle set by hand by another module */
     glBindTexture(GL_TEXTURE_2D, texture->gl_handle);
 #endif
 }
@@ -425,21 +425,21 @@ void g3d_texture_free(G3DTexture *texture) {
 }
 
 /* ============================================================================
-   NORMAL MAPS AUTOMATICOS (relieve sacado de la textura de color)
+   AUTOMATIC NORMAL MAPS (relief derived from the color texture)
    ============================================================================
-   Muchos modelos (todos los de KartsJuego, por ejemplo) solo traen la textura de
-   color: sin normal map el shader ilumina cada cara como un plano perfecto y el
-   asfalto, la piedra o los ladrillos se ven pintados. Aqui se fabrica uno: la
-   luminancia hace de altura (lo claro sobresale, lo oscuro -juntas, grietas- se
-   hunde), se suaviza 3x3 para no convertir el ruido de la foto en granulado y se
-   deriva con Sobel. La altura se normaliza por el contraste de la textura, asi
-   una textura apagada y otra muy contrastada dan un relieve parecido.
-   Las texturas lisas (un color, degradados suaves) no reciben normal map.
-   Fuerza global: g3d_texture_auto_normal_set() / variable G3D_AUTO_NORMAL
-   (0 = desactivado). Se aplica al CARGAR, no a lo ya cargado. */
+   Many models (all of KartsJuego's, for example) only come with the color
+   texture: without a normal map the shader lights each face as a perfect plane and
+   asphalt, stone or bricks look painted. Here one is made: luminance
+   acts as height (light parts stick out, dark ones -joints, cracks- sink),
+   it is smoothed 3x3 so photo noise does not become grain, and it is
+   differentiated with Sobel. Height is normalized by the texture's contrast, so
+   a dull texture and a very contrasted one give a similar relief.
+   Flat textures (one color, soft gradients) get no normal map.
+   Global strength: g3d_texture_auto_normal_set() / variable G3D_AUTO_NORMAL
+   (0 = disabled). Applied on LOAD, not to what is already loaded. */
 
 #ifdef __vita__
-static float g_auto_normal = 0.0f;     /* poca memoria: apagado salvo que se pida */
+static float g_auto_normal = 0.0f;     /* little memory: off unless asked for */
 #else
 static float g_auto_normal = 1.0f;
 #endif
@@ -451,7 +451,7 @@ static int g_an_count = 0;
 static int g_an_cap = 0;
 
 void g3d_texture_auto_normal_set(float strength) {
-    g_auto_normal_env = 1;              /* el script manda sobre la variable de entorno */
+    g_auto_normal_env = 1;              /* the script overrides the environment variable */
     g_auto_normal = strength < 0.0f ? 0.0f : strength;
 }
 
@@ -474,8 +474,8 @@ static void auto_normal_remember(G3DTexture *alb, G3DTexture *nrm) {
     g_an[g_an_count].alb = alb; g_an[g_an_count].nrm = nrm; g_an_count++;
 }
 
-/* Al liberar una textura de color se libera tambien su normal map generado (y se
-   olvida la pareja: otra textura podria reutilizar la misma direccion). */
+/* When a color texture is freed its generated normal map is freed too (and
+   the pair is forgotten: another texture could reuse the same address). */
 static void auto_normal_forget(G3DTexture *t) {
     for (int i = 0; i < g_an_count; i++) {
         if (g_an[i].alb != t && g_an[i].nrm != t) continue;
@@ -490,11 +490,11 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
     float strength = g3d_texture_auto_normal_get();
     if (!alb || strength <= 0.0f) return NULL;
     for (int i = 0; i < g_an_count; i++)
-        if (g_an[i].alb == alb) return g_an[i].nrm;     /* NULL tambien se recuerda: textura lisa */
+        if (g_an[i].alb == alb) return g_an[i].nrm;     /* NULL is remembered too: flat texture */
 
     G3DTexture *out = NULL;
     uint32_t w = alb->width, h = alb->height;
-    /* solo RGBA sin comprimir (una DDS trae bloques BCn, no pixeles) y de un tamano con detalle */
+    /* only uncompressed RGBA (a DDS carries BCn blocks, not pixels) and of a size with detail */
     if (alb->data && alb->channels == 4 && w >= 32 && h >= 32 && alb->data_size == (size_t)w * h * 4) {
         size_t n = (size_t)w * h;
         float *lum = (float *)malloc(n * sizeof(float));
@@ -508,8 +508,8 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
             }
             double mean = sum / n, var = sum2 / n - mean * mean;
             float sd = var > 0.0 ? (float)sqrt(var) : 0.0f;
-            if (sd >= 0.012f) {                          /* por debajo: color liso, sin relieve que sacar */
-                /* suavizado 3x3 con repeticion (las texturas se repiten en bucle) */
+            if (sd >= 0.012f) {                          /* below this: flat color, no relief to extract */
+                /* 3x3 smoothing with wrapping (textures tile) */
                 for (uint32_t y = 0; y < h; y++) {
                     uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
                     for (uint32_t x = 0; x < w; x++) {
@@ -520,8 +520,8 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
                         hgt[y*w+x] = s * (1.0f / 16.0f);
                     }
                 }
-                /* altura en unidades de contraste; el tamano de la textura escala la
-                   pendiente para que 512 y 2048 del mismo material den el mismo relieve */
+                /* height in contrast units; the texture size scales the
+                   slope so 512 and 2048 of the same material give the same relief */
                 float res = (float)(w > h ? w : h) / 512.0f;
                 if (res < 0.5f) res = 0.5f; else if (res > 4.0f) res = 4.0f;
                 float k = strength * 0.45f * res / (sd < 0.04f ? 0.04f : sd);
@@ -531,8 +531,8 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
                         uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
                         for (uint32_t x = 0; x < w; x++) {
                             uint32_t xm = (x + w - 1) % w, xp = (x + 1) % w;
-                            /* Sobel: gx = dh/du (u crece hacia la derecha), gy = dh/dv (v crece
-                               hacia abajo en la imagen, igual que el eje B del marco del shader) */
+                            /* Sobel: gx = dh/du (u grows to the right), gy = dh/dv (v grows
+                               downwards in the image, same as the B axis of the shader frame) */
                             float gx = (hgt[ym*w+xp] + 2*hgt[y*w+xp] + hgt[yp*w+xp])
                                      - (hgt[ym*w+xm] + 2*hgt[y*w+xm] + hgt[yp*w+xm]);
                             float gy = (hgt[yp*w+xm] + 2*hgt[yp*w+x] + hgt[yp*w+xp])
@@ -564,9 +564,9 @@ G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
     return out;
 }
 
-/* Altura aproximada para el relieve por paralaje (POM) sacada del brillo de la textura de color: lo oscuro (juntas,
-   grietas) queda hondo y lo claro alto. Normalizada por el contraste de la textura y suavizada 3x3 (en bucle, las texturas
-   se repiten). Se recuerda por textura; NULL si no hay pixeles RGBA o el color es liso. Va en .r (RGBA). */
+/* Approximate height for parallax occlusion mapping (POM) derived from the color texture's brightness: dark parts (joints,
+   cracks) are deep and light ones high. Normalized by the texture's contrast and smoothed 3x3 (wrapping, textures
+   tile). Remembered per texture; NULL if there are no RGBA pixels or the color is flat. Stored in .r (RGBA). */
 typedef struct { G3DTexture *alb, *hgt; } AutoHeightEntry;
 static AutoHeightEntry *g_ah = NULL; static int g_ah_count = 0, g_ah_cap = 0;
 G3DTexture *g3d_texture_auto_height(G3DTexture *alb) {

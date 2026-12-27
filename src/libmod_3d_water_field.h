@@ -128,9 +128,9 @@ void g3d_waterfield_get_params(float *rain, float *sea, float *evap, float *visc
    body of water finite -- it can still spill, drain through a leaky basin, and
    reach equilibrium -- while making sure it never simply evaporates away.
    Clearing is the caller's job when it rebuilds its water. */
-/* Vacia el agua dejando el terreno. Lo necesita quien RECOMPONE el agua entera
-   (el editor cada vez que tocas un lago): sin esto solo se puede anadir, y el
-   agua de la version anterior se queda para siempre. */
+/* Empties the water keeping the terrain. Needed by whoever REBUILDS the whole water
+   (the editor every time you touch a lake): without this one can only add, and the
+   water of the previous version stays forever. */
 void g3d_waterfield_clear_water(void);
 
 void g3d_waterfield_clear_holds(void);
@@ -159,11 +159,11 @@ void g3d_waterfield_settle(float seconds);
 /* Bump the internal revision so renderers know the field changed. Read it to
    skip GPU re-uploads when nothing moved. */
 unsigned int g3d_waterfield_revision(void);
-/* El mismo paso que g3d_waterfield_step, pero en otro hilo: vuelve enseguida. g3d_waterfield_join espera a que acabe
-   (antes de usar lo que ha calculado). Lo que cambia el campo ya espera solo. En web y Vita es el paso normal. */
+/* The same step as g3d_waterfield_step, but on another thread: returns right away. g3d_waterfield_join waits for it to finish
+   (before using what it computed). Whatever changes the field already waits by itself. On web and Vita it is the normal step. */
 void g3d_waterfield_step_async(float dt);
 void g3d_waterfield_join(void);
-/* Cambia cuando cambia el suelo del campo (init / set_terrain): lo que guarde una copia del nivel debe rehacerla entera. */
+/* Changes when the field's ground changes (init / set_terrain): whoever keeps a copy of the level must rebuild it entirely. */
 unsigned int g3d_waterfield_terrain_revision(void);
 
 /* ---- Queries (physics, gameplay, buoyancy) ------------------------------ */

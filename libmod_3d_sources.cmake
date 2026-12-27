@@ -1,5 +1,5 @@
-# Fuentes de libmod_3d (rutas desde la raiz del repositorio): las usan el build de BennuGD2 (CMakeLists.txt) y el de BennuGD3 (bgdmodules/libmod_3d/CMakeLists.txt del fork).
-# libmod_3d.c es el modulo (envolturas para el interprete); todo lo demas es el motor (g3d).
+# libmod_3d sources (paths from the repository root): used by the BennuGD2 build (CMakeLists.txt) and the BennuGD3 one (the fork's bgdmodules/libmod_3d/CMakeLists.txt).
+# libmod_3d.c is the module (wrappers for the interpreter); everything else is the engine (g3d).
 set(SOURCES_LIBMOD_3D
     src/libmod_3d.c
     src/g3d_api.c
@@ -75,7 +75,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_cave.c
     src/libmod_3d_voxterrain.c
     src/libmod_3d_nav.cpp
-    # Recast/Detour/DetourCrowd 1.6.0, licencia zlib en third_party/recast/LICENSE: navegacion de la IA
+    # Recast/Detour/DetourCrowd 1.6.0, zlib license in third_party/recast/LICENSE: AI navigation
     third_party/recast/Recast.cpp third_party/recast/RecastAlloc.cpp third_party/recast/RecastArea.cpp third_party/recast/RecastAssert.cpp third_party/recast/RecastContour.cpp
     third_party/recast/RecastFilter.cpp third_party/recast/RecastLayers.cpp third_party/recast/RecastMesh.cpp third_party/recast/RecastMeshDetail.cpp
     third_party/recast/RecastRasterization.cpp third_party/recast/RecastRegion.cpp

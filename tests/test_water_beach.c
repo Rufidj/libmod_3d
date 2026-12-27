@@ -1,7 +1,7 @@
-/* Olas de playa: rompientes en el bajio y swash que sube por la arena.
-   El swash NO puede vivir en el shader de superficie: sobre arena seca no hay
-   agua y el fragmento se descarta. Va en un pase de pantalla, asi que hay que
-   comprobar que de verdad pinta por encima de la linea de agua. */
+/* Beach waves: breakers on the shallows and swash running up the sand.
+   The swash CANNOT live in the surface shader: over dry sand there is no
+   water and the fragment is discarded. It goes in a screen pass, so it must
+   be checked that it really paints above the waterline. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -44,7 +44,7 @@ int main(void){
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,col,0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,dep);
 
-    /* playa: pendiente suave de -10 (mar) a +6 (duna) a lo largo de X */
+    /* beach: gentle slope from -10 (sea) to +6 (dune) along X */
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float u=(float)i/(S-1);
         terr[j*S+i] = -10.0f + 16.0f*u + 0.25f*sinf(j*0.21f);
@@ -53,13 +53,13 @@ int main(void){
     g3d_waterfield_set_sea_level(0.0f);
     g3d_waterfield_settle(4.0f);
     char b[200];
-    printf("1. la playa tiene bajio\n");
+    printf("1. the beach has a shoal\n");
     float d_far=g3d_waterfield_depth_at(-120.0f,0.0f);
     float d_shore=g3d_waterfield_depth_at(-8.0f,0.0f);
-    snprintf(b,sizeof b,"lejos=%.2f  cerca de la orilla=%.2f",d_far,d_shore);
-    check("la profundidad decrece hacia la orilla", d_far>d_shore+1.0f, b);
+    snprintf(b,sizeof b,"far=%.2f  near the shore=%.2f",d_far,d_shore);
+    check("depth decreases towards the shore", d_far>d_shore+1.0f, b);
 
-    /* la arena (geometria opaca) */
+    /* the sand (opaque geometry) */
     GLuint p=glCreateProgram(),vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(vs,1,&qv,0); glCompileShader(vs); glShaderSource(fs,1,&qf,0); glCompileShader(fs);
     glAttachShader(p,vs); glAttachShader(p,fs); glLinkProgram(p);
@@ -97,9 +97,9 @@ int main(void){
         g3d_renderer_capture_scene(); g3d_renderer_capture_depth();
         g3d_water_render(cam,0);
         glReadPixels(0,0,VW,VH,GL_RGBA,GL_UNSIGNED_BYTE,px);
-        /* Se comparan LOS MISMOS pixeles: los que sin surf salieron arena.
-           Contar sobre toda la pantalla no sirve, lo dominan los 200k pixeles de
-           agua y el swash se pierde en el ruido. */
+        /* THE SAME pixels are compared: those that came out as sand without surf.
+           Counting over the whole screen does not work, the 200k water pixels
+           dominate and the swash gets lost in the noise. */
         if(pass==0){ memcpy(ref,px,(size_t)VW*VH*4);
             for(int i=0;i<VW*VH;i++){
                 int r=ref[i*4],g=ref[i*4+1],bb=ref[i*4+2];
@@ -116,18 +116,18 @@ int main(void){
         if(pass==1){FILE*ff=fopen("beach.ppm","wb"); fprintf(ff,"P6\n%d %d\n255\n",VW,VH);
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,ff); fclose(ff);}
     }
-    printf("2. el swash moja la arena\n");
-    snprintf(b,sizeof b,"%ld de %ld pixeles de arena mojados (%.1f%%)",
+    printf("2. the swash wets the sand\n");
+    snprintf(b,sizeof b,"%ld of %ld sand pixels wet (%.1f%%)",
              changed,sandpx,sandpx?100.0*changed/sandpx:0.0);
-    check("el swash moja la arena", changed > sandpx/20 && changed > 200, b);
-    check("pero no la inunda entera", changed < sandpx*9/10, b);
+    check("the swash wets the sand", changed > sandpx/20 && changed > 200, b);
+    check("but does not flood all of it", changed < sandpx*9/10, b);
     int e=0; while(glGetError()!=GL_NO_ERROR) e++;
-    check("sin errores GL", e==0, "");
-    /* EL CASO QUE LO ROMPIO. En terreno casi llano cerca del nivel del mar,
-       TODO punto del mapa esta dentro de la altura de subida, asi que un swash
-       que solo mire la altura pinta el mapa entero de blanco una vez por ola.
-       Tiene que acotarse por DISTANCIA al agua, no solo por altura. */
-    printf("3. terreno llano: el swash no puede blanquear el mapa\n");
+    check("no GL errors", e==0, "");
+    /* THE CASE THAT BROKE IT. On nearly flat terrain close to sea level,
+       EVERY point of the map is within the run-up height, so a swash
+       that only looks at height paints the whole map white once per wave.
+       It must be bounded by DISTANCE to the water, not only by height. */
+    printf("3. flat terrain: the swash cannot whiten the map\n");
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float u=(float)i/(S-1);
         terr[j*S+i] = (u<0.25f) ? (-6.0f+22.0f*u) : (0.6f+0.15f*sinf(i*0.3f)*cosf(j*0.3f));
@@ -136,9 +136,9 @@ int main(void){
     g3d_waterfield_init(terr,S,WS);
     g3d_waterfield_set_sea_level(0.0f);
     g3d_waterfield_settle(4.0f);
-    /* El swash OSCILA, asi que un solo fotograma mide una fase al azar y no dice
-       nada. Se acelera el ciclo y se toma el MAXIMO sobre varios fotogramas, que
-       es el caso que se ve mal: el instante de maxima subida. */
+    /* The swash OSCILLATES, so a single frame measures a random phase and says
+       nothing. The cycle is sped up and the MAXIMUM over several frames is taken, which
+       is the case that looks bad: the moment of maximum run-up. */
     long flat_changed=0, flat_sand=0;
     for(int pass=0;pass<2;pass++){
         g3d_water_render_set_surf(pass==0?0.0f:1.0f, 9.0f, 60.0f, 3.0f);
@@ -165,19 +165,19 @@ int main(void){
         SDL_Delay(3);
         }
     }
-    snprintf(b,sizeof b,"maximo %ld de %ld pixeles de llano (%.1f%%)",
+    snprintf(b,sizeof b,"maximum %ld of %ld flat land pixels (%.1f%%)",
              flat_changed,flat_sand,flat_sand?100.0*flat_changed/flat_sand:0.0);
-    check("el llano lejano NO se blanquea", flat_sand==0 || flat_changed < flat_sand/4, b);
+    check("the distant flat land is NOT whitened", flat_sand==0 || flat_changed < flat_sand/4, b);
 
-    /* EL CASO REAL. Un BAJIO ancho y somero (la plataforma de una playa) no
-       puede salir blanco entero. La espuma de rompiente se compara con la
-       profundidad, y como la amplitud por shoaling crece sin freno al bajar
-       esta, el cociente supera el umbral en TODO el bajio y lo pinta de blanco.
-       Se mide el maximo a lo largo del ciclo, que es cuando peor se ve. */
-    printf("4. un bajio ancho no puede salir blanco entero\n");
+    /* THE REAL CASE. A wide, shallow SHOAL (a beach's shelf) must not
+       come out entirely white. Breaker foam is compared with the
+       depth, and since shoaling amplitude grows without bound as depth
+       decreases, the ratio exceeds the threshold over the WHOLE shoal and paints it white.
+       The maximum along the cycle is measured, which is when it looks worst. */
+    printf("4. a wide shoal cannot come out entirely white\n");
     for(int j=0;j<S;j++)for(int i=0;i<S;i++){
         float u=(float)i/(S-1);
-        terr[j*S+i] = (u<0.15f) ? (-9.0f+40.0f*u)      /* talud a la mar */
+        terr[j*S+i] = (u<0.15f) ? (-9.0f+40.0f*u)      /* bank down to the sea */
                                 : (-0.35f+0.10f*sinf(i*0.25f)*cosf(j*0.25f));
     }
     g3d_waterfield_shutdown();
@@ -185,8 +185,8 @@ int main(void){
     g3d_waterfield_set_sea_level(0.0f);
     g3d_waterfield_settle(5.0f);
     float dshelf=g3d_waterfield_depth_at(60.0f,0.0f);
-    snprintf(b,sizeof b,"profundidad del bajio=%.2f",dshelf);
-    check("hay bajio somero", dshelf>0.05f && dshelf<1.2f, b);
+    snprintf(b,sizeof b,"shoal depth=%.2f",dshelf);
+    check("there is a shallow shoal", dshelf>0.05f && dshelf<1.2f, b);
 
     long whitest=0;
     g3d_water_render_set_surf(1.0f, 9.0f, 60.0f, 3.0f);
@@ -205,18 +205,18 @@ int main(void){
         if(n>whitest) whitest=n;
         SDL_Delay(3);
     }
-    snprintf(b,sizeof b,"maximo %ld de %d pixeles blancos (%.1f%%)",
+    snprintf(b,sizeof b,"maximum %ld of %d white pixels (%.1f%%)",
              whitest,VW*VH,100.0*whitest/(VW*VH));
-    check("el bajio no se vuelve una sabana blanca", whitest < (long)VW*VH/4, b);
+    check("the shoal does not become a white sheet", whitest < (long)VW*VH/4, b);
 
-    /* LAS OLAS TIENEN QUE IR HACIA LA ORILLA. Con la fase +profundidad*k la
-       cresta se mantiene donde la fase es constante, asi que al correr el tiempo
-       la profundidad AUMENTA y el oleaje se marcha mar adentro. Se mide de
-       verdad: se coge una linea de la zona de rompientes en dos instantes y se
-       busca el desplazamiento que mejor correlaciona. */
-    printf("5. las olas viajan hacia la orilla\n");
+    /* WAVES MUST GO TOWARDS THE SHORE. With phase +depth*k the
+       crest stays where the phase is constant, so as time passes
+       depth INCREASES and the swell moves out to sea. It is really
+       measured: a line of the breaker zone is taken at two instants and the
+       shift that correlates best is searched for. */
+    printf("5. waves travel towards the shore\n");
     {
-        /* playa simple: hondo en -X, orilla hacia +X, sin curvatura */
+        /* simple beach: deep at -X, shore towards +X, no curvature */
         for(int j=0;j<S;j++)for(int i=0;i<S;i++){
             float u=(float)i/(S-1);
             terr[j*S+i] = -12.0f + 15.0f*u;
@@ -246,7 +246,7 @@ int main(void){
             }
             if(pass==0) SDL_Delay(1400);
         }
-        /* correlacion: que desplazamiento hace que el segundo encaje con el primero */
+        /* correlation: which shift makes the second one match the first */
         int best=0; double bestc=-1e30;
         for(int sh=-90; sh<=90; sh++){
             double c=0; int cnt=0;
@@ -256,13 +256,13 @@ int main(void){
             }
             if(cnt>0){ c/=cnt; if(c>bestc){bestc=c;best=sh;} }
         }
-        /* Si el patron se desplaza D pixeles a la derecha entre fotogramas,
-           bb2[x] = a[x-D], luego bb2[x+sh] encaja con a[x] en sh = +D. Positivo
-           = hacia +X = hacia la orilla en esta escena. */
-        snprintf(b,sizeof b,"desplazamiento %+d px (positivo = hacia la orilla)",best);
-        check("el oleaje avanza hacia la orilla", best > 2, b);
+        /* If the pattern shifts D pixels to the right between frames,
+           bb2[x] = a[x-D], so bb2[x+sh] matches a[x] at sh = +D. Positive
+           = towards +X = towards the shore in this scene. */
+        snprintf(b,sizeof b,"shift %+d px (positive = towards the shore)",best);
+        check("the swell moves towards the shore", best > 2, b);
     }
 
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

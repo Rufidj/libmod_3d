@@ -1,15 +1,16 @@
 /*
- * libmod_3d_lvl.h - formato binario de niveles (.lvl) del modo Plataformas / Pasillo.
+ * libmod_3d_lvl.h - binary level format (.lvl) of the Platforms / Corridor mode.
  *
- * Un fichero guarda TODO el nivel: todos sus planos (plano jugable, planos al fondo...) con sus capas de tiles, y deja sitio
- * para lo que viene (objetos, luces, zonas, disparadores) en bloques propios. Lo leen y escriben a la vez el editor y el juego.
+ * A file stores the WHOLE level: all its planes (playable plane, background planes...) with their tile layers, and leaves
+ * room for what comes next (objects, lights, zones, triggers) in blocks of their own. The editor and the game both read
+ * and write it.
  *
- * Formato (little endian):
- *   cabecera : "BLVL" | u16 version | u16 reservado
- *   bloques  : { char tag[4] | u32 tamano | datos[tamano] } ... hasta el final del fichero
- *              un lector IGNORA los bloques que no conoce (asi se pueden anadir tipos sin romper versiones viejas)
- *   "PLAN"   : u16 indice del plano | u16 ancho | u16 alto | u8 capas | capas * (ancho*alto) bytes (fila 0 = fila de ARRIBA del mapa)
- *              capas 0..2 = R, G, B del PNG antiguo; 3..5 = <nivel>.capas.png
+ * Format (little endian):
+ *   header   : "BLVL" | u16 version | u16 reserved
+ *   blocks   : { char tag[4] | u32 size | data[size] } ... up to the end of the file
+ *              a reader IGNORES the blocks it does not know (so types can be added without breaking old versions)
+ *   "PLAN"   : u16 plane index | u16 width | u16 height | u8 layers | layers * (width*height) bytes (row 0 = TOP row of the map)
+ *              layers 0..2 = R, G, B of the old PNG; 3..5 = <level>.capas.png
  */
 #ifndef LIBMOD_3D_LVL_H
 #define LIBMOD_3D_LVL_H
@@ -28,22 +29,22 @@ typedef struct G3DLvl G3DLvl;
 
 G3DLvl *g3d_lvl_new(void);
 void    g3d_lvl_free(G3DLvl *l);
-G3DLvl *g3d_lvl_load(const char *path);                 /* NULL si no existe o no es valido */
+G3DLvl *g3d_lvl_load(const char *path);                 /* NULL if it does not exist or is not valid */
 int     g3d_lvl_save(const G3DLvl *l, const char *path); /* 1 = bien */
 
-int     g3d_lvl_plane_count(const G3DLvl *l);            /* hay planos 0..count-1 */
+int     g3d_lvl_plane_count(const G3DLvl *l);            /* there are planes 0..count-1 */
 int     g3d_lvl_plane_exists(const G3DLvl *l, int plane);
 int     g3d_lvl_width(const G3DLvl *l, int plane);
 int     g3d_lvl_height(const G3DLvl *l, int plane);
-/* crea (o redimensiona vaciando) un plano */
+/* creates (or resizes, emptying) a plane */
 int     g3d_lvl_plane_alloc(G3DLvl *l, int plane, int w, int h);
 void    g3d_lvl_plane_remove(G3DLvl *l, int plane);
-/* puntero a las celdas de una capa (w*h bytes) para edicion en bloque; NULL si no existe */
+/* pointer to the cells of a layer (w*h bytes) for bulk editing; NULL if it does not exist */
 uint8_t *g3d_lvl_layer(G3DLvl *l, int plane, int layer);
-int     g3d_lvl_cell(const G3DLvl *l, int plane, int layer, int x, int y);   /* 0 si esta fuera */
+int     g3d_lvl_cell(const G3DLvl *l, int plane, int layer, int x, int y);   /* 0 if outside */
 
-/* Enlaces entre objetos (bloque LNKS): texto, una linea por objeto  plano|x|y|nombre|destinos  (destinos separados por comas).
-   Puertas, botones, dianas y portales se nombran y se enlazan por su nombre. Cadena vacia = ninguno. */
+/* Links between objects (LNKS block): text, one line per object  plane|x|y|name|targets  (targets separated by commas).
+   Doors, buttons, targets and portals are named and linked by their name. Empty string = none. */
 const char *g3d_lvl_links(const G3DLvl *l);
 void        g3d_lvl_set_links(G3DLvl *l, const char *text);
 

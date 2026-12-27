@@ -2,7 +2,7 @@
  * libmod_3d_sky.c - Skybox / sky dome implementation
  */
 
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "libmod_3d_sky.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_ibl.h"
@@ -187,8 +187,8 @@ void g3d_sky_set_gradient(float tr, float tg, float tb,
     g3d_ibl_invalidate();   /* the sky IS the environment: re-capture it */
 }
 
-/* El color con el que el cielo pinta el HORIZONTE (no uHorizonColor: a la altura 0 el degradado ya lleva un 68 % del color de
-   arriba). Para que la niebla case con el cielo (G3D_SET_FOG_SKY). 0 si el cielo no es un degradado. */
+/* The color the sky paints at the HORIZON (not uHorizonColor: at height 0 the gradient already carries 68 % of the
+   top color). So that fog matches the sky (G3D_SET_FOG_SKY). 0 if the sky is not a gradient. */
 int g3d_sky_horizon_color(float out[3]) {
     if (!g_sky.initialized || !g_sky.enabled || g_sky.tex_handle) return 0;
     float t = powf(0.5f + 0.5f * 0.01f, 0.55f);
@@ -218,13 +218,13 @@ int  g3d_sky_low_clouds(float *cover, float *base, float *thick, float *speed) {
     if (thick) *thick = g_sky.low_thick; if (speed) *speed = g_sky.low_speed;
     return g_sky.low_cover > 0.0f;
 }
-/* El sol que ilumina el mundo es UNO. El agua, las cascadas y las nubes piden
-   el sol por aqui, y esto devolvia el que guarda el cielo -- que solo cambia si
-   alguien llama a g3d_sky_set_sun. Un ciclo dia/noche mueve una LUZ, asi que el
-   agua se quedaba iluminada por un sol clavado a mediodia mientras el resto de
-   la escena anochecia.
-   Ahora manda la luz direccional de la escena si la hay, y el sol guardado en el
-   cielo queda como respaldo para escenas que no tienen ninguna. */
+/* The sun that lights the world is ONE. Water, waterfalls and clouds ask for
+   the sun here, and this used to return the one stored by the sky -- which only changes if
+   someone calls g3d_sky_set_sun. A day/night cycle moves a LIGHT, so the
+   water stayed lit by a sun stuck at noon while the rest of
+   the scene got dark.
+   Now the scene's directional light rules if there is one, and the sun stored in the
+   sky stays as a fallback for scenes that have none. */
 void g3d_sky_get_sun(float dir[3], float col[3]) {
     int lc = 0;
     int *lids = g3d_scene_impl_get_lights(&lc);

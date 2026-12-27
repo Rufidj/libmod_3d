@@ -81,8 +81,8 @@ void g3d_paint_free(G3DPaintCanvas *c) {
     rhi_texture_destroy(c->rhi);
 #endif
     free(c->pixels);
-    /* su textura (G3D_PAINT_TEXTURE) ya no sirve: el programa no la puede usar. La estructura no se libera porque
-       un material puede seguir apuntandola. */
+    /* its texture (G3D_PAINT_TEXTURE) is no longer valid: the program cannot use it. The struct is not freed because
+       a material may still point to it. */
     if (c->cached_tex) g3d_handle_del(c->cached_tex);
     g3d_handle_del(c);
     free(c);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# uso: shots.sh NOMBRE  -> captura el menu de KartsJuego (BGD_SHOT) en shots/NOMBRE_k.bmp
+# usage: shots.sh NAME  -> captures the KartsJuego menu (BGD_SHOT) into shots/NAME_k.bmp
 mkdir -p ${SHOTS_DIR:-/tmp/rhi_shots}; N=$1; rm -f /tmp/shot_*.bmp
 cd ~/Escritorio/KartsJuego
 BGD_BIN=~/BennuGD2/build/linux-gnu/bin

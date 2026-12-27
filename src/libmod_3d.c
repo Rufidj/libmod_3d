@@ -1,18 +1,18 @@
-/* libmod_3d.c - modulo de BennuGD2 del motor 3D: SOLO la capa fina que traduce
-   los parametros del interprete (cadenas, enteros de 64 bits, floats empaquetados,
-   milesimas de grado) a la API en C (g3d.h), mas los enganches con los procesos
-   (locales x/y/z/angle..., C_3D) y con el dibujado de BennuGD. Todo el motor esta
-   en los demas .c. El mismo archivo sirve para BennuGD3: lo que cambia de anfitrion
-   esta en libmod_3d_host.h y se compila con bgdmodules/libmod_3d/CMakeLists.txt del fork de BennuGD3. */
+/* libmod_3d.c - BennuGD2 module of the 3D engine: ONLY the thin layer that converts
+   the interpreter parameters (strings, 64-bit integers, packed floats, thousandths
+   of a degree) to the C API (g3d.h), plus the hooks into the processes (locals
+   x/y/z/angle..., C_3D) and into BennuGD's drawing. The whole engine is in the
+   other .c files. The same file serves BennuGD3: what changes between hosts is in
+   libmod_3d_host.h, and it is built by bgdmodules/libmod_3d/CMakeLists.txt of the BennuGD3 fork. */
 
-unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "g3d.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d.h"
 #include "libmod_3d_water_wake.h"
 #include "libmod_3d_rhi.h"
-#include "libmod_3d_host.h"     /* BennuGD2 o BennuGD3 (con __BGD3__) */
+#include "libmod_3d_host.h"     /* BennuGD2 or BennuGD3 (with __BGD3__) */
 #include <SDL.h>
 #include "SDL_gpu.h"
 #include <stdio.h>
@@ -22,21 +22,21 @@ unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set
 
 static int64_t g3d_engine_obj_id = 0;
 
-/* BennuGD3 con Vulkan: el 3D usa el dispositivo del renderer Vulkan de sdl-gpu (GPU_SetVulkanDeviceRequest y
-   GPU_GetVulkanContext) y pinta en su propia imagen, que se dibuja como un grafico en el orden del 2D. */
+/* BennuGD3 with Vulkan: the 3D uses the device of sdl-gpu's Vulkan renderer (GPU_SetVulkanDeviceRequest and
+   GPU_GetVulkanContext) and draws into its own image, which is drawn as a graphic in the 2D order. */
 #if defined(__BGD3__) && defined(G3D_HAVE_VULKAN) && defined(SDL_GPU_HAS_VULKAN_CONTEXT)
 #define G3D_VK_HOST 1
 #include <bgdcore/sdl_interop.h>
 #define G3D_VK_API_1_3 ((1u << 22) | (3u << 12))
-static int g3d_vkh = 0;              /* 1 = el 3D dibuja con el Vulkan del anfitrion */
-static GPU_Image *g3d_vkh_img;       /* su pantalla, envuelta para sdl-gpu */
+static int g3d_vkh = 0;              /* 1 = the 3D draws with the host's Vulkan */
+static GPU_Image *g3d_vkh_img;       /* its screen, wrapped for sdl-gpu */
 static uint64_t g3d_vkh_vkimg, g3d_vkh_vkview; static int g3d_vkh_w, g3d_vkh_h;
 typedef union { void (*(SDLCALL *f)(void *, const char *))(void); void *p; } g3d_vkh_gipa;
 static void SDLCALL g3d_vkh_device_request(const GPU_VulkanContext *c, void *info, void *ud) {
     g3d_vkh_gipa g; g.f = c->get_instance_proc_addr; (void)ud;
     rhi_vk_host_device_request(c->instance, c->physical_device, g.p, c->api_version, info);
 }
-/* 1 = el 3D puede dibujar con el renderer actual (OpenGL, o Vulkan con el dispositivo compartido) */
+/* 1 = the 3D can draw with the current renderer (OpenGL, or Vulkan with the shared device) */
 static int g3d_host_backend_ready(void) {
     const char *r = G3D_HOST_RENDERER();
     if (r && !strcmp(r, "opengl")) return 1;
@@ -56,20 +56,20 @@ static int g3d_host_backend_ready(void) {
     g3d_log(G3D_LOG_INFO, "the 3D draws with BennuGD3's Vulkan device\n");
     return 1;
 }
-/* La pantalla del 3D (ya enviada a la cola) se dibuja cubriendo la resolucion logica, en el orden del 2D */
+/* The 3D screen (already submitted) is drawn covering the logical resolution, in the 2D order */
 static void g3d_vkh_blit(void) {
     uint64_t img, view; int w, h;
     if (rhi_vk_host_screen(&img, &view, &w, &h)) return;
-    /* al cambiar de resolucion la imagen se rehace y el driver puede devolver el MISMO valor de VkImage: sdl-gpu guarda
-       en el envoltorio la vista y su descriptor, asi que comparar solo la imagen dejaba dibujando con la vista destruida
-       (dispositivo perdido, al azar, al pasar a pantalla completa y volver). Se compara todo. */
+    /* when the resolution changes the image is rebuilt and the driver may return the SAME VkImage value: sdl-gpu keeps
+       the view and its descriptor in the wrapper, so comparing only the image kept drawing with the destroyed view
+       (device lost, at random, when going fullscreen and back). Everything is compared. */
     if (!g3d_vkh_img || img != g3d_vkh_vkimg || view != g3d_vkh_vkview || w != g3d_vkh_w || h != g3d_vkh_h) {
         if (g3d_vkh_img) GPU_FreeImage(g3d_vkh_img);
         GPU_VulkanImage vi = { img, view, (Uint16)w, (Uint16)h };
         g3d_vkh_img = GPU_CreateImageUsingTexture((GPU_TextureHandle)&vi, GPU_FALSE);
         g3d_vkh_vkimg = img; g3d_vkh_vkview = view; g3d_vkh_w = w; g3d_vkh_h = h;
         if (!g3d_vkh_img) { g3d_log(G3D_LOG_ERROR, "GPU_CreateImageUsingTexture: %s\n", GPU_PopErrorCode().details); return; }
-        GPU_SetBlending(g3d_vkh_img, GPU_FALSE);          /* opaca, como el 3D pintado en la pantalla con OpenGL */
+        GPU_SetBlending(g3d_vkh_img, GPU_FALSE);          /* opaque, like the 3D drawn on the screen with OpenGL */
         GPU_SetImageFilter(g3d_vkh_img, GPU_FILTER_LINEAR);
     }
     GPU_Target *t = bgc_gfx_gRenderer;
@@ -85,7 +85,7 @@ static int g3d_host_backend_ready(void) {
 #endif
 
 #ifdef __BGD3__
-BGD_ABI_EXPORT_EXACT   /* usa estructuras del nucleo (GRAPH->tex, puntos de control): se recompila con cada version de BennuGD3 */
+BGD_ABI_EXPORT_EXACT   /* uses core structures (GRAPH->tex, control points): rebuilt with each BennuGD3 version */
 #endif
 
 /* C_3D ctype value — must match the constant exported in libmod_3d_exports.h */
@@ -187,14 +187,14 @@ DLVARFIXUP __bgdexport( libmod_3d, locals_fixup )[] = {
     { "custom_blendmode.dst_alpha"     , NULL, -1, -1 },
     { "custom_blendmode.equation_rgb"  , NULL, -1, -1 },
     { "custom_blendmode.equation_alpha", NULL, -1, -1 },
-    /* Un sprite 3D se maneja con los locales de siempre: 'file' y 'graph' eligen
-       el grafico (animar = cambiar graph) y 'flags' el espejo. */
+    /* A 3D sprite is driven by the usual locals: 'file' and 'graph' choose the
+       graphic (animating = changing graph) and 'flags' the mirroring. */
     { "file"      , NULL, -1, -1 },
     { "graph"     , NULL, -1, -1 },
     { "flags"     , NULL, -1, -1 },
-    /* Hoja de sprites: un solo grafico partido en celdas (cols x filas) del que
-       se dibuja el fotograma 'sprite.frame'. Con 0 columnas se usa el grafico
-       entero, que es el caso del FPG. */
+    /* Sprite sheet: a single graphic split into cells (cols x rows) of which
+       frame 'sprite.frame' is drawn. With 0 columns the whole graphic is used,
+       which is the FPG case. */
     { "sprite.cols" , NULL, -1, -1 },
     { "sprite.rows" , NULL, -1, -1 },
     { "sprite.frame", NULL, -1, -1 },
@@ -342,8 +342,8 @@ int64_t g3d_lvl_load_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[0]);
     return l ? (int64_t)(intptr_t)l : 0;
 }
-/* Errores para el programa (libmod_3d_handle.c): G3D_ERROR() = ultimo mensaje; G3D_SET_STRICT(1) = una carga
-   fallida tambien es un error (en BennuGD3 va a ONERROR), no solo un -1. */
+/* Errors for the program (libmod_3d_handle.c): G3D_ERROR() = last message; G3D_SET_STRICT(1) = a failed load
+   is also an error (in BennuGD3 it goes to ONERROR), not just a -1. */
 int64_t g3d_error_bgd(INSTANCE *my, int64_t *params) {
     int64_t str = string_new(g3d_last_error());
     string_use(str);
@@ -758,9 +758,9 @@ int64_t g3d_rigidbody_set_model_offset_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_screen_create_bgd(INSTANCE *my, int64_t *params) {
 #ifdef USE_SDL2_GPU
-    /* el GRAPH es de BennuGD: aqui se saca su textura GL y el motor monta la pantalla */
+    /* the GRAPH belongs to BennuGD: its GL texture is taken here and the engine builds the screen */
     GRAPH *gr = bitmap_get(params[7], params[8]);
-    if (!gr || !gr->tex || g3d_vkh) return -1;   /* con Vulkan, GPU_GetTextureHandle da un VkImage: aun no se usa */
+    if (!gr || !gr->tex || g3d_vkh) return -1;   /* with Vulkan, GPU_GetTextureHandle gives a VkImage: not used yet */
     return g3d_screen_create((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
                              *(float *)&params[4], *(float *)&params[5], *(float *)&params[6],
                              (unsigned int)GPU_GetTextureHandle(gr->tex), (int)gr->width, (int)gr->height);
@@ -827,14 +827,14 @@ int64_t g3d_entity_dent_prepare_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_entity_dent_reset_bgd(INSTANCE *my, int64_t *params) { return g3d_entity_dent_reset(params[0]); }
-int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params) {   /* angulo en milesimas de grado */
+int64_t g3d_entity_set_part_axis_bgd(INSTANCE *my, int64_t *params) {   /* angle in thousandths of a degree */
     const char *__S1 = (const char *)string_get(params[1]);
     int64_t __r = g3d_entity_set_part_axis(params[0], __S1, *(float *)&params[2], *(float *)&params[3], *(float *)&params[4],
                                            *(float *)&params[5], *(float *)&params[6], *(float *)&params[7], G3D_MD2RAD(*(float *)&params[8]));
     string_discard(params[1]);
     return __r;
 }
-int64_t g3d_entity_set_part_turn_bgd(INSTANCE *my, int64_t *params) {   /* angulos en milesimas de grado, como el resto */
+int64_t g3d_entity_set_part_turn_bgd(INSTANCE *my, int64_t *params) {   /* angles in thousandths of a degree, like the rest */
     const char *__S1 = (const char *)string_get(params[1]);
     int64_t __r = g3d_entity_set_part_turn(params[0], __S1, G3D_MD2RAD(*(float *)&params[2]), G3D_MD2RAD(*(float *)&params[3]));
     string_discard(params[1]);
@@ -2222,7 +2222,7 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
 
     if (!renderer_scaled_width || !renderer_scaled_height)
         return 0;
-    {   /* el 3D necesita el contexto OpenGL de SDL_gpu, o su Vulkan con el dispositivo compartido */
+    {   /* the 3D needs SDL_gpu's OpenGL context, or its Vulkan with the shared device */
         if (!g3d_host_backend_ready()) {
             const char *r = G3D_HOST_RENDERER();
             static int avisado = 0;
@@ -2238,7 +2238,7 @@ static int g3d_object_info(void *what, REGION *clip, int64_t *key, int64_t *read
 
     /* Keep the 3D viewport in sync with BGD's scaled physical viewport */
 #ifdef G3D_VK_HOST
-    if (g3d_vkh) {   /* su propia imagen, del tamano fisico; se dibuja luego en el sitio que toca */
+    if (g3d_vkh) {   /* its own image, at physical size; drawn later where it belongs */
         rhi_vk_host_resize((int)renderer_scaled_width, (int)renderer_scaled_height);
         g3d_renderer_set_viewport_physical(0, 0, (uint32_t)renderer_scaled_width, (uint32_t)renderer_scaled_height);
         return 1;
@@ -2260,7 +2260,7 @@ static void g3d_object_draw(void *what, REGION *clip) {
     if (g3d_engine_initialized() && g3d_vkh) {
         rhi_vk_begin_frame();
         g3d_engine_render();
-        rhi_vk_present();          /* a la cola de sdl-gpu: su GPU_Flip llega despues */
+        rhi_vk_present();          /* into sdl-gpu's queue: its GPU_Flip comes later */
         g3d_vkh_blit();
         g3d_prof_mark_pub("C_after_3d_reset");
         return;
@@ -2292,11 +2292,11 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
     int64_t csubtype = LOCQWORD( libmod_3d, i, LOC3D_CSUBTYPE );
     int entity_id = (int) LOCQWORD( libmod_3d, i, LOC3D_ENTITY );
 
-    /* La local 'entity' vale -1 mientras el proceso no ata ninguna entidad. Ojo:
-       NO se puede usar 0 como "sin atar", porque las camaras, luces y entidades
-       empiezan a numerar en 0, y la PRIMERA de cada tipo tiene id 0 legitimo. Con
-       el 0 como centinela, esa primera camara/luz no se dibujaba (pantalla negra
-       con la camara como proceso). */
+    /* The 'entity' local is -1 while the process binds no entity. Careful:
+       0 can NOT be used as "unbound", because cameras, lights and entities start
+       numbering at 0, and the FIRST of each type has a legitimate id 0. With 0 as
+       the sentinel, that first camera/light was not drawn (black screen with the
+       camera as a process). */
     if ( entity_id < 0 ) return;
 
     /* World-space position from standard x/y/z BGD locals */
@@ -2350,9 +2350,9 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
                     (int) LOCINT64( libmod_3d, i, LOC3D_BLEND_EQ_ALPHA ) );
             break;
         }
-        case 6: { /* C3D_SPRITE: un grafico 2D de BennuGD2 plantado en el mundo 3D */
+        case 6: { /* C3D_SPRITE: a BennuGD2 2D graphic planted in the 3D world */
             g3d_sprite_set_position( entity_id, px, py, pz );
-            g3d_sprite_set_scale( entity_id, fsy );      /* el local 'size' */
+            g3d_sprite_set_scale( entity_id, fsy );      /* the 'size' local */
             g3d_sprite_set_tint( entity_id,
                                  LOCBYTE( libmod_3d, i, LOC3D_COLORR ) / 255.0f,
                                  LOCBYTE( libmod_3d, i, LOC3D_COLORG ) / 255.0f,
@@ -2365,9 +2365,9 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
                                  (int) LOCINT64( libmod_3d, i, LOC3D_SPR_ROWS ) );
             g3d_sprite_set_frame( entity_id, (int) LOCINT64( libmod_3d, i, LOC3D_SPR_FRAME ) );
 
-            /* El grafico manda, igual que en 2D: se coge el GRAPH ya cargado por
-               BennuGD2 (fpg_load/map_load) y se usa SU MISMA textura de OpenGL,
-               sin cargar nada dos veces. Cambiar 'graph' = cambiar de fotograma. */
+            /* The graphic rules, as in 2D: the GRAPH already loaded by BennuGD2
+               (fpg_load/map_load) is taken and ITS OWN OpenGL texture is used,
+               loading nothing twice. Changing 'graph' = changing the frame. */
             int64_t gfile  = LOCINT64( libmod_3d, i, LOC3D_FILE );
             int64_t ggraph = LOCINT64( libmod_3d, i, LOC3D_GRAPH );
             if ( ggraph ) {
@@ -2380,17 +2380,17 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
                    C3D_SPRITE texture bridge has nothing to attach to there;
                    the sprite still gets position/scale/tint/frame above, it
                    just renders untextured instead of using its 2D graphic. */
-                if ( gr && gr->tex && !g3d_vkh ) {   /* con Vulkan, GPU_GetTextureHandle da un VkImage: aun no se usa */
-                    /* La textura puede ser mayor que el grafico (relleno a
-                       potencia de dos), asi que el recorte va en proporcion. */
+                if ( gr && gr->tex && !g3d_vkh ) {   /* with Vulkan, GPU_GetTextureHandle gives a VkImage: not used yet */
+                    /* The texture may be larger than the graphic (padded to a
+                       power of two), so the cut is proportional. */
                     float uw = gr->tex->texture_w ? (float)gr->tex->w / (float)gr->tex->texture_w : 1.0f;
                     float vh = gr->tex->texture_h ? (float)gr->tex->h / (float)gr->tex->texture_h : 1.0f;
                     g3d_sprite_set_texture( entity_id,
                                             (unsigned int) GPU_GetTextureHandle( gr->tex ),
                                             (int) gr->width, (int) gr->height, uw, vh );
-                    /* El punto de control 0 (center_set) es el que se planta en
-                       x,y,z: si lo pones en los pies, el personaje se apoya en el
-                       suelo. Sin el, centro-abajo. */
+                    /* Control point 0 (center_set) is the one planted at x,y,z:
+                       put it at the feet and the character stands on the
+                       ground. Without it, bottom center. */
                     if ( gr->ncpoints > 0 && gr->cpoints &&
                          gr->cpoints[0].x != CPOINT_UNDEFINED && gr->width && gr->height )
                         g3d_sprite_set_anchor( entity_id,
@@ -2403,11 +2403,11 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             }
             break;
         }
-        case 5: { /* C3D_WATER: el proceso ES el agua del mundo */
-            /* Todos estos ajustes son escrituras baratas -- guardan un valor que
-               el shader lee. Si alguno pasara a disparar trabajo pesado habria
-               que comparar antes: un local que reconstruye algo en cada frame es
-               una trampa de rendimiento (lo aprendimos con el cielo). */
+        case 5: { /* C3D_WATER: the process IS the water of the world */
+            /* All these settings are cheap writes -- they store a value the shader
+               reads. If any of them started triggering heavy work it would have
+               to compare first: a local that rebuilds something every frame is a
+               performance trap (we learned it with the sky). */
             g3d_water_render_set_waves((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_WAVES ),
                                        (float) LOCDOUBLE( libmod_3d, i, LOC3D_W_LEN ),
                                        (float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SPEED ),
@@ -2416,9 +2416,9 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             g3d_water_render_set_surf_wave((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SURF ),
                                            (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ));
             g3d_water_splash_set_amount((float) LOCDOUBLE( libmod_3d, i, LOC3D_W_SPLASH ));
-            /* La simulacion solo si el proceso la fija: -1 significa "no toques
-               lo que la escena haya dejado puesto", para que un proceso de agua
-               no pise sin querer los ajustes con los que se compuso. */
+            /* The simulation only if the process sets it: -1 means "do not touch
+               what the scene left set", so a water process does not overwrite by
+               accident the settings it was composed with. */
             double ev = LOCDOUBLE( libmod_3d, i, LOC3D_W_EVAP );
             if ( ev >= 0.0 ) g3d_waterfield_set_evaporation( (float) ev );
             double fl = LOCDOUBLE( libmod_3d, i, LOC3D_W_FLOW );
@@ -2426,20 +2426,20 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             break;
         }
 
-        case 7: { /* C3D_CLOTH: el proceso ES la tela (bandera, cortina, toldo) */
-            /* El viento sale de las locales: 'wind' la fuerza y target_x/y/z la
-               direccion, igual que en la vegetacion. Cambiarlas en marcha (una
-               racha, una tormenta) se nota al frame siguiente. */
+        case 7: { /* C3D_CLOTH: the process IS the cloth (flag, curtain, awning) */
+            /* The wind comes from the locals: 'wind' the strength and target_x/y/z
+               the direction, as with vegetation. Changing them on the fly (a gust,
+               a storm) shows on the next frame. */
             g3d_cloth_set_wind( entity_id,
                                 (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ),
                                 (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Y ),
                                 (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Z ),
                                 (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ) );
-            /* Y se avanza la simulacion. El paso se mide aqui porque el hook no
-               recibe el tiempo de frame: si dos telas caen en el mismo
-               milisegundo, la segunda reusa el paso de la primera (que es lo
-               correcto: es el mismo frame). Se limita a 50 ms para que un tiron
-               no reviente la tela. */
+            /* And the simulation steps. The step is measured here because the hook
+               does not receive the frame time: if two cloths fall in the same
+               millisecond, the second reuses the step of the first (which is
+               right: it is the same frame). Capped at 50 ms so a hitch does not
+               blow the cloth apart. */
             {
                 static Uint32 ultimo = 0;
                 static float  paso   = 1.0f / 60.0f;
@@ -2457,13 +2457,13 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             break;
         }
 
-        case 8: { /* C3D_ROPE: el proceso ES la cuerda */
+        case 8: { /* C3D_ROPE: the process IS the rope */
             g3d_rope_set_wind( entity_id,
                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_X ),
                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Y ),
                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_TARGET_Z ),
                                (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ) );
-            {   /* el mismo paso de tiempo que las telas: medido aqui, una vez por frame */
+            {   /* the same time step as the cloths: measured here, once per frame */
                 static Uint32 ultimo = 0;
                 static float  paso   = 1.0f / 60.0f;
                 Uint32 ahora = g3d_ticks();
@@ -2480,7 +2480,7 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             break;
         }
 
-        case 4: { /* C3D_SCATTER: el proceso ES la especie sembrada entera */
+        case 4: { /* C3D_SCATTER: the process IS the whole scattered species */
             g3d_scatter_kind_apply(entity_id,
                                    (float) LOCDOUBLE( libmod_3d, i, LOC3D_WIND ),
                                    (float) LOCDOUBLE( libmod_3d, i, LOC3D_DRAW_DIST ),
@@ -2531,8 +2531,8 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
 }
 
 #if defined(__BGD3__) && !defined(G3D_NATIVE)
-/* En BennuGD3 el nucleo llama al gancho con su objeto (bgc_instance); el del interprete va en 'user'.
-   En C nativo el proceso ES el bgc_instance y se registra el gancho directamente. */
+/* In BennuGD3 the core calls the hook with its object (bgc_instance); the interpreter's goes in 'user'.
+   In native C the process IS the bgc_instance and the hook is registered directly. */
 static void g3d_process_instance_hook_bgd3( bgc_instance * ci ) {
     if ( ci && ci->user ) g3d_process_instance_hook( ( INSTANCE * ) ci->user );
 }
@@ -2540,23 +2540,23 @@ static void g3d_process_instance_hook_bgd3( bgc_instance * ci ) {
 
 void __bgdexport( libmod_3d, module_initialize )() {
     g3d_log(G3D_LOG_DEBUG, "module_initialize\n");
-    /* El RHI vive en libbggfx; su backend GL esta aqui. Si el 2D ya arranco con Vulkan, este no se elige (rhi_register_backend
-       solo lo pone por omision cuando aun no hay ninguno). */
+    /* The RHI lives in libbggfx; its GL backend is here. If the 2D already started with Vulkan, this one is not chosen
+       (rhi_register_backend only makes it the default while there is none). */
     { extern const rhi_backend_ops rhi_gl_ops; rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops); }
-    /* el borrado de pantalla que libbggfx aplaza en PS5/Vita lo hace el 3D (ver g_frame.c) */
+    /* the screen clear that libbggfx defers on PS5/Vita is done by the 3D (see g_frame.c) */
 #ifndef G3D_HOST_NO_DEFERRED_CLEAR
     { extern int gr_clear_was_deferred; g3d_renderer_set_deferred_clear_flag(&gr_clear_was_deferred); }
 #endif
 #ifdef G3D_VK_HOST
-    /* BennuGD3 elige Vulkan si puede: se le pide un dispositivo con lo que necesita el 3D (si no lo da, el 3D lo avisa).
-       G3D_BGD3_VULKAN=0 vuelve a pedir OpenGL como antes. */
+    /* BennuGD3 chooses Vulkan if it can: it is asked for a device with what the 3D needs (if it does not give it, the 3D
+       says so). G3D_BGD3_VULKAN=0 asks for OpenGL again as before. */
     if (!(getenv("G3D_BGD3_VULKAN") && !strcmp(getenv("G3D_BGD3_VULKAN"), "0"))) {
         GPU_SetVulkanDeviceRequest(G3D_VK_API_1_3, g3d_vkh_device_request, NULL);
     } else
 #endif
 #ifdef __BGD3__
-    /* BennuGD3 elige Vulkan si puede, y ahi el 3D (OpenGL) no puede dibujar. Si el usuario no ha
-       elegido backend, se pide OpenGL por la variable publica que lee set_mode. */
+    /* BennuGD3 chooses Vulkan if it can, and then the 3D (OpenGL) cannot draw. If the user has not chosen
+       a backend, OpenGL is requested through the public variable set_mode reads. */
     if (!getenv("VIDEO_RENDERER")) {
 #ifdef _WIN32
         _putenv("VIDEO_RENDERER=opengl");
@@ -2581,8 +2581,8 @@ void __bgdexport( libmod_3d, module_finalize )() {
         g3d_engine_obj_id = 0;
     }
 #ifdef G3D_VK_HOST
-    {   /* BennuGD3 cierra sdl-gpu (y su dispositivo Vulkan) antes que los modulos: sin dispositivo no se puede liberar nada en
-           la GPU. El proceso esta terminando y el driver recoge esa memoria. */
+    {   /* BennuGD3 closes sdl-gpu (and its Vulkan device) before the modules: without a device nothing can be freed on
+           the GPU. The process is ending and the driver reclaims that memory. */
         GPU_VulkanContext c;
         if (g3d_vkh && !GPU_GetVulkanContext(&c)) { g3d_log(G3D_LOG_WARN, "the Vulkan device is already closed: the 3D leaves its GPU resources\n"); return; }
     }
@@ -2692,7 +2692,7 @@ int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params) {
     return r;
 }
 
-/* ---- reloj de los efectos, nieve cuajada y repeticiones ---- */
+/* ---- effects clock, settled snow and replays ---- */
 #include "libmod_3d_replay.h"
 int64_t g3d_set_time_scale_bgd(INSTANCE *my, int64_t *params) { g3d_set_time_scale(*(float *)&params[0]); return 1; }
 int64_t g3d_get_time_scale_bgd(INSTANCE *my, int64_t *params) { float f = g3d_get_time_scale(); return *(int32_t *)&f; }

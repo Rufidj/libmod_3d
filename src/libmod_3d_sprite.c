@@ -1,11 +1,11 @@
 /*
- * libmod_3d_sprite.c - Sprites 2D en el mundo 3D (ver libmod_3d_sprite.h).
+ * libmod_3d_sprite.c - 2D sprites in the 3D world (see libmod_3d_sprite.h).
  *
- * El quad se arma en el shader a partir del centro, del "derecha" y "arriba" del
- * encaramiento y del punto de anclaje, asi que un sprite es UN draw de 4
- * vertices sin tocar buffers. Se dibuja con el test de profundidad puesto y
- * escribiendo profundidad, y con recorte alfa (discard): eso hace que el sprite
- * se meta en la escena como un objeto solido mas, sin ordenar transparencias.
+ * The quad is built in the shader from the center, the "right" and "up" of the
+ * facing mode and the anchor point, so a sprite is ONE draw of 4
+ * vertices without touching buffers. It is drawn with depth test on and
+ * depth writes, and with alpha test (discard): that makes the sprite
+ * sit in the scene like any other solid object, without sorting transparencies.
  */
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_shader.h"
@@ -35,48 +35,48 @@ typedef struct {
     int   visible;
     int   scene;
     float x, y, z;
-    float ox, oy, oz, oyaw;       /* origen y giro (radianes, eje Y) del grupo (mapa colocado en el mundo): x,y,z se giran y se suman al dibujar */
+    float ox, oy, oz, oyaw;       /* origin and rotation (radians, Y axis) of the group (a map placed in the world): x,y,z are rotated and added when drawing */
     unsigned int tex;
-    int   px_w, px_h;             /* tamano del grafico ENTERO, en pixeles */
-    float uscale, vscale;         /* por si la textura viene rellenada a potencia de dos */
-    int   cell_x, cell_y, cell_w, cell_h;   /* recorte dentro del grafico (0 = entero) */
-    int   cols, rows, frame;      /* rejilla de la hoja de sprites */
-    float height;                 /* alto en unidades de mundo (0 = usar ppu) */
-    float ppu;                    /* pixeles por unidad de mundo */
+    int   px_w, px_h;             /* size of the WHOLE graphic, in pixels */
+    float uscale, vscale;         /* in case the texture comes padded to a power of two */
+    int   cell_x, cell_y, cell_w, cell_h;   /* crop inside the graphic (0 = whole) */
+    int   cols, rows, frame;      /* sprite sheet grid */
+    float height;                 /* height in world units (0 = use ppu) */
+    float ppu;                    /* pixels per world unit */
     float anchor_x, anchor_y;
     int   billboard;
     float cutout;
     float r, g, b, a;
     int   flip_x;
-    float scale;                  /* el local 'size' (1.0 = 100%) */
+    float scale;                  /* the 'size' local (1.0 = 100%) */
     int   shadow;
     int   smooth;                 /* 0 = pixel art (nearest), 1 = suavizado */
-    int   lit;                    /* 1 = le afecta la luz de la escena */
-    int   snap;                   /* 1 = ajustar a pixel de pantalla (pixel art) */
+    int   lit;                    /* 1 = affected by the scene light */
+    int   snap;                   /* 1 = snap to screen pixel (pixel art) */
 } Sprite;
 
 static Sprite g_spr[SPRITE_MAX];
-static float g_spr_org[4] = { 0, 0, 0, 0 };   /* origen y giro que reciben los sprites que se creen ahora (ver g3d_sprite_set_origin) */
+static float g_spr_org[4] = { 0, 0, 0, 0 };   /* origin and rotation given to sprites created from now on (see g3d_sprite_set_origin) */
 void g3d_sprite_set_origin(float x, float y, float z, float yaw) { g_spr_org[0] = x; g_spr_org[1] = y; g_spr_org[2] = z; g_spr_org[3] = yaw; }
-/* posicion en el mundo de un sprite (con el origen y el giro de su grupo) */
+/* world position of a sprite (with its group's origin and rotation) */
 static void spr_world(const Sprite *s, float *wx, float *wy, float *wz) {
     float c = cosf(s->oyaw), n = sinf(s->oyaw);
     *wx = s->ox + s->x * c + s->z * n; *wy = s->oy + s->y; *wz = s->oz - s->x * n + s->z * c;
 }
-static int    g_spr_top = 0;      /* uno mas alto que el ultimo usado */
+static int    g_spr_top = 0;      /* one above the last one used */
 static int    g_spr_n   = 0;
 
 #ifndef VITA
 static G3DShaderProgram *g_shader = NULL;
 static G3DShaderProgram *g_shader_depth = NULL;
 static rhi_geometry *g_geo = NULL; static rhi_buffer *g_rvb = NULL;
-/* Muestreadores propios: el filtrado NO se toca en la textura, que es la misma
-   que usa BennuGD2 para dibujar en 2D y no hay que cambiarsela por detras. */
+/* Own samplers: filtering is NOT changed on the texture, which is the same one
+   BennuGD2 uses to draw in 2D and must not be changed behind its back. */
 static GLuint g_smp_nearest = 0, g_smp_linear = 0;
 
 static const char *spr_vert =
     "#version 330 core\n"
-    "layout(location=0) in vec2 aCorner;\n"            /* (0,0) arriba-izq .. (1,1) abajo-der */
+    "layout(location=0) in vec2 aCorner;\n"            /* (0,0) top-left .. (1,1) bottom-right */
     "uniform vec3 uCenter; uniform vec3 uRight; uniform vec3 uUp;\n"
     "uniform vec2 uSize; uniform vec2 uAnchor; uniform vec4 uUV; uniform float uFlip;\n"
     "uniform vec3 uSnap;\n"
@@ -88,10 +88,10 @@ static const char *spr_vert =
     "  vec3 wp = uCenter + uRight * ((aCorner.x - uAnchor.x) * uSize.x)\n"
     "                    + uUp    * ((uAnchor.y - aCorner.y) * uSize.y);\n"
     "  vec4 pos = uViewProj * vec4(wp, 1.0);\n"
-    /* Ajuste a pixel: un sprite de pixel art que cae entre pixeles de pantalla
-       tiembla al moverse (las lineas del dibujo saltan de un pixel a otro). Se
-       redondea su posicion en pantalla a pixeles enteros y se acabo el baile.
-       uSnap = 0 lo desactiva (util si el sprite es grande o esta rotado). */
+    /* Pixel snapping: a pixel art sprite that falls between screen pixels
+       shimmers when moving (the drawing's lines jump from one pixel to another). Its
+       screen position is rounded to whole pixels and the dancing stops.
+       uSnap = 0 disables it (useful if the sprite is big or rotated). */
     "  if (uSnap.x > 0.5 && pos.w > 0.0) {\n"
     "      vec2 px = (pos.xy / pos.w) * 0.5 * uSnap.yz;\n"
     "      px = floor(px + 0.5);\n"
@@ -104,10 +104,10 @@ static const char *spr_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uTex; uniform vec4 uTint; uniform float uCutout;\n"
-    "uniform vec3 uLuz;\n"                     /* luz de la escena (ambiente + sol) */
+    "uniform vec3 uLuz;\n"                     /* scene light (ambient + sun) */
     "void main(){\n"
     "  vec4 c = texture(uTex, vUV);\n"
-    "  if (c.a < uCutout) discard;\n"          /* recorte: ni mezcla ni orden */
+    "  if (c.a < uCutout) discard;\n"          /* alpha test: neither blending nor sorting */
     "  F = vec4(c.rgb * uTint.rgb * uLuz, c.a * uTint.a);\n"
     "}\n";
 
@@ -121,7 +121,7 @@ static void ensure_gl(void) {
     if (g_geo) return;
     g_shader       = g3d_shader_create(spr_vert, spr_frag);
     g_shader_depth = g3d_shader_create(spr_vert, spr_frag_depth);
-    /* esquinas: (0,0) arriba-izquierda del grafico, (1,1) abajo-derecha */
+    /* corners: (0,0) top-left of the graphic, (1,1) bottom-right */
     float quad[8] = { 0.0f,1.0f,  1.0f,1.0f,  0.0f,0.0f,  1.0f,0.0f };
     { int comps[1] = {2}; g_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 1, comps, &g_rvb); }
 
@@ -153,15 +153,15 @@ int g3d_sprite_create(int scene_id, float x, float y, float z) {
         s->used = 1; s->visible = 1; s->scene = scene_id;
         s->x = x; s->y = y; s->z = z;
         s->ox = g_spr_org[0]; s->oy = g_spr_org[1]; s->oz = g_spr_org[2]; s->oyaw = g_spr_org[3];
-        s->anchor_x = 0.5f; s->anchor_y = 1.0f;   /* los pies en x,y,z */
+        s->anchor_x = 0.5f; s->anchor_y = 1.0f;   /* feet at x,y,z */
         s->billboard = G3D_SPRITE_CYLINDRICAL;
         s->cutout = 0.5f;
         s->r = s->g = s->b = s->a = 1.0f;
-        s->ppu = 32.0f;                           /* 32 px = 1 unidad, hasta que digan otra cosa */
+        s->ppu = 32.0f;                           /* 32 px = 1 unit, until told otherwise */
         s->scale = 1.0f;
         s->shadow = 1;
-        s->lit = 1;                               /* que pertenezca al mundo */
-        s->snap = 1;                              /* pixel art quieto, sin temblar */
+        s->lit = 1;                               /* make it belong to the world */
+        s->snap = 1;                              /* steady pixel art, no shimmering */
         s->uscale = s->vscale = 1.0f;
         if (i >= g_spr_top) g_spr_top = i + 1;
         g_spr_n++;
@@ -203,15 +203,15 @@ void g3d_sprite_set_texture(int id, unsigned int gl_tex, int px_w, int px_h,
     s->uscale = uscale; s->vscale = vscale;
 }
 
-/* Recorte en pixeles dentro del grafico. Con w o h a 0 se usa el grafico entero
-   (que es lo que pasa con un FPG, donde cada fotograma ya es su propio grafico). */
+/* Crop in pixels inside the graphic. With w or h at 0 the whole graphic is used
+   (which is what happens with an FPG, where each frame is already its own graphic). */
 void g3d_sprite_set_cell(int id, int x, int y, int w, int h) {
     Sprite *s = get(id); if (!s) return;
     s->cell_x = x; s->cell_y = y; s->cell_w = w; s->cell_h = h;
     s->cols = s->rows = 0;
 }
 
-/* Hoja de sprites en rejilla: columnas x filas dentro del MISMO grafico. */
+/* Grid sprite sheet: columns x rows inside the SAME graphic. */
 void g3d_sprite_set_grid(int id, int cols, int rows) {
     Sprite *s = get(id); if (!s) return;
     s->cols = cols > 0 ? cols : 0;
@@ -223,7 +223,7 @@ void g3d_sprite_set_frame(int id, int frame) {
     s->frame = frame < 0 ? 0 : frame;
 }
 
-/* Recorte efectivo (en pixeles) del fotograma que toca. */
+/* Effective crop (in pixels) of the current frame. */
 static void sprite_cell(const Sprite *s, int *x, int *y, int *w, int *h) {
     if (s->cols > 0 && s->rows > 0 && s->px_w > 0 && s->px_h > 0) {
         int cw = s->px_w / s->cols, ch = s->px_h / s->rows;
@@ -257,7 +257,7 @@ void g3d_sprite_set_tint(int id, float r, float g, float b, float a) {
     s->r = r; s->g = g; s->b = b; s->a = a;
 }
 
-/* Tamano del quad en unidades de mundo. */
+/* Quad size in world units. */
 static void sprite_size(const Sprite *s, float *w, float *h) {
     int cx, cy, cw, ch;
     sprite_cell(s, &cx, &cy, &cw, &ch);
@@ -275,14 +275,14 @@ static void sprite_size(const Sprite *s, float *w, float *h) {
 int g3d_sprite_direction(int id, float angle_rad, int ndirs, G3DCamera *camera) {
     Sprite *s = get(id);
     if (!s || !camera || ndirs <= 0) return 0;
-    /* Rumbo de la camara hacia el sprite, en el mismo convenio que usa el motor
-       para 'angle': 0 = +Z y girando hacia +X. */
+    /* Heading from the camera to the sprite, with the same convention the engine uses
+       for 'angle': 0 = +Z, turning towards +X. */
     float wx_, wy_, wz_; spr_world(s, &wx_, &wy_, &wz_);
     float vx = wx_ - camera->position.x;
     float vz = wz_ - camera->position.z;
     float camh = atan2f(vx, vz);
     float twopi = (float)(2.0 * M_PI);
-    /* rel = 0 cuando el sprite mira hacia la camara -> postura 0 = de frente */
+    /* rel = 0 when the sprite faces the camera -> pose 0 = front */
     float rel = angle_rad - camh + (float)M_PI;
     rel = fmodf(rel, twopi);
     if (rel < 0.0f) rel += twopi;
@@ -293,15 +293,15 @@ int g3d_sprite_direction(int id, float angle_rad, int ndirs, G3DCamera *camera) 
 /* --------------------------------------------------------------------------- */
 
 #ifndef VITA
-/* Dibuja todos los sprites con el shader ya activo. */
-/* Cuanta luz hay en un punto: la ambiental, el sol (las direccionales) y
-   ahora tambien las antorchas/focos cercanas (punto/foco) -- antes solo
-   contaba el sol, asi que una antorcha de verdad no alumbraba a los
-   personajes HD-2D aunque si alumbrara a los objetos 3D normales. Un
-   billboard no tiene normal de verdad, asi que se le aplica plano -- es lo
-   que hacen los juegos HD-2D -- pero asi el personaje se apaga de noche con
-   el ciclo de dia (o se enciende junto a una antorcha), en vez de quedarse
-   brillando como una pegatina. */
+/* Draws all sprites with the shader already active. */
+/* How much light there is at a point: ambient, the sun (directional lights) and
+   now also nearby torches/spotlights (point/spot) -- before, only
+   the sun counted, so a real torch did not light the
+   HD-2D characters even though it lit normal 3D objects. A
+   billboard has no real normal, so it is applied flat -- that is
+   what HD-2D games do -- but this way the character darkens at night with
+   the day cycle (or lights up next to a torch), instead of staying
+   bright like a sticker. */
 static Vec3 luz_de_la_escena(Vec3 pos) {
     Vec3 luz;
     float amb[3] = { 0.0f, 0.0f, 0.0f }, ai = 0.0f;
@@ -313,21 +313,21 @@ static Vec3 luz_de_la_escena(Vec3 pos) {
         for (i = 0; i < n; i++) {
             G3DLight *l = g3d_light_impl_get(ids[i]);
             if (!l || !l->active) continue;
-            if (l->type == 0) {   /* el sol: no depende de donde este el sprite */
+            if (l->type == 0) {   /* the sun: does not depend on where the sprite is */
                 luz.x += l->color[0] * l->intensity * 0.70f;
                 luz.y += l->color[1] * l->intensity * 0.70f;
                 luz.z += l->color[2] * l->intensity * 0.70f;
                 continue;
             }
-            /* punto o foco: se apaga con la distancia, igual que en los
-               objetos 3D normales (mismo att = (1 - dist/alcance)^2). */
+            /* point or spot: fades with distance, same as
+               normal 3D objects (same att = (1 - dist/range)^2). */
             Vec3 toL = vec3_sub(l->position, pos);
             float dist = sqrtf(toL.x * toL.x + toL.y * toL.y + toL.z * toL.z);
             float range = (l->range > 0.01f) ? l->range : 20.0f;
             float att = 1.0f - dist / range;
             if (att <= 0.0f) continue;
             att = att * att;
-            if (l->type == 2 && dist > 0.0001f) {   /* foco: tambien el cono */
+            if (l->type == 2 && dist > 0.0001f) {   /* spot: the cone too */
                 Vec3 dir = vec3_normalize(l->direction);
                 Vec3 toLn = vec3_scale(toL, 1.0f / dist);
                 float theta = -(dir.x * toLn.x + dir.y * toLn.y + dir.z * toLn.z);
@@ -344,8 +344,8 @@ static Vec3 luz_de_la_escena(Vec3 pos) {
             luz.z += l->color[2] * l->intensity * att * 0.70f;
         }
     }
-    /* Tope en 1: con un dia normal el sprite sale con SU color (no lavado) y solo
-       se oscurece cuando la escena se apaga. */
+    /* Capped at 1: on a normal day the sprite shows ITS color (not washed out) and only
+       darkens when the scene goes dark. */
     if (luz.x > 1.0f) luz.x = 1.0f;
     if (luz.y > 1.0f) luz.y = 1.0f;
     if (luz.z > 1.0f) luz.z = 1.0f;
@@ -370,7 +370,7 @@ static void draw_all(G3DShaderProgram *sh, Mat4 vp, Vec3 right, Vec3 up,
         g3d_shader_set_vec3(sh, "uCenter", vec3_make(wcx_, wcy_, wcz_));
         g3d_shader_set_vec2(sh, "uSize", w, h);
         g3d_shader_set_vec2(sh, "uAnchor", s->anchor_x, s->anchor_y);
-        {   /* recorte del fotograma -> coordenadas de textura */
+        {   /* frame crop -> texture coordinates */
             int cx, cy, cw, ch;
             sprite_cell(s, &cx, &cy, &cw, &ch);
             float fw = (float)(s->px_w > 0 ? s->px_w : 1);
@@ -400,10 +400,10 @@ static void draw_all(G3DShaderProgram *sh, Mat4 vp, Vec3 right, Vec3 up,
         rhi_draw(g_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
     }
     rhi_geometry_unbind();
-    /* El muestreador se desata SIEMPRE. Si se queda puesto en la unidad 0, todo
-       lo que se dibuje despues en el frame (terreno, cielo, agua, el resuelto
-       HDR) se muestrea con el filtro del sprite -- que es justo lo que pasaba:
-       el mundo entero salia pixelado por el 'nearest' de los sprites. */
+    /* The sampler is ALWAYS unbound. If it stays bound to unit 0, everything
+       drawn later in the frame (terrain, sky, water, the HDR
+       resolve) is sampled with the sprite's filter -- which is exactly what happened:
+       the whole world came out pixelated by the sprites' 'nearest'. */
     glBindSampler(0, 0);
 }
 #endif
@@ -420,25 +420,25 @@ void g3d_sprites_render(G3DCamera *camera, int flip_y) {
     Mat4 vp = mat4_multiply(proj, view);
 
     Vec3 fwd = g3d_camera_get_forward(camera);
-    /* Cilindrico: el sprite se queda de pie aunque la camara mire desde arriba.
-       Esferico: se orienta entero hacia la camara (efectos, items). */
+    /* Cylindrical: the sprite stays upright even if the camera looks from above.
+       Spherical: it fully faces the camera (effects, items). */
     Vec3 up_c    = vec3_make(0.0f, 1.0f, 0.0f);
-    /* cross(fwd, up) y NO cross(up, fwd): al reves sale el sprite en espejo
-       (en el fuego no se notaba porque una llama espejada es igual). */
+    /* cross(fwd, up) and NOT cross(up, fwd): the other way round the sprite is mirrored
+       (it went unnoticed with fire because a mirrored flame looks the same). */
     Vec3 right_c = vec3_normalize(vec3_cross(fwd, up_c));
     Vec3 right_s = vec3_make(view.m[0], view.m[4], view.m[8]);
     Vec3 up_s    = vec3_make(view.m[1], view.m[5], view.m[9]);
 
-    /* Se guarda el estado y se devuelve al salir: este pase va EN MEDIO del
-       frame, y lo que se deje puesto se lo come todo lo que venga detras. */
+    /* State is saved and restored on exit: this pass runs IN THE MIDDLE of the
+       frame, and whatever is left set affects everything that comes after. */
     rhi_state prev; rhi_get_state(&prev);
 
     rhi_set_depth_test(1);
-    rhi_set_depth_write(1);        /* opaco: escribe profundidad y se ordena solo */
+    rhi_set_depth_write(1);        /* opaque: writes depth and sorts itself */
     rhi_set_blend(RHI_BLEND_NONE);
     rhi_set_cull(RHI_CULL_NONE);
 
-    /* Dos pasadas, una por modo, para no reorientar sprite a sprite. */
+    /* Two passes, one per mode, to avoid reorienting sprite by sprite. */
     draw_all(g_shader, vp, right_c, up_c, 0, G3D_SPRITE_CYLINDRICAL);
     draw_all(g_shader, vp, right_s, up_s, 0, G3D_SPRITE_SPHERICAL);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -459,8 +459,8 @@ void g3d_sprites_render_depth(const float *light_view_proj16) {
     if (!g_shader_depth) return;
     Mat4 vp;
     memcpy(vp.m, light_view_proj16, 16 * sizeof(float));
-    /* Para la sombra el quad se pone de cara a la luz, que es lo que recorta la
-       silueta; de pie, como el sprite. */
+    /* For the shadow the quad faces the light, which is what cuts the
+       silhouette; upright, like the sprite. */
     Vec3 up = vec3_make(0.0f, 1.0f, 0.0f);
     Vec3 lf = vec3_make(-light_view_proj16[2], -light_view_proj16[6], -light_view_proj16[10]);
     if (vec3_length(lf) < 1e-5f) lf = vec3_make(0.0f, 0.0f, 1.0f);

@@ -1,12 +1,12 @@
 /*
- * libmod_3d_post.c - Exposicion automatica, gradacion de color y efectos de lente (ver libmod_3d_post.h).
+ * libmod_3d_post.c - Automatic exposure, color grading and lens effects (see libmod_3d_post.h).
  *
- * Exposicion: la imagen HDR se reduce a 64x64 guardando (peso * log2 luminancia, peso), con mas peso en el centro;
- * luego se promedia en bloques de 4x4 hasta 1x1 (64 -> 16 -> 4 -> 1). La media logaritmica se adapta en el tiempo en
- * una textura 1x1 de ida y vuelta: abrir los ojos a la luz es mas rapido que a la oscuridad, como el ojo.
+ * Exposure: the HDR image is reduced to 64x64 storing (weight * log2 luminance, weight), with more weight at the center;
+ * then it is averaged in 4x4 blocks down to 1x1 (64 -> 16 -> 4 -> 1). The log average adapts over time in a ping-pong
+ * 1x1 texture: adapting to light is faster than to darkness, like the eye.
  *
- * LUT: se guarda como tira 2D (N cortes de N x N uno al lado del otro) y se interpola entre dos cortes en el shader,
- * asi no hacen falta texturas 3D en el RHI.
+ * LUT: stored as a 2D strip (N slices of N x N side by side) and interpolated between two slices in the shader, so the
+ * RHI needs no 3D textures.
  */
 #include "libmod_3d_post.h"
 #include "libmod_3d_log.h"
@@ -37,7 +37,7 @@ static struct {
 } P = { 0, 0.0f, 0.0f, -4.0f, 4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, NULL, 0, 1.0f };
 
 void g3d_post_set_auto_exposure(int on, float comp_ev, float speed) {
-    if (on && !P.ae_on) P.have = 0;              /* empieza ya adaptada, sin fundido desde negro */
+    if (on && !P.ae_on) P.have = 0;              /* starts already adapted, without a fade from black */
     P.ae_on = on ? 1 : 0;
     P.ae_comp = comp_ev;
     P.ae_speed = speed > 0.0f ? speed : 0.0f;
@@ -68,7 +68,7 @@ static rhi_texture *lut_make(rhi_format f, int n, const void *data) {
     return t;
 }
 
-/* .cube: LUT_3D_SIZE N y N^3 lineas "r g b" con el rojo variando mas rapido. Se guarda en RGBA32F, en tira. */
+/* .cube: LUT_3D_SIZE N and N^3 lines "r g b" with red varying fastest. Stored in RGBA32F, as a strip. */
 static int lut_load_cube(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -89,7 +89,7 @@ static int lut_load_cube(const char *path) {
         float r, g, b;
         if (n > 0 && px && k < n * n * n && sscanf(s, "%f %f %f", &r, &g, &b) == 3) {
             int x = k % n, y = (k / n) % n, z = k / (n * n);   /* r, g, b */
-            float *o = &px[((size_t)y * n * n + (size_t)z * n + x) * 4];   /* corte = azul; dentro: x = rojo, y = verde */
+            float *o = &px[((size_t)y * n * n + (size_t)z * n + x) * 4];   /* slice = blue; inside: x = red, y = green */
             o[0] = (r - dmin[0]) / (dmax[0] - dmin[0]); o[1] = (g - dmin[1]) / (dmax[1] - dmin[1]); o[2] = (b - dmin[2]) / (dmax[2] - dmin[2]); o[3] = 1.0f;
             k++;
         }
@@ -103,7 +103,7 @@ static int lut_load_cube(const char *path) {
     return 1;
 }
 
-/* PNG (o lo que lea SDL_image) en tira: ancho = N*N, alto = N; tambien en vertical (ancho N, alto N*N) */
+/* PNG (or whatever SDL_image reads) as a strip: width = N*N, height = N; also vertical (width N, height N*N) */
 static int lut_load_image(const char *path) {
 #ifndef VITA
     SDL_Surface *s0 = IMG_Load(path);
@@ -149,14 +149,14 @@ static const char *ae_vert =
     "layout(location=0) in vec2 p;\n"
     "out vec2 vUV;\n"
     "void main(){ vUV = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
-/* 4 muestras bilineales por texel de 64x64: cubren 8x8 pixeles de una imagen de 512, de sobra para una media */
+/* 4 bilinear samples per 64x64 texel: they cover 8x8 pixels of a 512 image, plenty for an average */
 static const char *ae_lum_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F; uniform sampler2D uHDR; uniform vec2 uStep; uniform float uPre;\n"
     "float L(vec2 uv){ vec3 c = pow(max(texture(uHDR, uv).rgb * uPre, vec3(0.0)), vec3(2.2)); return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
     "void main(){\n"
     "  float l = 0.25 * (L(vUV + uStep * vec2(-0.25, -0.25)) + L(vUV + uStep * vec2(0.25, -0.25)) + L(vUV + uStep * vec2(-0.25, 0.25)) + L(vUV + uStep * vec2(0.25, 0.25)));\n"
-    "  vec2 d = vUV - 0.5; float w = 0.35 + exp(-dot(d, d) * 8.0);\n"      /* el centro pesa unas 4 veces mas que las esquinas */
+    "  vec2 d = vUV - 0.5; float w = 0.35 + exp(-dot(d, d) * 8.0);\n"      /* the center weighs about 4 times more than the corners */
     "  F = vec4(w * clamp(log2(max(l, 1e-5)), -16.0, 16.0), w, 0.0, 1.0); }\n";
 static const char *ae_down_frag =
     "#version 330 core\n"
@@ -166,7 +166,7 @@ static const char *ae_down_frag =
     "  F = vec4(s, 0.0, 1.0); }\n";
 static const char *ae_adapt_frag =
     "#version 330 core\n"
-    "out vec4 F; uniform sampler2D uAvg; uniform sampler2D uPrev; uniform vec3 uK;\n"   /* x = subir, y = bajar, z = 1 sin historial */
+    "out vec4 F; uniform sampler2D uAvg; uniform sampler2D uPrev; uniform vec3 uK;\n"   /* x = up, y = down, z = 1 without history */
     "void main(){ vec2 s = texelFetch(uAvg, ivec2(0), 0).rg; float cur = s.y > 0.0 ? s.x / s.y : -2.5;\n"
     "  float prev = texelFetch(uPrev, ivec2(0), 0).r;\n"
     "  float k = uK.z > 0.5 ? 1.0 : (cur > prev ? uK.x : uK.y);\n"
@@ -195,8 +195,8 @@ static int ae_init(void) {
     return 1;
 }
 
-/* Una vez por fotograma, antes de todo el posproceso: el tiempo transcurrido (con el contador de alta resolucion: a
-   300 fps los milisegundos enteros harian temblar el motion blur) */
+/* Once per frame, before all the post-processing: the elapsed time (with the high resolution counter: at
+   300 fps whole milliseconds would make the motion blur shake) */
 static float post_dt = 1.0f / 60.0f;
 void g3d_post_frame(void) {
 #ifndef VITA
@@ -236,7 +236,7 @@ void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposu
     }
 
     float sp = P.ae_speed > 0.0f ? P.ae_speed : 1.5f;
-    float k_up = 1.0f - expf(-dt * sp * 2.0f), k_down = 1.0f - expf(-dt * sp);   /* a la luz se adapta el doble de rapido */
+    float k_up = 1.0f - expf(-dt * sp * 2.0f), k_down = 1.0f - expf(-dt * sp);   /* adapts to light twice as fast */
     int dst = P.cur ^ 1;
     rhi_target_bind(P.adapt[dst]); rhi_viewport(0, 0, 1, 1);
     g3d_shader_use(P.adapt_sh);
@@ -266,7 +266,7 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
     g3d_shader_set_vec2(ts, "uOutSize", (float)(out_w > 0 ? out_w : 1), (float)(out_h > 0 ? out_h : 1));
 }
 
-/* ---- Profundidad de campo y motion blur ---------------------------------------------------------------------- */
+/* ---- Depth of field and motion blur ---------------------------------------------------------------------- */
 static struct {
     int dof_on; float focus, aperture, max_blur;
     int mb_on; float mb_strength;
@@ -279,7 +279,7 @@ static struct {
 void g3d_post_set_dof(int on, float focus_dist, float aperture, float max_blur) {
     if (on && !D.dof_on) D.fhave = 0;
     D.dof_on = on ? 1 : 0;
-    D.focus = focus_dist;                               /* <= 0: enfoque automatico (lo que hay en el centro) */
+    D.focus = focus_dist;                               /* <= 0: autofocus (what is at the center) */
     D.aperture = aperture > 0.0f ? aperture : 0.0f;
     D.max_blur = max_blur > 0.0f ? max_blur : 12.0f;
 }
@@ -293,18 +293,18 @@ int g3d_post_motion_blur_on(void) { return D.mb_on && D.mb_strength > 0.0f && !D
     "uniform sampler2D uDepth; uniform vec3 uZ;\n" \
     "float lin(vec2 uv){ float d = texture(uDepth, uv).r; return uZ.z > 0.5 ? uZ.y / (d * 2.0 - 1.0 + uZ.x) : d * 100.0; }\n"
 #define POST_COC \
-    "uniform vec4 uDof; uniform sampler2D uFocus;\n"      /* foco (<=0 automatico), apertura, radio maximo (px de media res) */ \
+    "uniform vec4 uDof; uniform sampler2D uFocus;\n"      /* focus (<=0 automatic), aperture, maximum radius (half-res px) */ \
     "float coc(vec2 uv){ float f = uDof.x > 0.0 ? uDof.x : texelFetch(uFocus, ivec2(0), 0).r;\n" \
     "  return clamp((1.0 - f / max(lin(uv), 1e-3)) * uDof.y, -1.0, 1.0) * uDof.z; }\n"
 
-/* enfoque automatico: la distancia del centro, adaptada en el tiempo */
+/* autofocus: the distance at the center, adapted over time */
 static const char *af_frag =
     "#version 330 core\n"
     "out vec4 F; uniform sampler2D uPrev; uniform vec2 uK;\n" POST_Z
-    "void main(){ float z = lin(vec2(0.5));\n"   /* lo mas cercano del punto central, como el enfoque de una camara */
+    "void main(){ float z = lin(vec2(0.5));\n"   /* the closest of the central point, like a camera's focus */
     "  z = min(z, min(min(lin(vec2(0.49, 0.5)), lin(vec2(0.51, 0.5))), min(lin(vec2(0.5, 0.49)), lin(vec2(0.5, 0.51)))));\n"
     "  float p = texelFetch(uPrev, ivec2(0), 0).r; F = vec4(uK.y > 0.5 ? z : mix(p, z, uK.x), 0.0, 0.0, 1.0); }\n";
-/* media resolucion: color (pesado contra destellos) + el desenfoque mas fuerte de los 4 pixeles */
+/* half resolution: color (weighted against fireflies) + the strongest blur of the 4 pixels */
 static const char *pre_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform vec2 uTexel;\n" POST_Z POST_COC
@@ -313,7 +313,7 @@ static const char *pre_frag =
     "    vec3 s = texture(uSrc, uv).rgb; float w = 1.0 / (1.0 + max(s.r, max(s.g, s.b))); c += s * w; ws += w;\n"
     "    float k = coc(uv); cmin = min(cmin, k); cmax = max(cmax, k); }\n"
     "  F = vec4(c / ws, cmax >= -cmin ? cmax : cmin); }\n";
-/* bokeh: disco de Vogel; fondo (solo lo que esta detras y su desenfoque llega) y primer plano por separado */
+/* bokeh: Vogel disc; background (only what is behind and whose blur reaches) and foreground separately */
 static const char *bokeh_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F; uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uMaxR;\n"
@@ -335,7 +335,7 @@ static const char *comb_frag =
     "void main(){ vec3 c = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0).rgb; vec4 d = texture(uDofTex, vUV);\n"
     "  float s = smoothstep(0.1, 1.0, abs(coc(vUV)));\n"
     "  F = vec4(mix(c, d.rgb, s + d.a - s * d.a), 1.0); }\n";
-/* motion blur (McGuire et al. 2012): velocidad maxima por baldosa y por vecindad, y recogida con pesos de profundidad */
+/* motion blur (McGuire et al. 2012): maximum velocity per tile and per neighbourhood, and gathering with depth weights */
 #define MB_VEL \
     "uniform sampler2D uMV; uniform vec2 uOut; uniform float uScale; uniform float uMaxR;\n" \
     "vec2 vel(vec2 uv){ vec2 v = texture(uMV, uv).rg * uOut * uScale; float l = length(v); return l > uMaxR ? v * (uMaxR / l) : v; }\n"
@@ -420,7 +420,7 @@ void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, i
     const float z[3] = { proj_m10, proj_m14, persp ? 1.0f : 0.0f };
     int out = 0;
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
-    float scale_px = (float)h / 1080.0f;                 /* los radios se dan para 1080p */
+    float scale_px = (float)h / 1080.0f;                 /* the radii are given for 1080p */
 
     if (dof) {
         rhi_texture *ftex = rhi_target_color(D.focus_rt[D.fcur]);
@@ -433,7 +433,7 @@ void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, i
             rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
             D.fcur = dst; D.fhave = 1; ftex = rhi_target_color(D.focus_rt[dst]);
         }
-        float maxr = D.max_blur * scale_px * 0.5f;        /* en pixeles de media resolucion */
+        float maxr = D.max_blur * scale_px * 0.5f;        /* in half resolution pixels */
         if (maxr > 24.0f) maxr = 24.0f;
         Vec4 dp = vec4_make(D.focus, D.aperture, maxr, 0.0f);
         fx_pass(D.half[0], D.hw, D.hh, D.pre_sh);
@@ -462,7 +462,7 @@ void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, i
         src = rhi_target_color(D.full[0]); out = 1;
     }
     if (mb) {
-        /* el desplazamiento de un fotograma a 60 fps por la fuerza (0.5 = obturador de 180 grados); mitad = radio */
+        /* the displacement of one frame at 60 fps times the strength (0.5 = 180 degree shutter); half = radius */
         float sc = 0.5f * D.mb_strength * (1.0f / 60.0f) / post_dt;
         float maxr = 32.0f * scale_px;
         rhi_texture *mv = (rhi_texture *)mv_tex;

@@ -45,11 +45,11 @@ void g3d_flow_set_texture(unsigned int gl_handle);
 
 /* Water colour shared by all flows. */
 void g3d_flow_set_color(float r, float g, float b);
-void g3d_flow_set_foam(float foam);   /* intensidad de espuma de la proxima cascada */
-void g3d_flow_set_speed(float mul);   /* multiplicador de velocidad de la proxima cascada */
-void g3d_flow_set_arc(float arc);     /* comba (arco) de la proxima lamina; 0 = recta */
-/* Cascada colocada a mano: del borde (tx,ty,tz) a la base (bx,bz); la base
-   aterriza en el agua si la hay. arc = comba hacia adelante. Devuelve id. */
+void g3d_flow_set_foam(float foam);   /* foam intensity of the next waterfall */
+void g3d_flow_set_speed(float mul);   /* speed multiplier of the next waterfall */
+void g3d_flow_set_arc(float arc);     /* bow (arc) of the next sheet; 0 = straight */
+/* Hand-placed waterfall: from the edge (tx,ty,tz) to the base (bx,bz); the base
+   lands on the water if there is any. arc = forward bow. Returns the id. */
 int  g3d_waterfall_add(float tx, float ty, float tz, float bx, float bz, float width, float arc);
 
 /* Clip flow fragments below world height `y` (e.g. the water level, so a

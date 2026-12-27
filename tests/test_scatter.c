@@ -1,12 +1,12 @@
-/* Lo sembrado tiene que sobrevivir a guardar y cargar, EXACTO.
-   Es donde de verdad se pierde el trabajo: sembrar mil arboles y que al reabrir
-   la escena aparezcan novecientos, o desplazados medio metro, o todos del mismo
-   tamano. Aqui se comprueba posicion a posicion, no por conteo -- un conteo
-   correcto con las posiciones mal es exactamente el fallo que no se ve hasta que
-   ya has perdido el trabajo.
+/* What was scattered must survive saving and loading, EXACTLY.
+   This is where work really gets lost: scatter a thousand trees and on reopening
+   the scene nine hundred appear, or shifted half a meter, or all the same
+   size. Here it is checked position by position, not by count -- a correct
+   count with wrong positions is exactly the bug that goes unseen until
+   the work is already lost.
 
-   El construir grupos de instancias necesita GL y modelos de verdad, asi que eso
-   no se prueba aqui: esto mide los datos, que es lo que se guarda. */
+   Building instance groups needs GL and real models, so that
+   is not tested here: this measures the data, which is what gets saved. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -23,7 +23,7 @@ static void check(const char *w, int ok, const char *d) {
     if (!ok) fails++;
 }
 
-/* Siembra reproducible: los mismos valores antes y despues. */
+/* Reproducible scatter: the same values before and after. */
 static void place(int n) {
     for (int i = 0; i < n; i++) {
         float t = (float)i;
@@ -45,16 +45,16 @@ int main(void) {
 
     g3d_scatter_clear();
     place(N);
-    snprintf(buf, sizeof buf, "%d plantados, %d especies",
+    snprintf(buf, sizeof buf, "%d planted, %d species",
              g3d_scatter_count(), g3d_scatter_kinds());
-    check("se registra la siembra", g3d_scatter_count() == N && g3d_scatter_kinds() == 3, buf);
+    check("the scatter is registered", g3d_scatter_count() == N && g3d_scatter_kinds() == 3, buf);
 
-    printf("1. guardar y volver a cargar\n");
+    printf("1. save and load again\n");
     int saved = g3d_scatter_save(PATH);
-    snprintf(buf, sizeof buf, "%d escritos", saved);
-    check("se guarda entero", saved == N, buf);
+    snprintf(buf, sizeof buf, "%d written", saved);
+    check("it is saved whole", saved == N, buf);
 
-    /* Copia exacta de lo sembrado, por especie, para comparar tras recargar. */
+    /* Exact copy of what was scattered, per species, to compare after reloading. */
     static float ref[3][600][5];
     static int   refn[3] = { 0, 0, 0 };
     for (int k = 0; k < g3d_scatter_kinds(); k++) {
@@ -67,12 +67,12 @@ int main(void) {
         snprintf(refname[k], sizeof refname[k], "%s", g3d_scatter_kind_asset(k));
 
     int loaded = g3d_scatter_load(PATH, 0.0f);
-    snprintf(buf, sizeof buf, "%d leidos de %d", loaded, N);
-    check("vuelven todos", loaded == N, buf);
-    snprintf(buf, sizeof buf, "%d especies", g3d_scatter_kinds());
-    check("y las mismas especies", g3d_scatter_kinds() == 3, buf);
+    snprintf(buf, sizeof buf, "%d read of %d", loaded, N);
+    check("all of them come back", loaded == N, buf);
+    snprintf(buf, sizeof buf, "%d species", g3d_scatter_kinds());
+    check("and the same species", g3d_scatter_kinds() == 3, buf);
 
-    printf("2. y vuelven EN SU SITIO\n");
+    printf("2. and they come back IN THEIR PLACE\n");
     int moved = 0, misnamed = 0; float worst = 0.0f;
     for (int k = 0; k < g3d_scatter_kinds() && k < 3; k++) {
         const char *nm = g3d_scatter_kind_asset(k);
@@ -89,12 +89,12 @@ int main(void) {
             }
         }
     }
-    snprintf(buf, sizeof buf, "%d valores movidos, desvio maximo %.6f", moved, worst);
-    check("cada arbol vuelve a su sitio exacto", moved == 0, buf);
-    snprintf(buf, sizeof buf, "%d especies con el nombre cambiado", misnamed);
-    check("y con su modelo, no el de otro", misnamed == 0, buf);
+    snprintf(buf, sizeof buf, "%d values moved, maximum deviation %.6f", moved, worst);
+    check("each tree returns to its exact place", moved == 0, buf);
+    snprintf(buf, sizeof buf, "%d species with a changed name", misnamed);
+    check("and with its own model, not another one's", misnamed == 0, buf);
 
-    printf("3. cada especie con SU viento\n");
+    printf("3. each species with ITS wind\n");
     g3d_scatter_clear();
     for (int i = 0; i < 30; i++) g3d_scatter_add("Assets/pino.glb", i, 0, 0, 0, 1.0f);
     for (int i = 0; i < 30; i++) g3d_scatter_add("Assets/roca.glb", 0, 0, i, 0, 1.0f);
@@ -108,11 +108,11 @@ int main(void) {
         if (nm && strstr(nm, "pino")) wpino = g3d_scatter_get_kind_wind(k);
         if (nm && strstr(nm, "roca")) wroca = g3d_scatter_get_kind_wind(k);
     }
-    snprintf(buf, sizeof buf, "pino=%.2f (puesto 0.80)  roca=%.2f (puesta 0.00)", wpino, wroca);
-    check("el viento vuelve por especie", fabsf(wpino - 0.8f) < 1e-4f && wroca == 0.0f, buf);
-    check("y la roca no se balancea", wroca == 0.0f, NULL);
+    snprintf(buf, sizeof buf, "pine=%.2f (set 0.80)  rock=%.2f (set 0.00)", wpino, wroca);
+    check("wind comes back per species", fabsf(wpino - 0.8f) < 1e-4f && wroca == 0.0f, buf);
+    check("and the rock does not sway", wroca == 0.0f, NULL);
 
-    printf("3b. y con SU distancia de dibujo\n");
+    printf("3b. and with ITS draw distance\n");
     g3d_scatter_set_kind_distance("Assets/pino.glb", 600.0f);
     g3d_scatter_set_kind_distance("Assets/roca.glb", 90.0f);
     g3d_scatter_save(PATH);
@@ -123,11 +123,11 @@ int main(void) {
         if (nm && strstr(nm, "pino")) dpino = g3d_scatter_get_kind_distance(k);
         if (nm && strstr(nm, "roca")) droca = g3d_scatter_get_kind_distance(k);
     }
-    snprintf(buf, sizeof buf, "pino=%.0f (puesto 600)  roca=%.0f (puesta 90)", dpino, droca);
-    check("la distancia vuelve por especie",
+    snprintf(buf, sizeof buf, "pine=%.0f (set 600)  rock=%.0f (set 90)", dpino, droca);
+    check("distance comes back per species",
           fabsf(dpino - 600.0f) < 0.5f && fabsf(droca - 90.0f) < 0.5f, buf);
 
-    printf("3c. y la marca de solido\n");
+    printf("3c. and the solid flag\n");
     g3d_scatter_set_kind_solid("Assets/pino.glb", 1);
     g3d_scatter_set_kind_solid("Assets/roca.glb", 0);
     g3d_scatter_save(PATH);
@@ -138,12 +138,12 @@ int main(void) {
         if (nm && strstr(nm, "pino")) spino = g3d_scatter_get_kind_solid(k);
         if (nm && strstr(nm, "roca")) sroca = g3d_scatter_get_kind_solid(k);
     }
-    snprintf(buf, sizeof buf, "pino=%d (puesto 1)  roca=%d (puesta 0)", spino, sroca);
-    check("lo solido vuelve por especie", spino == 1 && sroca == 0, buf);
+    snprintf(buf, sizeof buf, "pine=%d (set 1)  rock=%d (set 0)", spino, sroca);
+    check("solidity comes back per species", spino == 1 && sroca == 0, buf);
 
-    printf("4. una siembra del formato anterior sigue abriendo\n");
+    printf("4. a scatter in the previous format still opens\n");
     {
-        /* Fichero del formato viejo, escrito a mano: sin viento por especie. */
+        /* Old format file, written by hand: no per-species wind. */
         FILE *o = fopen("_scatter_v1.bin", "wb");
         unsigned int nk = 1, len = 15, cnt = 2;
         fwrite("G3DSCAT1", 1, 8, o); fwrite(&nk, 4, 1, o);
@@ -152,23 +152,23 @@ int main(void) {
         fwrite(pl, sizeof(float), 10, o); fclose(o);
     }
     int old = g3d_scatter_load("_scatter_v1.bin", 1.0f);
-    snprintf(buf, sizeof buf, "%d leidos, %d especies", old, g3d_scatter_kinds());
-    check("el formato anterior no se rompe", old == 2 && g3d_scatter_kinds() == 1, buf);
+    snprintf(buf, sizeof buf, "%d read, %d species", old, g3d_scatter_kinds());
+    check("the previous format does not break", old == 2 && g3d_scatter_kinds() == 1, buf);
 
-    printf("5. una escena sin siembra no arrastra la anterior\n");
+    printf("5. a scene without scatter does not carry the previous one\n");
     g3d_scatter_clear();
-    snprintf(buf, sizeof buf, "%d plantados", g3d_scatter_count());
-    check("limpiar deja el campo vacio", g3d_scatter_count() == 0, buf);
-    /* Guardar sin nada borra el fichero: si no, la escena siguiente cargaria la
-       vegetacion de esta. */
+    snprintf(buf, sizeof buf, "%d planted", g3d_scatter_count());
+    check("clearing leaves the field empty", g3d_scatter_count() == 0, buf);
+    /* Saving with nothing deletes the file: otherwise the next scene would load
+       this one's vegetation. */
     g3d_scatter_save(PATH);
     FILE *f = fopen(PATH, "rb");
-    check("guardar en vacio borra el fichero", f == NULL, f ? "sigue ahi" : "borrado");
+    check("saving empty deletes the file", f == NULL, f ? "still there" : "deleted");
     if (f) fclose(f);
     int none = g3d_scatter_load(PATH, 0.0f);
-    snprintf(buf, sizeof buf, "%d leidos", none);
-    check("y cargar sin fichero no es un error", none == 0, buf);
+    snprintf(buf, sizeof buf, "%d read", none);
+    check("and loading without a file is not an error", none == 0, buf);
 
-    printf("\n%s (%d fallo%s)\n", fails ? "FALLOS" : "TODO OK", fails, fails == 1 ? "" : "s");
+    printf("\n%s (%d failure%s)\n", fails ? "FAILURES" : "ALL OK", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;
 }

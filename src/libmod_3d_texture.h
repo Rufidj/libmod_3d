@@ -37,8 +37,8 @@ typedef struct {
     uint32_t channels;           /* 3 or 4 */
 
     /* GPU Object */
-    uint32_t gl_handle;          /* OpenGL texture handle (ESPEJO TRANSITORIO de rhi; tambien lo rellenan a mano otros modulos) */
-    rhi_texture *rhi;            /* recurso del RHI (NULL si el handle GL viene de fuera) */
+    uint32_t gl_handle;          /* OpenGL texture handle (TRANSITIONAL MIRROR of rhi; other modules also fill it in by hand) */
+    rhi_texture *rhi;            /* RHI resource (NULL if the GL handle comes from outside) */
     int gpu_uploaded;            /* 1 if uploaded to GPU */
 
     /* Pixel data (CPU-side) */
@@ -78,12 +78,12 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit);
 /* Free texture (GPU and CPU memory) */
 void g3d_texture_free(G3DTexture *texture);
 
-/* Normal map generado a partir de la textura de color (relieve por luminancia).
-   Cacheado por textura; NULL si la textura es lisa, comprimida o esta apagado.
-   La fuerza (1 = por defecto, 0 = apagado) vale para lo que se cargue despues;
-   la variable de entorno G3D_AUTO_NORMAL la fija si el script no la cambia. */
+/* Normal map generated from the color texture (relief from luminance).
+   Cached per texture; NULL if the texture is flat, compressed or the feature is off.
+   The strength (1 = default, 0 = off) applies to what is loaded afterwards;
+   the G3D_AUTO_NORMAL environment variable sets it if the script does not change it. */
 G3DTexture *g3d_texture_auto_normal(G3DTexture *albedo);
-G3DTexture *g3d_texture_auto_height(G3DTexture *albedo);   /* altura para POM desde el brillo del color (se recuerda) */
+G3DTexture *g3d_texture_auto_height(G3DTexture *albedo);   /* height for POM from the color brightness (remembered) */
 void g3d_texture_auto_normal_set(float strength);
 float g3d_texture_auto_normal_get(void);
 

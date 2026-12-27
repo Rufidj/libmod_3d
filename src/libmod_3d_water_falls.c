@@ -34,9 +34,9 @@
 #define WF_FLOATS_PER_VERT 6      /* xyz + (u, v, fallHeight) */
 #define WF_MAX_FEET 256
 #define WF_MAX_OBST 64
-/* En cuantas tiras se parte una cortina que se topa con una roca. Solo se usa
-   cuando de verdad hay algo delante: sin rocas la cortina sigue siendo UN quad,
-   como antes, asi que esto no cuesta nada en el caso normal. */
+/* How many strips a curtain hitting a rock is split into. Only used
+   when there really is something in front: without rocks the curtain is still ONE quad,
+   as before, so this costs nothing in the normal case. */
 #define WF_SPLIT_COLS 4
 
 static struct {
@@ -62,7 +62,7 @@ static struct {
     float obst[WF_MAX_OBST * 6];
     int   nobst;
     unsigned int obst_rev;        /* bumped when the set really changes */
-    float thick;                  /* grosor del chorro: una celda del campo */
+    float thick;                  /* thickness of the stream: one field cell */
     unsigned int built_obst_rev;  /* the set the geometry reflects */
     int   splits;                 /* curtains parted last build */
     int   curtains;               /* draw the quad sheets (off: the mesh does) */
@@ -110,9 +110,9 @@ static void falls_push_quad(float *v, int *n, float ax, float az, float bx, floa
     }
 }
 
-/* Como el de arriba pero con el borde de ABAJO en otro sitio que el de arriba.
-   Es lo que permite que el agua se APARTE al chocar en vez de quedarse cortada:
-   un trozo que baja abriendose hacia el lado, y otro que vuelve a cerrarse. */
+/* Like the one above but with the BOTTOM edge somewhere other than the top one.
+   This is what lets the water MOVE ASIDE on impact instead of being cut:
+   one piece that goes down spreading to the side, and another that closes again. */
 static void falls_push_quad_skew(float *v, int *n,
                                  float atx, float atz, float btx, float btz,
                                  float abx, float abz, float bbx, float bbz,
@@ -134,10 +134,10 @@ static void falls_push_quad_skew(float *v, int *n,
     }
 }
 
-/* El trozo de roca que tapa la columna (x,z), si es que hay alguna. Devuelve 1 y
-   rellena el tramo vertical que estorba. Con varias rocas encima se queda con la
-   union, que para una cortina de un metro de ancho es lo mismo y evita partirla
-   en pedazos que luego se solapan. */
+/* The piece of rock covering column (x,z), if any. Returns 1 and
+   fills in the vertical span in the way. With several rocks above it keeps the
+   union, which for a one meter wide curtain is the same and avoids splitting it
+   into pieces that then overlap. */
 static int falls_blocked_at(float x, float z, float *oy0, float *oy1) {
     int hit = 0;
     float th = F.thick;
@@ -150,18 +150,18 @@ static int falls_blocked_at(float x, float z, float *oy0, float *oy1) {
     return hit;
 }
 
-/* ¿Estorba algo a esta cortina? Se mira antes de partir nada: si no hay roca
-   delante -- que es lo normal -- la cortina sale de una pieza igual que siempre,
-   sin columnas ni costuras. */
+/* Is anything in this curtain's way? Checked before splitting anything: if there is no rock
+   in front -- the normal case -- the curtain comes out in one piece as always,
+   without columns or seams. */
 static int falls_any_obstacle(float ax, float az, float bx, float bz,
                               float top, float bottom) {
     if (F.nobst <= 0) return 0;
-    /* La cortina se guarda como un plano de GROSOR CERO: para un salto orientado
-       en x, todos sus vertices comparten la misma x. Pedir que la caja de la roca
-       cruce ese plano exacto no lo cumple casi nunca -- basta con que la piedra
-       este medio metro delante o detras y el agua le pasaba por dentro igual que
-       antes. Un rio cayendo no es una lamina infinitamente fina, asi que se le da
-       el grosor de una celda, que es el ancho real del chorro. */
+    /* The curtain is stored as a ZERO THICKNESS plane: for a fall oriented
+       along x, all its vertices share the same x. Requiring the rock box to
+       cross that exact plane almost never holds -- it is enough for the stone to
+       be half a meter in front or behind and the water went through it just as
+       before. A falling river is not an infinitely thin sheet, so it is given
+       the thickness of one cell, which is the real width of the stream. */
     float th = F.thick;
     float x0 = (ax < bx ? ax : bx) - th, x1 = (ax < bx ? bx : ax) + th;
     float z0 = (az < bz ? az : bz) - th, z1 = (az < bz ? bz : az) + th;
@@ -169,21 +169,21 @@ static int falls_any_obstacle(float ax, float az, float bx, float bz,
         const float *r = &F.obst[b * 6];
         if (r[3] < x0 || r[0] > x1) continue;
         if (r[5] < z0 || r[2] > z1) continue;
-        if (r[4] < bottom || r[1] > top) continue;   /* pasa por encima o por debajo */
+        if (r[4] < bottom || r[1] > top) continue;   /* passes above or below */
         return 1;
     }
     return 0;
 }
 
-/* Suelta una cortina, partiendola si hay una roca delante.
+/* Emits a curtain, splitting it if there is a rock in front.
  *
- * El agua que cae contra una piedra no la atraviesa: se abre a los lados, deja
- * seco lo que hay justo detras y vuelve a juntarse mas abajo. Eso es lo que hace
- * esto -- la cortina se divide en tiras a lo ancho, y la tira que se topa con la
- * roca se corta en dos trozos, el de encima y el de debajo, dejando el hueco.
+ * Water falling against a stone does not go through it: it spreads to the sides, leaves
+ * what is right behind dry and joins again further down. That is what this
+ * does -- the curtain is split into strips across its width, and the strip that hits the
+ * rock is cut into two pieces, the one above and the one below, leaving the gap.
  *
- * Sin rocas delante sale UN quad, exactamente el de antes: ni una costura de mas
- * ni un triangulo de mas en el caso normal, que es la inmensa mayoria. */
+ * Without rocks in front ONE quad comes out, exactly the previous one: not one extra seam
+ * nor one extra triangle in the normal case, which is the vast majority. */
 static void falls_emit_sheet(float *v, int *nv, int *quads,
                              float ax, float az, float bx, float bz,
                              float top, float bottom, float v0, float v1,
@@ -216,16 +216,16 @@ static void falls_emit_sheet(float *v, int *nv, int *quads,
         if (oy1 > top)    oy1 = top;
         parted = 1;
 
-        /* Hacia donde se aparta esta tira: hacia el lado mas cercano de la roca,
-           que es por donde el agua puede escaparse. Cortar y ya deja un agujero
-           limpio, y el agua de verdad no se corta -- se abre. */
+        /* Where this strip moves aside to: towards the nearest side of the rock,
+           which is where the water can escape. Just cutting leaves a clean
+           hole, and real water is not cut -- it spreads. */
         float fmid = (f0 + f1) * 0.5f;
         float dir = (fmid < 0.5f) ? -1.0f : 1.0f;
         float sh  = dir * (bx - ax) / (float)WF_SPLIT_COLS * 0.9f;
         float shz = dir * (bz - az) / (float)WF_SPLIT_COLS * 0.9f;
 
-        /* El trozo de ARRIBA, hasta donde empieza la roca, ABRIENDOSE al bajar:
-           llega a la piedra ya desviado hacia el lado. */
+        /* The TOP piece, down to where the rock starts, SPREADING as it falls:
+           it reaches the stone already deflected to the side. */
         if (top - oy1 > 0.02f) {
             float vb = v0 + (v1 - v0) * (top - oy1) / span;
             falls_push_quad_skew(v, nv, cx0, cz0, cx1, cz1,
@@ -233,9 +233,9 @@ static void falls_emit_sheet(float *v, int *nv, int *quads,
                                  top, oy1, v0, vb, total);
             (*quads)++;
         }
-        /* Y el de ABAJO, que arranca desviado y vuelve a su sitio: es lo que
-           hace que el agua se JUNTE otra vez bajo la roca en vez de quedarse
-           partida hasta el suelo. */
+        /* And the BOTTOM piece, which starts deflected and returns to its place: this is what
+           makes the water JOIN again under the rock instead of staying
+           split down to the ground. */
         if (oy0 - bottom > 0.02f) {
             float va = v0 + (v1 - v0) * (top - oy0) / span;
             falls_push_quad_skew(v, nv, cx0 + sh, cz0 + shz, cx1 + sh, cz1 + shz,
@@ -243,13 +243,13 @@ static void falls_emit_sheet(float *v, int *nv, int *quads,
                                  oy0, bottom, va, v1, total);
             (*quads)++;
         }
-        /* Y donde golpea, que salpique. Se apunta como un pie de cascada mas: la
-           espuma sale de la misma lista que la del fondo, asi que no puede
-           quedarse desplazada respecto a la cortina. */
+        /* And where it hits, it splashes. It is recorded as one more waterfall foot: the
+           foam comes from the same list as the one at the bottom, so it cannot
+           end up offset from the curtain. */
         if (F.nfeet < WF_MAX_FEET && oy1 < top - 0.02f) {
             float *ft = &F.feet[F.nfeet * 5];
             ft[0] = mx; ft[1] = oy1; ft[2] = mz;
-            ft[3] = top - oy1;                       /* lo que ha caido hasta pegar */
+            ft[3] = top - oy1;                       /* what has fallen until hitting */
             ft[4] = fabsf(cx1 - cx0) + fabsf(cz1 - cz0);
             F.nfeet++;
         }
@@ -280,9 +280,9 @@ static void falls_build(void);
    at their feet come off the same build, so neither can drift from the other. */
 static void falls_build_if_needed(void) {
     unsigned int rev = g3d_waterfield_revision();
-    /* Tambien hay que rehacerla si se han movido las rocas: la cortina se parte
-       segun donde estan, asi que un cambio ahi cambia la geometria igual que un
-       cambio del campo. */
+    /* It also has to be rebuilt if the rocks moved: the curtain is split
+       according to where they are, so a change there changes the geometry just like a
+       change of the field. */
     if (rev != F.field_rev || F.obst_rev != F.built_obst_rev) {
         F.field_rev = rev; F.built_obst_rev = F.obst_rev; falls_build();
     }
@@ -557,9 +557,9 @@ void g3d_water_falls_set_obstacles(const float *boxes, int n) {
     if (n < 0) n = 0;
     if (n > WF_MAX_OBST) n = WF_MAX_OBST;
     if (!boxes) n = 0;
-    /* Solo se toca la revision si la lista CAMBIA de verdad. Esto se llama cada
-       frame desde el recorrido de la escena, y sin la comparacion una roca
-       quieta reconstruiria toda la geometria sesenta veces por segundo. */
+    /* The revision is only touched if the list REALLY CHANGES. This is called every
+       frame from the scene walk, and without the comparison a still rock
+       would rebuild all the geometry sixty times per second. */
     if (n == F.nobst &&
         (n == 0 || memcmp(F.obst, boxes, (size_t)n * 6 * sizeof(float)) == 0)) return;
     if (n > 0) memcpy(F.obst, boxes, (size_t)n * 6 * sizeof(float));

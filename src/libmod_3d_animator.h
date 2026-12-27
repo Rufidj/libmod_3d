@@ -1,16 +1,16 @@
 /*
- * libmod_3d_animator.h - Animador de personajes: transiciones suaves, capas con mascara, mezcla sincronizada,
- * root motion e IK (dos huesos y mirar a un punto). Un animador por modelo; el juego dice QUE quiere (correr,
- * disparar con el torso, apoyar el pie aqui) y el animador lo mezcla todo y cierra la pose una vez por fotograma.
+ * libmod_3d_animator.h - Character animator: smooth transitions, masked layers, synchronized blending,
+ * root motion and IK (two bones and look-at). One animator per model; the game says WHAT it wants (run,
+ * shoot with the torso, plant the foot here) and the animator blends it all and closes the pose once per frame.
  *
- *   an = g3d_animator_create(modelo);
- *   g3d_animator_set_entity(an, entidad);          // para dar los objetivos de IK y el root motion en el mundo
- *   g3d_animator_play(an, 0, andar, 0.25, 1);      // capa 0 (cuerpo): andar, entrando en 0,25 s
- *   g3d_animator_blend(an, 0, correr, v / vmax);   // andar<->correr con el paso sincronizado
- *   g3d_animator_mask(an, 1, g3d_model_node_find(modelo, "spine"));   // capa 1 solo del torso hacia arriba
- *   g3d_animator_play(an, 1, disparar, 0.1, 0);
- *   g3d_animator_ik(an, 0, pie_izq, x, y, z, 1.0);   // el pie al suelo
- *   g3d_animator_update(an, dt);                   // una vez por fotograma: muestrea, mezcla, IK y piel
+ *   an = g3d_animator_create(model);
+ *   g3d_animator_set_entity(an, entity);           // to give IK targets and root motion in world space
+ *   g3d_animator_play(an, 0, walk, 0.25, 1);       // layer 0 (body): walk, fading in over 0.25 s
+ *   g3d_animator_blend(an, 0, run, v / vmax);      // walk<->run with synchronized steps
+ *   g3d_animator_mask(an, 1, g3d_model_node_find(model, "spine"));   // layer 1 only from the torso up
+ *   g3d_animator_play(an, 1, shoot, 0.1, 0);
+ *   g3d_animator_ik(an, 0, left_foot, x, y, z, 1.0);   // the foot on the ground
+ *   g3d_animator_update(an, dt);                   // once per frame: sample, blend, IK and skin
  */
 #ifndef __LIBMOD_3D_ANIMATOR_H
 #define __LIBMOD_3D_ANIMATOR_H
@@ -24,34 +24,34 @@ extern "C" {
 #define G3D_ANIMATOR_LAYERS 4
 #define G3D_ANIMATOR_IK     4
 
-int   g3d_animator_create(G3DModel *model);              /* -1 si no se puede (modelo sin nodos) */
+int   g3d_animator_create(G3DModel *model);              /* -1 if not possible (model without nodes) */
 void  g3d_animator_destroy(int an);
-void  g3d_animator_set_entity(int an, int entity);       /* -1 = sin entidad: objetivos y root motion en espacio del modelo */
-int   g3d_animator_find(int an, const char *name);       /* animacion por nombre (parte del nombre, sin mayusculas); -1 */
-/* Cambia la animacion de una capa mezclando desde la actual durante `fade` segundos. La misma animacion que ya suena
-   no se reinicia (salvo si era de una vez y termino). anim = -1 apaga la capa (con su fundido). */
+void  g3d_animator_set_entity(int an, int entity);       /* -1 = no entity: targets and root motion in model space */
+int   g3d_animator_find(int an, const char *name);       /* animation by name (part of the name, case-insensitive); -1 */
+/* Changes the animation of a layer blending from the current one over `fade` seconds. The same animation already playing
+   does not restart (unless it was one-shot and ended). anim = -1 turns the layer off (with its fade). */
 void  g3d_animator_play(int an, int layer, int anim, float fade, int loop);
 void  g3d_animator_set_speed(int an, int layer, float speed);   /* 1 = normal; negativa = hacia atras */
-/* Mezcla sincronizada: la capa reproduce a la vez su animacion y anim_b con el mismo paso (los pies coinciden aunque
-   duren distinto), weight 0 = solo la suya, 1 = solo anim_b. anim_b = -1 la quita. */
+/* Synchronized blend: the layer plays its animation and anim_b at once with the same step (the feet match even if
+   their durations differ), weight 0 = only its own, 1 = only anim_b. anim_b = -1 removes it. */
 void  g3d_animator_blend(int an, int layer, int anim_b, float weight);
-void  g3d_animator_mask(int an, int layer, int node);    /* la capa solo mueve ese nodo y sus hijos; -1 = todo el cuerpo */
-void  g3d_animator_weight(int an, int layer, float weight, float fade);   /* peso de la capa (no la 0), con fundido */
+void  g3d_animator_mask(int an, int layer, int node);    /* the layer only moves that node and its children; -1 = the whole body */
+void  g3d_animator_weight(int an, int layer, float weight, float fade);   /* layer weight (not layer 0), with fade */
 void  g3d_animator_update(int an, float dt);
-float g3d_animator_time(int an, int layer);              /* segundos dentro de la animacion actual */
-int   g3d_animator_finished(int an, int layer);          /* 1 = la animacion de una vez ha llegado al final */
+float g3d_animator_time(int an, int layer);              /* seconds into the current animation */
+int   g3d_animator_finished(int an, int layer);          /* 1 = the one-shot animation has reached its end */
 int   g3d_animator_current(int an, int layer);
-/* Root motion: 1 = el desplazamiento horizontal del hueso raiz se quita de la pose y se entrega como movimiento
-   (g3d_animator_root_delta, en el mundo si hay entidad) para que el juego mueva al personaje con el. */
+/* Root motion: 1 = the horizontal displacement of the root bone is removed from the pose and delivered as movement
+   (g3d_animator_root_delta, in the world if there is an entity) so the game moves the character with it. */
 void  g3d_animator_root_motion(int an, int on);
-float g3d_animator_root_delta(int an, int comp);         /* lo que se movio en el ultimo update: 0 = x, 1 = y, 2 = z */
-/* IK de dos huesos: lleva el nodo (pie, mano) al punto doblando su padre (rodilla, codo) y su abuelo (cadera, hombro). */
+float g3d_animator_root_delta(int an, int comp);         /* what moved in the last update: 0 = x, 1 = y, 2 = z */
+/* Two-bone IK: takes the node (foot, hand) to the point bending its parent (knee, elbow) and grandparent (hip, shoulder). */
 void  g3d_animator_ik(int an, int slot, int node, float x, float y, float z, float weight);
-void  g3d_animator_ik_pole(int an, int slot, float x, float y, float z);  /* hacia donde se dobla la rodilla/codo */
-/* Mirar a un punto: gira el nodo (cabeza, cuello) hacia el, como mucho max_angle radianes. */
+void  g3d_animator_ik_pole(int an, int slot, float x, float y, float z);  /* where the knee/elbow bends towards */
+/* Look at a point: rotates the node (head, neck) towards it, at most max_angle radians. */
 void  g3d_animator_look_at(int an, int slot, int node, float x, float y, float z, float weight, float max_angle);
 void  g3d_animator_ik_off(int an, int slot);
-void  g3d_animator_destroy_model(G3DModel *model);       /* al liberar un modelo: sus animadores dejan de usarlo */
+void  g3d_animator_destroy_model(G3DModel *model);       /* when a model is freed: its animators stop using it */
 
 #ifdef __cplusplus
 }

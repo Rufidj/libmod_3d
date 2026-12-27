@@ -17,10 +17,10 @@ extern "C" {
 /* Add a fire at world (x,y,z) (the base of the flame), `size` tall-ish. Spawns a warm
    flickering point light in the active scene. Returns the fire id, or -1. */
 int  g3d_fire_add(float x, float y, float z, float size);
-/* igual, pero el fuego pertenece a la entidad `owner` (raiz de un modelo): solo cuenta en su escena y se va con ella */
+/* the same, but the fire belongs to entity `owner` (root of a model): it only counts in its scene and goes away with it */
 int  g3d_fire_add_owned(float x, float y, float z, float size, int owner);
 void g3d_fire_owner_gone(int owner);
-/* mete la luz parpadeante de cada fuego cercano en la lista de luces del fotograma */
+/* puts the flickering light of each near fire into the frame's light list */
 void g3d_fire_frame_lights(Vec3 cam);
 void g3d_fire_move(int id, float x, float y, float z);
 void g3d_fire_clear(void);

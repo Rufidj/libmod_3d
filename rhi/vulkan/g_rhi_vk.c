@@ -1,26 +1,26 @@
 /*
- * libmod_3d_rhi_vk.c - backend Vulkan del RHI (fase 2)
+ * libmod_3d_rhi_vk.c - Vulkan backend of the RHI (phase 2)
  *
- * Modelo: el codigo del motor sigue siendo "modo inmediato" (enlazar programa, texturas, fijar uniformes, dibujar); el backend
- * lo traduce a un unico command buffer por fotograma:
- *   - pasadas con dynamic rendering, abiertas de forma perezosa en el primer draw/clear tras rhi_target_bind;
- *   - pipelines cacheados por (programa, estado fijo, layout de vertices, formatos del target);
- *   - uniformes sueltos -> bloque std140 en un anillo (el .meta que escribe tools/rhi_vk/glsl2spv.py da los offsets);
- *   - texturas enlazadas por unidad -> descriptor set por draw (set 1), bloque de uniformes con offset dinamico (set 0);
- *   - transiciones de layout automaticas (al muestrear o al renderizar), cerrando la pasada si hace falta.
- * El SPIR-V se carga precompilado de $G3D_SPV_DIR/<hashes>.{vert,tesc,tese,frag,comp}.spv (ver RHI_PLAN.md).
- * Convenciones GL conservadas: viewport con altura negativa (la imagen sale como en GL), z remapeado en el shader.
- * Limitaciones actuales: sin compute/imagenes de almacenamiento, sin redimensionado de ventana, memoria host-visible
- * para todo, subidas de texturas inmediatas (cola ociosa) -> no actualizar la misma textura varias veces por fotograma.
+ * Model: the engine code is still "immediate mode" (bind program, textures, set uniforms, draw); the backend
+ * translates it into a single command buffer per frame:
+ *   - passes with dynamic rendering, opened lazily on the first draw/clear after rhi_target_bind;
+ *   - pipelines cached by (program, fixed state, vertex layout, target formats);
+ *   - loose uniforms -> std140 block in a ring (the .meta written by tools/rhi_vk/glsl2spv.py gives the offsets);
+ *   - textures bound per unit -> descriptor set per draw (set 1), uniform block with dynamic offset (set 0);
+ *   - automatic layout transitions (when sampling or rendering), closing the pass if needed.
+ * SPIR-V is loaded precompiled from $G3D_SPV_DIR/<hashes>.{vert,tesc,tese,frag,comp}.spv (see RHI_PLAN.md).
+ * GL conventions kept: viewport with negative height (the image comes out as in GL), z remapped in the shader.
+ * Current limitations: no compute/storage images, no window resizing, host-visible memory
+ * for everything, immediate texture uploads (idle queue) -> do not update the same texture several times per frame.
  */
 #include "g_rhi.h"
 #ifdef G3D_VK_PS5
-/* PS5: RADV va enlazado en el propio titulo y no hay libvulkan: las funciones se resuelven con volk a partir de vk_icdGetInstanceProcAddr
-   (como en la plantilla PS5_VulkanTemplate); la superficie es VK_KHR_display (no hay SDL_Vulkan). */
+/* PS5: RADV is linked into the title itself and there is no libvulkan: functions are resolved with volk from vk_icdGetInstanceProcAddr
+   (as in the PS5_VulkanTemplate); the surface is VK_KHR_display (there is no SDL_Vulkan). */
 #include "volk.h"
 extern PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance, const char *);
-/* Diagnostico de cuelgues en la consola (no hay depurador): rip, direccion del fallo y posibles direcciones de retorno de la pila
-   (el titulo se carga en 0x400000; con addr2line sobre el ELF enlazado se sabe donde fue). */
+/* Crash diagnostics on the console (no debugger): rip, fault address and possible return addresses on the stack
+   (the title is loaded at 0x400000; addr2line on the linked ELF tells where it was). */
 #include <signal.h>
 #include <ucontext.h>
 #include <string.h>
@@ -49,7 +49,7 @@ static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
                 fputc('\n', stderr);
             }
     }
-    {   /* cadena de marcos desde rbp, y lo que hay alrededor de rbp que parezca codigo */
+    {   /* frame chain from rbp, and whatever around rbp looks like code */
         unsigned long bp = (unsigned long)uc->uc_mcontext.mc_rbp;
         for (int i = 0; i < 24 && bp >= 0x100000 && (bp & 7) == 0; i++) {
             const unsigned long *f = (const unsigned long *)bp;
@@ -77,8 +77,8 @@ static void vk_ps5_crash_install(void) {
     }
 }
 #else
-/* PC: Vulkan se carga en ejecucion (volk, con el vkGetInstanceProcAddr del cargador que abre SDL): si el equipo no tiene
-   Vulkan, BennuGD2 arranca igual y el 2D vuelve a OpenGL. Enlazar libvulkan haria que ni siquiera cargase libbggfx. */
+/* PC: Vulkan is loaded at run time (volk, with the vkGetInstanceProcAddr of the loader SDL opens): if the machine has no
+   Vulkan, BennuGD2 still starts and 2D falls back to OpenGL. Linking libvulkan would keep libbggfx from even loading. */
 #include "volk.h"
 #include <SDL_vulkan.h>
 #endif
@@ -90,19 +90,19 @@ static void vk_ps5_crash_install(void) {
 #include <math.h>
 
 #define FRAMES 2
-#define MAX_SAMP 32   /* samplers (bindings del set 1) por programa: el PBR con rayos, clusters y relieve pasa de 16 */
+#define MAX_SAMP 32   /* samplers (set 1 bindings) per program: the PBR with rays, clusters and relief goes over 16 */
 #define UBO_RING (8u << 20)
-#define UBO_CH 8u     /* bloques de UBO_RING por fotograma: se encadenan al llenarse (envolver pisaba uniformes en vuelo -> VK_ERROR_DEVICE_LOST) */
-/* Descriptores del set 1 (texturas) por fotograma: una CADENA de pools. Cada pool lleva su propia cuenta y, al llenarse, se
-   pasa al siguiente (o se crea). Sin esto un fotograma con muchos draws agotaba el unico pool: en AMD (RADV, que hace cumplir los
-   limites por tipo) vkAllocateDescriptorSets fallaba, se descartaban los draws y la pantalla quedaba en NEGRO; NVIDIA deja pasarse
-   del pool y no fallaba nunca. La cuenta propia hace que los dos drivers se comporten igual. */
+#define UBO_CH 8u     /* UBO_RING blocks per frame: chained when full (wrapping around overwrote in-flight uniforms -> VK_ERROR_DEVICE_LOST) */
+/* Set 1 descriptors (textures) per frame: a CHAIN of pools. Each pool keeps its own count and, when full, moves
+   on to the next one (or creates it). Without this a frame with many draws exhausted the single pool: on AMD (RADV, which enforces
+   per-type limits) vkAllocateDescriptorSets failed, the draws were dropped and the screen went BLACK; NVIDIA lets the pool
+   overflow and never failed. Keeping our own count makes both drivers behave the same. */
 #define DP_SETS  4096u
 #define DP_SAMP  16384u
 #define DP_IMG   512u
 #define DP_AS    4096u
 #define DP_MAX   32
-#define STAGE_RING (16u << 20)   /* buffer intermedio por fotograma para subir vertices y texturas (antes uno nuevo por subida) */
+#define STAGE_RING (16u << 20)   /* staging buffer per frame to upload vertices and textures (before, a new one per upload) */
 #define MAX_PIPES 4096
 #define MAX_BIND_UNITS 32
 
@@ -111,7 +111,7 @@ static void vk_ps5_crash_install(void) {
 /* ============================ Tipos ============================ */
 struct rhi_buffer { uint32_t id; VkBuffer buf; VkDeviceMemory mem; void *map; size_t size; rhi_buffer_kind kind;
     VkBuffer abuf; VkDeviceMemory amem; void *amap; uint64_t stamp; int stream;
-    int dev; uint32_t nupd; size_t cap; };   /* dev: en memoria de la GPU (vertices/indices estaticos); se escribe con copias desde un buffer intermedio */
+    int dev; uint32_t nupd; size_t cap; };   /* dev: in GPU memory (static vertices/indices); written with copies from a staging buffer */
 
 struct rhi_geometry {
     uint32_t id;
@@ -121,21 +121,21 @@ struct rhi_geometry {
 
 struct rhi_texture {
     uint32_t id;
-    VkImage img; VkDeviceMemory mem; VkImageView view;        /* vista completa (2D, cubo o array) */
+    VkImage img; VkDeviceMemory mem; VkImageView view;        /* full view (2D, cube or array) */
     VkSampler smp;
     VkFormat vkfmt; rhi_format fmt; uint32_t w, h, levels, layers; int cube, depth, owned;
     VkImageAspectFlags aspect; VkImageLayout layout; VkImageView att_view; uint32_t att_level, att_layer;
     rhi_sampler_desc sd;
-    VkImageView sview; uint32_t sview_level; int sview_layered;   /* vista de almacenamiento (compute): un solo nivel */
-    VkImageView slevel[16];   /* vistas de almacenamiento por nivel (no en capas): una pasada puede enlazar varios niveles (SPD de FSR) */
-    int rt_slot;                  /* trazado de rayos: hueco+1 en la tabla de texturas de los reflejos (0 = ninguno) */
+    VkImageView sview; uint32_t sview_level; int sview_layered;   /* storage view (compute): a single level */
+    VkImageView slevel[16];   /* storage views per level (not layered): a pass may bind several levels (FSR SPD) */
+    int rt_slot;                  /* ray tracing: slot+1 in the reflections texture table (0 = none) */
 };
 
 struct rhi_target {
-    int pend_clear; float clear_col[4];   /* limpieza pendiente: se aplica (loadOp) al abrir la pasada de ESTE destino */
+    int pend_clear; float clear_col[4];   /* pending clear: applied (loadOp) when opening the pass of THIS target */
     uint32_t id;
     uint32_t w, h; rhi_texture *color, *depth; int own_color, own_depth, depth_only, is_view, is_screen;
-    rhi_texture *vtex; uint32_t vlevel, vlayer;               /* destino-vista: nivel/capa de una textura ajena */
+    rhi_texture *vtex; uint32_t vlevel, vlayer;               /* view target: level/layer of someone else's texture */
 };
 
 typedef struct { char name[48]; int type; int count, offset, stride; } uentry;   /* type: 0 float,1 int,2 uint */
@@ -143,15 +143,15 @@ typedef struct { char name[48]; char type[24]; int count, binding; } sentry;
 struct rhi_program {
     VkShaderModule mod[5]; int has[5]; uint64_t key_hash;
     uentry *u; int nu; sentry *s; int ns; int block; uint8_t *blk; int dirty;
-    int16_t *nh; uint32_t nhmask;   /* tabla hash de nombres: >= 0 uniforme, <= -2 sampler -(i+2), -1 vacio */
-    int sunit[MAX_SAMP][8];                                         /* unidad de textura por sampler [binding][indice] */
+    int16_t *nh; uint32_t nhmask;   /* name hash table: >= 0 uniform, <= -2 sampler -(i+2), -1 empty */
+    int sunit[MAX_SAMP][8];                                         /* texture unit per sampler [binding][index] */
     VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES][UBO_CH];
-    uint32_t in_mask;   /* ubicaciones de entrada del shader de vertices (se leen del SPIR-V) */
-    struct { char name[32]; int loc; } attr[16]; int nattr;   /* nombre -> ubicacion de esas entradas (OpName del SPIR-V) */
-    struct { int binding, unit; char type[24]; } img[8]; int nimg;   /* imagenes de almacenamiento: binding del set 1 <- unidad de imagen GL */
-    VkPipeline cpipe;                                                 /* pipeline de compute (se crea al primer dispatch) */
-    int as_b1;                                                        /* binding+1 de la TLAS en el set 1 (accelerationStructureEXT); 0 = no usa */
-    int tess; int compute; int none;   /* none: sin SPIR-V (solo en modo volcado G3D_DUMP_SHADERS: deja iniciar el motor para volcar todos los shaders) */
+    uint32_t in_mask;   /* vertex shader input locations (read from the SPIR-V) */
+    struct { char name[32]; int loc; } attr[16]; int nattr;   /* name -> location of those inputs (SPIR-V OpName) */
+    struct { int binding, unit; char type[24]; } img[8]; int nimg;   /* storage images: set 1 binding <- GL image unit */
+    VkPipeline cpipe;                                                 /* compute pipeline (created on the first dispatch) */
+    int as_b1;                                                        /* binding+1 of the TLAS in set 1 (accelerationStructureEXT); 0 = not used */
+    int tess; int compute; int none;   /* none: no SPIR-V (only in G3D_DUMP_SHADERS dump mode: lets the engine start to dump all shaders) */
 };
 
 typedef struct { uint8_t key[512]; int klen; VkPipeline pipe; } pipe_entry;
@@ -159,12 +159,12 @@ typedef struct { uint8_t key[512]; int klen; VkPipeline pipe; } pipe_entry;
 /* ============================ Estado global ============================ */
 static struct {
     int ready; SDL_Window *win; uint32_t ps5_w, ps5_h;
-    int host;   /* el dispositivo es del anfitrion (rhi_vk_init_host): sin swapchain, la pantalla es una imagen propia */
+    int host;   /* the device belongs to the host (rhi_vk_init_host): no swapchain, the screen is an image of our own */
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qfam; VkSurfaceKHR surf;
     VkPhysicalDeviceMemoryProperties mp; VkPhysicalDeviceProperties props;
     int has_wire, has_tess;
     struct { rhi_texture *t; uint32_t level; int layered; } bimg[8];   /* rhi_texture_bind_image */
-    /* ultimo estado grabado en la pasada abierta: lo que no cambia entre draws no se vuelve a grabar */
+    /* last state recorded in the open pass: what does not change between draws is not recorded again */
     struct { int ok; VkPipeline pipe; VkViewport vp; VkRect2D sc; float bu, bf; VkPipelineLayout pl; VkDescriptorSet s1; const rhi_program *s1p; rhi_texture *s1t[48]; int s1n; } lst;
     VkSwapchainKHR sc; int sc_dirty; int vsync; VkFormat scfmt; uint32_t scn, scw, sch; VkImage scimg[8]; VkImageView scview[8]; VkSemaphore scdone[8];
     VkImageLayout sclayout[8]; uint32_t scidx;
@@ -175,7 +175,7 @@ static struct {
     VkDescriptorPool lpool;
     rhi_texture screen_tex[8]; rhi_texture screen_depth; rhi_target screen; rhi_texture *last;
     rhi_texture *dummy2d, *dummycube, *dummyarr;
-    /* estado de grabacion */
+    /* recording state */
     rhi_target *tgt; int pass_open; int pend_clear; float clear_col[4]; int vp[4]; int vp_set;
     rhi_state st; rhi_program *prog; rhi_texture *bound[MAX_BIND_UNITS];
     pipe_entry *pipes; int npipes;
@@ -184,8 +184,8 @@ static struct {
     PFN_vkCmdBeginRenderingKHR cmdBeginRendering; PFN_vkCmdEndRenderingKHR cmdEndRendering;
 } V;
 
-/* Los ids "GL" que el codigo del motor aun guarda y compara (espejos transitorios: ver RHI_PLAN.md) son aqui indices de
-   registro; id 0 = nada / la pantalla. */
+/* The "GL" ids the engine code still stores and compares (transitional mirrors: see RHI_PLAN.md) are registry
+   indices here; id 0 = nothing / the screen. */
 typedef struct { void **p; uint32_t n, next; } idreg;
 static idreg g_ids_tex, g_ids_tgt; static uint32_t g_ids_misc = 1;
 static uint32_t idreg_add(idreg *r, void *ptr) {
@@ -214,8 +214,8 @@ static void mk_buffer(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b, Vk
     if (map) VKC(vkMapMemory(V.dev, *m, 0, VK_WHOLE_SIZE, 0, map));
 }
 enum { D_BUFFER = 1, D_IMAGE, D_VIEW, D_PIPE, D_SAMPLER_NONE, D_AS, D_RTSUB };
-static void rt_sub_free(uint32_t t);   /* g_rhi_vk_rt.c: devuelve un trozo de memoria del RT */
-static void rt_tex_forget(rhi_texture *t);   /* g_rhi_vk_rt.c: la textura deja la tabla de los reflejos */
+static void rt_sub_free(uint32_t t);   /* g_rhi_vk_rt.c: returns a piece of RT memory */
+static void rt_tex_forget(rhi_texture *t);   /* g_rhi_vk_rt.c: the texture leaves the reflections table */
 static void defer_destroy(int kind, uint64_t h1, uint64_t h2) {
     if (V.ndefer == V.capdefer) { V.capdefer = V.capdefer ? V.capdefer * 2 : 256; V.defer = realloc(V.defer, V.capdefer * sizeof(*V.defer)); }
     V.defer[V.ndefer].kind = kind; V.defer[V.ndefer].h1 = h1; V.defer[V.ndefer].h2 = h2; V.defer[V.ndefer].stamp = V.frame_no; V.ndefer++;
@@ -283,14 +283,14 @@ static uint16_t f2h(float f) {
     return (uint16_t)(s | (ne << 10) | (m >> 13));
 }
 
-/* El command buffer del fotograma se abre bajo demanda: el motor dibuja a destinos fuera de pantalla antes del primer
-   rhi_vk_begin_frame (IBL, mapas...), y esas ordenes se graban en el mismo buffer. */
-/* contadores de depuracion (G3D_VK_FPS=1) */
+/* The frame's command buffer is opened on demand: the engine draws to offscreen targets before the first
+   rhi_vk_begin_frame (IBL, maps...), and those commands are recorded in the same buffer. */
+/* debug counters (G3D_VK_FPS=1) */
 static int vk_trace(void) { static int t = -1; if (t < 0) t = getenv("G3D_VK_TRACE") != NULL; return t; }
 static double dbg_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
 static double dbg_ms_wait, dbg_ms_pipe, dbg_ms_draw, dbg_ms_acq, dbg_ms_sub, dbg_ms_gpu; static int dbg_passes, dbg_barriers, dbg_gpu_n; static int dbg_draws, dbg_pipes_new, dbg_alloc, dbg_alloc_stage, dbg_upd_dev, dbg_respec;
 static VkCommandBuffer cmd(void) { return V.fr[V.cur].cb; }
-/* tiempo de GPU por fotograma (solo con G3D_VK_FPS): marca al abrir el command buffer y al presentar */
+/* GPU time per frame (only with G3D_VK_FPS): timestamp when opening the command buffer and when presenting */
 static VkQueryPool dbg_qp; static int dbg_qp_on = -1, dbg_qp_w[FRAMES];
 static void gpu_ts_open(void) {
     if (dbg_qp_on < 0) { dbg_qp_on = getenv("G3D_VK_FPS") != NULL && V.props.limits.timestampPeriod > 0;
@@ -302,7 +302,7 @@ static void gpu_ts_open(void) {
     vkCmdResetQueryPool(cmd(), dbg_qp, (uint32_t)(2 * f), 2);
     vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * f)); dbg_qp_w[f] = 1;
 }
-/* G3D_VK_GPUPASS=1: una marca al cerrar cada pasada; cada 2 s se lista lo que costo cada una (incluye las barreras previas) */
+/* G3D_VK_GPUPASS=1: a timestamp when closing each pass; every 2 s it lists what each one cost (including the preceding barriers) */
 #define PQ 96
 static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print; static char pq_lab[FRAMES][PQ][40];
 static void pq_init(void) {
@@ -323,10 +323,10 @@ static void pq_open(void) {
             fprintf(stderr, "VK-GPUPASS total=%.2fms\n", (double)(ts[n - 1] - ts[0]) * V.props.limits.timestampPeriod / 1e6);
             for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) * V.props.limits.timestampPeriod / 1e6; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, pq_lab[f][i]); }
         } pq_print = 0; }
-    vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("inicio");
+    vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start");
 }
 static void gpu_ts_close(void) { if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
-static int dp_ntypes = 2;   /* 3 con trazado de rayos (lo fija init_rest: RT se declara mas abajo) */
+static int dp_ntypes = 2;   /* 3 with ray tracing (set by init_rest: RT is declared further below) */
 static VkDescriptorPool dp_create(void) {
     VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, DP_SAMP }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, DP_IMG }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, DP_AS } };
     VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, DP_SETS, (uint32_t)dp_ntypes, ps };
@@ -334,7 +334,7 @@ static VkDescriptorPool dp_create(void) {
     if (vkCreateDescriptorPool(V.dev, &pi, NULL, &dp) != VK_SUCCESS) return VK_NULL_HANDLE;
     return dp;
 }
-/* Un set del pool del fotograma en curso que tenga sitio para nsamp texturas, nimg imagenes y nas estructuras de RT */
+/* A set from the current frame's pool with room for nsamp textures, nimg images and nas RT structures */
 static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint32_t nas, VkDescriptorSet *out) {
     struct vk_frame *F = &V.fr[V.cur];
     for (int tries = 0; tries < DP_MAX + 1; tries++) {
@@ -345,7 +345,7 @@ static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint
             if (r == VK_SUCCESS) { F->dp_sets++; F->dp_samp += nsamp; F->dp_img += nimg; F->dp_as += nas; return 1; }
             if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) { rhi_log(1, "VK: vkAllocateDescriptorSets -> %d\n", (int)r); return 0; }
         }
-        /* lleno: al siguiente pool de la cadena, creandolo si hace falta */
+        /* full: on to the next pool in the chain, creating it if needed */
         F->cdp++; F->dp_sets = F->dp_samp = F->dp_img = F->dp_as = 0;
         if (F->cdp >= F->ndp) {
             if (F->ndp >= DP_MAX) { F->cdp = F->ndp; break; }
@@ -359,7 +359,7 @@ static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint
     if (!warned++) rhi_log(2, "VK: descriptor pool exhausted (%d pools)\n", F->ndp);
     return 0;
 }
-/* set 0 (el bloque de uniformes) del programa p para el bloque c del anillo del fotograma f: se crea al primer uso */
+/* set 0 (the uniform block) of program p for block c of frame f's ring: created on first use */
 static VkDescriptorSet prog_set0(rhi_program *p, int f, int c) {
     if (p->set0[f][c]) return p->set0[f][c];
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.lpool, 1, &p->dsl0 };
@@ -369,8 +369,8 @@ static VkDescriptorSet prog_set0(rhi_program *p, int f, int c) {
     vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
     return p->set0[f][c];
 }
-/* copia un bloque de uniformes al anillo del fotograma; si no cabe, pasa al siguiente bloque (lo crea si hace falta).
-   Devuelve el desplazamiento dentro del bloque actual (V.fr[V.cur].cuc). */
+/* copies a uniform block into the frame's ring; if it does not fit, moves to the next block (creating it if needed).
+   Returns the offset within the current block (V.fr[V.cur].cuc). */
 static uint32_t ubo_push(const void *src, uint32_t sz, uint32_t al) {
     struct vk_frame *F = &V.fr[V.cur];
     uint32_t head = (F->uhead + al - 1) / al * al;
@@ -402,12 +402,12 @@ static void open_cb(void) {
     VKC(vkResetCommandBuffer(V.fr[V.cur].cb, 0));
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; VKC(vkBeginCommandBuffer(V.fr[V.cur].cb, &bi));
     V.fr[V.cur].open = 1; V.pass_open = 0; V.pend_clear = 0;
-    if (V.host) V.fr[V.cur].avail_used = 1;   /* sin swapchain: ningun envio espera a una imagen adquirida */
+    if (V.host) V.fr[V.cur].avail_used = 1;   /* no swapchain: no submit waits for an acquired image */
     gpu_ts_open(); pq_open();
 }
 
-/* Las subidas y copias de texturas se graban en el MISMO command buffer que el dibujo: asi se ordenan con las pasadas que escriben
-   o leen esas texturas (una cola ociosa por subida las adelantaria a lo grabado antes). Fuera de pasada. */
+/* Texture uploads and copies are recorded in the SAME command buffer as drawing: this way they are ordered with the passes
+   that write or read those textures (an idle queue per upload would move them ahead of what was recorded before). Outside a pass. */
 static void end_pass(void);
 static VkCommandBuffer rec_begin(void) { open_cb(); end_pass(); return cmd(); }
 
@@ -426,9 +426,9 @@ static VkBufferUsageFlags buf_use(rhi_buffer_kind k) {
     switch (k) { case RHI_BUFFER_VERTEX: return VK_BUFFER_USAGE_VERTEX_BUFFER_BIT; case RHI_BUFFER_INDEX: return VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         case RHI_BUFFER_UNIFORM: return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; default: return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; }
 }
-/* Vertices e indices ESTATICOS van a la memoria de la GPU: en una grafica dedicada, leerlos de la memoria del sistema por PCIe
-   en cada fotograma costaba mas que todo lo demas (Karts: ~55 fps en Vulkan contra ~95 en GL). Se suben con una copia grabada en
-   el command buffer del fotograma (como las texturas), con barreras antes (lo ya enviado que lo lea) y despues (vertices/indices). */
+/* STATIC vertices and indices go to GPU memory: on a dedicated card, reading them from system memory over PCIe
+   every frame cost more than everything else (Karts: ~55 fps on Vulkan against ~95 on GL). They are uploaded with a copy recorded in
+   the frame's command buffer (like textures), with barriers before (whatever already submitted reads it) and after (vertices/indices). */
 static void mk_buffer_dev(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b, VkDeviceMemory *m) {
     VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, size ? size : 16, use, VK_SHARING_MODE_EXCLUSIVE };
     VKC(vkCreateBuffer(V.dev, &bi, NULL, b));
@@ -437,8 +437,8 @@ static void mk_buffer_dev(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b
     VKC(vkAllocateMemory(V.dev, &ai, NULL, m));
     VKC(vkBindBufferMemory(V.dev, *b, *m, 0));
 }
-/* Sitio en el buffer intermedio del fotograma (alineado a 256); si no cabe, uno propio (*sm != 0: el que llama lo libera aplazado).
-   Llamar con el command buffer ya abierto (open_cb pone shead a 0 tras esperar la fence de ese fotograma). */
+/* Room in the frame's staging buffer (aligned to 256); if it does not fit, a dedicated one (*sm != 0: the caller frees it deferred).
+   Call with the command buffer already open (open_cb sets shead to 0 after waiting for that frame's fence). */
 static void stage_take(size_t size, VkBuffer *sb, VkDeviceMemory *sm, VkDeviceSize *so, void **map) {
     VkDeviceSize h = (V.fr[V.cur].shead + 255) & ~(VkDeviceSize)255;
     if (h + size <= STAGE_RING) { *sb = V.fr[V.cur].sbuf; *sm = 0; *so = h; *map = V.fr[V.cur].smap + h; V.fr[V.cur].shead = h + size; return; }
@@ -464,7 +464,7 @@ static rhi_buffer *vk_buffer_create(rhi_buffer_kind kind, rhi_usage usage, size_
     if (data && size) memcpy(b->map, data, size);
     return b;
 }
-/* Doble copia: la GPU del fotograma anterior puede seguir leyendo la copia actual; la primera escritura de cada fotograma pasa a la otra. */
+/* Double copy: the previous frame's GPU may still be reading the current copy; the first write of each frame goes to the other one. */
 static void buf_flip(rhi_buffer *b, int keep) {
     if (b->stream || b->stamp == V.frame_no) return;
     if (!b->abuf) mk_buffer(b->cap, buf_use(b->kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b->abuf, &b->amem, &b->amap);
@@ -477,7 +477,7 @@ static void vk_buffer_update(rhi_buffer *b, size_t off, size_t size, const void 
     if (b->dev) {
         b->nupd++; dbg_upd_dev++;
         static int demote = -1; if (demote < 0) demote = getenv("G3D_VK_DEMOTE") != NULL;
-        if (demote && b->nupd >= 3 && off == 0 && size == b->size) {   /* "estatico" que se reescribe entero cada poco (skinning por CPU): a memoria del sistema, como los dinamicos */
+        if (demote && b->nupd >= 3 && off == 0 && size == b->size) {   /* "static" that is fully rewritten every so often (CPU skinning): to system memory, like dynamic ones */
             defer_destroy(D_BUFFER, (uint64_t)b->buf, (uint64_t)b->mem); b->dev = 0;
             mk_buffer(b->cap, buf_use(b->kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b->buf, &b->mem, &b->map);
             memcpy(b->map, data, size); b->stamp = V.frame_no; return;
@@ -487,9 +487,9 @@ static void vk_buffer_update(rhi_buffer *b, size_t off, size_t size, const void 
 }
 static void buf_free_alt(rhi_buffer *b) { if (b->abuf) { vkUnmapMemory(V.dev, b->amem); defer_destroy(D_BUFFER, (uint64_t)b->abuf, (uint64_t)b->amem); b->abuf = 0; } }
 static void vk_buffer_destroy(rhi_buffer *b) { if (b->map) vkUnmapMemory(V.dev, b->mem); defer_destroy(D_BUFFER, (uint64_t)b->buf, (uint64_t)b->mem); buf_free_alt(b); free(b); }
-/* Reciclaje de buferes de la CPU retirados al rehacer: vuelven a usarse cuando la GPU ya no los lee (FRAMES fotogramas despues).
-   Un bufer que se rehace dos veces en el mismo fotograma (las particulas dibujadas con dos contenidos) pedia memoria nueva
-   cada vez: vkAllocateMemory/vkFreeMemory = llamadas al kernel en cada fotograma. */
+/* Recycling of CPU buffers retired on rebuild: they are reused once the GPU no longer reads them (FRAMES frames later).
+   A buffer rebuilt twice in the same frame (particles drawn with two contents) asked for new memory
+   each time: vkAllocateMemory/vkFreeMemory = kernel calls every frame. */
 #define RECICLA 32
 static struct { VkBuffer b; VkDeviceMemory m; void *map; size_t cap; VkBufferUsageFlags use; uint64_t fr; } rec[RECICLA]; static int nrec;
 static void recicla_put(VkBuffer b, VkDeviceMemory m, void *map, size_t cap, VkBufferUsageFlags use) {
@@ -500,15 +500,15 @@ static void recicla_put(VkBuffer b, VkDeviceMemory m, void *map, size_t cap, VkB
 static int recicla_get(size_t size, VkBufferUsageFlags use, VkBuffer *b, VkDeviceMemory *m, void **map, size_t *cap) {
     int best = -1;
     for (int i = 0; i < nrec; i++) if (rec[i].use == use && rec[i].cap >= size && rec[i].fr + FRAMES <= V.frame_no && (best < 0 || rec[i].cap < rec[best].cap)) best = i;
-    if (best < 0 || rec[best].cap > size * 4 + 65536) return 0;     /* uno mucho mayor no: se quedaria ocupando memoria */
+    if (best < 0 || rec[best].cap > size * 4 + 65536) return 0;     /* not a much bigger one: it would keep memory taken */
     *b = rec[best].b; *m = rec[best].m; *map = rec[best].map; *cap = rec[best].cap;
     memmove(rec + best, rec + best + 1, sizeof(rec[0]) * (size_t)(nrec - best - 1)); nrec--; return 1;
 }
 static void vk_buffer_respecify(rhi_buffer *b, size_t size, const void *data) {
     dbg_respec++;
-    /* mismo tamano o menor, primera vez en este fotograma: se reutiliza la otra copia (sin reservar memoria) */
+    /* same size or smaller, first time this frame: the other copy is reused (no memory allocation) */
     if (!b->dev && !b->stream && size <= b->cap && b->stamp != V.frame_no) { buf_flip(b, 0); b->size = size; if (data && size) memcpy(b->map, data, size); return; }
-    if (!b->dev && !b->stream) {   /* a la CPU: lo retirado se recicla, lo nuevo sale del reciclaje si hay */
+    if (!b->dev && !b->stream) {   /* to the CPU: what is retired is recycled, the new one comes from recycling if possible */
         VkBufferUsageFlags use = buf_use(b->kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         recicla_put(b->buf, b->mem, b->map, b->cap, use); if (b->abuf) { recicla_put(b->abuf, b->amem, b->amap, b->cap, use); b->abuf = 0; }
         size_t want = size + size / 4 + 256, got;
@@ -537,8 +537,8 @@ static void vk_geometry_unbind(void) {}
 /* ============================ Texturas ============================ */
 #define SMP_CACHE 256
 static struct { VkSamplerCreateInfo ci; VkSampler s; } smp_cache[SMP_CACHE]; static int n_smp_cache;
-/* Filtrado anisotropo (x16 si la GPU lo admite; G3D_ANISO=n lo cambia, 0 lo quita): sin el, una textura vista
-   de canto (el asfalto, el suelo) se emborrona a pocos metros y la franja nitida "avanza" con la camara. */
+/* Anisotropic filtering (x16 if the GPU supports it; G3D_ANISO=n changes it, 0 removes it): without it, a texture seen
+   edge-on (asphalt, the ground) blurs a few meters away and the sharp band "moves" with the camera. */
 static float g_aniso = 0.0f;
 static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     VkSamplerCreateInfo si; memset(&si, 0, sizeof(si)); si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -551,8 +551,8 @@ static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     si.maxLod = s->mip_mode == RHI_MIP_LINEAR ? (float)levels : 0.25f;
     if (g_aniso > 1.0f && s->mip_mode == RHI_MIP_LINEAR && s->min_filter == RHI_FILTER_LINEAR && levels > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = g_aniso; }
-    /* compartidos: hay pocas combinaciones distintas, y crear uno por textura superaba maxSamplerAllocationCount (4000) en un
-       juego grande; en PS5 eso rompia el controlador (cuelgue al cambiar de escena) */
+    /* shared: there are few different combinations, and creating one per texture exceeded maxSamplerAllocationCount (4000) in a
+       big game; on PS5 that broke the driver (hang when changing scene) */
     for (int i = 0; i < n_smp_cache; i++) if (!memcmp(&smp_cache[i].ci, &si, sizeof(si))) return smp_cache[i].s;
     VkSampler out; VKC(vkCreateSampler(V.dev, &si, NULL, &out));
     if (n_smp_cache < SMP_CACHE) { smp_cache[n_smp_cache].ci = si; smp_cache[n_smp_cache].s = out; n_smp_cache++; }
@@ -577,7 +577,7 @@ static rhi_texture *tex_alloc(rhi_format fmt, uint32_t w, uint32_t h, uint32_t l
         cube ? VK_IMAGE_VIEW_TYPE_CUBE : (layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D), t->vkfmt, { 0, 0, 0, 0 }, { t->aspect, 0, t->levels, 0, t->layers } };
     VKC(vkCreateImageView(V.dev, &vi, NULL, &t->view));
     if (sd) t->smp = make_sampler(sd, t->levels);
-    if (!t->depth && !is_compressed(fmt) && fmt != RHI_FMT_RGBA8 && V.ready) {   /* determinismo: la memoria de video nueva no esta a cero en todas las GPUs (la PS5 la entrega con basura) */
+    if (!t->depth && !is_compressed(fmt) && fmt != RHI_FMT_RGBA8 && V.ready) {   /* determinism: new video memory is not zeroed on every GPU (the PS5 hands it out with garbage) */
         VkCommandBuffer cb = rec_begin(); tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkClearColorValue z = { { 0, 0, 0, 0 } }; VkImageSubresourceRange rg = { VK_IMAGE_ASPECT_COLOR_BIT, 0, t->levels, 0, t->layers };
         vkCmdClearColorImage(cb, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &rg);
@@ -587,8 +587,8 @@ static rhi_texture *tex_alloc(rhi_format fmt, uint32_t w, uint32_t h, uint32_t l
 static rhi_texture *vk_texture_create(const rhi_texture_desc *d) {
     uint32_t lv = d->mip_levels;
     if (!lv) { uint32_t m = d->width > d->height ? d->width : d->height; lv = 1; while (m > 1) { m >>= 1; lv++; } }
-    /* Cualquier textura puede acabar de destino de render via rhi_target_attach (caras del IBL, capas de sombras de focos): sin el
-       uso de adjunto, RADV (PS5) le da una organizacion de memoria que no es de render y lo dibujado no llega (NVIDIA lo toleraba). */
+    /* Any texture can end up as a render target via rhi_target_attach (IBL faces, spotlight shadow layers): without the
+       attachment usage, RADV (PS5) gives it a memory layout that is not for rendering and what is drawn does not arrive (NVIDIA tolerated it). */
     VkImageUsageFlags use = d->storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0;
     if (!is_compressed(d->format)) {
         VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, vk_format(d->format), &fp);
@@ -596,7 +596,7 @@ static rhi_texture *vk_texture_create(const rhi_texture_desc *d) {
         else if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) use |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     }
     rhi_texture *t = tex_alloc(d->format, d->width, d->height, lv, d->layers, d->cube, use, &d->sampler);
-    if (d->format != RHI_FMT_RGBA8 && !is_compressed(d->format)) {   /* texturas de datos: se dejan listas para muestrear */
+    if (d->format != RHI_FMT_RGBA8 && !is_compressed(d->format)) {   /* data textures: left ready for sampling */
         VkCommandBuffer cb = rec_begin(); tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     return t;
@@ -618,7 +618,7 @@ static void vk_texture_upload_level(rhi_texture *t, uint32_t level, uint32_t w, 
 static void vk_texture_generate_mips(rhi_texture *t) {
     VkCommandBuffer cb = rec_begin();
     tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    {   /* el borrado a cero de la creacion o las copias previas deben acabar antes de que el blit escriba los niveles */
+    {   /* the zero clear at creation or previous copies must finish before the blit writes the levels */
         VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     }
@@ -628,13 +628,13 @@ static void vk_texture_generate_mips(rhi_texture *t) {
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->img, { t->aspect, l - 1, 1, 0, t->layers } };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
         int32_t nw = mw > 1 ? mw / 2 : 1, nh = mh > 1 ? mh / 2 : 1;
-        for (uint32_t ly = 0; ly < t->layers; ly++) {   /* cara a cara: el blit de varias capas a la vez falla en RADV-PS5 */
+        for (uint32_t ly = 0; ly < t->layers; ly++) {   /* face by face: blitting several layers at once fails on RADV-PS5 */
             VkImageBlit bl = { { t->aspect, l - 1, ly, 1 }, { { 0, 0, 0 }, { mw, mh, 1 } }, { t->aspect, l, ly, 1 }, { { 0, 0, 0 }, { nw, nh, 1 } } };
             vkCmdBlitImage(cb, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
         }
         mw = nw; mh = nh;
     }
-    /* el ultimo nivel sigue en DST y los demas en SRC: los pasamos todos a lectura de shader */
+    /* the last level is still in DST and the others in SRC: all of them are moved to shader read */
     for (uint32_t l = 0; l < t->levels; l++) {
         VkImageLayout old = (l + 1 < t->levels) ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -659,9 +659,9 @@ static void vk_texture_bind(rhi_texture *t, int unit) { if (unit >= 0 && unit < 
 static void vk_texture_bind_image(rhi_texture *t, int unit, rhi_access a, uint32_t level, int layered) {
     (void)a; if (unit < 0 || unit >= 8) return; V.bimg[unit].t = t; V.bimg[unit].level = level; V.bimg[unit].layered = layered;
 }
-/* vista de un nivel para usarla como imagen de almacenamiento (la vista normal abarca todos los niveles) */
+/* view of one level to use it as a storage image (the normal view covers all levels) */
 static VkImageView storage_view(rhi_texture *t, uint32_t level, int layered) {
-    if (!layered && !t->cube && t->layers <= 1 && level < 16) {   /* 2D simple: una vista por nivel, sin rehacerla */
+    if (!layered && !t->cube && t->layers <= 1 && level < 16) {   /* plain 2D: one view per level, never rebuilt */
         if (!t->slevel[level]) {
             VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, t->img, VK_IMAGE_VIEW_TYPE_2D,
                 t->vkfmt, { 0, 0, 0, 0 }, { t->aspect, level, 1, 0, 1 } };
@@ -687,14 +687,14 @@ static void tex_free(rhi_texture *t) {
     defer_destroy(D_IMAGE, (uint64_t)t->img, (uint64_t)t->mem);
     for (int i = 0; i < MAX_BIND_UNITS; i++) if (V.bound[i] == t) V.bound[i] = NULL;
     for (int i = 0; i < 8; i++) if (V.bimg[i].t == t) V.bimg[i].t = NULL;
-    /* el VkSampler de la textura se deja vivir (pocos): se destruye al cerrar */
+    /* the texture's VkSampler is left alive (there are few): destroyed at shutdown */
 }
 static void vk_texture_destroy(rhi_texture *t) { tex_free(t); free(t); }
 
 /* ============================ Destinos ============================ */
 static rhi_target *vk_target_create(const rhi_target_desc *d) {
     rhi_target *t = calloc(1, sizeof(*t)); t->w = d->width; t->h = d->height;
-    if (d->color_format == RHI_FMT_D32F) {                  /* solo profundidad muestreable */
+    if (d->color_format == RHI_FMT_D32F) {                  /* sampleable depth only */
         t->depth_only = 1; t->depth = tex_alloc(RHI_FMT_D32F, d->width, d->height, 1, 1, 0, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &d->sampler); t->own_depth = 1;
         t->color = t->depth;
         return t;
@@ -717,7 +717,7 @@ static void vk_target_bind(rhi_target *t);
 static void end_pass(void);
 static rhi_target *vk_target_create_view(void) { rhi_target *t = calloc(1, sizeof(*t)); t->is_view = 1; return t; }
 static void vk_target_attach(rhi_target *t, rhi_texture *tex, uint32_t level, uint32_t layer) {
-    end_pass();   /* cambia el adjunto aunque el destino-vista sea el mismo objeto */
+    end_pass();   /* changes the attachment even if the view target is the same object */
     t->vtex = tex; t->vlevel = level; t->vlayer = layer; t->w = tex->w >> level ? tex->w >> level : 1; t->h = tex->h >> level ? tex->h >> level : 1;
     t->depth_only = tex->depth; t->color = tex->depth ? NULL : tex; t->depth = tex->depth ? tex : NULL;
     vk_target_bind(t);
@@ -734,7 +734,7 @@ static void pq_mark(const char *lab);
 static char pq_cur[40]; static int pq_d0;
 static void end_pass(void) { if (V.pass_open) { V.cmdEndRendering(cmd()); V.pass_open = 0; if (pq_on > 0) { char l[40]; snprintf(l, sizeof(l), "%.28s n=%d", pq_cur, dbg_draws - pq_d0); pq_mark(l); } } }
 static rhi_target *cur_target(void) { return V.tgt ? V.tgt : &V.screen; }
-/* la pasada cubre toda la imagen (un nivel, una capa, mismo tamano): la limpieza por loadOp la sobrescribe entera */
+/* the pass covers the whole image (one level, one layer, same size): the loadOp clear overwrites all of it */
 static int whole_image(const rhi_target *t, const rhi_texture *x) {
     return x && !t->is_view && !t->is_screen && x->levels == 1 && x->layers == 1 && x->w == t->w && x->h == t->h;
 }
@@ -746,7 +746,7 @@ static void begin_pass(void) {
     int hasc = t->color != NULL && !t->depth_only, hasd = t->depth != NULL;
     if (hasc) {
         rhi_texture *c = t->color; if (t->is_view) {}
-        /* se limpia entera: el contenido viejo no hace falta (desde UNDEFINED la GPU no lo conserva ni lo descomprime) */
+        /* fully cleared: the old content is not needed (from UNDEFINED the GPU neither keeps nor decompresses it) */
         if ((t->pend_clear & RHI_CLEAR_COLOR) && whole_image(t, c)) c->layout = VK_IMAGE_LAYOUT_UNDEFINED;
         tex_transition_cb(cmd(), c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         ca.imageView = t->is_view ? att_view_of(t->vtex, t->vlevel, t->vlayer) : (t->is_screen ? V.scview[V.scidx] : c->view);
@@ -766,10 +766,10 @@ static void begin_pass(void) {
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, { { 0, 0 }, { (uint32_t)w, (uint32_t)h } }, 1, 0, hasc ? 1u : 0u, hasc ? &ca : NULL, hasd ? &da : NULL, NULL };
     if (vk_trace()) fprintf(stderr, "VK pass %s %dx%d view=%d lvl=%u layer=%u color=%d depth=%d clear=%d fmt=%d\n", t->is_screen ? "screen" : "rt", w, h, t->is_view, t->vlevel, t->vlayer, hasc, hasd, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, hasc ? (int)t->color->vkfmt : 0);
     V.cmdBeginRendering(cmd(), &ri); V.pass_open = 1; dbg_passes++; V.lst.ok = 0; pq_d0 = dbg_draws;
-    if (pq_on > 0) snprintf(pq_cur, sizeof(pq_cur), "%s %dx%d c%d d%d f%d%s", t->is_screen ? "pantalla" : "rt", w, h, hasc, hasd, hasc ? (int)t->color->vkfmt : 0, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR || da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? " limpia" : "");
+    if (pq_on > 0) snprintf(pq_cur, sizeof(pq_cur), "%s %dx%d c%d d%d f%d%s", t->is_screen ? "screen" : "rt", w, h, hasc, hasd, hasc ? (int)t->color->vkfmt : 0, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR || da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? " clear" : "");
 }
-/* cierra la pasada; si el destino actual tiene una limpieza aplazada y nadie dibujo despues (map_clear de un mapa que luego solo
-   se muestrea o se lee), la hace ahora: si no, la imagen se quedaba sin limpiar */
+/* closes the pass; if the current target has a deferred clear and nobody drew afterwards (map_clear of a map that is then only
+   sampled or read), it is done now: otherwise the image stayed uncleared */
 static void end_pass_apply_clear(void) {
     rhi_target *t = cur_target();
     if (!V.pass_open && t->pend_clear && !t->is_screen) { open_cb(); begin_pass(); }
@@ -777,13 +777,13 @@ static void end_pass_apply_clear(void) {
 }
 static void vk_target_bind(rhi_target *t) {
     if (t == &V.screen) t = NULL;
-    if (V.tgt != t) { end_pass_apply_clear(); V.tgt = t; }   /* como en GL, enlazar un destino no toca el viewport */
+    if (V.tgt != t) { end_pass_apply_clear(); V.tgt = t; }   /* as in GL, binding a target does not touch the viewport */
 }
 static void vk_viewport(int x, int y, int w, int h) { V.vp[0] = x; V.vp[1] = y; V.vp[2] = w; V.vp[3] = h; }
 static void vk_clear(int flags, float r, float g, float b, float a) {
     if (vk_trace()) fprintf(stderr, "VK clear flags=%d pass_open=%d\n", flags, V.pass_open);
     open_cb();
-    int part = 0;   /* limpieza con scissor que no cubre el destino: hay que abrir la pasada y limpiar solo ese rectangulo (loadOp borraria todo) */
+    int part = 0;   /* clear with a scissor that does not cover the target: the pass must be opened and only that rectangle cleared (loadOp would clear everything) */
     if (V.st.scissor) { rhi_target *t0 = cur_target(); const int *r = V.st.scissor_rect; part = !(r[0] <= 0 && r[1] <= 0 && r[2] >= (int)t0->w && r[3] >= (int)t0->h); }
     if (part && !V.pass_open) begin_pass();
     if (!V.pass_open) {
@@ -798,7 +798,7 @@ static void vk_clear(int flags, float r, float g, float b, float a) {
     vkCmdClearAttachments(cmd(), (uint32_t)n, ca, 1, &cr);
 }
 
-#include "g_rhi_vk_rt.c"   /* trazado de rayos: BLAS/TLAS y consultas de rayos desde los shaders */
+#include "g_rhi_vk_rt.c"   /* ray tracing: BLAS/TLAS and ray queries from shaders */
 
 /* ============================ Programas ============================ */
 static char *read_file(const char *path, size_t *n) {
@@ -808,7 +808,7 @@ static char *read_file(const char *path, size_t *n) {
     b[sz] = 0; fclose(f); if (n) *n = (size_t)sz; return b;
 }
 static uint32_t name_hash(const char *s, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 16777619u; } return h; }
-/* nombre (puede llevar [i]) -> entrada de la tabla hash; *idx = indice del array */
+/* name (may carry [i]) -> hash table entry; *idx = array index */
 static int name_lookup(const rhi_program *p, const char *name, int *idx) {
     size_t n = 0; while (name[n] && name[n] != '[') n++;
     *idx = name[n] == '[' ? atoi(name + n + 1) : 0;
@@ -819,7 +819,7 @@ static int name_lookup(const rhi_program *p, const char *name, int *idx) {
         if (!strncmp(nm, name, n) && nm[n] == 0) return e;
     }
 }
-/* SPIR-V que va dentro de libbggfx (el 2D): un juego solo 2D no necesita la carpeta de shaders. Ver spv_embed.py. */
+/* SPIR-V embedded in libbggfx (2D): a 2D-only game does not need the shaders folder. See spv_embed.py. */
 #include "g_spv_builtin.h"
 static char *builtin_dup(const char *key, const char *ext, size_t *n) {
     for (size_t i = 0; i < sizeof(g_spv_builtins) / sizeof(g_spv_builtins[0]); i++) {
@@ -834,11 +834,11 @@ static char *builtin_dup(const char *key, const char *ext, size_t *n) {
     return NULL;
 }
 #ifndef G3D_VK_PS5
-/* PC: el SPIR-V de un programa que no esta en la carpeta se genera en el momento, igual que GL compila sus shaders.
-   Se escriben sus fuentes en una carpeta temporal (mismo formato que G3D_DUMP_SHADERS) y se llama al conversor
-   (tools/rhi_vk/glsl2spv.py: python3 + glslangValidator). El resultado queda en 'dir' (la carpeta spv/ del juego):
-   la siguiente vez ya esta, y es lo que se empaqueta con el juego. Sin conversor (un juego ya distribuido) no hace nada.
-   G3D_GLSL2SPV=<ruta> cambia el conversor; G3D_SPV_AUTO=0 lo desactiva. Devuelve 1 si lo ha generado. */
+/* PC: the SPIR-V of a program not found in the folder is generated on the spot, just as GL compiles its shaders.
+   Its sources are written to a temporary folder (same format as G3D_DUMP_SHADERS) and the converter is called
+   (tools/rhi_vk/glsl2spv.py: python3 + glslangValidator). The result stays in 'dir' (the game's spv/ folder):
+   next time it is already there, and it is what gets packaged with the game. Without a converter (an already shipped game) it does nothing.
+   G3D_GLSL2SPV=<path> changes the converter; G3D_SPV_AUTO=0 disables it. Returns 1 if it generated it. */
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <unistd.h>
@@ -856,7 +856,7 @@ static int vk_spv_autogen(const rhi_program_desc *d, const char *dir) {
     static const char *ext[5] = { "vert", "tesc", "tese", "frag", "comp" };
     char key[96]; int o = 0;
     for (int i = 0; i < 5; i++) o += snprintf(key + o, sizeof(key) - (size_t)o, "%s%016llx", i ? "_" : "", (unsigned long long)(src[i] ? rhi_shader_hash(src[i]) : 0));
-    for (int i = 0; i < nfall; i++) if (!strcmp(fallidos[i], key)) return 0;   /* ya fallo: no reintentar cada fotograma */
+    for (int i = 0; i < nfall; i++) if (!strcmp(fallidos[i], key)) return 0;   /* already failed: do not retry every frame */
     char tmp[256];
 #ifdef _WIN32
     const char *td = getenv("TEMP"); snprintf(tmp, sizeof(tmp), "%s\\bgd_spv_%s", td ? td : ".", key + 80);
@@ -894,7 +894,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     if (!dir) dir = "/app0/spv";
 #else
     const char *dir2 = NULL;
-    if (!dir) { dir = "spv"; dir2 = "."; }   /* sin G3D_SPV_DIR: la carpeta spv/ del juego (sus shaders, preparados con glsl2spv.py), luego la actual */
+    if (!dir) { dir = "spv"; dir2 = "."; }   /* without G3D_SPV_DIR: the game's spv/ folder (its shaders, prepared with glsl2spv.py), then the current one */
 #endif
     const char *src[5] = { d->vertex, d->tess_control, d->tess_eval, d->fragment, d->compute };
     static const char *ext[5] = { "vert", "tesc", "tese", "frag", "comp" };
@@ -916,9 +916,9 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
             if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: %s is missing (dump mode: empty program)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
             snprintf(err, errn, "RHI-VK: missing %s (build it with tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
-        if (i == 0) {   /* entradas de vertice: OpDecorate Location + OpVariable con clase Input */
+        if (i == 0) {   /* vertex inputs: OpDecorate Location + OpVariable with Input class */
             const uint32_t *w = (const uint32_t *)code; size_t nw = n / 4; uint32_t loc_of[4096]; memset(loc_of, 0xff, sizeof(loc_of));
-            static uint32_t name_at[4096]; memset(name_at, 0, sizeof(name_at));   /* OpName: indice de palabra de la cadena */
+            static uint32_t name_at[4096]; memset(name_at, 0, sizeof(name_at));   /* OpName: word index of the string */
             for (size_t k = 5; k < nw; ) { uint32_t op = w[k] & 0xffff, len = w[k] >> 16; if (!len || k + len > nw) break;
                 if (op == 5 && len >= 3 && w[k + 1] < 4096) name_at[w[k + 1]] = (uint32_t)(k + 2);
                 else if (op == 71 && len >= 4 && w[k + 2] == 30 && w[k + 1] < 4096) loc_of[w[k + 1]] = w[k + 3];
@@ -976,7 +976,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     if (p->as_b1) { sb[ns].binding = (uint32_t)(p->as_b1 - 1); sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++; }
     VkDescriptorSetLayoutCreateInfo l1 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, (uint32_t)ns, sb };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l1, NULL, &p->dsl1));
-    VkDescriptorSetLayout ls[3] = { p->dsl0, p->dsl1, RT.dsl2 };   /* set 2: tabla de instancias y texturas de los reflejos (solo con TLAS) */
+    VkDescriptorSetLayout ls[3] = { p->dsl0, p->dsl1, RT.dsl2 };   /* set 2: instance and texture table for reflections (only with a TLAS) */
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, p->as_b1 && RT.dsl2 ? 3 : 2, ls };
     VKC(vkCreatePipelineLayout(V.dev, &pli, NULL, &p->pl));
     for (int f = 0; f < FRAMES; f++) prog_set0(p, f, 0);
@@ -986,16 +986,16 @@ static void vk_program_destroy(rhi_program *p) {
     if (V.prog == p) V.prog = NULL;
     if (p->none) { free(p->blk); free(p); return; }
     vkDeviceWaitIdle(V.dev);
-    /* sus pipelines fuera de la cache: la clave guarda el puntero del programa, y un programa nuevo creado en la misma direccion
-       recibiria un pipeline con los shaders del viejo (la lluvia no se veia por esto) */
+    /* its pipelines out of the cache: the key stores the program pointer, and a new program created at the same address
+       would get a pipeline with the old one's shaders (this is why the rain was not visible) */
     { int j = 0; for (int i = 0; i < V.npipes; i++) {
-        rhi_program *kp_; memcpy(&kp_, V.pipes[i].key, sizeof(kp_));   /* primer campo de pkey */
+        rhi_program *kp_; memcpy(&kp_, V.pipes[i].key, sizeof(kp_));   /* first field of pkey */
         if (kp_ == p) { vkDestroyPipeline(V.dev, V.pipes[i].pipe, NULL); continue; }
         V.pipes[j++] = V.pipes[i]; }
       V.npipes = j; }
     if (p->cpipe) vkDestroyPipeline(V.dev, p->cpipe, NULL);
     for (int i = 0; i < 5; i++) if (p->has[i]) vkDestroyShaderModule(V.dev, p->mod[i], NULL);
-    /* sus sets y layouts vuelven al dispositivo: un programa que se rehace cada fotograma agotaba la reserva (OUT_OF_POOL_MEMORY) */
+    /* its sets and layouts go back to the device: a program rebuilt every frame exhausted the pool (OUT_OF_POOL_MEMORY) */
     for (int f = 0; f < FRAMES; f++) for (unsigned c = 0; c < UBO_CH; c++) if (p->set0[f][c]) vkFreeDescriptorSets(V.dev, V.lpool, 1, &p->set0[f][c]);
     if (p->pl) vkDestroyPipelineLayout(V.dev, p->pl, NULL);
     if (p->dsl0) vkDestroyDescriptorSetLayout(V.dev, p->dsl0, NULL);
@@ -1003,7 +1003,7 @@ static void vk_program_destroy(rhi_program *p) {
     free(p->u); free(p->s); free(p->blk); free(p->nh); free(p);
 }
 static void vk_program_use(rhi_program *p) { V.prog = p; }
-/* en Vulkan no hay ubicaciones: >= 0 dice solo que el uniforme (o sampler) existe en el programa */
+/* Vulkan has no locations: >= 0 only says the uniform (or sampler) exists in the program */
 static int vk_program_uniform_location(rhi_program *p, const char *name) { int idx, e = name_lookup(p, name, &idx); return e >= 0 ? e : e <= -2 ? 4096 + (-e - 2) : -1; }
 static int vk_program_attrib_location(rhi_program *p, const char *name) { for (int i = 0; i < p->nattr; i++) if (!strcmp(p->attr[i].name, name)) return p->attr[i].loc; return -1; }
 static uentry *find_u(rhi_program *p, const char *name, int *idx) {
@@ -1048,7 +1048,7 @@ static void vk_image_barrier(void) {
     vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 
-/* ============================ Pipelines y draw ============================ */
+/* ============================ Pipelines and draw ============================ */
 static VkFormat attr_format(const rhi_vertex_attr *a) {
     static const VkFormat f32[5] = { 0, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT };
     static const VkFormat u8n[5] = { 0, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
@@ -1065,7 +1065,7 @@ static VkBlendFactor bfac(int f) {
     return m[f];
 }
 static VkBlendOp bop(int o) { static const VkBlendOp m[] = { VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX }; return m[o]; }
-typedef struct {   /* clave de pipeline: todo en valores simples, comparable con memcmp */
+typedef struct {   /* pipeline key: all plain values, comparable with memcmp */
     rhi_program *prog; uint8_t topo, depth_test, depth_write_off, depth_func, cull, front_cw, blend, bf[4], bop[2], color_write_off, wireframe, bias, has_c, has_d; uint8_t flip; uint8_t pad[2];
     int cfmt, dfmt; int nvb; rhi_vertex_layout vl[RHI_MAX_VERTEX_BUFFERS];
 } pkey;
@@ -1078,7 +1078,7 @@ static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t
     k.has_c = t->color != NULL && !t->depth_only; k.has_d = t->depth != NULL; k.flip = t->is_screen;
     rhi_texture *ct = t->color, *dt = t->depth;
     k.cfmt = k.has_c ? (t->is_screen ? (int)V.scfmt : (int)ct->vkfmt) : 0; k.dfmt = k.has_d ? (int)dt->vkfmt : 0;
-    if (g) { k.nvb = g->nvb; for (int i = 0; i < g->nvb; i++) {   /* campo a campo: el relleno y los atributos sin usar del origen son basura y romperian el memcmp */
+    if (g) { k.nvb = g->nvb; for (int i = 0; i < g->nvb; i++) {   /* field by field: padding and unused source attributes are garbage and would break the memcmp */
         const rhi_vertex_layout *s = &g->layouts[i]; k.vl[i].stride = s->stride; k.vl[i].attr_count = s->attr_count; k.vl[i].per_instance = s->per_instance;
         for (int a = 0; a < s->attr_count; a++) k.vl[i].attrs[a] = s->attrs[a]; } }
     for (int i = 0; i < V.npipes; i++) if (V.pipes[i].klen == (int)sizeof(k) && !memcmp(V.pipes[i].key, &k, sizeof(k))) return V.pipes[i].pipe;
@@ -1091,7 +1091,7 @@ static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t
         for (int a = 0; a < g->layouts[i].attr_count; a++) { const rhi_vertex_attr *at = &g->layouts[i].attrs[a]; va[nva++] = (VkVertexInputAttributeDescription){ at->location, (uint32_t)i, attr_format(at), at->offset }; }
     }
     uint32_t nvbind = g ? (uint32_t)g->nvb : 0;
-    if (g && V.prog->in_mask) {   /* entradas que la geometria no aporta: valor definido (0,0,0,1) como en GL, no basura */
+    if (g && V.prog->in_mask) {   /* inputs the geometry does not provide: defined value (0,0,0,1) as in GL, not garbage */
         uint32_t have = 0; for (int a = 0; a < nva; a++) have |= 1u << va[a].location;
         uint32_t miss = V.prog->in_mask & ~have;
         if (miss && nvbind < RHI_MAX_VERTEX_BUFFERS) {
@@ -1108,16 +1108,16 @@ static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t
     VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
     rs.polygonMode = k.wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     rs.cullMode = V.st.cull == RHI_CULL_BACK ? VK_CULL_MODE_BACK_BIT : V.st.cull == RHI_CULL_FRONT ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
-    /* pantalla: viewport de altura negativa (misma orientacion que GL, mismo sentido de caras); destinos fuera de pantalla: viewport normal
-       (fila 0 = abajo, como GL para muestrearlos con las mismas uv) y el sentido de las caras queda espejado */
+    /* screen: negative height viewport (same orientation as GL, same face winding); offscreen targets: normal viewport
+       (row 0 = bottom, as GL, to sample them with the same uv) and face winding is mirrored */
     rs.frontFace = (V.st.front_cw != 0) == (k.flip != 0) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.depthBiasEnable = k.bias; rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, 0, 0, VK_SAMPLE_COUNT_1_BIT };
     static const VkCompareOp cop[] = { VK_COMPARE_OP_LESS, VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_ALWAYS };
     VkPipelineDepthStencilStateCreateInfo dss = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     dss.depthTestEnable = V.st.depth_test; dss.depthWriteEnable = V.st.depth_test && !V.st.depth_write_off; dss.depthCompareOp = V.st.depth_test ? cop[V.st.depth_func] : VK_COMPARE_OP_ALWAYS;
-    /* como GL: con la prueba de profundidad desactivada tampoco se escribe profundidad (antes se forzaba la escritura y cada pasada
-       de pantalla completa dejaba el buffer a 0.5: la lluvia, las particulas y demas transparentes quedaban ocultos) */
+    /* as in GL: with depth test off depth is not written either (before, writing was forced and every full screen
+       pass left the buffer at 0.5: rain, particles and other transparent things were hidden) */
     VkPipelineColorBlendAttachmentState cba = { 0 };
     cba.colorWriteMask = V.st.color_write_off ? 0 : 0xF;
     if (V.st.blend != RHI_BLEND_NONE) {
@@ -1154,7 +1154,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     if (!V.prog || V.prog->compute || V.prog->none) return;
     open_cb();
     rhi_program *p = V.prog; rhi_target *t = cur_target();
-    /* 1. texturas en el layout correcto (puede cerrar la pasada) */
+    /* 1. textures in the right layout (may close the pass) */
     rhi_texture *tx[MAX_SAMP][8]; memset(tx, 0, sizeof(tx));
     for (int i = 0; i < p->ns; i++) {
         int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
@@ -1172,7 +1172,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     if (vk_trace()) fprintf(stderr, "VK draw prog=%p n=%u vp=%d,%d,%d,%d\n", (void *)p, count, V.vp[0], V.vp[1], V.vp[2], V.vp[3]);
     if (!V.lst.ok) { memset(&V.lst, 0, sizeof(V.lst)); V.lst.ok = 1; }
     if (V.lst.pipe != pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); V.lst.pipe = pipe; }
-    /* 2. estado dinamico (viewport estilo GL: origen abajo-izquierda, y invertida) */
+    /* 2. dynamic state (GL-style viewport: bottom-left origin, flipped y) */
     VkViewport vp = t->is_screen ? (VkViewport){ (float)V.vp[0], (float)(t->h - (uint32_t)V.vp[1]), (float)V.vp[2], -(float)V.vp[3], 0.0f, 1.0f }
                                  : (VkViewport){ (float)V.vp[0], (float)V.vp[1], (float)V.vp[2], (float)V.vp[3], 0.0f, 1.0f };
     if (memcmp(&V.lst.vp, &vp, sizeof(vp))) { vkCmdSetViewport(cb, 0, 1, &vp); V.lst.vp = vp; }
@@ -1181,12 +1181,12 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     if (memcmp(&V.lst.sc, &sc, sizeof(sc))) { vkCmdSetScissor(cb, 0, 1, &sc); V.lst.sc = sc; }
     if (V.lst.pipe == pipe && (V.lst.bu != V.st.bias_units || V.lst.bf != V.st.bias_factor || !V.lst.pl)) { vkCmdSetDepthBias(cb, V.st.bias_units, 0.0f, V.st.bias_factor); V.lst.bu = V.st.bias_units; V.lst.bf = V.st.bias_factor; }
     /* 3. descriptores */
-    uint32_t doff = 0; { /* bloque de uniformes al anillo (siempre: es barato y evita rastrear cambios entre programas) */
+    uint32_t doff = 0; { /* uniform block to the ring (always: it is cheap and avoids tracking changes between programs) */
         uint32_t sz = (uint32_t)(p->block > 0 ? p->block : 16), al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (al < 16) al = 16;
         doff = ubo_push(p->blk, sz, al);
     }
     VkDescriptorSet s1 = VK_NULL_HANDLE;
-    /* mismas texturas y mismo programa que el draw anterior: el mismo set (ya enlazado) */
+    /* same textures and same program as the previous draw: the same set (already bound) */
     rhi_texture *sig[48]; int nsig = 0;
     for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue; for (int k = 0; k < n && k < 8 && nsig < 48; k++) sig[nsig++] = tx[b][k]; }
     int same_s1 = (p->ns || p->as_b1) && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
@@ -1230,8 +1230,8 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     if (indexed) vkCmdDrawIndexed(cb, count, inst, first, 0, 0); else vkCmdDraw(cb, count, inst, first, 0);
 }
 static void vk_draw_indexed(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first) { do_draw(g, t, 1, first, n, 1); }
-/* Compute: fuera de pasada; imagenes en GENERAL, samplers como en los draws, el bloque de uniformes al anillo; tras cada dispatch
-   una barrera (el siguiente dispatch o draw lee lo escrito: la FFT del agua encadena pasadas sobre las mismas imagenes) */
+/* Compute: outside a pass; images in GENERAL, samplers as in draws, the uniform block to the ring; after each dispatch
+   a barrier (the next dispatch or draw reads what was written: the water FFT chains passes over the same images) */
 static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     if (!p || !p->compute || p->none || x <= 0 || y <= 0 || z <= 0) return;
     open_cb(); end_pass();
@@ -1297,7 +1297,7 @@ static void vk_set_state(const rhi_state *s, const rhi_state *prev) { (void)prev
 static void vk_read_viewport(int v[4]) { memcpy(v, V.vp, sizeof(V.vp)); }
 static void vk_read_state(rhi_state *out) { *out = V.st; }
 
-/* captura: copia del target activo a una textura propia (entre pasadas) */
+/* capture: copy of the active target into an own texture (between passes) */
 static rhi_texture *vk_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h) {
     rhi_target *t = cur_target(); rhi_texture *src = fmt == RHI_FMT_D32F ? t->depth : t->color; if (!src || w <= 0 || h <= 0) return prev;
     open_cb(); end_pass_apply_clear();
@@ -1311,21 +1311,21 @@ static rhi_texture *vk_capture(rhi_texture *prev, rhi_format fmt, int x, int y, 
     VkImageLayout sl = src->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : src->layout;
     (void)sl; (void)old; (void)simg;
     tex_transition_cb(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); tex_transition_cb(cb, prev, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    {   /* el borrado a cero de una captura recien creada tiene que acabar antes del blit (ya esta en DST: no hubo barrera) */
+    {   /* the zero clear of a freshly created capture must finish before the blit (it is already in DST: there was no barrier) */
         VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     }
     int32_t sy = t->is_screen ? (int32_t)t->h - y - h : y; if (sy < 0) sy = 0;
-    /* la pantalla guarda las filas de arriba a abajo: se vuelcan para que la copia quede con la orientacion de GL */
+    /* the screen stores rows top to bottom: they are flipped so the copy has GL's orientation */
     VkImageBlit bl = { { src->aspect, 0, 0, 1 }, { { x, sy, 0 }, { x + w, sy + h, 1 } }, { prev->aspect, 0, 0, 1 }, { { 0, t->is_screen ? h : 0, 0 }, { w, t->is_screen ? 0 : h, 1 } } };
     if (fmt == RHI_FMT_D32F) { VkImageCopy ic = { { src->aspect, 0, 0, 1 }, { x, sy, 0 }, { prev->aspect, 0, 0, 1 }, { 0, 0, 0 }, { (uint32_t)w, (uint32_t)h, 1 } }; vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, prev->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic); }
     else vkCmdBlitImage(cb, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, prev->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-    /* la captura se muestrea despues: se deja lista; el destino de render vuelve a attachment en la siguiente pasada */
+    /* the capture is sampled afterwards: it is left ready; the render target goes back to attachment in the next pass */
     tex_transition_cb(cb, prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return prev;
 }
 
-/* ============================ Inicializacion y fotogramas ============================ */
+/* ============================ Initialization and frames ============================ */
 static int create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps; vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, V.surf, &caps);
 #ifdef G3D_VK_PS5
@@ -1339,8 +1339,8 @@ static int create_swapchain(void) {
     for (uint32_t i = 0; i < nf; i++) if (fm[i].format == VK_FORMAT_B8G8R8A8_UNORM) pick = fm[i];
     for (uint32_t i = 0; i < nf; i++) rhi_log(4, "VK: format %u: fmt=%d colorspace=%d%s\n", i, (int)fm[i].format, (int)fm[i].colorSpace, fm[i].format == pick.format && fm[i].colorSpace == pick.colorSpace ? " <- chosen" : "");
     V.scfmt = pick.format;
-    /* sincronia vertical como en GL (bggpu_set_vsync): 1 = FIFO (a la frecuencia de la pantalla), 0 = sin esperar (MAILBOX o, si
-       no hay, IMMEDIATE), -1 = adaptativa (FIFO_RELAXED: no espera si ya llega tarde). FIFO siempre existe. */
+    /* vertical sync as in GL (bggpu_set_vsync): 1 = FIFO (at the display rate), 0 = no wait (MAILBOX or, if
+       unavailable, IMMEDIATE), -1 = adaptive (FIFO_RELAXED: does not wait if already late). FIFO always exists. */
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
 #ifndef G3D_VK_PS5
     { uint32_t np = 0; VkPresentModeKHR pms[16]; vkGetPhysicalDeviceSurfacePresentModesKHR(V.pd, V.surf, &np, NULL); if (np > 16) np = 16;
@@ -1369,7 +1369,7 @@ static int create_swapchain(void) {
     V.sc_dirty = 0;
     return 1;
 }
-/* La ventana cambio de tamano (o el driver dio la swapchain por caducada): se rehace con el tamano nuevo. */
+/* The window changed size (or the driver reported the swapchain out of date): rebuilt with the new size. */
 static void recreate_swapchain(void) {
     vkDeviceWaitIdle(V.dev);
     for (uint32_t i = 0; i < V.scn; i++) { vkDestroyImageView(V.dev, V.scview[i], NULL); vkDestroySemaphore(V.dev, V.scdone[i], NULL); V.scview[i] = VK_NULL_HANDLE; V.scdone[i] = VK_NULL_HANDLE; }
@@ -1378,17 +1378,17 @@ static void recreate_swapchain(void) {
     rhi_log(3, "VK: screen %ux%u\n", V.scw, V.sch);
 }
 void rhi_vk_resize(void) { if (V.ready) V.sc_dirty = 1; }
-/* bggpu_set_vsync en Vulkan: guarda el modo y rehace la swapchain en el siguiente fotograma si ha cambiado */
+/* bggpu_set_vsync on Vulkan: stores the mode and rebuilds the swapchain on the next frame if it changed */
 void rhi_vk_set_vsync(int mode) { if (mode > 1) mode = 1; if (mode == V.vsync && V.sc) return; V.vsync = mode; if (V.ready) V.sc_dirty = 1; }
 #ifdef G3D_VK_PS5
-/* VK_KHR_display: busca una pantalla con un modo de w x h y un plano que la admita, y crea la superficie (como createDirect2DisplaySurface de la plantilla) */
+/* VK_KHR_display: finds a display with a w x h mode and a plane that supports it, and creates the surface (like the template's createDirect2DisplaySurface) */
 static int create_display_surface(uint32_t width, uint32_t height) {
     uint32_t nd = 0; vkGetPhysicalDeviceDisplayPropertiesKHR(V.pd, &nd, NULL); if (!nd) { rhi_log(1, "VK: no KHR_display screens\n"); return -1; }
     VkDisplayPropertiesKHR *dp = calloc(nd, sizeof(*dp)); vkGetPhysicalDeviceDisplayPropertiesKHR(V.pd, &nd, dp);
     uint32_t npl = 0; vkGetPhysicalDeviceDisplayPlanePropertiesKHR(V.pd, &npl, NULL); VkDisplayPlanePropertiesKHR *pp = calloc(npl ? npl : 1, sizeof(*pp)); vkGetPhysicalDeviceDisplayPlanePropertiesKHR(V.pd, &npl, pp);
     VkDisplayKHR disp = VK_NULL_HANDLE; VkDisplayModeKHR mode = VK_NULL_HANDLE; int found = 0;
-    /* G3D_PS5_HZ=120: prefiere el modo de esa frecuencia (refreshRate va en mHz); sin ella, 60 Hz. El driver pone primero el de
-       119,88 Hz cuando lo ofrece (solo si param.json declara attribute3 0x80040), asi que sin pedirlo no se coge solo */
+    /* G3D_PS5_HZ=120: prefers the mode with that rate (refreshRate is in mHz); without it, 60 Hz. The driver lists the
+       119.88 Hz one first when it offers it (only if param.json declares attribute3 0x80040), so it is not picked unless asked */
     uint32_t want_hz = 60; { const char *h = getenv("G3D_PS5_HZ"); if (h && atoi(h) > 0) want_hz = (uint32_t)atoi(h); }
     for (uint32_t i = 0; i < nd && !found; i++) {
         uint32_t nm = 0; vkGetDisplayModePropertiesKHR(V.pd, dp[i].display, &nm, NULL); VkDisplayModePropertiesKHR *mp = calloc(nm ? nm : 1, sizeof(*mp)); vkGetDisplayModePropertiesKHR(V.pd, dp[i].display, &nm, mp);
@@ -1427,8 +1427,8 @@ static int create_display_surface(uint32_t width, uint32_t height) {
     V.ps5_w = width; V.ps5_h = height; return 0;
 }
 #endif
-/* Reescaladores de terceros que el motor 3D carga aparte (DLSS de NVIDIA): piden estas extensiones del dispositivo y la
-   direccion de buffers. Solo se activan si estan todas; el resto del backend no las usa. G3D_VK_NOUPSCALER=1 las deja fuera. */
+/* Third party upscalers the 3D engine loads separately (NVIDIA DLSS): they ask for these device extensions and
+   buffer device address. Only enabled if all are present; the rest of the backend does not use them. G3D_VK_NOUPSCALER=1 leaves them out. */
 static int g_upx_exts;
 static VkPhysicalDeviceVulkan12Features upx_f12;
 static int upscaler_device_ext(const char **dext, int n, void **next, int rt_on) {
@@ -1441,7 +1441,7 @@ static int upscaler_device_ext(const char **dext, int n, void **next, int rt_on)
     for (int w = 0; w < 4; w++) for (uint32_t i = 0; i < ne; i++) if (!strcmp(ep[i].extensionName, want[w])) { found++; break; }
     free(ep);
     if (found != 4) return n;
-    if (!rt_on) {   /* con trazado de rayos ya va pedida en su VkPhysicalDeviceVulkan12Features */
+    if (!rt_on) {   /* with ray tracing it is already requested in its VkPhysicalDeviceVulkan12Features */
         VkPhysicalDeviceVulkan12Features q12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
         VkPhysicalDeviceFeatures2 q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q12 };
         vkGetPhysicalDeviceFeatures2(V.pd, &q);
@@ -1453,7 +1453,7 @@ static int upscaler_device_ext(const char **dext, int n, void **next, int rt_on)
     g_upx_exts = 1;
     return n;
 }
-/* Hay cargador de Vulkan en el equipo? (PC: lo abre SDL; la ventana con SDL_WINDOW_VULKAN lo necesita) */
+/* Is there a Vulkan loader on the machine? (PC: SDL opens it; a window with SDL_WINDOW_VULKAN needs it) */
 int rhi_vk_available(void) {
 #ifdef G3D_VK_PS5
     return 1;
@@ -1462,11 +1462,11 @@ int rhi_vk_available(void) {
 #endif
 }
 const char *rhi_vk_device_name(void) { return V.ready ? V.props.deviceName : ""; }
-int rhi_vk_has_compute(void) { return V.ready && !getenv("G3D_VK_NOCOMPUTE"); }      /* compute e imagenes de almacenamiento (Vulkan 1.3 los trae siempre) */
+int rhi_vk_has_compute(void) { return V.ready && !getenv("G3D_VK_NOCOMPUTE"); }      /* compute and storage images (Vulkan 1.3 always has them) */
 int rhi_vk_has_tessellation(void) { return V.ready && V.has_tess && !getenv("G3D_VK_NOTESS"); }
 int rhi_vk_max_texture_size(void) { return V.ready ? (int)V.props.limits.maxImageDimension2D : 0; }
 int rhi_vk_device_type(void) { return V.ready ? (int)V.props.deviceType : -1; }
-/* Si el arranque falla a medias se deshace lo creado: el 2D vuelve entonces a OpenGL en una ventana nueva. */
+/* If startup fails halfway what was created is undone: 2D then goes back to OpenGL in a new window. */
 static int init_rest(uint32_t host_w, uint32_t host_h);
 static void host_screen_create(uint32_t w, uint32_t h);
 static int init_fail(const char *why) {
@@ -1498,7 +1498,7 @@ int rhi_vk_init(void *sdl_window) {
 #ifndef G3D_VK_PS5
     if (!SDL_Vulkan_CreateSurface(V.win, V.inst, &V.surf)) return init_fail(SDL_GetError());
 #endif
-    /* la GPU: dedicada si la hay, y que llegue a Vulkan 1.3 (el backend usa dynamic rendering y synchronization2) */
+    /* the GPU: a dedicated one if any, and it must reach Vulkan 1.3 (the backend uses dynamic rendering and synchronization2) */
     uint32_t np = 0; vkEnumeratePhysicalDevices(V.inst, &np, NULL); VkPhysicalDevice pds[8]; if (np > 8) np = 8; vkEnumeratePhysicalDevices(V.inst, &np, pds);
     V.pd = VK_NULL_HANDLE; int best = -1;
     for (uint32_t i = 0; i < np; i++) {
@@ -1523,7 +1523,7 @@ int rhi_vk_init(void *sdl_window) {
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
     f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = pf.samplerAnisotropy; f2.features.textureCompressionBC = pf.textureCompressionBC;
     const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
-    { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* trazado de rayos (g_rhi_vk_rt.c) y reescaladores, si los hay */
+    { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* ray tracing (g_rhi_vk_rt.c) and upscalers, if available */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
     if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice failed"); }
     if (pf.samplerAnisotropy) {
@@ -1535,7 +1535,7 @@ int rhi_vk_init(void *sdl_window) {
     vkGetDeviceQueue(V.dev, V.qfam, 0, &V.q);
     return init_rest(0, 0);
 }
-/* Lo comun a los dos arranques, con el dispositivo y la cola ya listos */
+/* What both startups share, with the device and queue already set up */
 static int init_rest(uint32_t host_w, uint32_t host_h) {
     vkGetPhysicalDeviceProperties(V.pd, &V.props); vkGetPhysicalDeviceMemoryProperties(V.pd, &V.mp);
     V.cmdBeginRendering = (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(V.dev, "vkCmdBeginRendering");
@@ -1543,7 +1543,7 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
     VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qfam };
     VKC(vkCreateCommandPool(V.dev, &pci, NULL, &V.pool)); VKC(vkCreateCommandPool(V.dev, &pci, NULL, &V.pool1));
     VkDescriptorPoolSize lps[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096 } };
-    VkDescriptorPoolCreateInfo lpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 2048, 1, lps };   /* (los programas que se destruyen devuelven sus sets) */ VKC(vkCreateDescriptorPool(V.dev, &lpi, NULL, &V.lpool));
+    VkDescriptorPoolCreateInfo lpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 2048, 1, lps };   /* (destroyed programs give back their sets) */ VKC(vkCreateDescriptorPool(V.dev, &lpi, NULL, &V.lpool));
     for (int f = 0; f < FRAMES; f++) {
         VkCommandBufferAllocateInfo ca = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, V.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VKC(vkAllocateCommandBuffers(V.dev, &ca, &V.fr[f].cb));
         VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT }; VKC(vkCreateFence(V.dev, &fi, NULL, &V.fr[f].fence));
@@ -1554,7 +1554,7 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
     }
     V.pipes = calloc(MAX_PIPES, sizeof(*V.pipes));
     if (V.host) host_screen_create(host_w, host_h); else create_swapchain();
-    { /* texturas de relleno para samplers sin enlazar */
+    { /* filler textures for unbound samplers */
         rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
         uint32_t px[6] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         V.dummy2d = tex_alloc(RHI_FMT_RGBA8, 1, 1, 1, 1, 0, 0, &sd); V.dummycube = tex_alloc(RHI_FMT_RGBA8, 1, 1, 1, 1, 1, 0, &sd); V.dummyarr = tex_alloc(RHI_FMT_RGBA8, 1, 1, 1, 2, 0, 0, &sd);
@@ -1570,11 +1570,11 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
     return 0;
 }
 
-/* ============================ Anfitrion con su propio Vulkan ============================
-   BennuGD3: la ventana, la instancia y el dispositivo son del renderer Vulkan de sdl-gpu. El 3D anade lo que necesita al crear
-   el dispositivo (rhi_vk_host_device_request, desde el callback de GPU_SetVulkanDeviceRequest), usa su dispositivo y su cola
-   (rhi_vk_init_host) y pinta en una imagen RGBA8 propia que el anfitrion dibuja como un grafico mas: tras rhi_vk_present queda
-   enviada a la cola y en VK_IMAGE_LAYOUT_GENERAL. Aqui no hay swapchain ni presentacion. */
+/* ============================ Host with its own Vulkan ============================
+   BennuGD3: the window, instance and device belong to sdl-gpu's Vulkan renderer. 3D adds what it needs when the
+   device is created (rhi_vk_host_device_request, from the GPU_SetVulkanDeviceRequest callback), uses its device and queue
+   (rhi_vk_init_host) and draws into an RGBA8 image of its own that the host draws like any other graphic: after rhi_vk_present it is
+   submitted to the queue and in VK_IMAGE_LAYOUT_GENERAL. There is no swapchain or presentation here. */
 static struct { VkPhysicalDeviceVulkan13Features f13; VkPhysicalDeviceFeatures2 f2; const char *ext[24]; int ok; } H;
 int rhi_vk_host_device_request(void *instance, void *physical, void *get_instance_proc_addr, uint32_t api_version, void *device_create_info) {
     VkDeviceCreateInfo *di = (VkDeviceCreateInfo *)device_create_info;
@@ -1592,13 +1592,13 @@ int rhi_vk_host_device_request(void *instance, void *physical, void *get_instanc
     memset(&H.f2, 0, sizeof(H.f2)); H.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; H.f2.pNext = &H.f13;
     H.f2.features.fillModeNonSolid = q2.features.fillModeNonSolid; H.f2.features.tessellationShader = q2.features.tessellationShader;
     H.f2.features.textureCompressionBC = q2.features.textureCompressionBC;
-    int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* las del anfitrion (swapchain) */
-    { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); n = upscaler_device_ext(H.ext, n, &nx, RT.on); H.f13.pNext = nx; }   /* trazado de rayos y reescaladores, si los hay */
+    int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* the host's (swapchain) */
+    { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); n = upscaler_device_ext(H.ext, n, &nx, RT.on); H.f13.pNext = nx; }   /* ray tracing and upscalers, if available */
     di->pNext = &H.f2; di->enabledExtensionCount = (uint32_t)n; di->ppEnabledExtensionNames = H.ext;
     H.ok = 1;
     return 0;
 }
-/* La pantalla del 3D: color RGBA8 (lo que acepta el anfitrion) y profundidad */
+/* The 3D screen: RGBA8 color (what the host accepts) and depth */
 static void host_screen_create(uint32_t w, uint32_t h) {
     rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
     rhi_texture *c = tex_alloc(RHI_FMT_RGBA8, w, h, 1, 1, 0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &sd);
@@ -1606,10 +1606,10 @@ static void host_screen_create(uint32_t w, uint32_t h) {
     rhi_texture *d = tex_alloc(RHI_FMT_D32F, w, h, 1, 1, 0, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &sd);
     V.screen_depth = *d; free(d);
     V.scfmt = V.screen_tex[0].vkfmt; V.scn = 1; V.scidx = 0; V.scw = w; V.sch = h;
-    V.scview[0] = V.screen_tex[0].view;   /* las pasadas sobre la pantalla usan la vista "del swapchain" */
+    V.scview[0] = V.screen_tex[0].view;   /* passes over the screen use the "swapchain" view */
     V.screen.w = w; V.screen.h = h; V.screen.is_screen = 1; V.screen.depth = &V.screen_depth; V.screen.color = &V.screen_tex[0];
 }
-/* 0 = listo. Los punteros son los objetos de Vulkan del anfitrion (VkInstance, VkPhysicalDevice, VkDevice, VkQueue). */
+/* 0 = ready. The pointers are the host's Vulkan objects (VkInstance, VkPhysicalDevice, VkDevice, VkQueue). */
 int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, uint32_t queue_family, void *get_instance_proc_addr, int w, int h) {
     if (!H.ok) { rhi_log(1, "VK: the host device was created without what the 3D needs\n"); return -1; }
     if (w <= 0 || h <= 0) return -1;
@@ -1619,7 +1619,7 @@ int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, 
     V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader;
     return init_rest((uint32_t)w, (uint32_t)h);
 }
-/* El anfitrion cambio de resolucion: la pantalla del 3D se rehace en el siguiente fotograma */
+/* The host changed resolution: the 3D screen is rebuilt on the next frame */
 void rhi_vk_host_resize(int w, int h) {
     if (!V.ready || !V.host || w <= 0 || h <= 0 || ((uint32_t)w == V.scw && (uint32_t)h == V.sch)) return;
     vkDeviceWaitIdle(V.dev);
@@ -1628,7 +1628,7 @@ void rhi_vk_host_resize(int w, int h) {
     host_screen_create((uint32_t)w, (uint32_t)h);
     rhi_log(3, "VK: screen %ux%u\n", V.scw, V.sch);
 }
-/* La imagen que el anfitrion dibuja: VkImage, VkImageView y tamano (0 = aun no hay) */
+/* The image the host draws: VkImage, VkImageView and size (0 = none yet) */
 int rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h) {
     if (!V.ready || !V.host) return -1;
     *image = (uint64_t)V.screen_tex[0].img; *view = (uint64_t)V.screen_tex[0].view; *w = (int)V.scw; *h = (int)V.sch;
@@ -1636,9 +1636,9 @@ int rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h) {
 }
 int rhi_vk_is_host(void) { return V.ready && V.host; }
 
-/* ============================ Acceso nativo para bibliotecas externas ============================
-   Para codigo que graba sus propias ordenes de Vulkan (p. ej. un reescalador de terceros): los objetos del dispositivo, los de
-   una textura y un command buffer fuera de pasadas con las texturas ya en la disposicion que esas bibliotecas esperan. */
+/* ============================ Native access for external libraries ============================
+   For code that records its own Vulkan commands (e.g. a third party upscaler): the device objects, those of
+   a texture and a command buffer outside passes with the textures already in the layout those libraries expect. */
 int rhi_vk_native(rhi_vk_native_info *o) {
     if (!V.ready || !o) return -1;
     memset(o, 0, sizeof(*o));
@@ -1653,8 +1653,8 @@ int rhi_vk_texture_native(rhi_texture *t, uint64_t *image, uint64_t *view, uint3
     if (w) *w = t->w; if (h) *h = t->h;
     return 0;
 }
-/* Cierra la pasada abierta y deja `read` en SHADER_READ_ONLY_OPTIMAL y `write` en GENERAL (imagen de almacenamiento);
-   devuelve el VkCommandBuffer del fotograma. Despues, rhi_vk_external_end. */
+/* Closes the open pass and leaves `read` in SHADER_READ_ONLY_OPTIMAL and `write` in GENERAL (storage image);
+   returns the frame's VkCommandBuffer. Afterwards, rhi_vk_external_end. */
 void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite) {
     if (!V.ready) return NULL;
     VkCommandBuffer cb = rec_begin();
@@ -1664,26 +1664,26 @@ void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, 
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL); }
     return (void *)cb;
 }
-/* Lo grabado fuera queda visible para lo siguiente, y el estado enlazado se vuelve a grabar entero */
+/* What was recorded outside becomes visible to what follows, and the bound state is recorded again in full */
 void rhi_vk_external_end(void) {
     if (!V.ready) return;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
     vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
-    V.lst.ok = 0; pq_mark("externo");
+    V.lst.ok = 0; pq_mark("external");
 }
 
 void rhi_vk_screen_size(int *w, int *h) { *w = (int)V.scw; *h = (int)V.sch; }
-/* Lee pixeles de una textura RGBA8/BGRA8 (NULL = la pantalla del fotograma en curso) a dst en RGBA8, filas de arriba abajo.
-   Para get_pixel sobre mapas en GPU, capturas, pathfinding...: envia lo grabado hasta ahora, copia y espera a la GPU, y el
-   fotograma sigue (los draw vuelven a enlazarlo todo). Es lento: no es para cada fotograma. 0 = ok. */
-/* Copia del ultimo fotograma mostrado: en OpenGL el bufer trasero lo conserva tras el cambio (screen_get, capturas leen la pantalla
-   antes de dibujar el fotograma nuevo); en Vulkan la imagen recien adquirida esta vacia. Una copia en GPU al presentar (~0,05 ms). */
+/* Reads pixels of an RGBA8/BGRA8 texture (NULL = the current frame's screen) into dst as RGBA8, rows top to bottom.
+   For get_pixel on GPU maps, screenshots, pathfinding...: submits what was recorded so far, copies and waits for the GPU, and the
+   frame continues (draws bind everything again). It is slow: not for every frame. 0 = ok. */
+/* Copy of the last frame shown: in OpenGL the back buffer keeps it after the swap (screen_get and screenshots read the screen
+   before drawing the new frame); in Vulkan the freshly acquired image is empty. A GPU copy on present (~0.05 ms). */
 static void keep_last(VkCommandBuffer cb, rhi_texture *st) {
     if (V.last && (V.last->w != st->w || V.last->h != st->h)) { tex_free(V.last); free(V.last); V.last = NULL; }
     if (!V.last) {
         if (st->vkfmt != VK_FORMAT_B8G8R8A8_UNORM && st->vkfmt != VK_FORMAT_B8G8R8A8_SRGB && st->vkfmt != VK_FORMAT_R8G8B8A8_UNORM && st->vkfmt != VK_FORMAT_R8G8B8A8_SRGB) return;
         V.last = tex_alloc(RHI_FMT_RGBA8, st->w, st->h, 1, 1, 0, 0, NULL);
-        V.last->vkfmt = st->vkfmt;          /* misma disposicion de bytes que la pantalla (solo para leerla); la imagen es RGBA8, de copia compatible */
+        V.last->vkfmt = st->vkfmt;          /* same byte layout as the screen (only to read it); the image is RGBA8, copy compatible */
     }
     tex_transition_cb(cb, st, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); tex_transition_cb(cb, V.last, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy ic = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { st->w, st->h, 1 } };
@@ -1693,7 +1693,7 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     if (!V.ready || w <= 0 || h <= 0) return -1;
     open_cb(); end_pass_apply_clear();
     rhi_texture *src = t ? t : &V.screen_tex[V.scidx];
-    if (!t && src->layout == VK_IMAGE_LAYOUT_UNDEFINED && V.last) src = V.last;   /* nada dibujado aun en este fotograma: el anterior */
+    if (!t && src->layout == VK_IMAGE_LAYOUT_UNDEFINED && V.last) src = V.last;   /* nothing drawn yet this frame: the previous one */
     int bgra = src->vkfmt == VK_FORMAT_B8G8R8A8_UNORM || src->vkfmt == VK_FORMAT_B8G8R8A8_SRGB;
     if (!bgra && src->vkfmt != VK_FORMAT_R8G8B8A8_UNORM && src->vkfmt != VK_FORMAT_R8G8B8A8_SRGB) return -1;
     if (x < 0 || y < 0 || (uint32_t)(x + w) > src->w || (uint32_t)(y + h) > src->h) return -1;
@@ -1703,7 +1703,7 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     VkBufferImageCopy bc = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { x, y, 0 }, { (uint32_t)w, (uint32_t)h, 1 } };
     vkCmdCopyImageToBuffer(cmd(), src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sb, 1, &bc);
     VKC(vkEndCommandBuffer(cmd()));
-    /* la primera entrega del fotograma espera a que la imagen de la pantalla este disponible (y la del final ya no) */
+    /* the frame's first submit waits for the screen image to be available (and the final one no longer does) */
     VkPipelineStageFlags wst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; int w8 = !V.fr[V.cur].avail_used;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, w8 ? 1u : 0u, &V.fr[V.cur].avail, &wst, 1, &V.fr[V.cur].cb, 0, NULL };
     VKC(vkQueueSubmit(V.q, 1, &si, V.fr[V.cur].fence)); V.fr[V.cur].avail_used = 1;
@@ -1712,19 +1712,19 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     if (bgra) { for (int i = 0; i < w * h; i++) { o[i * 4] = px[i * 4 + 2]; o[i * 4 + 1] = px[i * 4 + 1]; o[i * 4 + 2] = px[i * 4]; o[i * 4 + 3] = px[i * 4 + 3]; } }
     else memcpy(o, px, (size_t)w * h * 4);
     vkDestroyBuffer(V.dev, sb, NULL); vkFreeMemory(V.dev, sm, NULL);
-    V.fr[V.cur].open = 0; open_cb();          /* el mismo fotograma sigue en un command buffer nuevo (la fence ya esta senalada) */
+    V.fr[V.cur].open = 0; open_cb();          /* the same frame continues in a new command buffer (the fence is already signaled) */
     return 0;
 }
 void rhi_vk_begin_frame(void) {
-    if (V.host) {   /* la imagen propia: no hay que adquirir nada ni esperar a ningun semaforo */
+    if (V.host) {   /* our own image: nothing to acquire and no semaphore to wait for */
         open_cb(); V.fr[V.cur].avail_used = 1; V.scidx = 0;
         V.screen.color = &V.screen_tex[0];
-        end_pass(); V.tgt = NULL; V.screen_tex[0].layout = VK_IMAGE_LAYOUT_UNDEFINED;   /* el contenido anterior no se conserva */
+        end_pass(); V.tgt = NULL; V.screen_tex[0].layout = VK_IMAGE_LAYOUT_UNDEFINED;   /* previous content is not kept */
         V.vp[0] = 0; V.vp[1] = 0; V.vp[2] = (int)V.scw; V.vp[3] = (int)V.sch;
         return;
     }
 #ifndef G3D_VK_PS5
-    {   int w = 0, h = 0; SDL_Vulkan_GetDrawableSize(V.win, &w, &h);    /* minimizada (0x0): se sigue con la que hay */
+    {   int w = 0, h = 0; SDL_Vulkan_GetDrawableSize(V.win, &w, &h);    /* minimized (0x0): keep going with the current one */
         if (w > 0 && h > 0 && (V.sc_dirty || (uint32_t)w != V.scw || (uint32_t)h != V.sch)) recreate_swapchain(); }
 #endif
     open_cb();
@@ -1738,9 +1738,9 @@ void rhi_vk_begin_frame(void) {
     V.vp[0] = 0; V.vp[1] = 0; V.vp[2] = (int)V.scw; V.vp[3] = (int)V.sch;
 }
 
-/* depuracion: imprime el texel central (RGBA16F) de una capa/nivel de una textura */
+/* debugging: prints the central texel (RGBA16F) of a layer/level of a texture */
 static float half2f(uint16_t h) { uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023; float v = e == 0 ? ldexpf((float)m, -24) : e == 31 ? 65504.0f : ldexpf((float)(m | 1024), (int)e - 25); return s ? -v : v; }
-/* alto de la pantalla si se dibuja en ella con Vulkan (gl_FragCoord.y empieza arriba), 0 si no (GL o destino propio) */
+/* screen height if drawing to it with Vulkan (gl_FragCoord.y starts at the top), 0 otherwise (GL or own target) */
 int rhi_vk_screen_flip_h(void) { return (V.dev && (!V.tgt || V.tgt->is_screen)) ? (int)V.screen.h : 0; }
 void rhi_vk_debug_texel(const char *name, rhi_texture *t, uint32_t level, uint32_t layer) {
     VkBuffer b; VkDeviceMemory m; void *map; mk_buffer(256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b, &m, &map); memset(map, 0, 256);
@@ -1757,7 +1757,7 @@ void rhi_vk_debug_texel(const char *name, rhi_texture *t, uint32_t level, uint32
     fprintf(stderr, "IBL-TEXEL %s level=%u layer=%u layout=%d: %g %g %g %g\n", name, level, layer, (int)old, half2f(hv[0]), half2f(hv[1]), half2f(hv[2]), half2f(hv[3]));
     vkDestroyBuffer(V.dev, b, NULL); vkFreeMemory(V.dev, m, NULL);
 }
-void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* escribe (1,2,3,4) por transferencia en el nivel 0 de una capa (se rehace en el siguiente bake) */
+void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* writes (1,2,3,4) by transfer into level 0 of a layer (rebuilt on the next bake) */
     VkCommandBuffer cb = one_begin(); VkImageLayout old = t->layout;
     VkImageMemoryBarrier br = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, old, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->img, { t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS } };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &br);
@@ -1767,14 +1767,14 @@ void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* escribe (1,2
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &br);
     one_end(cb);
 }
-/* G3D_VK_FPS: cada 2 s, lo que costo cada fotograma en la CPU y en la GPU (tambien con el dispositivo del anfitrion) */
+/* G3D_VK_FPS: every 2 s, what each frame cost on the CPU and the GPU (also with the host's device) */
 static void vk_fps_stats(void) {
     static int fps_on = -1; if (fps_on < 0) fps_on = getenv("G3D_VK_FPS") != NULL;
     if (fps_on) { static Uint32 t0; static int n; Uint32 t = SDL_GetTicks(); n++; if (t - t0 >= 2000) { fprintf(stderr, "VK-FPS %.1f | per frame: draws=%d fence_wait=%.1fms pipelines=%.1fms new=%d do_draw=%.1fms acquire=%.1fms submit+present=%.1fms new_buffers=%d gpu_updates=%d rebuilt=%d | GPU=%.2fms passes=%d barriers=%d\n", n * 1000.0 / (t - t0), dbg_draws / n, dbg_ms_wait / n, dbg_ms_pipe / n, dbg_pipes_new, dbg_ms_draw / n, dbg_ms_acq / n, dbg_ms_sub / n, dbg_alloc_n / n, dbg_upd_dev / n, dbg_respec / n, dbg_gpu_n ? dbg_ms_gpu / dbg_gpu_n : 0.0, dbg_passes / n, dbg_barriers / n); dbg_alloc_n = dbg_upd_dev = dbg_respec = 0; dbg_ms_gpu = 0; dbg_gpu_n = dbg_passes = dbg_barriers = 0; pq_print = 1; dbg_draws = 0; dbg_ms_wait = dbg_ms_pipe = dbg_ms_draw = dbg_ms_acq = dbg_ms_sub = 0; t0 = t; n = 0; } }
 }
 void rhi_vk_present(void) {
     open_cb(); end_pass();
-    {   /* prueba de color (G3D_COLOR_TEST=1, o en PS5 /data/g3d_color_test): franjas rojo/verde/azul/blanco/gris 50% cada 90 fotogramas, sustituyen a la imagen */
+    {   /* color test (G3D_COLOR_TEST=1, or on PS5 /data/g3d_color_test): red/green/blue/white/50% gray bands every 90 frames, replacing the image */
         static int ct = -1; if (ct < 0) { ct = getenv("G3D_COLOR_TEST") != NULL;
 #ifdef G3D_VK_PS5
             { FILE *tf = fopen("/data/g3d_color_test", "rb"); if (tf) { ct = 1; fclose(tf); } }
@@ -1787,9 +1787,9 @@ void rhi_vk_present(void) {
         }
     }
     rhi_texture *st = &V.screen_tex[V.scidx];
-    end_pass(); if (st->layout != VK_IMAGE_LAYOUT_UNDEFINED) { keep_last(cmd(), st); pq_mark("copia ultimo fotograma"); }
+    end_pass(); if (st->layout != VK_IMAGE_LAYOUT_UNDEFINED) { keep_last(cmd(), st); pq_mark("copy of last frame"); }
     gpu_ts_close();
-    if (V.host) {   /* se envia a la cola del anfitrion, que dibuja la imagen despues (su GPU_Flip llega mas tarde a la misma cola) */
+    if (V.host) {   /* submitted to the host's queue, which draws the image afterwards (its GPU_Flip reaches the same queue later) */
         tex_transition_cb(cmd(), st, VK_IMAGE_LAYOUT_GENERAL);
         VKC(vkEndCommandBuffer(cmd()));
         VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, NULL, NULL, 1, &V.fr[V.cur].cb, 0, NULL };
@@ -1799,7 +1799,7 @@ void rhi_vk_present(void) {
         return;
     }
     static int shot_every = -1; if (shot_every < 0) { const char *e = getenv("G3D_VK_SHOT_EVERY"); shot_every = e ? atoi(e) : 1; if (shot_every < 1) shot_every = 1; }
-    if ((V.shot_path || getenv("G3D_VK_SHOT")) && V.frame_no % (uint64_t)shot_every == 0) {   /* volcado del fotograma a PPM (verificacion) */
+    if ((V.shot_path || getenv("G3D_VK_SHOT")) && V.frame_no % (uint64_t)shot_every == 0) {   /* dump of the frame to PPM (verification) */
         const char *path = V.shot_path ? V.shot_path : getenv("G3D_VK_SHOT");
         VkBuffer sb; VkDeviceMemory sm; void *map; mk_buffer((VkDeviceSize)V.scw * V.sch * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &sb, &sm, &map);
         tex_transition_cb(cmd(), st, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

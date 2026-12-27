@@ -1,6 +1,6 @@
-/* g3d_api.c - API en C del motor 3D (sin nada de BennuGD: ni INSTANCE, ni cadenas del
-   interprete, ni GRAPH). Generado al separar libmod_3d.c; el modulo de BennuGD
-   (libmod_3d.c) solo traduce parametros y llama aqui. */
+/* g3d_api.c - C API of the 3D engine (nothing from BennuGD: no INSTANCE, no interpreter
+   strings, no GRAPH). Split out of libmod_3d.c; the BennuGD module (libmod_3d.c) only
+   converts the parameters and calls here. */
 /*
  - Modern 3D Engine for BennuGD2
  *
@@ -238,8 +238,8 @@ int64_t g3d_entity_set_blend(int64_t entity_id, int64_t mode) {
     return g3d_entity_impl_set_blend((int)entity_id, (int)mode);
 }
 
-/* X-ray: g3d_entity_set_xray(entidad, 1) marca un muro; g3d_xray_update(camara, objetivo, radio, alfa_minimo, velocidad)
-   se llama una vez por frame y desvanece los marcados que tapan al objetivo. */
+/* X-ray: g3d_entity_set_xray(entity, 1) marks a wall; g3d_xray_update(camera, target, radius, min_alpha, speed)
+   is called once per frame and fades the marked walls that hide the target. */
 int64_t g3d_entity_set_xray(int64_t entity_id, int64_t on) {
     return g3d_entity_impl_set_xray((int)entity_id, (int)on);
 }
@@ -332,7 +332,7 @@ int64_t g3d_primitive_cube(void) {
     return (int64_t)(intptr_t)mesh;
 }
 
-/* Columna de `blocks` bloques de alto con la textura repetida por bloque (ver g3d_primitive_create_column). */
+/* Column `blocks` blocks high with the texture repeated per block (see g3d_primitive_create_column). */
 int64_t g3d_primitive_column(int64_t blocks) {
     G3DMesh *mesh = g3d_primitive_create_column((int)blocks);
     if (!mesh)
@@ -349,10 +349,10 @@ int64_t g3d_lvl_w(int64_t l, int64_t plane) { return g3d_lvl_width(G3D_AS(G3DLvl
 int64_t g3d_lvl_h(int64_t l, int64_t plane) { return g3d_lvl_height(G3D_AS(G3DLvl, l), (int)plane); }
 
 
-/* Padre de creacion: lo que se cree despues cuelga de esa entidad (-1 = nada). Ver g3d_entity_impl_set_spawn_parent. */
+/* Spawn parent: what is created afterwards hangs from that entity (-1 = none). See g3d_entity_impl_set_spawn_parent. */
 int64_t g3d_set_spawn_parent(int64_t parent_id) { g3d_entity_impl_set_spawn_parent((int)parent_id); return 1; }
 
-/* Cuña / rampa que sube hacia +x (ver g3d_primitive_create_wedge). */
+/* Wedge / ramp rising towards +x (see g3d_primitive_create_wedge). */
 int64_t g3d_primitive_wedge(void) {
     G3DMesh *mesh = g3d_primitive_create_wedge();
     if (!mesh)
@@ -427,8 +427,8 @@ int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *
     }
     return 1;
 }
-/* Marca/desmarca un material como contorno toon (se dibuja con culling de caras
-   frontales). Sirve para corregir la deteccion automatica del cargador glTF. */
+/* Marks/unmarks a material as a toon outline (drawn culling the front faces). Fixes the
+   automatic detection of the glTF loader. */
 int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled) {
     G3DMaterial *material = g3d_material_impl_get((int)material_id);
     if (!material) return 0;
@@ -475,7 +475,7 @@ int64_t g3d_model_load_gltf(const char *filename) {
     return (int64_t)(intptr_t)model;
 }
 
-/* G3D_MODEL_UNLOAD(model): libera el modelo, sus mallas y sus texturas. Antes: destruir la escena y las colisiones que lo usan. */
+/* G3D_MODEL_UNLOAD(model): frees the model, its meshes and its textures. Before: destroy the scene and the collisions that use it. */
 int64_t g3d_model_unload(int64_t model) {
     if (model == 0 || model == -1) return 0;
     g3d_gltf_unload(G3D_AS(G3DModel, model));
@@ -639,9 +639,9 @@ int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t ma
     return (int64_t)(intptr_t)arr[i];
 }
 
-/* Mapas para las submallas cuyo material (nombre del glTF) empieza por `name` (sin distinguir mayusculas; "" = todas):
-   tipo 1 normal, 2 metalico, 3 rugosidad, 4 altura (relieve por paralaje; texture 0 = sacarla del brillo de su color).
-   Antes de G3D_MODEL_SPAWN. Devuelve cuantas submallas se tocaron. */
+/* Maps for the submeshes whose material (glTF name) starts with `name` (case-insensitive; "" = all):
+   type 1 normal, 2 metallic, 3 roughness, 4 height (parallax relief; texture 0 = take it from the brightness of its color).
+   Before G3D_MODEL_SPAWN. Returns how many submeshes were changed. */
 static int name_starts_ci(const char *s, const char *pre) {
     if (!pre || !*pre) return 1;
     if (!s) return 0;
@@ -668,9 +668,9 @@ int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, 
     }
     return n;
 }
-/* Suelo con varias texturas: a las submallas cuyo material empieza por 'name' les pone una imagen de mezcla
-   (R arena, G hierba, B roca, A = 1 - nieve; sus UV) y las cuatro capas que se repiten cada 1/scale metros.
-   Una capa a 0 no se usa (su parte queda con el color propio del material). */
+/* Ground with several textures: the submeshes whose material starts with 'name' get a blend image
+   (R sand, G grass, B rock, A = 1 - snow; their UVs) and four layers repeated every 1/scale meters.
+   A layer at 0 is not used (its part keeps the material's own color). */
 int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass,
                                      int64_t rock, int64_t snow, float scale) {
     if (!model || model->mesh_count == 0 || map <= 0) return 0;
@@ -689,7 +689,7 @@ int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t 
     if (!n) free(set);
     return n;
 }
-/* Profundidad del relieve (UV) de esas submallas; 0 = sin relieve */
+/* Relief depth (UV) of those submeshes; 0 = no relief */
 int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth) {
     if (!model || model->mesh_count == 0) return 0;
     if (!model->mesh_parallax) model->mesh_parallax = (float *)calloc(model->mesh_count, sizeof(float));
@@ -699,7 +699,7 @@ int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float
         if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_parallax[i] = depth > 0.0f ? depth : 0.0f; n++; }
     return n;
 }
-/* Nombre del material de la submalla i ("" si no hay) */
+/* Material name of submesh i ("" if none) */
 const char *g3d_model_submesh_material_name(G3DModel *model, int i) {
     if (!model || i < 0 || i >= (int)model->mesh_count) return "";
     return model->meshes[i].name;
@@ -738,7 +738,7 @@ static int g3d_str_has_ci(const char *hay, const char *needle) {
 int64_t g3d_model_node_find_ci(G3DModel *m, const char *name) {
     int r = -1;
     if (m && m->node_name && name) {
-        r = g3d_model_node_find(m, name);           /* exacto primero (tambien tras "mixamorig:"), luego por parte */
+        r = g3d_model_node_find(m, name);           /* exact first (also after "mixamorig:"), then partial */
         if (r < 0)
             for (int i = 0; i < m->node_count; i++)
                 if (g3d_str_has_ci(m->node_name[i], name)) { r = i; break; }
@@ -779,14 +779,14 @@ static float g3d_submesh_aabb(void *mp, int i, int comp, int half) {
    count (0 on failure); *pos -> first position, *stride_floats = floats between
    consecutive vertices. Declared in libmod_3d_physics.h and used by the Jolt
    backend. */
-/* Cuantas submallas tiene un modelo. Lo pide la fisica para montar la colision
-   del modelo ENTERO (una silla son asiento, patas y respaldo). */
+/* How many submeshes a model has. Physics asks for it to build the collision of the
+   WHOLE model (a chair is seat, legs and back). */
 int g3d_physics_submesh_count(void *mp) {
     G3DModel *m = (G3DModel *)mp;
     return m ? (int)m->mesh_count : 0;
 }
 
-/* 1 si la submalla es una pieza animada (puerta, roca que se rompe, mazo...). */
+/* 1 if the submesh is an animated piece (door, breaking rock, hammer...). */
 int g3d_physics_submesh_animated(void *mp, int i) {
     G3DModel *m = (G3DModel *)mp;
     if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
@@ -799,10 +799,10 @@ int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_flo
     if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
     G3DMesh *mesh = &m->meshes[i];
     if (!mesh->vertices || mesh->vertex_count == 0) return 0;
-    if (m->mesh_outline && m->mesh_outline[i] == 2) return 0;        /* agua: no hace de suelo ni de pared */
+    if (m->mesh_outline && m->mesh_outline[i] == 2) return 0;        /* water: neither floor nor wall */
     if (mesh->anim_node >= 0) {
-        /* pieza animada: sus vertices estan en el espacio LOCAL del nodo; la colision (estatica) usa su pose de
-           reposo ya colocada. Sin esa copia no colisiona (antes se apilaba, invisible, en el origen del modelo). */
+        /* animated piece: its vertices are in the LOCAL space of the node; the (static) collision uses its rest pose
+           already placed. Without that copy it does not collide (it used to pile up, invisible, at the model origin). */
         if (!mesh->phys_pos) return 0;
         if (pos)           *pos = mesh->phys_pos;
         if (stride_floats) *stride_floats = 3;
@@ -894,10 +894,10 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     void **key_rgh = (void **)calloc(model->mesh_count, sizeof(void *));
     int *key_mat = (int *)calloc(model->mesh_count, sizeof(int));
     unsigned char *key_out = (unsigned char *)calloc(model->mesh_count, 1);
-    float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* material pulido del glTF (G3DMesh.gloss) */
+    float *key_gl = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* polished glTF material (G3DMesh.gloss) */
     int key_count = 0;
-    void **key_hgt = (void **)calloc(model->mesh_count, sizeof(void *));   /* relieve por paralaje */
-    void **key_spl = (void **)calloc(model->mesh_count, sizeof(void *));   /* suelo con mezcla de capas */
+    void **key_hgt = (void **)calloc(model->mesh_count, sizeof(void *));   /* parallax occlusion mapping */
+    void **key_spl = (void **)calloc(model->mesh_count, sizeof(void *));   /* ground with blended layers */
     float *key_par = (float *)calloc(model->mesh_count, sizeof(float));
 
     for (uint32_t j = 0; j < model->mesh_count; j++) {
@@ -909,10 +909,10 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
         float par = (hgt && model->mesh_parallax) ? model->mesh_parallax[j] : 0.0f;
         void *spl = model->mesh_splat ? model->mesh_splat[j] : NULL;
         if (par <= 0.0f) hgt = NULL;
-        /* La cascara de contorno no lleva texturas, igual que otros materiales
-           planos, asi que entra en la clave: si no, se fusionarian y el contorno
-           acabaria aplicandose a piezas que no lo son (o al reves). */
-        unsigned char outl = (model->mesh_outline && model->mesh_outline[j] == 1) ? 1 : 0;   /* 2 = agua (sin colision), no es contorno */
+        /* The outline shell has no textures, like other flat materials, so it is part
+           of the key: otherwise they would be merged and the outline would end up
+           applied to pieces that are not outlines (or the other way round). */
+        unsigned char outl = (model->mesh_outline && model->mesh_outline[j] == 1) ? 1 : 0;   /* 2 = water (no collision), not an outline */
         const float *gl = model->meshes[j].gloss;
 
         int mat = -1;
@@ -941,7 +941,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                    as a bright "seam". High roughness keeps it flat and even. */
                 m->roughness = 0.9f;
                 m->metallic  = 0.0f;
-                if (gl[0] > 0.0f) { m->roughness = gl[0]; m->metallic = gl[1]; }   /* hielo, cristal, acero pulido: brillan (y reflejan con rayos) */
+                if (gl[0] > 0.0f) { m->roughness = gl[0]; m->metallic = gl[1]; }   /* ice, glass, polished steel: shiny (and reflect with ray tracing) */
                 m->outline   = outl;
                 if (nrm) g3d_material_impl_set_map(mat, 1, nrm);
                 if (met) g3d_material_impl_set_map(mat, 2, met);
@@ -1011,7 +1011,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                     }
                 }
                 if (n) { lm->color[0] = (float)r/n/255.0f; lm->color[1] = (float)g/n/255.0f; lm->color[2] = (float)b/n/255.0f; lm->color[3] = 1.0f; }
-                if (lod_nuevo && !model->spawn_lod) {   /* se guarda para las siguientes copias */
+                if (lod_nuevo && !model->spawn_lod) {   /* kept for the next copies */
                     model->spawn_lod = mlod; model->spawn_lod_s = s;
                     model->spawn_lod_rgb[0] = lm->color[0]; model->spawn_lod_rgb[1] = lm->color[1]; model->spawn_lod_rgb[2] = lm->color[2];
                 }
@@ -1019,7 +1019,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
             re->lod_material = lmat;
         }
     }
-    /* fuegos marcados en el modelo (empties "Antorcha_fuego_N", "hoguera"...): llama + luz, se van con la raiz */
+    /* fires marked in the model (empties "Antorcha_fuego_N", "hoguera"...): flame + light, removed with the root */
     for (int i = 0; i < model->fire_n; i++) {
         const float *p = model->fire_pts + i * 4;
         g3d_fire_add_owned(p[0] * s, p[1] * s, p[2] * s, p[3] * s, root);
@@ -1055,26 +1055,26 @@ int64_t g3d_material_set_roughness(int material_id, float value) {
     return g3d_material_impl_set_roughness(material_id, value);
 }
 
-/* Luz propia del material (lineal; 0,0,0 = apagado). Se multiplica por su color/textura: un piloto rojo con
-   (6,6,6) brilla rojo aunque sea de noche. Se puede cambiar cada fotograma (frenar, encender faros). */
+/* Emissive light of the material (linear; 0,0,0 = off). Multiplied by its color/texture: a red tail light with
+   (6,6,6) glows red even at night. Can be changed every frame (braking, headlights on). */
 int64_t g3d_material_set_emissive(int material_id, float r, float g, float b) {
     return g3d_material_impl_set_emissive(material_id, r, g, b);
 }
-/* Lo mismo para las piezas de un modelo puesto (faros, pilotos...), por el nombre de su material: ver entity.c */
+/* The same for the pieces of a spawned model (headlights, tail lights...), by material name: see entity.c */
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b) {
     return g3d_entity_impl_set_part_emissive((int)root, name, r, g, b);
 }
-/* Ruedas: giro (rodar) y direccion de las piezas de un modelo puesto, en radianes; ver entity.c */
-/* Giro de piezas sobre un eje y un pivote cualesquiera (volante, agujas...), en radianes; ver entity.c */
+/* Wheels: spin (rolling) and steering of the pieces of a spawned model, in radians; see entity.c */
+/* Rotation of pieces around any axis and pivot (steering wheel, gauge needles...), in radians; see entity.c */
 int64_t g3d_entity_set_part_axis(int64_t root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang) {
     return g3d_entity_impl_set_part_axis((int)root, name, ox, oy, oz, ax, ay, az, ang);
 }
-/* Abolladuras (deformacion real de la carroceria): ver g3d_entity_impl_dent en entity.c */
+/* Dents (real deformation of the bodywork): see g3d_entity_impl_dent in entity.c */
 int64_t g3d_entity_dent(int64_t root, const char *name, float x, float y, float z, float dx, float dy, float dz, float radius, float depth, float wrinkles) {
     return g3d_entity_impl_dent((int)root, name, x, y, z, dx, dy, dz, radius, depth, wrinkles);
 }
-/* Lo mismo con el punto y la direccion en el espacio del propio modelo (sin escalar): el morro, el techo... sirve igual
-   aunque el coche este volcado, y una repeticion puede volver a aplicar los golpes donde esten los coches. */
+/* The same with the point and direction in the model's own space (unscaled): the nose, the roof... works the same
+   even if the car is upside down, and a replay can apply the hits again wherever the cars are. */
 int64_t g3d_entity_dent_local(int64_t root, const char *name, float x, float y, float z, float dx, float dy, float dz, float radius, float depth, float wrinkles) {
     Mat4 W = g3d_entity_impl_get_world_matrix((int)root);
     Vec3 p = mat4_transform_point(W, (Vec3){ x, y, z });
@@ -1082,24 +1082,24 @@ int64_t g3d_entity_dent_local(int64_t root, const char *name, float x, float y, 
     float s = sqrtf(W.m[0] * W.m[0] + W.m[1] * W.m[1] + W.m[2] * W.m[2]);
     return g3d_entity_impl_dent((int)root, name, p.x, p.y, p.z, d.x, d.y, d.z, radius * s, depth * s, wrinkles);
 }
-/* Copias de las piezas preparadas al cargar (el primer golpe no las crea en mitad de la partida) */
+/* Copies of the pieces prepared at load time (the first hit does not create them in the middle of the game) */
 int64_t g3d_entity_dent_prepare(int64_t root, const char *name) { return g3d_entity_impl_dent_prepare((int)root, name); }
 int64_t g3d_entity_dent_reset(int64_t root) { return g3d_entity_impl_dent_reset((int)root); }
 int64_t g3d_entity_set_part_turn(int64_t root, const char *name, float spin, float steer) {
     return g3d_entity_impl_set_part_turn((int)root, name, spin, steer);
 }
 
-/* OBSOLETAS: una API de fisica antigua que quedo como stubs (no hacen nada). La
-   fisica de verdad es G3D_RIGIDBODY_*: crear -> G3D_RIGIDBODY_CREATE[_SPHERE/...],
-   velocidad -> G3D_RIGIDBODY_SET_VELOCITY, avanzar el mundo -> G3D_RIGIDBODY_STEP.
-   Se mantienen exportadas para no romper programas viejos que las nombren, pero no
-   deberian usarse. (Borrado real: cuando se cierre la fusion con BennuGD2.) */
+/* OBSOLETE: an old physics API left as stubs (they do nothing). The real physics is
+   G3D_RIGIDBODY_*: create -> G3D_RIGIDBODY_CREATE[_SPHERE/...], velocity ->
+   G3D_RIGIDBODY_SET_VELOCITY, step the world -> G3D_RIGIDBODY_STEP.
+   They stay exported so old programs that name them do not break, but they should
+   not be used. */
 int64_t g3d_physics_body_create(int64_t entity_id, int64_t shape, float mass, float radius) { return -1; }
 int64_t g3d_physics_body_set_velocity(int64_t body_id, float vx, float vy, float vz) { return 1; }
 int64_t g3d_physics_step(float delta_time) { return 1; }
 
-/* Pantalla 3D: un rectangulo vertical (rx, rz = medio ancho en planta, hh = media altura) en x,y,z que muestra una
-   textura GL ajena (en BennuGD2, la de un GRAPH: lo que se dibuje en el grafico se ve en el mundo). Devuelve la entidad. */
+/* 3D screen: a vertical rectangle (rx, rz = half width on the ground plane, hh = half height) at x,y,z showing an
+   external GL texture (in BennuGD2, the one of a GRAPH: what is drawn in the graphic is seen in the world). Returns the entity. */
 int64_t g3d_screen_create(int scene_id, float x, float y, float z, float rx, float rz, float hh,
                           unsigned int gl_texture, int tex_w, int tex_h) {
     enum { MAX_SCREENS = 64 };
@@ -1192,8 +1192,8 @@ int64_t g3d_mouse_dx(void) {
 int64_t g3d_mouse_dy(void) {
     return (int64_t)g_mouse_dy;
 }
-/* G3D_SET_AUTO_RELIEF(fuerza): relieve automatico (normal map sacado de la textura de color) para los
-   modelos que se carguen DESPUES. 1.0 = por defecto, 0 = sin relieve, 2.0 = el doble de marcado. */
+/* G3D_SET_AUTO_RELIEF(strength): automatic relief (normal map derived from the color texture) for the models
+   loaded AFTERWARDS. 1.0 = default, 0 = no relief, 2.0 = twice as marked. */
 int64_t g3d_set_auto_relief(float strength) {
     g3d_texture_auto_normal_set(strength);
     return 1;
@@ -1237,15 +1237,15 @@ int64_t g3d_set_smaa(int64_t enable) {
 }
 /* FSR 1 upscaling: render at `scale` of the display and upscale back.
    scale 1.0 = native (nothing to upscale). 0.667 = "quality" 1080p<-720p. */
-/* FSR 3.1 (reescalado temporal, sustituye al TAA y a FSR 1): escala de render y nitidez (0 = sin RCAS) */
+/* FSR 3.1 (temporal upscaling, replaces TAA and FSR 1): render scale and sharpness (0 = no RCAS) */
 int64_t g3d_set_fsr3(int on, float scale, float sharp) {
     g3d_fsr3_set(on, scale, sharp);
     if (on) g3d_fsr_set_enabled(0);
     g3d_renderer_set_render_scale(on ? g3d_fsr3_scale() : 1.0f);
     return 1;
 }
-/* DLSS (NVIDIA RTX con Vulkan y el complemento libg3d_dlss): calidad 0 = DLAA, 1 = calidad, 2 = equilibrado, 3 = rendimiento,
-   4 = ultra rendimiento. Donde no hay DLSS se usa FSR 3.1 con una escala parecida. Devuelve 1 = DLSS, 2 = FSR 3.1, 0 = apagado. */
+/* DLSS (NVIDIA RTX with Vulkan and the libg3d_dlss plugin): quality 0 = DLAA, 1 = quality, 2 = balanced, 3 = performance,
+   4 = ultra performance. Where there is no DLSS, FSR 3.1 is used with a similar scale. Returns 1 = DLSS, 2 = FSR 3.1, 0 = off. */
 int64_t g3d_set_dlss(int on, int quality) {
     static int fsr3_fallback = 0;
     g3d_dlss_set(on, quality);
@@ -1257,7 +1257,7 @@ int64_t g3d_set_dlss(int on, int quality) {
     g3d_fsr_set_enabled(0);
     if (g3d_dlss_available()) {
         if (fsr3_fallback) { g3d_fsr3_set(0, 0.0f, 0.0f); fsr3_fallback = 0; }
-        g3d_renderer_set_render_scale(g3d_dlss_quality_scale(quality));   /* el renderer la ajusta a la exacta de DLSS */
+        g3d_renderer_set_render_scale(g3d_dlss_quality_scale(quality));   /* the renderer adjusts it to the exact DLSS one */
         return 1;
     }
     g3d_fsr3_set(1, g3d_dlss_quality_scale(quality), 0.2f); fsr3_fallback = 1;
@@ -1276,8 +1276,8 @@ int64_t g3d_set_fsr(int on, float scale, float sharp) {
    think "render at 720p and upscale to whatever the window is", not "0.5".
    Survives a set_mode change, which a fixed fraction wouldn't. The height
    drives it (the aspect ratio comes from the display). */
-/* g3d_set_output(ancho, alto, hz): salida de video de la consola (PS5 con Vulkan). Solo vale ANTES del primer set_mode:
-   lo leen libbggfx (escala del juego) y el backend Vulkan (modo de pantalla) al abrir el video. En PC no hace nada. */
+/* g3d_set_output(width, height, hz): video output of the console (PS5 with Vulkan). Only valid BEFORE the first set_mode:
+   libbggfx (game scale) and the Vulkan backend (display mode) read it when the video opens. Does nothing on PC. */
 int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh) {
 #ifdef __PROSPERO__
     char v[32];
@@ -1327,15 +1327,15 @@ int64_t g3d_set_bloom(int64_t enabled, float amount, float threshold) {
     g3d_renderer_set_bloom((int)enabled, amount, threshold);
     return 1;
 }
-/* Trazado de rayos (Vulkan con ray_query): G3D_SET_RAYTRACING(1/0) devuelve si queda encendido (0 si no hay soporte). */
+/* Ray tracing (Vulkan with ray_query): G3D_SET_RAYTRACING(1/0) returns whether it stays on (0 if unsupported). */
 extern int g3d_rt_available(void); extern int g3d_rt_enabled(void); extern void g3d_rt_set(int on);
 int64_t g3d_set_raytracing(int64_t enabled) { g3d_rt_set((int)enabled); return g3d_rt_enabled(); }
-/* G3D_SET_AUTO_LIGHTS(fuerza): las luces que salen solas de las piezas que brillan (bombillas de farola...); 0 = apagadas */
+/* G3D_SET_AUTO_LIGHTS(strength): the lights created automatically from glowing pieces (street lamp bulbs...); 0 = off */
 extern void g3d_auto_lights_set(float k);
 int64_t g3d_set_auto_lights(float k) { g3d_auto_lights_set(k); return 1; }
 extern int g3d_gpu_is_integrated(void);
 int64_t g3d_gpu_integrated(void) { return g3d_gpu_is_integrated(); }
-/* G3D_SET_DETAIL_CULL(px): recorte por tamano en pantalla de las entidades lejanas (0 = apagado) */
+/* G3D_SET_DETAIL_CULL(px): culling of distant entities by size on screen (0 = off) */
 extern void g3d_renderer_set_detail_cull(float px);
 int64_t g3d_set_detail_cull(float px) { g3d_renderer_set_detail_cull(px); return 1; }
 int64_t g3d_raytracing_available(void) { return g3d_rt_available(); }
@@ -1343,7 +1343,7 @@ int64_t g3d_set_tonemap(int64_t mode) {
     g3d_renderer_set_tonemap((int)mode);
     return 1;
 }
-/* Posproceso de camara (libmod_3d_post.c) */
+/* Camera post-processing (libmod_3d_post.c) */
 int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed) { g3d_post_set_auto_exposure((int)on, comp_ev, speed); return 1; }
 int64_t g3d_set_exposure_range(float min_ev, float max_ev) { g3d_post_set_exposure_range(min_ev, max_ev); return 1; }
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation) { g3d_post_set_grading(temperature, tint, contrast, saturation); return 1; }
@@ -1379,9 +1379,9 @@ int64_t g3d_water_set_surf_wave(float height, float direction_deg) {
     g3d_water_render_set_surf_wave(height, direction_deg);
     return 1;
 }
-/* Espuma y salpicaduras. Existian los ajustes pero no habia por donde tocarlos:
-   el deslizador de espuma del editor iba al sistema viejo de flujo, no al agua
-   nueva, asi que el unico valor posible era el que trae por defecto. */
+/* Foam and splashes. The settings existed but nothing could reach them: the
+   editor's foam slider went to the old flow system, not to the new water, so the
+   only possible value was the default. */
 int64_t g3d_water_set_foam(float foam, float refraction) {
     g3d_water_render_set_detail(foam, refraction);
     return 1;
@@ -1391,17 +1391,17 @@ int64_t g3d_water_set_splash(float amount, float speed) {
     g3d_water_splash_set_threshold(speed);
     return 1;
 }
-/* La simulacion del agua tenia ajustes que NINGUN script podia tocar: existian
-   en C pero no estaban exportados. El editor los usaba (asienta 60 s al colocar
-   agua, y pone la evaporacion a 0) y el juego no, asi que lo que se componia no
-   era lo que luego se jugaba -- un rio alimentado por un manantial salia seco
-   porque en el juego empezaba de cero y tardaba minutos en bajar. */
-/* Vegetacion sembrada. Una linea carga el fichero entero y monta los grupos de
-   instancias: emitir miles de llamadas de colocacion en el codigo generado
-   haria un main.prg inmanejable. */
-/* Contadores del renderer. Existian en C pero ningun script podia leerlos, asi
-   que para saber por que un juego va lento habia que mirar la consola del
-   editor -- y el motor los imprimia en CADA frame, que ademas cuesta. */
+/* The water simulation had settings that NO script could change: they existed
+   in C but were not exported. The editor used them (settles 60 s when placing
+   water, and sets evaporation to 0) and the game did not, so what was composed was
+   not what was then played -- a river fed by a spring came out dry because in the
+   game it started from zero and took minutes to flow down. */
+/* Scattered vegetation. One line loads the whole file and builds the instance
+   groups: emitting thousands of placement calls in the generated code would make
+   an unmanageable main.prg. */
+/* Renderer counters. They existed in C but no script could read them, so to
+   know why a game runs slow you had to look at the editor console -- and the
+   engine printed them EVERY frame, which also costs time. */
 int64_t g3d_draw_calls(void) {
     return (int64_t)g3d_renderer_get_draw_calls();
 }
@@ -1413,8 +1413,8 @@ int64_t g3d_culled(void) {
 }
 
 
-/* Manantiales. Existian en el editor pero NO se emitian al juego: un rio nacido
-   de un manantial se veia al componer y desaparecia al jugar. */
+/* Springs. They existed in the editor but were NOT emitted to the game: a river
+   born from a spring was seen while composing and vanished when playing. */
 
 int64_t g3d_watersim_set_viscosity(float scale) {
     g3d_waterfield_set_viscosity(scale);
@@ -1442,10 +1442,10 @@ int64_t g3d_water_volume_clear(void) { g3d_water_render_volume_clear(); return 1
 /* Fire */
 
 
-/* Clima: nieve y lluvia (ver libmod_3d_weather.h). */
+/* Weather: snow and rain (see libmod_3d_weather.h). */
 float g3d_weather_puddle(float x, float z) { float v = g3d_weather_puddle_at(x, z); return v; }
 int64_t g3d_weather_wetness(float wet, float puddles, float rain) { g3d_weather_set_wetness(wet, puddles, rain); return 1; }
-/* 0..1: cuanto esta a cubierto (techo, tunel, puente) el punto (x, y, z) / la camara. Solo se sabe mientras llueve, nieva o esta mojado. */
+/* 0..1: how covered (roof, tunnel, bridge) the point (x, y, z) / the camera is. Only known while it rains, snows or is wet. */
 
 
 int64_t g3d_weather_wind(float wx, float wz) { g3d_weather_set_wind(wx, wz); return 1; }
@@ -1455,10 +1455,10 @@ int64_t g3d_weather_style(float size_mul, float speed_mul, float r, float g, flo
 }
 
 
-/* ---- Sprites 2D dentro del mundo 3D (personajes estilo HD-2D) -------------
-   El sprite se dibuja solo (pase opaco con recorte alfa); lo que hace el
-   proceso de BennuGD2 es lo de siempre: poner x/y/z, angle, size, alpha y
-   sobre todo file/graph, que son los que eligen el fotograma. */
+/* ---- 2D sprites inside the 3D world (HD-2D style characters) -------------
+   The sprite draws itself (opaque pass with alpha cutout); the BennuGD2
+   process does the usual: set x/y/z, angle, size, alpha and above all
+   file/graph, which choose the frame. */
 
 
 int64_t g3d_sprite_set_ppu(int64_t id, float ppu) {
@@ -1467,11 +1467,11 @@ int64_t g3d_sprite_set_ppu(int64_t id, float ppu) {
 }
 
 
-/* Recorte a mano dentro del grafico, para hojas irregulares (el editor saca
-   estas medidas al detectar los fotogramas). */
+/* Manual cut inside the graphic, for irregular sheets (the editor gets these
+   measures when it detects the frames). */
 
-/* Postura que toca dibujar (0 = de frente a la camara). El angulo va en
-   milesimas de grado, como el local 'angle'. */
+/* Pose to draw (0 = facing the camera). The angle is in thousandths of a
+   degree, like the 'angle' local. */
 int64_t g3d_sprite_dir(int64_t sprite_id, float angle_rad, int64_t ndirs) {
     return g3d_sprite_direction((int)sprite_id, angle_rad, (int)ndirs,
                                 g3d_renderer_get_camera());
@@ -1485,13 +1485,13 @@ int64_t g3d_sprite_dir(int64_t sprite_id, float angle_rad, int64_t ndirs) {
    Several can coexist (unlike the single global g3d_water_create). */
 
 
-/* Estilo de TODAS las zonas de fluido: olas (amp,len,speed), color profundo (rgb)
-   y de orilla (rgb), y opacidad (0=transparente..1=opaco). Sin textura. */
+/* Style of ALL the fluid zones: waves (amp,len,speed), deep color (rgb)
+   and shore color (rgb), and opacity (0=transparent..1=opaque). No texture. */
 
 
-/* Zona de fluido desde un fichero de malla (agua que sigue la orilla del terreno). */
+/* Fluid zone from a mesh file (water that follows the terrain shore). */
 
-/* Material de TODAS las zonas de fluido: 0 = agua, 1 = lava (brillante, espesa, opaca, sin reflejo). */
+/* Material of ALL the fluid zones: 0 = water, 1 = lava (bright, thick, opaque, no reflection). */
 int64_t g3d_fluid_kind(int64_t kind) {
     g3d_fluid_set_kind((int)kind);
     return 1;
@@ -1554,8 +1554,8 @@ int64_t g3d_world_rebase(float dx, float dy, float dz) {
 /* Cloth */
 
 
-/* Donde esta un punto de la cuerda. Se devuelve un eje por llamada, que es como
-   se leen las cosas desde BennuGD2 sin punteros. */
+/* Where a point of the rope is. One axis per call, which is how things are read
+   from BennuGD2 without pointers. */
 float g3d_rope_x(int64_t rope, int64_t punto) {
     float x = 0, y = 0, z = 0; g3d_rope_point((int)rope, (int)punto, &x, &y, &z);
     return x;
@@ -1577,15 +1577,15 @@ float g3d_rope_z(int64_t rope, int64_t punto) {
 
 
 /* Lighting wrappers */
-/* g3d_light_create(tipo) -- sin color.
-   El color de una luz llevada por un PROCESS sale de color_r/g/b, que el hook
-   vuelca cada frame: los tres flotantes de la version larga los pisaba el
-   propio hook en el primer frame, asi que eran ruido en el codigo generado.
-   La firma de cuatro sigue existiendo para quien la use. */
+/* g3d_light_create(type) -- no color.
+   The color of a light carried by a PROCESS comes from color_r/g/b, which the hook
+   writes every frame: the three floats of the long version were overwritten by the
+   hook itself on the first frame, so they were noise in the generated code.
+   The four-argument signature still exists for whoever uses it. */
 int64_t g3d_light_create_type(int64_t type) {
     
-    /* Blanco de partida: si el proceso no toca color_r/g/b, BennuGD ya los deja
-       en 255 y el hook envia blanco de todos modos. */
+    /* Starting white: if the process does not touch color_r/g/b, BennuGD leaves them
+       at 255 and the hook sends white anyway. */
     return g3d_light_impl_create((int)type, 1.0f, 1.0f, 1.0f);
 }
 
@@ -1689,25 +1689,25 @@ int64_t g3d_light_enable_shadow(int light_id, int enabled) {
 }
 
 int64_t g3d_light_set_shadow_quality(int light_id, int resolution) {
-    /* La resolucion por-luz que guardaba esto NO la mira la pasada de sombra
-       direccional (usa la del renderer). Era un mando muerto: subias la calidad y
-       no cambiaba nada. Ahora ademas ajusta la del renderer, que es la que manda.
-       Para el caso normal (una luz de sol) hace lo que uno espera.
-       [equivale a G3D_SET_SHADOW_RESOLUTION] */
-    g3d_light_impl_set_shadow_quality(light_id, resolution);   /* se conserva por compatibilidad */
+    /* The per-light resolution stored here is NOT used by the directional shadow
+       pass (it uses the renderer's one). It was a dead control: raising the quality
+       changed nothing. Now it also sets the renderer's one, which is what counts.
+       For the normal case (one sun light) it does what one expects.
+       [same as G3D_SET_SHADOW_RESOLUTION] */
+    g3d_light_impl_set_shadow_quality(light_id, resolution);   /* kept for compatibility */
     g3d_renderer_set_shadow_resolution((uint32_t)resolution);
     return 1;
 }
 
-/* OBSOLETA: no hacia nada (stub). La proyeccion de la camara se controla con
-   G3D_CAMERA_SET_FOV. Se mantiene para no romper programas que la llamen. */
+/* OBSOLETE: did nothing (stub). The camera projection is controlled with
+   G3D_CAMERA_SET_FOV. Kept so programs that call it do not break. */
 int64_t g3d_camera_set_projection(int64_t camera_id, int64_t projection_type) { return 1; }
 int64_t g3d_camera_set_fov(int64_t camera_id, float fov) {
     G3DCamera *cam = g3d_bgd_camera_get((int)camera_id);
     if (!cam)
         return 0;
-    /* conserva los planos de recorte de la camara (G3D_CAMERA_SET_CLIP): antes se reponian 0,1 y 1000 en cada llamada
-       y todo lo que pasara de 1 km desaparecia (montanas que "se iban dibujando" al acercarse) */
+    /* keeps the camera clip planes (G3D_CAMERA_SET_CLIP): it used to reset them to 0,1 and 1000 on every call
+       and everything beyond 1 km disappeared (mountains that "drew themselves in" as you got closer) */
     g3d_camera_set_perspective(cam, fov, 16.0f / 9.0f, cam->near_plane, cam->far_plane);
     return 1;
 }
@@ -1721,15 +1721,14 @@ int64_t g3d_camera_set_clip(int64_t camera_id, float near_d, float far_d) {
 /* ---- physics: collision + character controller ---- */
 
 
-/* La colision del modelo entero: exacta (fija) o su envolvente (se mueve).
-   Ambas son solo-Jolt (implementadas en libmod_3d_jolt.cpp); con USE_JOLT
-   apagado (hoy PS5, mientras se porta Jolt por separado) no hay a que
-   llamar, asi que degradan a "no se pudo" en vez de dejar sin definir. */
-/* ---- Deshacer una escena para montar otra ----
-   Estas cuatro existian en C pero no estaban en la lista de BennuGD2, asi que un
-   juego que cambia de mapa no podia soltar la vegetacion, las zonas pintadas, los
-   manantiales ni los personajes de la anterior: se quedaban puestos encima de la
-   nueva. */
+/* The collision of the whole model: exact (static) or its hull (moving).
+   Both are Jolt-only (implemented in libmod_3d_jolt.cpp); with USE_JOLT off
+   there is nothing to call, so they degrade to "could not" instead of leaving
+   the symbol undefined. */
+/* ---- Undoing a scene to build another ----
+   These four existed in C but were not in the BennuGD2 list, so a game that
+   changes map could not release the vegetation, painted zones, springs or
+   characters of the previous one: they stayed on top of the new one. */
 
 
 /* ---- raycast vehicle ---- */
@@ -1738,6 +1737,6 @@ int64_t g3d_camera_set_clip(int64_t camera_id, float near_d, float far_d) {
 /* ---- rigid bodies ---- */
 
 
-/* ---- Carreteras (libmod_3d_road.c): solo por donde se puede circular ---- */
+/* ---- Roads (libmod_3d_road.c): only where vehicles can drive ---- */
 
 

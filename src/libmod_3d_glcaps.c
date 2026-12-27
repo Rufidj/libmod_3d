@@ -156,7 +156,7 @@ static void glcaps_detect(void) {
         g_caps.npot            = (v >= 200);
     }
 
-    /* pruebas: G3D_GL_SIN_COMPUTE=1 deja el GL de escritorio como WebGL2 (sin compute ni teselacion: tier MID) */
+    /* testing: G3D_GL_SIN_COMPUTE=1 makes desktop GL behave like WebGL2 (no compute nor tessellation: MID tier) */
     if (getenv("G3D_GL_SIN_COMPUTE")) { g_caps.compute = 0; g_caps.tessellation = 0; g_caps.geometry_shader = 0; }
 
     /* Compute needs image load/store to write its results anywhere useful. */
@@ -196,8 +196,8 @@ static void glcaps_detect(void) {
     g_caps_valid = 1;
 }
 
-/* Backend Vulkan: las capacidades no se leen de GL (no hay contexto). Tier MID mientras compute/teselacion no esten en el
-   backend (el agua y demas usan sus rutas sin compute). */
+/* Vulkan backend: the capabilities are not read from GL (there is no context). MID tier while compute/tessellation are
+   not in the backend (water and the rest use their paths without compute). */
 void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellation) {
     memset(&g_caps, 0, sizeof(g_caps));
     g_caps.major = 4; g_caps.minor = 6; g_caps.compute = compute; g_caps.tessellation = tessellation;
@@ -209,7 +209,7 @@ void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellatio
     g_caps_valid = 1;
 }
 
-/* Con el backend Vulkan (lo elige libbggfx al abrir la pantalla) no hay contexto GL que consultar. */
+/* With the Vulkan backend (chosen by libbggfx when it opens the screen) there is no GL context to query. */
 static int caps_vulkan(void) {
     if (rhi_backend_current() != RHI_BACKEND_VULKAN) return 0;
 #ifdef G3D_HAVE_VULKAN
@@ -224,8 +224,8 @@ const G3DGLCaps *g3d_glcaps(void) {
     return &g_caps;
 }
 
-/* 1 = grafica integrada (o por software): la que comparte la memoria con el procesador y rinde una fraccion de una
-   dedicada. Vulkan lo dice; con OpenGL (y WebGL) se deduce del nombre. Sirve para elegir una calidad baja de entrada. */
+/* 1 = integrated (or software) GPU: the one that shares memory with the CPU and performs at a fraction of a dedicated
+   one. Vulkan says so; with OpenGL (and WebGL) it is deduced from the name. Used to choose a low starting quality. */
 int g3d_gpu_is_integrated(void) {
 #ifdef G3D_HAVE_VULKAN
     if (rhi_backend_current() == RHI_BACKEND_VULKAN) {
@@ -239,7 +239,7 @@ int g3d_gpu_is_integrated(void) {
     static const char *integ[] = { "intel", "llvmpipe", "lavapipe", "softpipe", "swiftshader", "software", "mali", "adreno",
         "powervr", "videocore", "apple", "radeon(tm) graphics", "radeon graphics", "radeon vega", "vega 3", "vega 6", "vega 8",
         "vega 10", "vega 11", "radeon 610m", "radeon 660m", "radeon 680m", "radeon 760m", "radeon 780m", "radeon 880m", "radeon 890m", NULL };
-    for (int k = 0; integ[k]; k++) if (strstr(n, integ[k]) && !strstr(n, "arc")) return 1;   /* Intel Arc es dedicada */
+    for (int k = 0; integ[k]; k++) if (strstr(n, integ[k]) && !strstr(n, "arc")) return 1;   /* Intel Arc is dedicated */
     return 0;
 }
 

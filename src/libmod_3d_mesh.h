@@ -74,8 +74,8 @@ typedef struct {
     uint32_t vbo;               /* Vertex Buffer Object */
     uint32_t ebo;               /* Element Buffer Object */
     int gpu_uploaded;           /* 1 if VAO/VBO/EBO are uploaded to GPU */
-    /* RHI (libmod_3d_rhi.h): los recursos reales. vao/vbo/ebo de arriba son un ESPEJO TRANSITORIO de los ids GL para el
-       codigo que aun usa GL directo (renderer, instance, ...); se borrara cuando esos llamantes migren al RHI. */
+    /* RHI (libmod_3d_rhi.h): the real resources. vao/vbo/ebo above are a TRANSIENT MIRROR of the GL ids for the code
+       that still uses GL directly (renderer, instance, ...); it will be removed when those callers move to the RHI. */
     rhi_buffer *rhi_vb;
     rhi_buffer *rhi_ib;
     rhi_geometry *rhi_geo;
@@ -96,44 +96,44 @@ typedef struct {
 
     /* Skinning (CPU). All NULL / 0 when the mesh is not skinned. */
     int skinned;
-    int piel_lista;             /* PS Vita: ya se ha movido alguna vez (la primera se hace sin hilos) */
+    int piel_lista;             /* PS Vita: it has already been moved once (the first time is done without threads) */
     float *bind_pos;            /* vertex_count*3 — raw bind positions */
     float *bind_nrm;            /* vertex_count*3 — raw bind normals */
     uint16_t *vjoints;          /* vertex_count*4 — joint indices (skin-relative) */
     float *vweights;            /* vertex_count*4 — joint weights */
-    /* Skinning por GPU (libmod_3d_anim.c / renderer): la malla se sube UNA vez en su pose de reposo con huesos y pesos
-       (skin_vb, 64 bytes por vertice) y el shader la deforma con las matrices del modelo; la CPU ya no mueve vertices.
-       skin_model = el modelo cuyas matrices la mueven; skin_gpu = 1 si su ultima pose se hizo asi (0 = vertices de CPU). */
+    /* GPU skinning (libmod_3d_anim.c / renderer): the mesh is uploaded ONCE in its rest pose with bones and weights
+       (skin_vb, 64 bytes per vertex) and the shader deforms it with the model matrices; the CPU no longer moves vertices.
+       skin_model = the model whose matrices move it; skin_gpu = 1 if its last pose was done that way (0 = CPU vertices). */
     void *skin_model;
     int skin_gpu;
     rhi_buffer *skin_vb;
     rhi_geometry *skin_geo, *skin_geo_pos;
-    float *skin_jrad;           /* por hueso: radio de los vertices que mueve (caja de recorte sin tocar vertices) */
+    float *skin_jrad;           /* per bone: radius of the vertices it moves (culling box without touching vertices) */
 
     /* Node animation (non-skinned TRS). >=0 means this submesh is one animated
        glTF node kept in LOCAL space: the renderer multiplies the entity matrix
        by model->node_global[anim_node] (+ skin_offset) each frame, so the part
        moves with its node's animation (awnings, fans, doors...). -1 = static. */
     int anim_node;
-    /* Solo en las submallas animadas (anim_node >= 0): posiciones de sus vertices en la pose de REPOSO, ya en el
-       espacio del modelo (transform del nodo + el mismo recentrado que la geometria estatica), vertex_count*3.
-       La colision estatica (g3d_physics_submesh_geom) usa esta copia: los vertices de la malla estan en el espacio
-       LOCAL del nodo y, usados tal cual, apilaban la colision de todas las piezas animadas en el origen del modelo. */
+    /* Only in animated submeshes (anim_node >= 0): positions of their vertices in the REST pose, already in model space
+       (node transform + the same recentering as the static geometry), vertex_count*3. The static collision
+       (g3d_physics_submesh_geom) uses this copy: the mesh vertices are in the node's LOCAL space and, used as they
+       are, piled the collision of all the animated pieces at the model origin. */
     float *phys_pos;
 
     void *lod;                  /* auto-generated low-poly copy (lazy); for entity LOD */
-    /* PS Vita: trozo de un mapa grande que solo esta en la memoria grafica mientras la camara anda cerca (sectores) */
+    /* PS Vita: chunk of a big map that is only in GPU memory while the camera is near (sectors) */
     unsigned char sector;
-    unsigned int ultimo_uso;    /* ultimo fotograma en el que estuvo a tiro */
-    /* Trazado de rayos (libmod_3d_rt.c): su BLAS (rhi_blas*, Vulkan) y el fotograma en que se reajusto (piel) */
+    unsigned int ultimo_uso;    /* last frame in which it was within reach */
+    /* Ray tracing (libmod_3d_rt.c): its BLAS (rhi_blas*, Vulkan) and the frame in which it was refit (skin) */
     void *rt_blas;
-    /* Luz propia del material (glTF emissiveFactor x emissiveStrength, lineal): farolas, letreros, neones. 0 = no brilla */
+    /* Emissive light of the material (glTF emissiveFactor x emissiveStrength, linear): street lamps, signs, neons. 0 = does not glow */
     float emissive[3];
-    /* Material pulido del glTF (hielo, cristal, acero): gloss[0] = rugosidad, gloss[1] = metal; gloss[0] = 0 = mate
-       (la geometria de los mapas se pinta mate salvo esto: con trazado de rayos refleja la escena) */
+    /* Polished glTF material (ice, glass, steel): gloss[0] = roughness, gloss[1] = metalness; gloss[0] = 0 = matte
+       (map geometry is drawn matte except for this: with ray tracing it reflects the scene) */
     float gloss[2];
-    /* Luces automaticas (libmod_3d_light.c): una luz puntual por cada pieza compacta que brilla (bombilla de farola...);
-       auto_l = auto_n * 7 floats (x, y, z locales, r, g, b, fuerza); auto_n 0 y auto_l NULL = sin calcular; -1 = sin luces */
+    /* Automatic lights (libmod_3d_light.c): one point light per compact glowing piece (street lamp bulb...);
+       auto_l = auto_n * 7 floats (local x, y, z, r, g, b, strength); auto_n 0 and auto_l NULL = not computed; -1 = no lights */
     int auto_n;
     float *auto_l;
     unsigned int rt_stamp;
@@ -160,9 +160,9 @@ typedef struct {
     void **mesh_normal;      /* per-submesh normal / metallic / roughness maps (NULL if none) */
     void **mesh_metallic;
     void **mesh_roughness;
-    void **mesh_height;      /* per-submesh: mapa de alturas para el relieve por paralaje (NULL si ninguno) */
-    void **mesh_splat;       /* per-submesh: G3DSplatSet* de G3D_MODEL_SET_MATERIAL_SPLAT (NULL si ninguno) */
-    float *mesh_parallax;    /* per-submesh: profundidad del relieve (0 = sin relieve) */
+    void **mesh_height;      /* per-submesh: height map for parallax relief (NULL if none) */
+    void **mesh_splat;       /* per-submesh: G3DSplatSet* from G3D_MODEL_SET_MATERIAL_SPLAT (NULL if none) */
+    float *mesh_parallax;    /* per-submesh: relief depth (0 = no relief) */
     unsigned char *submesh_water;  /* per-submesh: 1 if this room is a TR water room (NULL if N/A) */
 
     /* ---- Skeletal animation (glTF) ---- */
@@ -198,12 +198,12 @@ typedef struct {
     float aabb_min[3];          /* Model bounding box min */
     float aabb_max[3];          /* Model bounding box max */
 
-    /* malla unica simplificada para el LOD lejano de G3D_MODEL_SPAWN: se fabrica una vez y la comparten las copias */
+    /* single simplified mesh for the far LOD of G3D_MODEL_SPAWN: built once and shared by the copies */
     G3DMesh *spawn_lod;
     float spawn_lod_s, spawn_lod_rgb[3];
 
-    /* fuegos marcados en el glTF: nodos VACIOS cuyo nombre lleva fuego/fire/flame/hoguera/fogata.
-       G3D_MODEL_SPAWN enciende uno en cada punto (x,y,z,tamano por punto, en espacio del modelo). */
+    /* fires marked in the glTF: EMPTY nodes whose name contains fuego/fire/flame/hoguera/fogata.
+       G3D_MODEL_SPAWN lights one at each point (x,y,z,size per point, in model space). */
     int fire_n;
     float *fire_pts;
 } G3DModel;
@@ -223,10 +223,10 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh);
 
 /* Re-upload vertex data to an already-uploaded mesh (after CPU edits) */
 void g3d_mesh_update_gpu(G3DMesh *mesh);
-/* Skinning por GPU: geometria de la malla en reposo con huesos y pesos (atributos 0,1,2,7,8; solo_pos = sin normal ni uv,
-   para sombras). NULL si la malla no tiene piel o no se pudo crear. */
+/* GPU skinning: geometry of the mesh at rest with bones and weights (attributes 0,1,2,7,8; solo_pos = no normal nor uv,
+   for shadows). NULL if the mesh has no skin or it could not be created. */
 rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos);
-/* Maximo de huesos que deforma el shader (un modelo con mas sigue moviendose en la CPU) */
+/* Maximum number of bones the shader deforms (a model with more keeps moving on the CPU) */
 #if defined(__PROSPERO__) || defined(G3D_PS5_SHADERS)
 #define G3D_SKIN_MAX_BONES 60
 #else

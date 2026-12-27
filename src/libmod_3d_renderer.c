@@ -8,7 +8,7 @@
 #define VITA_SHADOW_SIZE 1024
 #endif
 /* PS5: refresh shadow maps every 2nd frame by default (same look at 50+ fps, ~3 fps cheaper); desktop: every frame. */
-/* PS Vita: cada fotograma. A 20-30 fps, saltarse uno deja la sombra de un kart mas de un metro atras: parpadea. */
+/* PS Vita: every frame. At 20-30 fps, skipping one leaves a kart's shadow more than a meter behind: it flickers. */
 #if defined(__PROSPERO__)
 #define G3D_SHADOW_EVERY_DEFAULT 2
 #else
@@ -17,8 +17,8 @@
 static int g3d_dev_cfg(const char *key, int def);
 static float g_fog_sky;               /* G3D_SET_FOG_SKY (definida junto a g3d_renderer_set_fog) */
 static void fog_apply_sky(void);
-static int g_renderer_phong_rt;   /* phong_shader con trazado de rayos (libmod_3d_rt.c): 1 = sombras, 2 = y reflejos */
-static int volfog_wants_shadow(void);   /* la niebla volumetrica lee el mapa de sombras del sol */
+static int g_renderer_phong_rt;   /* phong_shader with ray tracing (libmod_3d_rt.c): 1 = shadows, 2 = and reflections */
+static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shadow map */
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_water_wake.h"
@@ -70,7 +70,7 @@ int rhi_vk_screen_flip_h(void);
 #ifdef VITA
 #include "libmod_ray_vita_gl.h"
 #elif defined(_WIN32)
-/* Windows (MSYS2): opengl32 solo exporta GL 1.1; GLEW carga las entradas GL 2.0+ */
+/* Windows (MSYS2): opengl32 only exports GL 1.1; GLEW loads the GL 2.0+ entry points */
 #include <GL/glew.h>
 #else
 /* GL_GLEXT_PROTOTYPES: real prototypes for GL 2.0+ calls (glUniform*, VAO/FBO
@@ -91,13 +91,13 @@ int rhi_vk_screen_flip_h(void);
  */
 
 static G3DRenderer g_renderer = {0};
-/* Skinning por GPU (libmod_3d_anim.c): PBR y sombras con la malla deformada por los huesos. Se crean en el primer fotograma
-   (con el dispositivo ya listo); hasta entonces, o si no se pueden crear, las mallas con piel se mueven en la CPU. */
+/* GPU skinning (libmod_3d_anim.c): PBR and shadows with the mesh deformed by the bones. Created on the first frame
+   (with the device ready); until then, or if they cannot be created, skinned meshes move on the CPU. */
 static G3DShaderProgram *g_skin_phong, *g_skin_shadow;
-static G3DShaderProgram *g_skin_phong_rt;   /* el PBR con trazado de rayos para las mallas con piel (el modo de g_renderer_phong_rt) */
+static G3DShaderProgram *g_skin_phong_rt;   /* the ray traced PBR for skinned meshes (the mode of g_renderer_phong_rt) */
 static int g_skin_phong_rt_modo;
-static int g_skin_state = -1;      /* -1 sin probar, 0 no hay, 1 listos */
-/* con trazado de rayos hace falta ademas su variante con piel; sin ella las mallas con piel se mueven en la CPU */
+static int g_skin_state = -1;      /* -1 not tried, 0 none, 1 ready */
+/* with ray tracing its skinned variant is also needed; without it skinned meshes move on the CPU */
 int g3d_renderer_gpu_skin_ok(void) { return g_skin_state == 1 && (!g_renderer_phong_rt || g_skin_phong_rt); }
 static void skin_shaders_try(void) {
     if (g_skin_state >= 0) return;
@@ -115,17 +115,17 @@ static void skin_shaders_try(void) {
     } else g3d_log(G3D_LOG_INFO, "GPU skinning ready (up to %d bones)\n", G3D_SKIN_MAX_BONES);
 #endif
 }
-/* La malla se dibuja deformada en la GPU: devuelve su modelo (huesos) o NULL */
+/* The mesh is drawn deformed on the GPU: returns its model (bones) or NULL */
 static G3DModel *skin_gpu_model(const G3DMesh *m) {
     if (!m || !m->skin_gpu || !m->skin_model || g_skin_state != 1 || (g_renderer_phong_rt && !g_skin_phong_rt)) return NULL;
     return (G3DModel *)m->skin_model;
 }
-/* Para los vectores de movimiento: el modelo con piel aunque se deforme en la CPU (con trazado de rayos), porque la pasada
-   de velocidad deforma en la GPU la malla en reposo con las mismas matrices y da la misma posicion */
+/* For motion vectors: the skinned model even if it is deformed on the CPU (with ray tracing), because the velocity pass
+   deforms the rest mesh on the GPU with the same matrices and gives the same position */
 static G3DModel *skin_motion_model(const G3DMesh *m) {
     if (!m || !m->skinned || !m->skin_model || !m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights) return NULL;
     const G3DModel *mo = (const G3DModel *)m->skin_model;
-    if (mo->joint_count <= 0 || mo->joint_count > G3D_SKIN_MAX_BONES) return NULL;   /* mas huesos de los que caben: sin vector propio */
+    if (mo->joint_count <= 0 || mo->joint_count > G3D_SKIN_MAX_BONES) return NULL;   /* more bones than fit: no vector of its own */
     return (G3DModel *)m->skin_model;
 }
 static void skin_set_bones(G3DShaderProgram *sh, const G3DModel *mo) {
@@ -135,11 +135,11 @@ static void skin_set_bones(G3DShaderProgram *sh, const G3DModel *mo) {
     g3d_shader_set_vec3(sh, "uSkinOffset", vec3_make(mo->skin_offset[0], mo->skin_offset[1], mo->skin_offset[2]));
 }
 #ifdef __vita__
-static G3DShaderProgram *g_vita_recorte = NULL;   /* texturas con huecos, ver libmod_3d_shader.c */
-static G3DShaderProgram *g_vita_faro[2];           /* con faros: [0] normal, [1] con huecos */
-/* las luces del fotograma que usa la Vita: el foco mas fuerte (los faros del kart propio) y el resplandor que lo acompana */
+static G3DShaderProgram *g_vita_recorte = NULL;   /* textures with holes, see libmod_3d_shader.c */
+static G3DShaderProgram *g_vita_faro[2];           /* with headlights: [0] normal, [1] with holes */
+/* the frame lights the Vita uses: the strongest spotlight (the player's kart headlights) and the glow that goes with it */
 static struct { unsigned int gen; int faro, sin_sombra; float pos[3], dir[3], col[3], halo[4], halocol[3]; } g_vita_luz;
-static unsigned int g_vita_gen = 1;   /* fotograma, para la ruta corta de dibujo */
+static unsigned int g_vita_gen = 1;   /* frame, for the short drawing path */
 #endif
 
 /* ============================================================================
@@ -149,8 +149,8 @@ static unsigned int g_vita_gen = 1;   /* fotograma, para la ruta corta de dibujo
 
 void g3d_probe_variants(const char *when);
 #if !defined(VITA) && !defined(__vita__)
-/* Mapas de sombra de los focos (hasta 4 antorchas), del mismo tamano que el del sol. Con G3D_SPOT_ARRAY es una sola textura de
-   4 capas y un target-vista por capa. */
+/* Shadow maps of the spotlights (up to 4 torches), the same size as the sun's. With G3D_SPOT_ARRAY it is a single
+   4-layer texture and one target-view per layer. */
 static void create_spot_shadow_targets(void) {
     uint32_t sz = g_renderer.shadow_map_width;
 #ifdef G3D_SPOT_ARRAY
@@ -199,9 +199,10 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
     { extern const rhi_backend_ops rhi_gl_ops; rhi_register_backend(RHI_BACKEND_GL, &rhi_gl_ops); }
 
 #if defined(_WIN32) && !defined(VITA)
-    /* Carga las entradas GL modernas (el contexto ya es actual en este punto). */
-    /* Con Vulkan no hay contexto GL y GLEW dejaria NULL las entradas GL 2.0+; aun quedan llamadas GL sueltas (glActiveTexture...)
-       que en Linux no hacen nada sin contexto, pero aqui saltarian a NULL. Un contexto GL oculto las deja igual de inofensivas. */
+    /* Loads the modern GL entry points (the context is current at this point). */
+    /* With Vulkan there is no GL context and GLEW would leave the GL 2.0+ entry points NULL; there are still loose GL calls
+       (glActiveTexture...) that on Linux do nothing without a context, but here they would jump to NULL. A hidden GL
+       context makes them just as harmless. */
     if (!SDL_GL_GetCurrentContext()) {
         SDL_Window *gw = SDL_CreateWindow("g3d-gl", 0, 0, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
         SDL_GLContext gc = gw ? SDL_GL_CreateContext(gw) : NULL;
@@ -247,8 +248,8 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
 #ifdef __vita__
     glGenFramebuffers(1, &g_renderer.shadow_framebuffer);
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.shadow_framebuffer));
-    /* PS Vita (vitaGL): sin texturas de profundidad. Una sola cascada de 1024: la profundidad va empaquetada en una textura
-       RGBA8 (la escribe el shader de sombras de vita/gl_vita.c) y la prueba de profundidad usa un renderbuffer. */
+    /* PS Vita (vitaGL): no depth textures. A single 1024 cascade: depth is packed into an RGBA8 texture (written by the
+       shadow shader of vita/gl_vita.c) and the depth test uses a renderbuffer. */
     glGenTextures(1, &g_renderer.shadow_texture);
     glBindTexture(GL_TEXTURE_2D, g_renderer.shadow_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VITA_SHADOW_SIZE, VITA_SHADOW_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -268,12 +269,12 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
         rhi_gl_target_bind_raw((uint32_t)(0));
     }
 #else
-    /* Mapa de sombras direccional (atlas: cascada cercana + lejana), solo profundidad */
+    /* Directional shadow map (atlas: near + far cascade), depth only */
     {
         rhi_target_desc td = {0};
         td.width = g_renderer.shadow_map_width + g_renderer.shadow_map_width / 2; td.height = g_renderer.shadow_map_height;
         td.color_format = RHI_FMT_D32F;
-        td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_BORDER_WHITE;     /* fuera del frustum de luz: profundidad 1.0 (iluminado) */
+        td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_BORDER_WHITE;     /* outside the light frustum: depth 1.0 (lit) */
         g_renderer.shadow_rt = rhi_target_create(&td);
         if (!g_renderer.shadow_rt) g3d_log(G3D_LOG_ERROR, "Shadow framebuffer incomplete\n");
         else {
@@ -345,7 +346,7 @@ int g3d_renderer_init(uint32_t width, uint32_t height) {
 #ifndef VITA
     { int mt_ = g3d_dev_cfg("maxtier", -1); if (mt_ >= 0) g3d_glcaps_set_max_tier(mt_); }
 #ifdef __PROSPERO__
-    /* PS5: la oclusion por consultas costaba 3-8 ms por fotograma (la GPU ya va justa) y no compensa; occlusion=1 en g3d.cfg la activa */
+    /* PS5: query-based occlusion cost 3-8 ms per frame (the GPU is already tight) and does not pay off; occlusion=1 in g3d.cfg turns it on */
     g3d_occlusion_set_enabled(g3d_dev_cfg("occlusion", 0));
 #endif
     if (g3d_dev_cfg("renderscale_pct", 0)) g3d_renderer_set_render_scale(g3d_dev_cfg("renderscale_pct", 0) / 100.0f);
@@ -406,12 +407,12 @@ void g3d_renderer_shutdown(void) {
    ============================================================================
  */
 
-/* La camara activa, para quien la necesite fuera del renderer (los sprites la
-   usan para saber desde donde se les mira). */
+/* The active camera, for whoever needs it outside the renderer (sprites use it
+   to know where they are seen from). */
 G3DCamera *g3d_renderer_get_camera(void) { return g_renderer.active_camera; }
 
-/* La luz ambiental de la escena, para quien la necesite fuera del renderer (los
-   sprites la usan para no ir siempre a pleno brillo). */
+/* The ambient light of the scene, for whoever needs it outside the renderer
+   (sprites use it so they are not always at full brightness). */
 void g3d_renderer_get_ambient(float *rgb, float *intensity) {
     if (rgb) {
         rgb[0] = g_renderer.ambient_color[0];
@@ -525,7 +526,7 @@ void g3d_renderer_enable_shadows(int enabled, uint32_t resolution) {
     if (g3d_dev_cfg("noshadow", 0)) enabled = 0;
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
 #ifdef __PROSPERO__
-    if (resolution > 2048 && !g3d_dev_cfg("shadow_res", 0)) resolution = 2048;   /* PS5: 4096 son 4 mapas de focos + el del sol de 4096^2 cada fotograma: demasiado */
+    if (resolution > 2048 && !g3d_dev_cfg("shadow_res", 0)) resolution = 2048;   /* PS5: 4096 means 4 spotlight maps + the sun's at 4096^2 every frame: too much */
 #endif
 #ifdef __vita__
     resolution = VITA_SHADOW_SIZE;
@@ -540,11 +541,11 @@ void g3d_renderer_set_shadows(int enabled) {
     g_renderer.shadow_enabled = enabled;
 }
 
-/* Cambia la resolucion del shadow map direccional (y la de los focos, que va
-   ligada). El motor arranca en 1024 —barato pero se ven los dientes cuando la
-   sombra cubre mucho terreno—; subirlo a 2048/4096 las afina. La textura ya es de
-   almacenamiento mutable (se creo con glTexImage2D), asi que basta reasignarla al
-   nuevo tamano; el framebuffer sigue apuntando a la misma id. */
+/* Changes the resolution of the directional shadow map (and the spotlights', which
+   is tied to it). The engine starts at 1024 (cheap, but the teeth show when the
+   shadow covers a lot of terrain); raising it to 2048/4096 sharpens them. The
+   texture is already mutable storage (created with glTexImage2D), so reallocating
+   it at the new size is enough; the framebuffer keeps pointing to the same id. */
 void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
 #ifdef __PROSPERO__
@@ -560,17 +561,17 @@ void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
     g_renderer.shadow_map_height = resolution;
 #ifndef VITA
     if (!g_renderer.initialized) return;
-    /* se recrean los destinos con el nuevo tamano (en Vulkan las imagenes son inmutables) */
+    /* the targets are recreated with the new size (on Vulkan images are immutable) */
     rhi_target_destroy(g_renderer.shadow_rt);
     {
         rhi_target_desc td = {0};
-        td.width = resolution + resolution / 2; td.height = resolution;     /* atlas de dos cascadas */
+        td.width = resolution + resolution / 2; td.height = resolution;     /* two-cascade atlas */
         td.color_format = RHI_FMT_D32F; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_BORDER_WHITE;
         g_renderer.shadow_rt = rhi_target_create(&td);
         g_renderer.shadow_framebuffer = rhi_gl_target_fbo(g_renderer.shadow_rt);
         g_renderer.shadow_texture = rhi_gl_texture_id(rhi_target_color(g_renderer.shadow_rt));
     }
-#if !defined(__vita__)                                   /* en Vita no hay sombras de focos (ver create_spot_shadow_targets) */
+#if !defined(__vita__)                                   /* on Vita there are no spotlight shadows (see create_spot_shadow_targets) */
     destroy_spot_shadow_targets();
     create_spot_shadow_targets();
 #endif
@@ -605,7 +606,7 @@ void g3d_renderer_set_backface_cull(int enabled) { g_backface_cull = enabled ? 1
 /* Opacity + RGB tint for the mesh currently being drawn (set per entity by the
    forward pass; read by render_mesh -> uOpacity / uEntityColor). */
 static float g_draw_opacity = 1.0f;
-static float g_draw_snow = 1.0f;     /* nieve de la entidad que se dibuja (G3D_ENTITY_SET_SNOW) */
+static float g_draw_snow = 1.0f;     /* snow of the entity being drawn (G3D_ENTITY_SET_SNOW) */
 static float g_draw_tint[3] = { 1.0f, 1.0f, 1.0f };
 
 /* A real blend mode (anything except NONE/NORMAL/DISABLED) must go through the
@@ -615,7 +616,7 @@ static int blend_is_special(int mode) {
              mode == G3D_BLEND_DISABLED);
 }
 #ifndef VITA
-/* Los modos de mezcla de los procesos llegan como enums GL crudos (custom_blendmode): se traducen a los del RHI. */
+/* The blend modes of the processes arrive as raw GL enums (custom_blendmode): translated to the RHI's. */
 static rhi_blend_factor gl_to_bf(int e) {
     switch (e) {
         case GL_ZERO: return RHI_BF_ZERO;                       case GL_ONE: return RHI_BF_ONE;
@@ -699,7 +700,7 @@ void g3d_renderer_begin_frame(void) {
 #ifndef VITA
     /* Refresh the IBL environment before binding our targets (it captures the
        sky into its own FBO). No-op unless the sky changed. */
-    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_inicio");
+    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_start");
         g3d_ibl_update();
         g3d_prof_mark_pub("r_bf_ibl"); }
 
@@ -722,7 +723,7 @@ void g3d_renderer_begin_frame(void) {
     /* SDL_gpu leaves GL state that breaks raw rendering: scissor test may be
        enabled (clipping everything), clear color/masks may be changed. Reset
        the state we depend on every frame. */
-    rhi_state_sync();      /* el 2D (SDL_gpu) toco el estado: se relee el real antes de seguir con el seguimiento del RHI */
+    rhi_state_sync();      /* the 2D (SDL_gpu) touched the state: the real one is read again before going on with the RHI tracking */
     rhi_set_scissor(0, 0, 0, 0, 0);
     rhi_set_color_write(1);
     rhi_set_depth_write(1);
@@ -737,7 +738,7 @@ void g3d_renderer_begin_frame(void) {
         rhi_set_cull(RHI_CULL_NONE);
     }
 
-    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_destinos"); }
+    {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_targets"); }
     /* Re-apply our clear color (SDL_gpu may have reset it) and clear */
     rhi_clear(RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, g_renderer.clear_color[0], g_renderer.clear_color[1],
                  g_renderer.clear_color[2], g_renderer.clear_color[3]);
@@ -753,23 +754,23 @@ void g3d_renderer_begin_frame(void) {
     g_renderer.entities_culled = 0;
 }
 
-/* ---- SOMBRA DEL SOL EN DOS CASCADAS (atlas) ----
-   El mapa de sombras es una sola textura de ancho 1,5 W por alto H (W = shadow_map_width):
-     - cascada CERCANA: ocupa x 0..W, y 0..H     (SHADOW_NEAR_EXTENT m de radio: nitida, alrededor de la camara)
-     - cascada LEJANA:  ocupa x W..1,5W, y 0..H/2 (SHADOW_FAR_EXTENT m de radio: sombras de lejos sin que aparezcan de golpe)
-   Los shaders eligen cascada por la distancia a la camara, las mezclan en el borde y desvanecen la lejana en su limite.
-   Cada cascada centra su ventana en un multiplo del texel (sin parpadeo al mover la camara). La lejana se redibuja cada
-   2 fotogramas (casi no cambia). */
+/* ---- SUN SHADOW IN TWO CASCADES (atlas) ----
+   The shadow map is a single texture 1.5 W wide by H high (W = shadow_map_width):
+     - NEAR cascade: takes x 0..W, y 0..H     (SHADOW_NEAR_EXTENT m radius: sharp, around the camera)
+     - FAR cascade:  takes x W..1.5W, y 0..H/2 (SHADOW_FAR_EXTENT m radius: distant shadows without popping in)
+   The shaders choose the cascade by distance to the camera, blend them at the border and fade the far one at its limit.
+   Each cascade centers its window on a multiple of the texel (no flicker when the camera moves). The far one is redrawn
+   every 2 frames (it barely changes). */
 #ifdef __vita__
-#define SHADOW_NEAR_EXTENT 24.0f                             /* una sola cascada: 48 m en 1024 = 5 cm por texel */
+#define SHADOW_NEAR_EXTENT 24.0f                             /* a single cascade: 48 m in 1024 = 5 cm per texel */
 #else
 #define SHADOW_NEAR_EXTENT 60.0f
 #endif
 #define SHADOW_FAR_EXTENT  300.0f
 #define SHADOW_DIST        120.0f
-/* Profundidad de la cascada lejana (a cada lado del centro, a lo largo de la luz). Con 120 m, como la cercana, y el sol bajo
-   (la luz casi horizontal) se recortaba lo que quedaba a mas de 120 m hacia el sol dentro de sus 300 m de ancho: las sombras de
-   las montanas aparecian de golpe al acercarse. Los sesgos del shader (calculateShadow) estan medidos para estas dos medidas. */
+/* Depth of the far cascade (on each side of the center, along the light). With 120 m, like the near one, and a low sun
+   (almost horizontal light) what was more than 120 m towards the sun within its 300 m width was clipped: mountain
+   shadows popped in as you got closer. The shader biases (calculateShadow) are measured for these two sizes. */
 #define SHADOW_FAR_DIST    300.0f
 
 #ifdef __vita__
@@ -793,7 +794,7 @@ static void vita_luces(void) {
     g_vita_luz.pos[0] = foco->position.x; g_vita_luz.pos[1] = foco->position.y; g_vita_luz.pos[2] = foco->position.z;
     g_vita_luz.dir[0] = d.x; g_vita_luz.dir[1] = d.y; g_vita_luz.dir[2] = d.z;
     for (int c = 0; c < 3; c++) g_vita_luz.col[c] = foco->color[c] * k;
-    /* el resplandor: la luz puntual encendida mas cercana al foco */
+    /* the glow: the lit point light closest to the spotlight */
     float mejor = 15.0f * 15.0f; G3DLight *halo = NULL;
     for (int i = 0; i < n; i++) {
         G3DLight *l = g3d_light_impl_get(ids[i]);
@@ -812,9 +813,9 @@ static void vita_luces(void) {
 uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_width + g_renderer.shadow_map_width / 2; }
 
 #ifndef VITA
-/* El volumen de la malla (esfera que envuelve su caja) toca la ventana de la cascada? lsm es ortografica.
-   En todas las plataformas: sin esto, en PC cada cascada dibujaba TODAS las entidades (un escenario troceado de 6 km y el
-   trafico: 7-8 ms de pasada de sombras). */
+/* Does the volume of the mesh (sphere enclosing its box) touch the cascade window? lsm is orthographic.
+   On every platform: without this, on PC each cascade drew ALL the entities (a 6 km chunked scenery and the traffic:
+   7-8 ms of shadow pass). */
 static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) {
     Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
     Vec3 c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
@@ -822,16 +823,16 @@ static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) 
     Vec3 d = vec3_sub(k, c);
     float r = sqrtf(vec3_dot(d, d)) / extent;
 #ifdef __vita__
-    if (r * extent > 25.0f) return 0;      /* trozos enormes (suelo, pista, montes): reciben sombra pero no la proyectan */
+    if (r * extent > 25.0f) return 0;      /* huge chunks (ground, track, hills): they receive shadows but do not cast them */
 #endif
     Vec3 p = mat4_transform_point(lsm, c);
     return fabsf(p.x) <= 1.0f + r && fabsf(p.y) <= 1.0f + r;
 }
 
-/* Dibuja la profundidad de la escena desde el sol en el rectangulo (vx, vy, vw, vh) del atlas, con una ventana de lado 2*extent. */
+/* Draws the scene depth from the sun into the rectangle (vx, vy, vw, vh) of the atlas, with a window 2*extent wide. */
 static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dist, int vx, int vy, int vw, int vh) {
     Vec3 up = (fabsf(dir.y) > 0.99f) ? vec3_make(0, 0, 1) : vec3_make(0, 1, 0);
-    /* centro ajustado a la rejilla de texels (en el plano perpendicular a la luz): la sombra no "nada" al mover la camara */
+    /* center snapped to the texel grid (in the plane perpendicular to the light): the shadow does not "swim" when the camera moves */
     Vec3 right = vec3_normalize(vec3_cross(dir, up));
     Vec3 upv = vec3_cross(right, dir);
     float texel = (2.0f * extent) / (float)vw;
@@ -854,7 +855,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
     rhi_set_depth_func(RHI_DEPTH_LEQUAL);
 #else
     rhi_set_scissor(1, vx, vy, vw, vh);
-    rhi_clear(RHI_CLEAR_DEPTH, 0, 0, 0, 0);                        /* solo la zona de esta cascada */
+    rhi_clear(RHI_CLEAR_DEPTH, 0, 0, 0, 0);                        /* only the zone of this cascade */
     rhi_set_scissor(0, 0, 0, 0, 0);
     rhi_set_depth_test(1);
     rhi_set_depth_func(RHI_DEPTH_LEQUAL);
@@ -868,9 +869,9 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
 
     int entity_count = 0;
     int *entities = g3d_scene_impl_get_entities(&entity_count);
-    if (g_renderer_phong_rt && !volfog_wants_shadow()) entity_count = 0;    /* con trazado de rayos las entidades dan sombra por rayos: aqui solo instancias y sprites (la niebla volumetrica si necesita el mapa entero) */
+    if (g_renderer_phong_rt && !volfog_wants_shadow()) entity_count = 0;    /* with ray tracing entities cast shadows by rays: here only instances and sprites (the volumetric fog does need the whole map) */
 #ifdef __vita__
-    int solo_marcadas = 0;                         /* con alguna entidad marcada (los karts), solo ellas dan sombra */
+    int solo_marcadas = 0;                         /* with some entity marked (the karts), only those cast shadows */
     for (int i = 0; i < entity_count && !solo_marcadas; i++) {
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (e && e->active && e->sombra_marcada) solo_marcadas = 1;
@@ -885,15 +886,15 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
             G3DEntity *padre = e->parent_id >= 0 ? g3d_entity_impl_get(e->parent_id) : NULL;
             if (!padre || !padre->sombra_marcada) continue;
         }
-        if (e->opacity < 0.8f) continue;           /* lo translucido (marcas de neumatico, humo) no hace sombra */
+        if (e->opacity < 0.8f) continue;           /* translucent things (tire marks, smoke) cast no shadow */
         if (((G3DMesh *)e->mesh)->sector && !((G3DMesh *)e->mesh)->gpu_uploaded) continue;
 #endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
-        if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* fuera de la ventana de sombra: ni se manda */
+        if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* outside the shadow window: not even submitted */
         G3DModel *smo = skin_gpu_model(m);
         rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
-        if (sg) {   /* con piel en la GPU: su shader, y luego se vuelve al normal */
+        if (sg) {   /* skinned on the GPU: its shader, then back to the normal one */
             g3d_shader_use(g_skin_shadow);
             g3d_shader_set_mat4(g_skin_shadow, "uLightSpaceMatrix", lsm);
             g3d_shader_set_mat4(g_skin_shadow, "uModel", world);
@@ -907,13 +908,13 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
     }
     rhi_geometry_unbind();
 #ifdef __vita__
-    return lsm;                                          /* instancias y sprites no escriben la profundidad empaquetada */
+    return lsm;                                          /* instances and sprites do not write the packed depth */
 #else
 
     /* Instanced vegetation/props also cast shadows */
     g3d_instances_render_depth(lsm);
-    /* Los sprites tambien proyectan sombra, con su mismo recorte alfa: es lo que
-       hace que un personaje dibujado se apoye de verdad en el suelo. */
+    /* Sprites cast shadows too, with the same alpha cutout: it is what makes a drawn
+       character really stand on the ground. */
     g3d_sprites_render_depth(lsm.m);
 
     rhi_set_depth_bias(0.0f, 0.0f);
@@ -933,7 +934,7 @@ void g3d_renderer_shadow_pass(void) {
         return;
 #ifdef __vita__
     vita_luces();
-    if (g_vita_luz.sin_sombra) return;          /* de noche o con tormenta la sombra casi no se ve: nos ahorramos la pasada */
+    if (g_vita_luz.sin_sombra) return;          /* at night or in a storm the shadow is barely visible: we save the pass */
 #endif
 
 #ifndef VITA
@@ -969,10 +970,10 @@ void g3d_renderer_shadow_pass(void) {
     g_renderer.light_space_matrix = shadow_render_cascade(dir, center, SHADOW_NEAR_EXTENT, SHADOW_DIST, 0, 0, W, H);
 #ifdef __vita__
     rhi_gl_target_bind_raw((uint32_t)(0));
-    return;                                           /* una sola cascada */
+    return;                                           /* a single cascade */
 #endif
     static unsigned int far_n = 0;
-    if (g3d_dev_cfg("far_every", 2) <= 1 || (far_n++ & 1) == 0 || far_n < 4)              /* la lejana, cada 2 fotogramas (y las primeras veces, para que exista) */
+    if (g3d_dev_cfg("far_every", 2) <= 1 || (far_n++ & 1) == 0 || far_n < 4)              /* the far one, every 2 frames (and the first times, so it exists) */
         g_renderer.light_space_matrix2 = shadow_render_cascade(dir, center, SHADOW_FAR_EXTENT, SHADOW_FAR_DIST, W, 0, W / 2, H / 2);
 #endif
 }
@@ -981,18 +982,18 @@ void g3d_renderer_shadow_pass(void) {
    can be tested for occlusion (moving shadows that follow the flashlight). */
 void g3d_renderer_spot_shadow_pass(void) {
 #ifdef __vita__
-    g_renderer.num_shadow_casters = 0;                       /* sin sombras de focos en Vita */
+    g_renderer.num_shadow_casters = 0;                       /* no spotlight shadows on Vita */
     return;
 #endif
     {   /* same for the torch/spot shadow maps (the caster list is kept between refreshes) */
         static unsigned int n_ = 0;
-        int ev_ = g3d_dev_cfg("spotshadow_every", 1)   /* siempre cada fotograma: el foco es un coche que se mueve, con el mapa viejo la sombra salta */;
+        int ev_ = g3d_dev_cfg("spotshadow_every", 1)   /* always every frame: the spotlight is a moving car, with the old map the shadow jumps */;
         if (ev_ > 1 && (n_++ % (unsigned)ev_)) return;
     }
     g_renderer.num_shadow_casters = 0;
     if (!g_renderer.initialized || !g_renderer.shadow_enabled)
         return;
-    if (g3d_dev_cfg("spot_off", 0)) return;      /* dev: sin sombras de focos (para aislar un fallo) */
+    if (g3d_dev_cfg("spot_off", 0)) return;      /* dev: no spotlight shadows (to isolate a bug) */
 
 #ifndef VITA
     int light_count = 0;
@@ -1005,7 +1006,7 @@ void g3d_renderer_spot_shadow_pass(void) {
     static int prev_caster[4] = { -1, -1, -1, -1 };
     int maxc = G3D_MAX_SC;
 #ifdef __PROSPERO__
-    maxc = g3d_dev_cfg("spot_casters", G3D_MAX_SC);     /* dev: limitar cuantos focos dan sombra */
+    maxc = g3d_dev_cfg("spot_casters", G3D_MAX_SC);     /* dev: limit how many spotlights cast shadows */
     if (maxc < 1) maxc = 1;
     if (maxc > G3D_MAX_SC) maxc = G3D_MAX_SC;
 #endif
@@ -1014,16 +1015,17 @@ void g3d_renderer_spot_shadow_pass(void) {
         if (!l || !l->active || l->intensity <= 0.0f) continue;
         if (l->type != G3D_LIGHT_TYPE_SPOT && l->type != G3D_LIGHT_TYPE_POINT) continue;
         float dd;
-        /* los focos van antes que los puntos, y entre si por cercania a la camara: asi el grupo de 4 que da sombra es estable
-           (en orden de lista, al encenderse los faros de varios karts en un tunel el grupo cambiaba de un fotograma a otro) */
+        /* spotlights go before point lights, and among themselves by closeness to the camera: so the group of 4 that casts
+           shadows is stable (in list order, when the headlights of several karts turned on in a tunnel the group changed from
+           one frame to the next) */
         { Vec3 v = vec3_sub(l->position, cam); dd = v.x*v.x + v.y*v.y + v.z*v.z; }
-        /* fuera de alcance: su luz no llega a nada cerca de la camara y su sombra no se veria (luces de un tunel a 1 km,
-           faros de coches lejanos); sin esto pagaba hasta 4 mapas de sombra por focos que no iluminan nada visible */
+        /* out of range: its light reaches nothing near the camera and its shadow would not be seen (tunnel lights 1 km away,
+           headlights of distant cars); without this it paid up to 4 shadow maps for spotlights that light nothing visible */
         { float alc = (l->range > 0.0f ? l->range : 30.0f) * 1.5f + 40.0f; if (dd > alc * alc) continue; }
-        /* histeresis: el que ya daba sombra se queda salvo que otro este mucho mas cerca (si no, al cruzarse dos karts
-           la sombra del tunel aparece y desaparece de golpe) */
+        /* hysteresis: the one already casting a shadow stays unless another is much closer (otherwise, when two karts cross,
+           the tunnel shadow appears and disappears at once) */
         for (int k = 0; k < G3D_MAX_SC; k++) if (prev_caster[k] == light_ids[i]) { dd *= 0.35f; break; }
-        if (l->type == G3D_LIGHT_TYPE_SPOT) dd -= 1.0e7f * (l->intensity + 1.0f);   /* los mas potentes primero (el faro del jugador), sin alternar con los rivales */
+        if (l->type == G3D_LIGHT_TYPE_SPOT) dd -= 1.0e7f * (l->intensity + 1.0f);   /* the most powerful first (the player's headlight), without alternating with the rivals */
         if (ncand < maxc) { cand_id[ncand] = light_ids[i]; cand_d[ncand] = dd; ncand++; }
         else {
             int worst = 0; for (int k = 1; k < maxc; k++) if (cand_d[k] > cand_d[worst]) worst = k;
@@ -1071,16 +1073,16 @@ void g3d_renderer_spot_shadow_pass(void) {
                 float dx = world.m[12] - eye.x, dz = world.m[14] - eye.z;
                 if (dx * dx + dz * dz < 9.0f) continue;   /* the torch that owns this light */
             }
-            {   /* fuera del alcance de la luz no puede dar sombra: ni se manda (antes solo en PS5; en PC cada foco volvia a
-                   dibujar la escena entera, varios ms por foco) */
+            {   /* out of the light's range it cannot cast a shadow: not even submitted (before only on PS5; on PC each spotlight
+                   drew the whole scene again, several ms per spotlight) */
                 Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
                 Vec3 mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
                 Vec3 mk = mat4_transform_point(world, hi);
                 Vec3 md = vec3_sub(mk, mc), ml = vec3_sub(mc, eye);
                 float mr = sqrtf(vec3_dot(md, md)), dist = sqrtf(vec3_dot(ml, ml));
                 if (dist - mr > range) continue;
-                /* y fuera del volumen de vision de la luz tampoco: no puede escribir nada en su mapa (lo que queda detras
-                   o a los lados de unos faros es la mitad de la escena) */
+                /* and outside the light's view volume either: it cannot write anything into its map (what is behind or to the
+                   sides of some headlights is half the scene) */
                 Vec3 pv = mat4_transform_point(view, mc);
                 float zf = -pv.z, tf = tanf(fov * 0.5f * 3.14159265f / 180.0f), margen = mr * sqrtf(1.0f + tf * tf);
                 if (zf + mr < 0.0f || fabsf(pv.x) > zf * tf + margen || fabsf(pv.y) > zf * tf + margen) continue;
@@ -1110,7 +1112,7 @@ void g3d_renderer_spot_shadow_pass(void) {
 
 uint32_t g3d_renderer_reflection_texture(void) { return g_renderer.refl_texture; }
 uint32_t g3d_renderer_scene_texture(void) { return g_renderer.scene_texture; }
-/* enlazar texturas del renderer sin exponer ids GL (en Vita no hay RHI: GL directo) */
+/* bind renderer textures without exposing GL ids (on Vita there is no RHI: direct GL) */
 static void bind_gl2d(uint32_t id, int unit) { glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(GL_TEXTURE_2D, id); }
 void g3d_renderer_bind_scene(int unit)       { if (g_renderer.scene_cap) rhi_texture_bind(g_renderer.scene_cap, unit); else bind_gl2d(g_renderer.scene_texture, unit); }
 void g3d_renderer_bind_scene_depth(int unit) { if (g_renderer.scene_depth_cap) rhi_texture_bind(g_renderer.scene_depth_cap, unit); else bind_gl2d(g_renderer.scene_depth_tex, unit); }
@@ -1150,8 +1152,8 @@ uint32_t g3d_renderer_capture_scene(void) {
     int cx, cy; uint32_t w, h;
     renderer_capture_rect(&cx, &cy, &w, &h);
     if (w == 0 || h == 0) return 0;
-    /* Copia el color actual (la escena opaca) a una textura. Con HDR activo el origen es RGBA16F: un destino RGB de 8 bits
-       obliga al driver de la PS5 a convertir por CPU (~140 ms/fotograma a 1080p); un RGBA16F es una copia de GPU. */
+    /* Copies the current color (the opaque scene) to a texture. With HDR on the source is RGBA16F: an 8-bit RGB target
+       forces the PS5 driver to convert on the CPU (~140 ms/frame at 1080p); an RGBA16F one is a GPU copy. */
     rhi_format cap_fmt = (g_renderer.hdr_active && g_renderer.hdr_ready && !g3d_dev_cfg("capfmt_rgb", 0)) ? RHI_FMT_RGBA16F : RHI_FMT_RGBA8;
     g_renderer.scene_cap = rhi_capture(g_renderer.scene_cap, cap_fmt, cx, cy, (int)w, (int)h);
     g_renderer.scene_texture = rhi_gl_texture_id(g_renderer.scene_cap);
@@ -1270,13 +1272,13 @@ static const char *hdr_resolve_frag =
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uHDR; uniform sampler2D uBloom; uniform sampler2D uAO; uniform sampler2D uExpTex; uniform sampler2D uLut;\n"
     "uniform float uExposure; uniform float uBloomAmt; uniform int uTonemap; uniform int uUseAO;\n"
-    "uniform float uFlipH;\n"   /* Vulkan: en la pantalla gl_FragCoord.y empieza arriba; uFlipH = alto de la pantalla lo devuelve al origen de GL */
+    "uniform float uFlipH;\n"   /* Vulkan: on the screen gl_FragCoord.y starts at the top; uFlipH = screen height brings it back to the GL origin */
     /* libmod_3d_post.c: uAE = (auto, compensacion, min, max); uGrade = (temperatura, tinte, contraste, saturacion);
        uLens = (vineta, grano, aberracion, tiempo); uLutP = (N, fuerza) */
     "uniform vec4 uAE; uniform vec4 uGrade; uniform vec4 uLens; uniform vec2 uLutP; uniform vec2 uOutSize;\n"
     "const vec3 LW = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
-    /* AgX (Troy Sobotka; ajuste polinomico de la curva base): luz lineal -> imagen ya codificada para pantalla */
+    /* AgX (Troy Sobotka; polynomial fit of the base curve): linear light -> image already encoded for the screen */
     "vec3 agxc(vec3 x){ vec3 x2 = x*x; vec3 x4 = x2*x2; return 15.5*x4*x2 - 40.14*x4*x + 31.96*x4 - 6.868*x2*x + 0.4298*x2 + 0.1191*x - 0.00232; }\n"
     "vec3 agx(vec3 v){\n"
     "  v = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051, 0.0784335999999992, 0.878468636469772, 0.0784336,\n"
@@ -1286,7 +1288,7 @@ static const char *hdr_resolve_frag =
     "  v = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438, -0.0980208811401368, 1.15190312990417, -0.0980434501171241,\n"
     "           -0.0990297440797205, -0.0989611768448433, 1.15107367264116) * v;\n"
     "  return clamp(v, 0.0, 1.0); }\n"
-    /* Khronos PBR Neutral: deja igual los colores por debajo de 0.76 y comprime solo las luces */
+    /* Khronos PBR Neutral: leaves colors below 0.76 unchanged and only compresses the highlights */
     "vec3 neutral(vec3 c){ float x = min(c.r, min(c.g, c.b)); c -= x < 0.08 ? x - 6.25*x*x : 0.04;\n"
     "  float pk = max(c.r, max(c.g, c.b)); if (pk < 0.76) return c;\n"
     "  float np = 1.0 - 0.0576 / (pk - 0.52); c *= np / pk;\n"
@@ -1297,7 +1299,7 @@ static const char *hdr_resolve_frag =
     "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb; if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);\n"   /* 1:1, no bilinear softening */
     "  if (uLens.z > 0.0) { vec2 uv = (fc + 0.5) / vec2(textureSize(uHDR, 0)); vec2 d = (uv - 0.5) * uLens.z * 0.012;\n"
     "    hdr.r = texture(uHDR, uv + d).r; hdr.b = texture(uHDR, uv - d).b; }\n"
-    "  float ae = 1.0;\n"   /* objetivo: media logaritmica (con peso al centro) de 2^-3.4 en luz lineal, ajustada para que una escena normal no cambie */
+    "  float ae = 1.0;\n"   /* target: log average (center-weighted) of 2^-3.4 in linear light, tuned so a normal scene does not change */
     "  if (uAE.x > 0.5) { float ev = clamp(-3.4 - texelFetch(uExpTex, ivec2(0), 0).r + uAE.y, uAE.z, uAE.w); ae = exp2(ev / 2.2); }\n"
     "  vec3 c = hdr * uExposure * ao * ae + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
     "  if (uGrade.x != 0.0 || uGrade.y != 0.0) { vec3 wb = vec3(1.0 + 0.15*uGrade.x, 1.0 - 0.15*uGrade.y, 1.0 - 0.15*uGrade.x); c *= wb / dot(wb, LW); }\n"
@@ -1324,7 +1326,7 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
         rhi_target_destroy(g_renderer.hdr_rt); rhi_target_destroy(g_renderer.bloom_rt[0]); rhi_target_destroy(g_renderer.bloom_rt[1]);
         g_renderer.hdr_rt = g_renderer.bloom_rt[0] = g_renderer.bloom_rt[1] = NULL;
         rhi_target_desc td = {0};
-        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F; td.depth_sampled = 1;   /* la profundidad la lee SSAO */
+        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F; td.depth_sampled = 1;   /* SSAO reads the depth */
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
         g_renderer.hdr_rt = rhi_target_create(&td);
         if (!g_renderer.hdr_rt) g3d_log(G3D_LOG_ERROR, "HDR framebuffer incomplete\n");
@@ -1343,9 +1345,9 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
     g_renderer.hdr_ready = 1;
 }
 
-/* Borrado de pantalla aplazado: en PS5/Vita el anfitrion (libbggfx, g_frame.c) se salta el
-   borrado al empezar el fotograma y lo deja para el 3D. El motor no conoce al anfitrion:
-   este le pasa la direccion de su bandera con g3d_renderer_set_deferred_clear_flag(). */
+/* Deferred screen clear: on PS5/Vita the host (libbggfx, g_frame.c) skips the clear at
+   the start of the frame and leaves it to the 3D. The engine does not know the host:
+   the host passes the address of its flag with g3d_renderer_set_deferred_clear_flag(). */
 static int *g_deferred_clear_flag = NULL;
 void g3d_renderer_set_deferred_clear_flag(int *flag) { g_deferred_clear_flag = flag; }
 static void g3d_screen_clear_if_deferred(void) {
@@ -1391,7 +1393,7 @@ void g3d_probe_variants(const char *when) {
         printf("G3D: STRTOD mesa_strtof(0.5)=%f (consumed %ld) mesa_strtod(1.0)=%f (consumed %ld) libc strtof(0.5)=%f\n", a, e1 ? (long)(e1 - "0.5") : -1L, b, e2 ? (long)(e2 - "1.0") : -1L, c); }
     const char *H = "#version 330 core\nin vec2 vUV; out vec4 F;\n";
     char b[1024];
-#if defined(__x86_64__) || defined(__i386__)   /* estado de la FPU de x86 (diagnostico de zink en PS5) */
+#if defined(__x86_64__) || defined(__i386__)   /* x86 FPU state (zink diagnostics on PS5) */
     {   unsigned int cw = 0; unsigned short x87 = 0; cw = __builtin_ia32_stmxcsr(); __asm__ volatile("fnstcw %0" : "=m"(x87));
         printf("G3D: FPSTATE mxcsr=0x%x x87cw=0x%x\n", cw, (unsigned)x87); }
 #endif
@@ -1426,7 +1428,7 @@ void g3d_renderer_resolve_hdr(void) {
         ensure_fs_quad();
     }
     if (!g_renderer.tonemap_shader) return;
-    /* Donde acaba la imagen (rvp): la pantalla del anfitrion o, si se dibuja en un GRAPH, todo su tamano */
+    /* Where the image ends up (rvp): the host's screen or, when drawing into a GRAPH, its whole size */
     int rw = (int)g_renderer.render_width, rh = (int)g_renderer.render_height;
     int rvp_x = g_renderer.vp_x, rvp_y = g_renderer.vp_y;
     int rvp_w = g_renderer.vp_w, rvp_h = g_renderer.vp_h;
@@ -1434,8 +1436,8 @@ void g3d_renderer_resolve_hdr(void) {
         rvp_x = 0; rvp_y = 0;
         rvp_w = g_renderer.display_width; rvp_h = g_renderer.display_height;
     }
-    /* TAA: la imagen acumulada sustituye al HDR del fotograma en el bloom y el tonemap.
-       FSR 3.1: lo mismo, pero ya a la resolucion de salida (y entonces sin SMAA ni FSR 1) */
+    /* TAA: the accumulated image replaces the frame's HDR in bloom and tonemapping.
+       FSR 3.1: the same, but already at the output resolution (and then without SMAA or FSR 1) */
     g3d_post_frame();
     rhi_texture *hdr_src = rhi_target_color(g_renderer.hdr_rt);
     int fsr3_out = 0;
@@ -1449,7 +1451,7 @@ void g3d_renderer_resolve_hdr(void) {
             float dt = t_prev ? (float)(now - t_prev) / 1000.0f : 1.0f / 60.0f;
             t_prev = now;
             float jx, jy; g3d_taa_jitter_pixels(&jx, &jy);
-            if (g_renderer.flip_y) jy = -jy;                  /* desplazamiento del contenido en la textura, como FSR lo espera */
+            if (g_renderer.flip_y) jy = -jy;                  /* offset of the content in the texture, as FSR expects it */
             Mat4 pr = g3d_camera_get_projection(g_renderer.active_camera);
             int rst = g3d_taa_take_reset();
             rhi_texture *t = NULL;
@@ -1461,7 +1463,7 @@ void g3d_renderer_resolve_hdr(void) {
         rhi_texture *t = (rhi_texture *)g3d_taa_resolve(hdr_src, rhi_target_depth(g_renderer.hdr_rt), rw, rh);
         if (t) hdr_src = t;
     }
-    if (g_renderer.active_camera) {   /* profundidad de campo y motion blur: en HDR, tras el antialias y antes del bloom */
+    if (g_renderer.active_camera) {   /* depth of field and motion blur: in HDR, after antialiasing and before bloom */
         rhi_texture *depth = rhi_target_depth(g_renderer.hdr_rt);
         if (!mv && g3d_post_motion_blur_on()) mv = (rhi_texture *)g3d_taa_motion_vectors(depth, rw, rh);
         Mat4 pz = g3d_camera_get_projection(g_renderer.active_camera);
@@ -1509,7 +1511,7 @@ void g3d_renderer_resolve_hdr(void) {
        the upscaled image is bigger than the output viewport it only reads a
        corner of it and the frame comes out cropped - which reads on screen as
        the image being magnified. */
-    /* exposicion automatica: mide la imagen que va al tonemap (antes de elegir donde escribe, porque usa sus propios destinos) */
+    /* automatic exposure: measures the image going to the tonemap (before choosing where it writes, because it uses its own targets) */
     void *ae_tex = g3d_post_exposure(hdr_src, g_renderer.post_geo, rw, rh, g_renderer.exposure);
     unsigned int fsr_fbo  = fsr3_out ? 0 : g3d_fsr_input_fbo(rw, rh, rvp_w, rvp_h);
     unsigned int smaa_fbo = fsr3_out ? 0 : g3d_smaa_scene_fbo(rw, rh);
@@ -1538,7 +1540,7 @@ void g3d_renderer_resolve_hdr(void) {
     g3d_shader_set_float(ts, "uExposure", g_renderer.exposure);
     g3d_shader_set_float(ts, "uBloomAmt", g_renderer.bloom_enabled ? g_renderer.bloom_amount : 0.0f);
     g3d_shader_set_int(ts, "uTonemap", g_renderer.tonemap_mode);
-    {   /* sin SMAA ni FSR el tonemap escribe directo en la pantalla: en Vulkan su gl_FragCoord va de arriba abajo */
+    {   /* without SMAA or FSR the tonemap writes straight to the screen: on Vulkan its gl_FragCoord goes top to bottom */
         float fh = 0.0f;
 #ifdef G3D_HAVE_VULKAN
         fh = (float)rhi_vk_screen_flip_h();
@@ -1715,7 +1717,7 @@ void g3d_renderer_ssao_pass(void) {
     rhi_set_depth_test(1);
 }
 
-/* reflejos por rayos (g3d_renderer_rt_refl_pass): su mezcla sobre el HDR va en la pasada de las nubes */
+/* ray traced reflections (g3d_renderer_rt_refl_pass): their blend over the HDR goes in the clouds pass */
 static struct { rhi_target *rt; G3DShaderProgram *csh; int pend; } g_rt_refl;
 static void rt_refl_composite_draw(void);
 
@@ -1826,7 +1828,7 @@ void g3d_renderer_cloud_pass(void) {
        HDR is at render size, so the viewport must be too. */
     rhi_target_bind(g_renderer.hdr_rt);
     rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
-    rt_refl_composite_draw();                /* el reflejo del suelo mojado, debajo de las nubes */
+    rt_refl_composite_draw();                /* the wet ground reflection, below the clouds */
     rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);   /* dst*T + scat */
     g3d_shader_use(csh);
     rhi_texture_bind(rhi_target_color(g_renderer.cloud_rt), 0); g3d_shader_set_int(csh, "uClouds", 0);
@@ -1837,9 +1839,9 @@ void g3d_renderer_cloud_pass(void) {
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
-/* ---- Reflejos del suelo mojado por trazado de rayos (variante del PBR con reflejos) ----
-   El PBR deja en el alfa del HDR cuanto refleja cada pixel; aqui se lanza un rayo por pixel visible (no por fragmento
-   dibujado) y se mezcla. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 lo traza a media resolucion. */
+/* ---- Ray traced reflections of the wet ground (PBR variant with reflections) ----
+   The PBR leaves in the HDR alpha how much each pixel reflects; here one ray is cast per visible pixel (not per drawn
+   fragment) and blended. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 traces it at half resolution. */
 void g3d_renderer_rt_refl_pass(void) {
     if (g_renderer_phong_rt != 2 || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
     static G3DShaderProgram *sh = NULL, *csh = NULL; static int fallo = 0;
@@ -1877,7 +1879,7 @@ void g3d_renderer_rt_refl_pass(void) {
     Mat4 invview = mat4_inverse(view);
     Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
 
-    /* 1: el rayo de cada pixel (color reflejado + peso) */
+    /* 1: the ray of each pixel (reflected color + weight) */
     rhi_target_bind(rt);
     rhi_viewport(0, 0, w, h);
     rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
@@ -1888,7 +1890,7 @@ void g3d_renderer_rt_refl_pass(void) {
     g3d_shader_set_vec2(sh, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
     g3d_shader_set_vec3(sh, "uCameraPosition", cam);
     g3d_shader_set_int(sh, "uVer", ver);
-    /* luz del sol, ambiente, IBL, niebla, nubes y luces puntuales: lo mismo que ve el PBR (render_mesh) */
+    /* sun light, ambient, IBL, fog, clouds and point lights: the same as the PBR sees (render_mesh) */
     g3d_shader_set_vec3(sh, "uLightDirection", vec3_make(0.0f, -1.0f, 0.0f)); g3d_shader_set_float(sh, "uLightIntensity", 0.0f);
     g3d_shader_set_vec3(sh, "uLightColor", vec3_make(1, 1, 1));
     Vec3 sun_toward = vec3_make(0.0f, 1.0f, 0.0f);
@@ -1904,8 +1906,8 @@ void g3d_renderer_rt_refl_pass(void) {
             sun_toward = vec3_scale(vec3_normalize(l->direction), -1.0f);
         }
     }
-    {   /* luces puntuales: las que alcanzan los alrededores de la camara (lo que reflejan los charcos esta cerca) */
-        Vec3 c = g_renderer.active_camera->position; int pick[8];   /* el pase de reflejos tiene MAX_PL 8 */
+    {   /* point lights: those reaching the camera's surroundings (what puddles reflect is near) */
+        Vec3 c = g_renderer.active_camera->position; int pick[8];   /* the reflections pass has MAX_PL 8 */
         float mn[3] = { c.x - 60.0f, c.y - 30.0f, c.z - 60.0f }, mx[3] = { c.x + 60.0f, c.y + 30.0f, c.z + 60.0f };
         int np = g3d_frame_lights_pick(mn, mx, NULL, pick, 8);
         for (int q = 0; q < np; q++) {
@@ -1940,14 +1942,14 @@ void g3d_renderer_rt_refl_pass(void) {
         g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
-    /* 2: la mezcla sobre la escena queda pendiente: la hace el pase de nubes en su pasada sobre el HDR (o
-       rt_refl_composite_pending si no hay nubes). No se puede leer la profundidad del HDR mientras se dibuja en el. */
+    /* 2: the blend over the scene is left pending: the clouds pass does it in its pass over the HDR (or
+       rt_refl_composite_pending if there are no clouds). The HDR depth cannot be read while drawing into it. */
     g_rt_refl.rt = rt; g_rt_refl.csh = csh; g_rt_refl.pend = 1;
     glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
-/* con el HDR ya enlazado como destino: mezcla el reflejo trazado (RHI_BLEND_ALPHA) */
+/* with the HDR already bound as the target: blends the traced reflection (RHI_BLEND_ALPHA) */
 static void rt_refl_composite_draw(void) {
     if (!g_rt_refl.pend) return;
     g_rt_refl.pend = 0;
@@ -1966,10 +1968,11 @@ static void rt_refl_composite_pending(void) {
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
-/* ---- Niebla volumetrica (dispersion de luz en el aire): haces del sol con su sombra, halos de las luces puntuales ----
-   A media resolucion: cada pixel recorre su rayo hasta lo que tapa (o uFogDist en el cielo) en 32 pasos (mas juntos cerca) con un
-   desplazamiento distinto por pixel y fotograma; acumula la luz dispersada (sol con la sombra en cascada, luces de la rejilla de
-   clusters, ambiente) y la transmitancia. La mezcla (reescalado que respeta los bordes por profundidad) hace dst*T + luz. */
+/* ---- Volumetric fog (light scattering in the air): sun shafts with its shadow, halos of point lights ----
+   At half resolution: each pixel walks its ray up to what blocks it (or uFogDist in the sky) in 32 steps (closer
+   together near the camera) with a different offset per pixel and frame; it accumulates the scattered light (sun with the
+   cascaded shadow, lights of the cluster grid, ambient) and the transmittance. The blend (an edge-aware upscale by depth)
+   does dst*T + light. */
 static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) {
     g_vf.on = on ? 1 : 0;
@@ -1991,7 +1994,7 @@ static const char *volfog_frag =
     "uniform mat4 uInvViewProj; uniform vec3 uCamPos; uniform vec2 uFullSize; uniform float uFrame;\n"
     "uniform vec3 uSunL; uniform vec3 uSunRad; uniform int uCastShadow; uniform mat4 uLightSpaceMatrix; uniform mat4 uLightSpaceMatrix2;\n"
     "uniform vec3 uAmb; uniform int uHasIBL; uniform samplerCube uIrradiance; uniform float uIBLIntensity;\n"
-    "uniform vec4 uFog;\n"            /* densidad, altura, caida con la altura, anisotropia */
+    "uniform vec4 uFog;\n"            /* density, height, falloff with height, anisotropy */
     "uniform float uFogDist; uniform int uUseCl; uniform vec3 uK;\n"
     G3D_CLUSTER_GLSL
     "float sunVis(vec3 p){\n"
@@ -2007,8 +2010,8 @@ static const char *volfog_frag =
     "float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5); }\n"   /* x4pi: 1 = isotropa */
     "float dens(vec3 p){ return uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z); }\n"
     "void main(){\n"
-    "  ivec2 hp = ivec2(vUV * uFullSize * 0.5);\n"        /* por vUV, no gl_FragCoord: el origen vertical cambia entre GL y Vulkan */
-    "  ivec2 fp = hp * 2;\n"                                 /* el pixel de profundidad que representa (el compuesto usa el mismo) */
+    "  ivec2 hp = ivec2(vUV * uFullSize * 0.5);\n"        /* by vUV, not gl_FragCoord: the vertical origin differs between GL and Vulkan */
+    "  ivec2 fp = hp * 2;\n"                                 /* the depth pixel it represents (the composite uses the same one) */
     "  fp = min(fp, ivec2(uFullSize) - 1);\n"
     "  vec2 uv = (vec2(fp) + 0.5) / uFullSize;\n"
     "  float sd = texelFetch(uDepth, fp, 0).r;\n"
@@ -2023,7 +2026,7 @@ static const char *volfog_frag =
     "  const int N = 32;\n"
     "  float T = 1.0, tPrev = 0.0; vec3 S = vec3(0.0);\n"
     "  for (int i = 0; i < N; i++) {\n"
-    "    float u = (float(i) + jit) / float(N); float t = maxT * u * u;\n"     /* mas pasos cerca de la camara */
+    "    float u = (float(i) + jit) / float(N); float t = maxT * u * u;\n"     /* more steps near the camera */
     "    float dt = t - tPrev; tPrev = t;\n"
     "    vec3 p = uCamPos + rd * t;\n"
     "    float s = dens(p);\n"
@@ -2042,14 +2045,15 @@ static const char *volfog_frag =
     "      }\n"
     "    }\n"
     "    float tr = exp(-s * dt);\n"
-    "    S += T * L * (1.0 - tr);\n"              /* integral exacta de la luz constante en el tramo (dispersion = extincion) */
+    "    S += T * L * (1.0 - tr);\n"              /* exact integral of the constant light over the segment (scattering = extinction) */
     "    T *= tr;\n"
     "    if (T < 0.01) break;\n"
     "  }\n"
     "  F = vec4(S, T);\n"
     "}\n";
-/* Sin TAA: acumula la niebla en el tiempo (el ruido del desplazamiento por pixel se promedia). El punto final del rayo se proyecta
-   al fotograma anterior; el historial se recorta al minimo/maximo de los 3x3 vecinos actuales (sin estelas si algo cambia). */
+/* Without TAA: accumulates the fog over time (the per-pixel offset noise averages out). The end point of the ray is
+   projected to the previous frame; the history is clamped to the min/max of the 3x3 current neighbours (no trails if
+   something changes). */
 static const char *volfog_temporal_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
@@ -2079,7 +2083,7 @@ static const char *volfog_comp_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uFogTex; uniform sampler2D uDepth;\n"
-    "uniform vec2 uFullSize; uniform vec2 uHalfSize; uniform vec2 uZ;\n"   /* linealizar: z = uZ.x / (d*2-1 + uZ.y) */
+    "uniform vec2 uFullSize; uniform vec2 uHalfSize; uniform vec2 uZ;\n"   /* linearize: z = uZ.x / (d*2-1 + uZ.y) */
     "float lin(float d){ return d >= 1.0 ? 1e6 : uZ.x / ((d * 2.0 - 1.0) + uZ.y); }\n"
     "void main(){\n"
     "  ivec2 p = min(ivec2(vUV * uFullSize), ivec2(uFullSize) - 1);\n"
@@ -2109,7 +2113,7 @@ void g3d_renderer_volfog_pass(void) {
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_NEAREST; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
         g_vf.rt = rhi_target_create(&td); g_vf.w = hw; g_vf.h = hh;
         if (!g_vf.rt) { g_vf.on = 0; return; }
-        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR;   /* el historial se lee reproyectado: bilineal */
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR;   /* the history is read reprojected: bilinear */
         for (int i = 0; i < 2; i++) { if (g_vf.hist[i]) rhi_target_destroy(g_vf.hist[i]); g_vf.hist[i] = rhi_target_create(&td); }
         g_vf.have_prev = 0;
     }
@@ -2158,7 +2162,7 @@ void g3d_renderer_volfog_pass(void) {
     g3d_shader_set_float(sh, "uFogDist", g_vf.dist);
     if (!g_vf_k_set) { g_vf.k_sun = g_vf.k_lights = g_vf.k_amb = 1.0f; g_vf_k_set = 1; }
     g3d_shader_set_vec3(sh, "uK", vec3_make(g_vf.k_sun, g_vf.k_lights, g_vf.k_amb));
-    {   Mat4 cv = view;   /* la rejilla vale si es la de esta camara y proyeccion */
+    {   Mat4 cv = view;   /* the grid is valid if it belongs to this camera and projection */
         int cl = g3d_cluster_matches(&cv, &proj) && g3d_cluster_count() > 0;
         if (cl) g3d_cluster_bind(sh);
         else { rhi_texture_bind(g_renderer.white_rhi, G3D_CL_UNIT_GRID); rhi_texture_bind(g_renderer.white_rhi, G3D_CL_UNIT_LIGHTS);
@@ -2167,7 +2171,7 @@ void g3d_renderer_volfog_pass(void) {
     }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
-    /* sin TAA ni FSR3: acumulacion temporal propia */
+    /* without TAA nor FSR3: its own temporal accumulation */
     rhi_target *fog_src = g_vf.rt;
     Mat4 vp_now = mat4_multiply(proj, view);
     if (!g3d_taa_enabled() && !g3d_fsr3_enabled() && !g3d_dlss_enabled() && g_vf.hist[0] && g_vf.hist[1]) {
@@ -2194,7 +2198,7 @@ void g3d_renderer_volfog_pass(void) {
     } else g_vf.have_prev = 0;
     g_vf.prev_vp = vp_now;
 
-    /* mezcla sobre el HDR: dst*T + luz */
+    /* blend over the HDR: dst*T + light */
     rhi_target_bind(g_renderer.hdr_rt);
     rhi_viewport(0, 0, (int)fw, (int)fh);
     rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);
@@ -2206,7 +2210,7 @@ void g3d_renderer_volfog_pass(void) {
     g3d_shader_set_vec2(csh, "uHalfSize", (float)hw, (float)hh);
     {   float m10 = proj.m[10], m14 = proj.m[14];
         if (proj.m[11] != 0.0f) g3d_shader_set_vec2(csh, "uZ", m14, m10);   /* z = m14 / (ndc + m10) */
-        else g3d_shader_set_vec2(csh, "uZ", 1.0f, 1e6f);                  /* ortografica: sin peso de profundidad */
+        else g3d_shader_set_vec2(csh, "uZ", 1.0f, 1e6f);                  /* orthographic: no depth weight */
     }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
     rhi_set_blend(RHI_BLEND_NONE);
@@ -2368,7 +2372,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
         }
 
 #ifdef __vita__
-        if (((G3DMesh *)entity->mesh)->sector) {       /* trozo del mapa (sin giro): primero la distancia, que ademas decide si se carga */
+        if (((G3DMesh *)entity->mesh)->sector) {       /* map chunk (no rotation): the distance first, which also decides whether it is loaded */
             G3DMesh *sm = (G3DMesh *)entity->mesh;
             const float *w = world_matrix.m;
             float c[3] = { camera->position.x - w[12], camera->position.y - w[13], camera->position.z - w[14] }, d2 = 0.0f;
@@ -2390,7 +2394,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             Vec3 wmin, wmax;
             int first = 1, esquinas = 8;
 #ifdef __vita__
-            {   /* sin giro ni escala (las baldosas del mapa: miles) la caja es la de la malla desplazada */
+            {   /* without rotation or scale (the map tiles: thousands) the box is the mesh's, translated */
                 const float *w = world_matrix.m;
                 if (w[0] == 1.0f && w[5] == 1.0f && w[10] == 1.0f && w[1] == 0.0f && w[2] == 0.0f && w[4] == 0.0f && w[6] == 0.0f && w[8] == 0.0f && w[9] == 0.0f) {
                     wmin = vec3_make(cm->aabb_min[0] + w[12], cm->aabb_min[1] + w[13], cm->aabb_min[2] + w[14]);
@@ -2416,8 +2420,8 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 g_renderer.entities_culled++;
                 continue;
             }
-            /* Recorte por tamano en pantalla (g3d_set_detail_cull): lo que de lejos ocupa menos de N pixeles (medidos en
-               una pantalla de 1080 lineas) no se manda. Quita miles de dibujos de detalles lejanos en graficas modestas. */
+            /* Culling by size on screen (g3d_set_detail_cull): what covers less than N pixels from afar (measured on a
+               1080-line screen) is not submitted. Removes thousands of draws of distant details on modest GPUs. */
             if (g_detail_cull_px > 0.0f && camera->fov > 1.0f) {
                 float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
                 float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
@@ -2430,15 +2434,15 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 }
             }
 #ifdef __vita__
-            /* Distancia de dibujado: si el punto mas cercano de la caja ya esta detras del final de la niebla, la malla
-               saldria entera del color de la niebla: no se manda. Quien quiera ver menos lejos acerca la niebla. */
+            /* Draw distance: if the closest point of the box is already beyond the end of the fog, the mesh would come out
+               entirely in the fog color: not submitted. Whoever wants to see less far brings the fog closer. */
             if (g_renderer.fog_enabled) {
                 Vec3 p = camera->position;
                 float dx = p.x < wmin.x ? wmin.x - p.x : (p.x > wmax.x ? p.x - wmax.x : 0.0f);
                 float dy = p.y < wmin.y ? wmin.y - p.y : (p.y > wmax.y ? p.y - wmax.y : 0.0f);
                 float dz = p.z < wmin.z ? wmin.z - p.z : (p.z > wmax.z ? p.z - wmax.z : 0.0f);
-                /* y los objetos pequenos desaparecen antes (se nota algo de "popping", a cambio de muchos menos dibujos):
-                   hasta 1,5 m de radio a 45 m, hasta 4 m a 80 m, hasta 9 m a 130 m; lo grande, hasta el final de la niebla */
+                /* and small objects disappear earlier (some "popping" is noticeable, in exchange for far fewer draws):
+                   up to 1.5 m radius at 45 m, up to 4 m at 80 m, up to 9 m at 130 m; big ones, up to the end of the fog */
                 float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
                 float r2 = 0.25f * (ex*ex + ey*ey + ez*ez), tope = g_renderer.fog_end;
                 if (r2 < 1.5f * 1.5f)      { if (tope > 45.0f)  tope = 45.0f; }
@@ -2488,9 +2492,9 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
            Same global g3d_set_lod distance as instanced objects; no game code. */
         void *drawmesh = entity->mesh;
         if (!node_animated && lodd > 0.0f && !entity->lod_exempt) {
-            /* La distancia es a la CAJA de la malla, no al origen de la entidad: un trozo grande (un circuito, un mapa) tiene
-               su origen lejos de casi toda su geometria, y medir hasta el origen le ponia la version simplificada (cascos de
-               triangulos enormes) aunque la camara estuviera pegada a ella. Se cuenta la distancia al centro menos el radio. */
+            /* The distance is to the BOX of the mesh, not to the entity origin: a big chunk (a track, a map) has its origin far
+               from almost all of its geometry, and measuring to the origin gave it the simplified version (hulls of huge
+               triangles) even with the camera right next to it. The distance to the center minus the radius is used. */
             const G3DMesh *em = (const G3DMesh *)entity->mesh;
             float lcx = 0.0f, lcy = 0.0f, lcz = 0.0f, rad = 0.0f;
             if (em) {
@@ -2509,13 +2513,13 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             float ey = wcy - camera->position.y;
             float ez = wcz - camera->position.z;
             float dist = sqrtf(ex*ex + ey*ey + ez*ez) - rad;
-            /* Las mallas GRANDES (un trozo de circuito o de mapa) no se simplifican nunca: la version de baja poligonizacion
-               (rejilla de 12 celdas) las deja hechas cascos de triangulos enormes y, para lo que mide, el ahorro es poco. */
+            /* BIG meshes (a track or map chunk) are never simplified: the low-poly version (12-cell grid) turns them into hulls
+               of huge triangles and, for their size, the saving is small. */
             if (dist > lodd && rad <= lodd * 0.25f && !em->sector && !em->skin_gpu)
                 drawmesh = g3d_mesh_lod((G3DMesh *)entity->mesh);
         }
 
-        /* TAA: anota la matriz (y los huesos) de lo opaco, para el vector de movimiento de lo que se mueva */
+        /* TAA: records the matrix (and the bones) of opaque things, for the motion vector of whatever moves */
         if (!want_transparent && g3d_taa_motion_on())
             g3d_taa_motion_note(entity_id, drawmesh, draw_matrix, skin_motion_model((G3DMesh *)drawmesh));
         /* Render the entity's mesh (render_mesh recomputes the normal matrix
@@ -2596,9 +2600,9 @@ void g3d_renderer_end_frame(void) {
         return;
 
 #ifndef VITA
-    /* Stats: un printf POR FRAME cuesta y ademas ahoga el log del editor.
-       Los contadores se leen ahora desde el script (g3d_draw_calls etc.), que es
-       donde sirven de algo. Se puede recuperar la traza con G3D_DEBUG_STATS=1. */
+    /* Stats: one printf PER FRAME costs time and also floods the editor log.
+       The counters are now read from the script (g3d_draw_calls etc.), which is
+       where they are useful. The trace can be brought back with G3D_DEBUG_STATS=1. */
     { static int trazar = -1;
       if (trazar < 0) trazar = getenv("G3D_DEBUG_STATS") ? 1 : 0;
       if (trazar)
@@ -2679,7 +2683,7 @@ void g3d_prof_mark_pub(const char *name) { (void)name; }
 #else
 #define G3D_STG_MAX 40
 static const char *g_stg_name[G3D_STG_MAX]; static double g_stg_acc[G3D_STG_MAX]; static int g_stg_n = 0;
-static double g_stg_fr[G3D_STG_MAX];   /* lo de este fotograma (G3D_HITCH) */
+static double g_stg_fr[G3D_STG_MAX];   /* this frame's (G3D_HITCH) */
 static double g_stg_last = 0, g_stg_t0 = 0;
 static double g_stg_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6; }
 static int g_stg_fin = -1;
@@ -2698,8 +2702,8 @@ void g3d_prof_mark_pub(const char *name) {
     if (idx >= 0 && g_stg_last > 0) { g_stg_acc[idx] += t - g_stg_last; g_stg_fr[idx] += t - g_stg_last; }
     g_stg_last = t;
 }
-/* G3D_HITCH=<ms>: cada fotograma que pase de ese tiempo se cuenta en stderr con lo que costo cada parte (los tirones que
-   las medias de G3D: PERF esconden). */
+/* G3D_HITCH=<ms>: each frame over that time is reported on stderr with what each part cost (the hitches the
+   G3D: PERF averages hide). */
 static void g_stg_hitch(void) {
     static double umbral = -1.0;
     if (umbral < 0.0) { const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0; }
@@ -2730,8 +2734,8 @@ static void g_stg_report(void) {
 #endif
 static float g_wsim_dt;
 void g3d_renderer_render(void) {
-    if (g_fog_sky > 0.0f) fog_apply_sky();   /* el cielo puede haber cambiado despues de G3D_SET_FOG */
-    /* El agua viva avanza en otro hilo mientras se dibujan las sombras y la escena; se espera antes de dibujarla. */
+    if (g_fog_sky > 0.0f) fog_apply_sky();   /* the sky may have changed after G3D_SET_FOG */
+    /* The live water steps on another thread while the shadows and the scene are drawn; it is waited for before drawing it. */
     g_wsim_dt = 0.0f;
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
         static unsigned int wsim_last = 0;
@@ -2742,12 +2746,12 @@ void g3d_renderer_render(void) {
         g_wsim_dt = dt;
         if (dt > 0.0f) g3d_waterfield_step_async(dt);
     }
-    if (g3d_water_wake_active()) {           /* la estela de lo que se mueve por el agua (con el reloj de los efectos) */
+    if (g3d_water_wake_active()) {           /* the wake of what moves through the water (with the effects clock) */
         static unsigned int wk_last = 0;
         unsigned int now = g3d_ticks();
         float dt = wk_last ? (now - wk_last) / 1000.0f : 0.016f;
         wk_last = now;
-        if (g_renderer.active_camera)               /* lo marcado con g3d_entity_set_wake empuja el agua solo */
+        if (g_renderer.active_camera)               /* what is marked with g3d_entity_set_wake pushes the water by itself */
             g3d_water_wake_auto(dt, g_renderer.active_camera->position.x, g_renderer.active_camera->position.z);
         g3d_water_wake_step(dt);
     }
@@ -2757,20 +2761,20 @@ void g3d_renderer_render(void) {
     g_stg_hitch();
 #endif
 #ifdef __vita__
-    /* PS Vita (vitaGL): la pasada de sombra del sol y la principal, con shaders propios (vita/gl_vita.c). Sin HDR ni bloom,
-       SSAO, SMAA, IBL ni consultas de oclusion. Se fuerza en cada fotograma porque el juego puede volver a encenderlos. */
+    /* PS Vita (vitaGL): the sun shadow pass and the main one, with their own shaders (vita/gl_vita.c). No HDR nor bloom,
+       SSAO, SMAA, IBL nor occlusion queries. Forced every frame because the game may turn them on again. */
     g_renderer.hdr_active = 0; g_renderer.bloom_enabled = 0; g_renderer.ssao_enabled = 0;
     g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
     g_vita_gen++;
     {   extern void g3d_vita_sectores_fotograma(unsigned int f); g3d_vita_sectores_fotograma(g_vita_gen); }
-    g3d_entity_world_stamp = g_vita_gen;      /* mientras se dibuja nadie mueve nada: cada matriz de mundo se calcula una vez */
+    g3d_entity_world_stamp = g_vita_gen;      /* while drawing nobody moves anything: each world matrix is computed once */
 #endif
 #ifdef __vita__
-    /* PS Vita: la sombra ANTES de tocar la pantalla. Si la pantalla se borra, se salta al mapa de sombras y se vuelve, son
-       dos escenas sobre la pantalla en un fotograma y el procesador se queda ~20 ms esperando a la grafica (medido en
-       consola en sceGxmEndScene). Asi la pantalla se abre una sola vez y procesador y grafica trabajan a la vez. */
-    {   extern void g3d_skin_fotograma(void); g3d_skin_fotograma(); }   /* los personajes: la pose del fotograma anterior */
-    G3D_STG("esperar_piel");
+    /* PS Vita: the shadow BEFORE touching the screen. If the screen is cleared, then the shadow map is drawn and then the
+       screen again, that is two scenes on the screen in one frame and the CPU waits ~20 ms for the GPU (measured on the
+       console in sceGxmEndScene). This way the screen is opened only once and CPU and GPU work at the same time. */
+    {   extern void g3d_skin_fotograma(void); g3d_skin_fotograma(); }   /* the characters: the previous frame's pose */
+    G3D_STG("wait_skinning");
     g3d_weather_frame(g_renderer.active_camera);
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
@@ -2780,27 +2784,27 @@ void g3d_renderer_render(void) {
     g3d_renderer_begin_frame();
     G3D_STG("r_begin_frame");
     skin_shaders_try();
-    {   /* FSR 3.1: renderiza a su escala y el TAA solo pone el desplazamiento (con mas fases) y los vectores */
+    {   /* FSR 3.1: renders at its scale and TAA only provides the offset (with more phases) and the vectors */
         int dl = g3d_dlss_enabled();
         int f3 = (dl || g3d_fsr3_enabled()) && g_renderer.hdr_active && g_renderer.active_camera;
         float usc = dl ? g3d_dlss_scale((int)g_renderer.display_width, (int)g_renderer.display_height) : g3d_fsr3_scale();
         if (f3 && fabsf(g_renderer.render_scale - usc) > 1e-4f) g3d_renderer_set_render_scale(usc);
         g3d_taa_set_external(f3, f3 ? g3d_fsr3_jitter_phases((int)g_renderer.render_width, (int)g_renderer.display_width) : 0);
-        g3d_taa_set_need_motion(g3d_post_motion_blur_on());   /* el motion blur necesita los vectores aunque no haya TAA */
+        g3d_taa_set_need_motion(g3d_post_motion_blur_on());   /* motion blur needs the vectors even without TAA */
     }
-    /* La vista de ESTE fotograma antes de nada: si no, el TAA (y las sombras) cogian la del fotograma anterior
-       y, con la camara siguiendo a un coche, el coche "temblaba" en los vectores de movimiento: el TAA y el
-       desenfoque de movimiento lo emborronaban aunque en pantalla no se moviera. */
+    /* THIS frame's view before anything: otherwise TAA (and the shadows) took the previous frame's and, with the
+       camera following a car, the car "shook" in the motion vectors: TAA and motion blur smeared it even though it
+       did not move on screen. */
     if (g_renderer.active_camera) g3d_camera_update(g_renderer.active_camera);
-    if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: el desplazamiento de este fotograma (sin el, la camara tal cual) */
+    if (g_renderer.active_camera && g_renderer.hdr_active) {   /* TAA: this frame's offset (without it, the camera as is) */
         Mat4 tp = g3d_camera_get_projection(g_renderer.active_camera);
         if (g_renderer.flip_y) { tp.m[1] = -tp.m[1]; tp.m[5] = -tp.m[5]; tp.m[9] = -tp.m[9]; tp.m[13] = -tp.m[13]; }
         g3d_taa_frame_begin((int)g_renderer.render_width, (int)g_renderer.render_height, g3d_camera_get_view(g_renderer.active_camera), tp);
-        Mat4 rp = g3d_camera_get_projection(g_renderer.active_camera);   /* ya desplazada: la de rasterizar */
+        Mat4 rp = g3d_camera_get_projection(g_renderer.active_camera);   /* already offset: the rasterization one */
         if (g_renderer.flip_y) { rp.m[1] = -rp.m[1]; rp.m[5] = -rp.m[5]; rp.m[9] = -rp.m[9]; rp.m[13] = -rp.m[13]; }
         g3d_taa_set_raster_proj(rp);
     }
-    g3d_weather_frame(g_renderer.active_camera);   /* mapa de techos para la lluvia y el suelo mojado */
+    g3d_weather_frame(g_renderer.active_camera);   /* roof map for the rain and the wet ground */
     g3d_renderer_shadow_pass();
     G3D_STG("r_shadow_pass");
 #endif
@@ -2809,8 +2813,8 @@ void g3d_renderer_render(void) {
     if (g_renderer.active_camera) g3d_frame_lights_build(g_renderer.active_camera->position);   /* faros + luces automaticas */
     G3D_STG("r_frame_lights");
 #ifndef __vita__
-    if (g_renderer.active_camera) {   /* luces por clusters: la rejilla de la camara principal (la vista y proyeccion de rasterizar) */
-        g3d_camera_update(g_renderer.active_camera);   /* la vista se recalcula aqui si la camara se movio (si no, la del fotograma anterior) */
+    if (g_renderer.active_camera) {   /* clustered lights: the grid of the main camera (the rasterization view and projection) */
+        g3d_camera_update(g_renderer.active_camera);   /* the view is recomputed here if the camera moved (otherwise, the previous frame's) */
         Mat4 cp = g3d_camera_get_projection(g_renderer.active_camera);
         if (g_renderer.flip_y) { cp.m[1] = -cp.m[1]; cp.m[5] = -cp.m[5]; cp.m[9] = -cp.m[9]; cp.m[13] = -cp.m[13]; }
         Mat4 cv = g3d_camera_get_view(g_renderer.active_camera);
@@ -2818,16 +2822,16 @@ void g3d_renderer_render(void) {
         G3D_STG("r_clusters");
     }
 #endif
-    {   /* trazado de rayos (libmod_3d_rt.c): el PBR que toca y la TLAS de este fotograma, antes de cualquier pasada que lo use */
+    {   /* ray tracing (libmod_3d_rt.c): the PBR to use and this frame's TLAS, before any pass that uses it */
         extern int g3d_rt_enabled(void); extern int g3d_rt_reflections(void); extern void g3d_rt_frame(void); extern void g3d_rt_set(int on);
-        int rt = g3d_rt_enabled() ? (g3d_rt_reflections() ? 2 : 1) : 0;   /* 1 = sombras por rayos, 2 = y reflejos */
+        int rt = g3d_rt_enabled() ? (g3d_rt_reflections() ? 2 : 1) : 0;   /* 1 = ray traced shadows, 2 = and reflections */
         if (rt != g_renderer_phong_rt) {
             G3DShaderProgram *np = rt ? g3d_shader_load_phong_rt(rt == 2) : g3d_shader_load_builtin(G3D_SHADER_PHONG);
             if (np) { g3d_shader_free((G3DShaderProgram *)g_renderer.phong_shader); g_renderer.phong_shader = np; g_renderer_phong_rt = rt; }
             else if (rt) { g3d_log(G3D_LOG_WARN, "no ray-traced PBR: ray tracing turned off\n"); g3d_rt_set(0); }
         }
 #ifndef VITA
-        if (g_renderer_phong_rt != g_skin_phong_rt_modo) {   /* y la de las mallas con piel en la GPU */
+        if (g_renderer_phong_rt != g_skin_phong_rt_modo) {   /* and the one for meshes skinned on the GPU */
             if (g_skin_phong_rt) { g3d_shader_free(g_skin_phong_rt); g_skin_phong_rt = NULL; }
             g_skin_phong_rt_modo = g_renderer_phong_rt;
             if (g_renderer_phong_rt && g_skin_state == 1) {
@@ -2854,11 +2858,11 @@ void g3d_renderer_render(void) {
     /* Instanced vegetation/props (opaque, one draw call per group) */
     g3d_instances_render_all(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_instances_render_all");
-    /* Sprites 2D del mundo (personajes estilo HD-2D): van en el pase OPACO, con
-       recorte alfa, para que tapen y sean tapados por la geometria sin ordenar. */
+    /* World 2D sprites (HD-2D style characters): they go in the OPAQUE pass, with
+       alpha cutout, so they hide and are hidden by geometry without sorting. */
     g3d_sprites_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_sprites_render");
-    {   /* calcomanias (marcas, huellas): tinen lo opaco ya iluminado, en una sola llamada */
+    {   /* decals (marks, footprints): they tint the already lit opaque things, in a single call */
         extern void g3d_decal_render(G3DCamera *camera, int flip_y);
         g3d_decal_render(g_renderer.active_camera, g_renderer.flip_y);
         G3D_STG("g3d_decal_render");
@@ -2880,20 +2884,20 @@ void g3d_renderer_render(void) {
     g3d_renderer_ssao_pass();
     G3D_STG("r_ssao_pass");
     /* World-space volumetric low clouds (fly-through), composited over opaque + sky */
-    /* reflejos por rayos del suelo mojado: el rayo va tras SSAO (las lecturas de la profundidad seguidas, sin devolverla a
-       destino entre medias) y la mezcla con la de las nubes, en la misma pasada sobre el HDR */
+    /* ray traced reflections of the wet ground: the ray goes after SSAO (the depth reads one after the other, without
+       turning it back into a target in between) and the blend with the clouds', in the same pass over the HDR */
     g3d_renderer_rt_refl_pass();
     G3D_STG("r_rt_refl_pass");
     g3d_renderer_cloud_pass();
     rt_refl_composite_pending();
-    g3d_renderer_volfog_pass();   /* niebla volumetrica: delante de las nubes, antes de lo transparente */
+    g3d_renderer_volfog_pass();   /* volumetric fog: in front of the clouds, before transparent things */
     G3D_STG("r_volfog_pass");
     G3D_STG("r_cloud_pass");
     /* Semi-transparent entities (alpha blended) AFTER opaque + sky so they aren't
        repainted by the sky where there's no opaque geometry behind them. */
     g3d_renderer_transparent_pass();
     G3D_STG("r_transparent_pass");
-    {   /* navegacion en modo depuracion (G3D_NAV_DEBUG): la malla y los agentes encima de la escena */
+    {   /* navigation in debug mode (G3D_NAV_DEBUG): the mesh and the agents over the scene */
         extern void g3d_nav_debug_render(G3DCamera *camera, int flip_y);
         g3d_nav_debug_render(g_renderer.active_camera, g_renderer.flip_y);
     }
@@ -2905,7 +2909,7 @@ void g3d_renderer_render(void) {
 #endif
     int field_in_view = g3d_watersim_active() ? g3d_waterfield_in_view(g_renderer.active_camera) : 0;
 #ifdef __vita__
-    if (0) {                    /* PS Vita: sin copiar la escena ni su profundidad (el agua ligera no refracta) */
+    if (0) {                    /* PS Vita: without copying the scene nor its depth (the light water does not refract) */
 #else
     if (!g3d_dev_cfg("nocapture", 0) && (g3d_water_is_enabled() || g3d_fluid_count() > 0 || (g3d_watersim_active() && field_in_view) || g3d_voxwater_active())) {
 #endif
@@ -2921,8 +2925,8 @@ void g3d_renderer_render(void) {
                 g3d_renderer_capture_depth();   /* for screen-space reflections in the water */
         }
         G3D_STG("capture_depth");
-        /* Las cortinas de las cascadas ANTES de copiar el color: asi la poza las refleja (SSR) y las ve a traves
-           del agua. Despues de la profundidad, que ellas usan para fundirse con la roca y no la escriben. */
+        /* The waterfall curtains BEFORE copying the color: so the pool reflects them (SSR) and sees them through the
+           water. After the depth, which they use to blend with the rock and do not write. */
         g3d_cascade_render_curtains(g_renderer.active_camera, g_renderer.flip_y);
         g3d_renderer_capture_scene();
         G3D_STG("capture_scene");
@@ -2935,7 +2939,7 @@ void g3d_renderer_render(void) {
        On voxel terrain the 3D voxel water owns everything -> don't draw the 2.5D. */
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
         float dt = g_wsim_dt;
-        g3d_waterfield_join();            /* el paso se lanzo al empezar el fotograma, en otro hilo */
+        g3d_waterfield_join();            /* the step was launched at the start of the frame, on another thread */
     G3D_STG("watersim_step");
         /* Droplets at the foot of the falls and off anything solid standing in
            moving water. Before the particle pass below, so they are drawn the
@@ -2956,13 +2960,13 @@ void g3d_renderer_render(void) {
     }
     g3d_flow_render_pass(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_flow_render_pass");
-    g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* cascadas de decorado */
+    g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* decorative waterfalls */
     G3D_STG("g3d_cascade_render");
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
-    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* humo, llamas y chispas del juego */
-    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* nieve y lluvia */
+    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* the game's smoke, flames and sparks */
+    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
     G3D_STG("fire");
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");
@@ -2986,9 +2990,9 @@ void g3d_renderer_render(void) {
  */
 
 #ifdef __vita__
-/* PS Vita: los shaders propios (vita/gl_vita.c) usan una veintena de uniforms; la ruta general prepara mas de cien por dibujo
-   (ocho luces con snprintf, nubes, IBL, mojado...) y con ~350 dibujos por fotograma se iba ahi buena parte de la CPU. Aqui
-   lo comun del fotograma (camara, sol, niebla, sombra) se pone una vez por programa y por dibujo solo lo propio. */
+/* PS Vita: its own shaders (vita/gl_vita.c) use about twenty uniforms; the general path prepares more than a hundred
+   per draw (eight lights with snprintf, clouds, IBL, wetness...) and with ~350 draws per frame a good part of the CPU
+   went there. Here what the frame shares (camera, sun, fog, shadow) is set once per program and per draw only its own. */
 typedef struct {
     G3DShaderProgram *p; unsigned int gen;
     int model, view, proj, normal, lsm, albedo, tinte, amb, ambi, ldir, lcol, lint, fog, fogc, fog0, fog1, cam, screen, expo,
@@ -3019,7 +3023,7 @@ static void vita_prog_frame(VitaProg *v, G3DShaderProgram *s) {
     glUniformMatrix4fv(v->lsm, 1, GL_FALSE, g_renderer.light_space_matrix.m);
     glUniform3f(v->amb, g_renderer.ambient_color[0], g_renderer.ambient_color[1], g_renderer.ambient_color[2]);
     vita_luces();
-    {   /* de noche el juego sube mucho el ambiente (en PC lo compensa la luz lineal): aqui se queda en menos, o no es de noche */
+    {   /* at night the game raises the ambient a lot (on PC linear light compensates): here it stays lower, or it does not look like night */
         float ai = g_renderer.ambient_intensity;
         if (g_vita_luz.sin_sombra && ai > 0.22f) ai = 0.22f + (ai - 0.22f) * 0.35f;
         glUniform1f(v->ambi, ai); }
@@ -3060,7 +3064,7 @@ static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat,
     vita_prog_frame(v, s);
     const float *a = model->m;
     glUniformMatrix4fv(v->model, 1, GL_FALSE, a);
-    /* matriz de normales: con escala igual en los tres ejes vale la propia (el shader normaliza) */
+    /* normal matrix: with the same scale on the three axes the matrix itself works (the shader normalizes) */
     float sx = a[0]*a[0] + a[1]*a[1] + a[2]*a[2], sy = a[4]*a[4] + a[5]*a[5] + a[6]*a[6], sz = a[8]*a[8] + a[9]*a[9] + a[10]*a[10];
     if (fabsf(sx - sy) < 0.02f * sx && fabsf(sx - sz) < 0.02f * sx) {
         float n3[9] = { a[0], a[1], a[2], a[4], a[5], a[6], a[8], a[9], a[10] };
@@ -3222,7 +3226,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         else g3d_shader_set_int(shader, "uHasMetalMap", 0);
         if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); g3d_shader_set_sampler2d(shader, "uRoughMap", 10); g3d_shader_set_int(shader, "uHasRoughMap", 1); }
         else g3d_shader_set_int(shader, "uHasRoughMap", 0);
-        G3DTexture *htex = (G3DTexture *)g3d_material->height_texture;   /* relieve por paralaje (unidad 21) */
+        G3DTexture *htex = (G3DTexture *)g3d_material->height_texture;   /* parallax occlusion mapping (unit 21) */
         if (htex && htex->gl_handle && g3d_material->parallax > 0.0f) {
             g3d_texture_bind(htex, 21); g3d_shader_set_sampler2d(shader, "uHeightMap", 21);
             g3d_shader_set_int(shader, "uHasHeightMap", 1); g3d_shader_set_float(shader, "uParallax", g3d_material->parallax);
@@ -3283,7 +3287,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
        gl_FrontFacing two-sided normal flip stays correct. */
     g3d_shader_set_int(shader, "uFlipWinding", g_renderer.flip_y);
     g3d_shader_set_float(shader, "uOpacity", g_draw_opacity);
-    {   /* mojado y charcos (clima): los charcos solo salen en mallas grandes (suelo, pista), no en karts ni objetos */
+    {   /* wetness and puddles (weather): puddles only appear on big meshes (ground, track), not on karts or objects */
         float wet[4];
         int ground = 0;
         g3d_weather_get_wetness(wet);
@@ -3298,7 +3302,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         {   float sn = g3d_weather_get_snow() * g_draw_snow; g3d_shader_set_float(shader, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
             g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
-        if (g_renderer_phong_rt == 2) {   /* reflejos por rayos (variante del PBR); G3D_RT_VERREFL=1: el suelo mojado muestra solo el reflejo */
+        if (g_renderer_phong_rt == 2) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
         }
@@ -3345,8 +3349,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uCloudSpeed", speed);
     }
 
-    /* Extra point / spot lights: con la rejilla de clusters (la vista de este dibujo es la de la camara principal), cada pixel
-       recorre solo las de su celda; si no (espejos, reflejos, otra camara), las 16 que mas alcanzan a la malla (MAX_PL). */
+    /* Extra point / spot lights: with the cluster grid (the view of this draw is the main camera's), each pixel walks
+       only those of its cell; otherwise (mirrors, reflections, another camera), the 16 that reach the mesh most (MAX_PL). */
     int pl_lightid[G3D_FRAME_PL];
     int npl_total = 0;
     int clustered = g3d_cluster_matches(&view, &proj);
@@ -3357,7 +3361,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         glActiveTexture(GL_TEXTURE0);
     } else {
         int npl = 0;
-        int pick[G3D_FRAME_PL];   /* las que alcanzan a esta malla, las mas cerca de la camara primero */
+        int pick[G3D_FRAME_PL];   /* those reaching this mesh, the closest to the camera first */
         int npick = g3d_frame_lights_pick(g3d_mesh->aabb_min, g3d_mesh->aabb_max, model_matrix.m, pick, G3D_FRAME_PL);
         for (int i = 0; i < npick; i++) {
             const G3DFrameLight *l = g3d_frame_light(pick[i]);
@@ -3402,7 +3406,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     /* Shadow mapping: bind the depth map (unit 1) and the light-space matrix */
 #ifdef __vita__
-    g3d_shader_set_sampler2d(shader, "uShadowMap", 1);       /* siempre: el sampler no puede quedarse en la unidad del color */
+    g3d_shader_set_sampler2d(shader, "uShadowMap", 1);       /* always: the sampler cannot stay on the color unit */
     g3d_shader_set_float(shader, "uExposure", g_renderer.exposure);
 #endif
     if (g_renderer.shadow_enabled) {
@@ -3431,7 +3435,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_int(shader, "uSpotShadowEnabled", 1);
         g3d_shader_set_int(shader, "uNumShadowCasters", nsc);
         for (int k = 0; k < nsc; k++) {
-            /* find this caster's slot in the uPL arrays (con clusters, su indice en la rejilla) */
+            /* find this caster's slot in the uPL arrays (with clusters, its index in the grid) */
             int slot = -1;
             if (clustered) slot = g3d_cluster_light_slot(g_renderer.shadow_caster_id[k]);
             else for (int p = 0; p < npl_total; p++)
@@ -3457,7 +3461,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_int(shader, "uSpotShadowEnabled", 0);
         g3d_shader_set_int(shader, "uNumShadowCasters", 0);
 #ifdef G3D_SPOT_ARRAY
-        /* un sampler2DArray sin asignar apunta a la unidad 0, donde hay una textura 2D: GL lo rechaza al dibujar */
+        /* an unassigned sampler2DArray points to unit 0, where there is a 2D texture: GL rejects it when drawing */
         rhi_texture_bind(g_renderer.spot_rhi, 4);
         g3d_shader_set_sampler2d(shader, "uSpotShadowMap", 4);
         glActiveTexture(GL_TEXTURE0);
@@ -3481,10 +3485,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         g3d_shader_set_float(shader, "uFogEnd", g_renderer.fog_end);
     }
 
-    /* CONTORNO TOON: la cascara negra es una copia agrandada del modelo. Si se
-       dibuja normal, lo tapa entero. Dibujandola con culling de caras FRONTALES
-       solo se ven sus caras traseras, que el propio modelo oculta salvo en el
-       borde -> queda el contorno negro de la silueta. */
+    /* TOON OUTLINE: the black shell is an enlarged copy of the model. Drawn
+       normally, it hides it completely. Drawing it culling the FRONT faces only
+       its back faces are seen, which the model itself hides except at the edge
+       -> the black outline of the silhouette remains. */
     int outline_cull = (g3d_material && g3d_material->outline);
     if (outline_cull) {
         rhi_set_cull(RHI_CULL_FRONT);
@@ -3497,7 +3501,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     if (screen) { rhi_set_depth_bias(0.0f, 0.0f); }
     rhi_geometry_unbind();
 
-    if (outline_cull) {                 /* restaurar el estado de culling */
+    if (outline_cull) {                 /* restore the culling state */
         rhi_set_cull(g_backface_cull ? RHI_CULL_BACK : RHI_CULL_NONE);
     }
 
@@ -3512,8 +3516,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
    ============================================================================
  */
 
-/* G3D_SET_FOG_SKY: cuanto sigue el color de la niebla al del cielo en el horizonte (0 = el color pedido, 1 = el del cielo).
-   Con un mundo grande lo lejano acaba del color de la niebla; si no es el del cielo queda una franja de otro color. */
+/* G3D_SET_FOG_SKY: how much the fog color follows the sky color at the horizon (0 = the requested color, 1 = the sky's).
+   With a big world far things end up in the fog color; if it is not the sky's, a band of another color remains. */
 static float g_fog_user[3] = { 0.6f, 0.7f, 0.8f };
 static float g_fog_sky = 0.0f;
 static void fog_apply_sky(void) {
@@ -3569,9 +3573,9 @@ void g3d_renderer_set_directional_light(Vec3 direction, Vec3 color,
    ============================================================================
  */
 
-/* Sumar al contador desde otros subsistemas. El instanciado dibujaba miles de
-   copias sin aparecer en las estadisticas: el contador decia "1 dibujo" en un
-   bosque de 3585 palmeras, que es peor que no tener contador. */
+/* Adding to the counter from other subsystems. Instancing drew thousands of
+   copies without showing up in the statistics: the counter said "1 draw" in a
+   forest of 3585 palm trees, which is worse than having no counter. */
 void g3d_renderer_add_stats(uint32_t calls, uint32_t triangles) {
     g_renderer.draw_calls += calls;
     g_renderer.triangles_rendered += triangles;
@@ -3602,7 +3606,7 @@ void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color) {
     /* TODO: Debug visualization of camera frustum */
 }
 
-/* ---- reloj de los efectos ---- */
+/* ---- effects clock ---- */
 static double g_clk_ms = 0.0; static Uint32 g_clk_real = 0; static float g_clk_scale = 1.0f;
 unsigned int g3d_ticks(void) {
     Uint32 r = SDL_GetTicks();

@@ -60,9 +60,9 @@ float g3d_fluid_spill_level(const float *H, int side, float ws, float seedX, flo
     return g3d_fluid_spill_level_r(H, side, ws, seedX, seedZ, blocked, 0.0f);
 }
 
-/* Como g3d_fluid_spill_level pero acotado a un disco de max_radius: el "borde"
-   por el que desborda es el limite del disco (o el del mapa). Asi da el nivel de
-   desborde del basin LOCAL, para hoyos abiertos al borde de una montana. */
+/* Like g3d_fluid_spill_level but bounded to a disc of max_radius: the "edge" it
+   spills over is the disc limit (or the map's). So it gives the spill level of
+   the LOCAL basin, for pits open at the edge of a mountain. */
 float g3d_fluid_spill_level_r(const float *H, int side, float ws, float seedX, float seedZ,
                               const unsigned char *blocked, float max_radius) {
     if (!H || side < 2) return 0.0f;
@@ -88,7 +88,7 @@ float g3d_fluid_spill_level_r(const float *H, int side, float ws, float seedX, f
         if (done[c]) continue;
         done[c] = 1;
         int i = c % side, j = c / side;
-        /* desborda por el borde del mapa O por el limite del disco local */
+        /* spills over the map edge OR over the limit of the local disc */
         if (i == 0 || j == 0 || i == grid || j == grid) { spill = key; break; }
         if (maxCells2 > 0.0f) {
             float di = (float)(i - si), dj = (float)(j - sj);
@@ -139,13 +139,13 @@ G3DMesh *g3d_fluid_build_lake(const float *H, int side, float ws,
         seed = found;
     }
 
-    /* Llenado de CUENCA (watershed), automatico: el lago llena la depresion del
-       seed hasta el punto de DESBORDE y NO se escapa por el hueco. Dijkstra
-       min-max: best[c] = altura de agua minima para llegar a c desde el seed (el
-       maximo del terreno a lo largo del mejor camino). La primera celda de
-       borde/disco que se asienta da el nivel de desborde (spill). La CUENCA =
-       celdas con best < spill (las ENCERRADAS por el contorno de desborde); el
-       cauce de escape cuesta abajo queda a best>=spill, asi que NO se llena. */
+    /* Automatic BASIN fill (watershed): the lake fills the seed's depression up
+       to the SPILL point and does NOT escape through the gap. Min-max Dijkstra:
+       best[c] = minimum water height to reach c from the seed (the maximum of the
+       terrain along the best path). The first edge/disc cell that settles gives
+       the spill level. The BASIN = cells with best < spill (those ENCLOSED by the
+       spill contour); the downhill escape channel stays at best>=spill, so it is
+       NOT filled. */
     int ssi = seed % side, ssj = seed / side;
     float maxCells = (max_radius > 0.0f) ? max_radius / (ws / (float)grid) : 0.0f;
     float maxCells2 = maxCells * maxCells;
@@ -162,7 +162,7 @@ G3DMesh *g3d_fluid_build_lake(const float *H, int side, float ws,
         int border = (i == 0 || j == 0 || i == grid || j == grid);
         if (!border && maxCells2 > 0.0f) {
             float di = (float)(i - ssi), dj = (float)(j - ssj);
-            if (di * di + dj * dj > maxCells2) border = 1;   /* limite del disco = borde */
+            if (di * di + dj * dj > maxCells2) border = 1;   /* disc limit = edge */
         }
         if (border) { spillv = keyv; break; }                /* desborde -> paramos */
         int nb[4] = { cc - 1, cc + 1, cc - side, cc + side };
@@ -177,14 +177,14 @@ G3DMesh *g3d_fluid_build_lake(const float *H, int side, float ws,
         }
     }
     free(hp.a); free(done2);
-    /* La superficie del agua no puede pasar del desborde (si no, rebosaria). */
+    /* The water surface cannot go above the spill point (otherwise it would overflow). */
     float waterY = surfaceY;
     if (waterY > spillv - 0.05f) waterY = spillv - 0.05f;
     char *in = (char *)calloc((size_t)N, 1);
     int count = 0;
     float minh = H[seed];
     for (int k = 0; k < N; k++) {
-        if (best[k] < spillv && H[k] < waterY) {   /* dentro de la cuenca y bajo el agua */
+        if (best[k] < spillv && H[k] < waterY) {   /* inside the basin and under water */
             in[k] = 1; count++;
             if (H[k] < minh) minh = H[k];
         }
@@ -193,17 +193,17 @@ G3DMesh *g3d_fluid_build_lake(const float *H, int side, float ws,
     if (out_filled)
         for (int k = 0; k < N; k++) if (in[k]) out_filled[k] = 1;
 
-    /* Superficie del lago = rejilla de cuadrados completos sobre la cuenca,
-       DILATADA una celda sobre la orilla. NO se recorta la orilla en la malla
-       (eso daba el borde dentado/escalera de la rejilla): la linea de costa se
-       dibuja POR PIXEL en el shader (compara la altura del agua con la del terreno
-       detras, via depth buffer, y descarta/funde la tierra). Por eso la malla
-       cubre un poco de tierra: para que el shader tenga pixeles donde dibujar el
-       borde liso. Es la tecnica de los motores 3D (soft shoreline por profundidad). */
-    unsigned char *emit = (unsigned char *)calloc((size_t)N, 1);   /* por VERTICE */
+    /* Lake surface = grid of whole squares over the basin, DILATED one cell over
+       the shore. The shore is NOT cut in the mesh (that gave the jagged/staircase
+       edge of the grid): the coastline is drawn PER PIXEL in the shader (it
+       compares the water height with the terrain behind, via the depth buffer,
+       and discards/blends the land). That is why the mesh covers a bit of land:
+       so the shader has pixels where it can draw the smooth edge. It is the
+       technique of 3D engines (soft shoreline from depth). */
+    unsigned char *emit = (unsigned char *)calloc((size_t)N, 1);   /* per VERTEX */
     for (int j = 0; j <= grid; j++)
         for (int i = 0; i <= grid; i++) {
-            /* marca el vertice si el o algun vecino (3x3) esta en la cuenca -> dilata */
+            /* marks the vertex if it or some neighbour (3x3) is in the basin -> dilates */
             int hit = 0;
             for (int dj = -1; dj <= 1 && !hit; dj++)
                 for (int di = -1; di <= 1; di++) {
@@ -213,7 +213,7 @@ G3DMesh *g3d_fluid_build_lake(const float *H, int side, float ws,
                 }
             if (hit) emit[j*side+i] = 1;
         }
-    /* cuenta celdas a emitir (las 4 esquinas marcadas) */
+    /* counts the cells to emit (the 4 corners marked) */
     int cells = 0;
     for (int j = 0; j < grid; j++)
         for (int i = 0; i < grid; i++) {
@@ -328,13 +328,13 @@ G3DMesh *g3d_fluid_build_river(const float *pts, int n, const float *H,
             float wx = cx + px * off, wz = cz + pz * off;
             float th = g3d_heightfield_height(H, side, ws, wx, wz);
             if (th < minh) minh = th;
-            /* La superficie va al NIVEL del rio (que el llamador ya coloca sobre el
-               cauce excavado + la profundidad, asi que sigue la pendiente). La
-               PROFUNDIDAD real = nivel - suelo en este vertice; es lo que da el
-               color somero->hondo, la espuma de orilla y el borde suave (como en
-               los motores pro). En las orillas, donde el banco sube por encima del
-               nivel, la profundidad es 0 y se levanta la superficie al suelo para
-               que no se meta bajo tierra (borde exacto del agua). */
+            /* The surface goes at the river LEVEL (which the caller already puts over
+               the dug riverbed + the depth, so it follows the slope). The real
+               DEPTH = level - ground at this vertex; it is what gives the
+               shallow->deep color, the shore foam and the soft edge (as in pro
+               engines). At the shores, where the bank rises above the level, the
+               depth is 0 and the surface is raised to the ground so it does not go
+               underground (exact water edge). */
             float sd = lev - th; if (sd < 0.0f) sd = 0.0f;
             float vy = (lev > th) ? lev : th;
             int vi = r * vcols + i;
@@ -347,14 +347,14 @@ G3DMesh *g3d_fluid_build_river(const float *pts, int n, const float *H,
     }
     int t = 0;
     for (int r = 0; r < nrows - 1; r++) {
-        /* Si entre esta fila y la siguiente hay una CAIDA fuerte, aqui va una
-           cascada (lamina de flujo aparte): NO se emite la superficie del rio en ese
-           tramo, para que no se mezcle el mesh plano del rio con la cascada. */
+        /* If there is a strong DROP between this row and the next, a waterfall goes
+           here (separate flow sheet): the river surface is NOT emitted on that
+           stretch, so the flat river mesh does not mix with the waterfall. */
         float drop = rc[r * 5 + 2] - rc[(r + 1) * 5 + 2];
         float ddx = rc[(r + 1) * 5 + 0] - rc[r * 5 + 0];
         float ddz = rc[(r + 1) * 5 + 1] - rc[r * 5 + 1];
         float horiz = sqrtf(ddx * ddx + ddz * ddz) + 1e-4f;
-        if (drop > 1.2f && drop > horiz * 0.6f) continue;   /* hueco para la cascada */
+        if (drop > 1.2f && drop > horiz * 0.6f) continue;   /* gap for the waterfall */
         for (int i = 0; i < COLS; i++) {
             uint32_t a = (uint32_t)(r * vcols + i);
             uint32_t b = (uint32_t)(r * vcols + i + 1);
@@ -430,16 +430,16 @@ int g3d_river_trim_count(const float *pts, int n, int side, float ws,
 }
 
 /* ============================================================================
-   HIDROLOGIA AUTOMATICA: analiza el mapa de alturas y deduce donde va cada agua
-   (lagos, rios, cascadas). Algoritmo estandar de terreno/GIS:
-     1) Priority-Flood: procesa desde el borde con una cola por altura; da para
-        cada celda la altura del AGUA EMBALSADA (filled, con los hoyos rellenos) y
-        el receptor (recv) = celda hacia la que drena (cuesta abajo).
-     2) Acumulacion de caudal: cada celda aporta 1 (lluvia) y se suma aguas abajo.
-     3) Lagos = zonas donde filled > terreno (el agua se embalsa).
-     4) Rios = celdas con mucha acumulacion que NO son lago.
-   El editor consulta los resultados (lagos y polilineas de rio), excava los
-   cauces y construye el agua reutilizando los builders de lagos/rios/cascadas.
+   AUTOMATIC HYDROLOGY: analyzes the height map and deduces where each water goes
+   (lakes, rivers, waterfalls). Standard terrain/GIS algorithm:
+     1) Priority-Flood: processes from the edge with a queue by height; gives for
+        each cell the height of the PONDED WATER (filled, with the pits filled)
+        and the receiver (recv) = cell it drains into (downhill).
+     2) Flow accumulation: each cell contributes 1 (rain) and it adds up downstream.
+     3) Lakes = zones where filled > terrain (water ponds).
+     4) Rivers = cells with a lot of accumulation that are NOT lake.
+   The editor queries the results (lakes and river polylines), digs the
+   riverbeds and builds the water reusing the lake/river/waterfall builders.
    ========================================================================== */
 #define HYD_MAXLAKES 512
 #define HYD_MAXRIVERS 512
@@ -460,11 +460,11 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
     if (!g3d_scene_heightfield(&H, &side, &ws) || side < 2) return 0;
     int grid = side - 1, N = side * side;
 
-    /* SUAVIZA el relieve para el analisis (para que el RUIDO no cree micro-agua):
-       Hs = suavizado ligero (2 pasadas) para el flujo/lagos; Hs2 = suavizado AMPLIO
-       (referencia del relieve "sin cauces") para saber si una celda esta ENCAJADA
-       (un canal/hoyo excavado) frente a la ladera general. El agua se decide sobre el
-       relieve suave; los builders usan el relieve real. */
+    /* SMOOTHS the relief for the analysis (so NOISE does not create micro-water):
+       Hs = light smoothing (2 passes) for flow/lakes; Hs2 = WIDE smoothing
+       (reference of the relief "without riverbeds") to know whether a cell is
+       ENTRENCHED (a dug channel/pit) compared to the general slope. Water is
+       decided on the smooth relief; the builders use the real relief. */
     float *Hs  = (float *)malloc((size_t)N * sizeof(float));  /* ligero (flujo/lagos) */
     float *Hs2 = (float *)malloc((size_t)N * sizeof(float));  /* amplio (ref. encajado) */
     float *Ht  = (float *)malloc((size_t)N * sizeof(float));  /* scratch */
@@ -486,7 +486,7 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
     HYD_BLUR(Hs2, 6);                                 /* amplio (referencia) */
     #undef HYD_BLUR
     free(Ht);
-    H = Hs;   /* el analisis (flujo/lagos) usa el relieve LIGERO */
+    H = Hs;   /* the analysis (flow/lakes) uses the LIGHT relief */
 
     float *filled = (float *)malloc((size_t)N * sizeof(float));
     int   *recv   = (int *)  malloc((size_t)N * sizeof(int));
@@ -495,7 +495,7 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
     if (!filled || !recv || !order || !done) { free(filled);free(recv);free(order);free(done);free(Hs); return 0; }
     for (int k = 0; k < N; k++) { filled[k] = 1e30f; recv[k] = -1; }
 
-    /* 1) Priority-Flood desde el borde del mapa */
+    /* 1) Priority-Flood from the map edge */
     Heap h = {0};
     for (int i = 0; i <= grid; i++) {
         int bc[4] = { i, grid*side + i, i*side, i*side + grid };
@@ -519,13 +519,13 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
     }
     free(h.a); free(done);
 
-    /* 2) Acumulacion de caudal (orden inverso al de asentamiento: de mas alto a mas bajo) */
+    /* 2) Flow accumulation (inverse of the settling order: from highest to lowest) */
     float *acc = (float *)malloc((size_t)N * sizeof(float));
     for (int k = 0; k < N; k++) acc[k] = 1.0f;
     for (int o = no - 1; o >= 0; o--) { int cc = order[o]; if (recv[cc] >= 0) acc[recv[cc]] += acc[cc]; }
     free(order);
 
-    /* 3) LAGOS: regiones conexas donde el agua se embalsa (filled > terreno) */
+    /* 3) LAKES: connected regions where water ponds (filled > terrain) */
     char *lake = (char *)calloc((size_t)N, 1);
     for (int k = 0; k < N; k++)
         if (filled[k] > H[k] + min_lake_depth && !(exclude && exclude[k])) lake[k] = 1;
@@ -547,20 +547,20 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
             }
         }
         int minLakeCells = N / 1200; if (minLakeCells < 15) minLakeCells = 15;
-        if (cells < minLakeCells) continue;   /* charco insignificante -> no es lago */
+        if (cells < minLakeCells) continue;   /* insignificant puddle -> not a lake */
         g_hyd.lakes[g_hyd.nlakes].x = hyd_cx(seed, side, ws);
         g_hyd.lakes[g_hyd.nlakes].z = hyd_cz(seed, side, ws);
         g_hyd.lakes[g_hyd.nlakes].level = lvl;
         g_hyd.nlakes++;
     }
 
-    /* 4) RIOS: celdas con mucho caudal que NO son lago; se trazan desde las
-          cabeceras (sin rio aguas arriba) siguiendo recv hasta un lago/mar/borde */
+    /* 4) RIVERS: cells with a lot of flow that are NOT lake; traced from the
+          headwaters (no river upstream) following recv down to a lake/sea/edge */
     char *river = (char *)calloc((size_t)N, 1);
     for (int k = 0; k < N; k++)
         if (acc[k] > river_thresh && !lake[k] && !(exclude && exclude[k])
-            && H[k] < Hs2[k] - 0.6f)   /* ENCAJADO: mas bajo que la ladera general
-                                          -> solo rellena cauces excavados, no laderas */
+            && H[k] < Hs2[k] - 0.6f)   /* ENTRENCHED: lower than the general slope
+                                          -> only fills dug riverbeds, not slopes */
             river[k] = 1;
     char *used = (char *)calloc((size_t)N, 1);
     for (int s0 = 0; s0 < N && g_hyd.nrivers < HYD_MAXRIVERS; s0++) {
@@ -581,7 +581,7 @@ int g3d_hydrology_analyze(float river_thresh, float min_lake_depth, const unsign
             rp++;
             cur = recv[cur];
         }
-        /* incluye la celda final (entrada al lago/mar) para que conecte */
+        /* includes the final cell (entry into the lake/sea) so it connects */
         if (cur >= 0 && rp < HYD_MAXRPTS) {
             g_hyd.rivers[g_hyd.nrivers].pts[rp*2]   = hyd_cx(cur, side, ws);
             g_hyd.rivers[g_hyd.nrivers].pts[rp*2+1] = hyd_cz(cur, side, ws);

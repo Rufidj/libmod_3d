@@ -14,7 +14,7 @@ extern "C" {
 /* Number of animations the model carries. */
 int g3d_model_animation_count(G3DModel *model);
 
-/* 1 si el modelo tiene esqueleto (skin): solo esos necesitan animarse cada frame. */
+/* 1 if the model has a skeleton (skin): only those need to be animated every frame. */
 int g3d_model_is_skinned(G3DModel *model);
 
 /* Name of animation `i` ("" if out of range). */
@@ -25,7 +25,7 @@ int g3d_model_bounds(G3DModel *model, float *out_min, float *out_max);
 
 /* Find a node/bone by case-insensitive substring of its name (-1 if none). */
 int g3d_model_node_find(G3DModel *model, const char *name);
-/* Lista de huesos/nodos, para que el editor pueda mostrarlos. */
+/* List of bones/nodes, so the editor can show them. */
 int g3d_model_node_count(G3DModel *model);
 const char *g3d_model_node_name(G3DModel *model, int i);
 
@@ -59,7 +59,7 @@ void g3d_model_animate_blend(G3DModel *model, int a0, float t0,
 
 /* Restore the bind pose (skin all meshes with identity joints). */
 void g3d_model_rest_pose(G3DModel *model);
-/* Capas: varias animaciones a la vez (begin -> add... -> apply). Ver libmod_3d_anim.c. */
+/* Layers: several animations at once (begin -> add... -> apply). See libmod_3d_anim.c. */
 void g3d_model_pose_begin(G3DModel *model);
 void g3d_model_pose_add(G3DModel *model, int anim, float time, int loop);
 void g3d_model_pose_apply(G3DModel *model);
@@ -67,7 +67,7 @@ void g3d_model_pose_apply(G3DModel *model);
 /* Root-motion lock: 1 (default) keeps the character in place, 0 lets the root
    bone translate (e.g. a walk cycle that moves forward). */
 void g3d_model_set_lock_root(G3DModel *model, int enable);
-/* Piezas internas para el animador (libmod_3d_animator.c) */
+/* Internal pieces for the animator (libmod_3d_animator.c) */
 void g3d_anim_sample(G3DModel *model, int anim, float time, int loop, Vec3 *T, Quat *R, Vec3 *S);
 Vec3 g3d_anim_node_translation(G3DModel *model, int anim, int node, float time);
 void g3d_anim_globals(G3DModel *model);

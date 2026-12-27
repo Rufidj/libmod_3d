@@ -1,6 +1,6 @@
-/* Sumergir la camara debe cambiar la imagen: absorcion por distancia, y el ROJO
-   se va mucho antes que el azul (es lo que distingue estar bajo el agua de
-   mirar a traves de un filtro azul). Fuera del agua no debe tocar nada. */
+/* Submerging the camera must change the image: absorption by distance, and RED
+   goes away much earlier than blue (this is what distinguishes being underwater from
+   looking through a blue filter). Out of the water it must not touch anything. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -57,9 +57,9 @@ int main(void){
     double R_[2],G_[2],B_[2];
     for(int pass=0;pass<2;pass++){
         G3DCamera*cam=g3d_camera_impl_create(0);
-        /* Las dos pasadas con la camara SUMERGIDA; lo unico que cambia es la
-           visibilidad. Comparar contra la camara fuera del agua no aisla nada:
-           ahi la propia superficie azul domina la medida. */
+        /* Both passes with the camera SUBMERGED; the only thing that changes is the
+           visibility. Comparing against the camera out of the water isolates nothing:
+           there the blue surface itself dominates the measurement. */
         g3d_water_render_set_underwater(pass==0 ? 1.0e6f : 22.0f, 0.0f);
         cam->position = vec3_make(0,-5,40);
         cam->fov=60; cam->near_plane=0.1f; cam->far_plane=600;
@@ -83,16 +83,16 @@ int main(void){
             for(int y=VH-1;y>=0;y--)for(int x=0;x<VW;x++)fwrite(&px[(y*VW+x)*4],1,3,f); fclose(f);}
     }
     char b[200];
-    printf("1. camara sumergida\n");
-    snprintf(b,sizeof b,"sin niebla R=%.0f G=%.0f B=%.0f | con niebla R=%.0f G=%.0f B=%.0f",
+    printf("1. submerged camera\n");
+    snprintf(b,sizeof b,"without fog R=%.0f G=%.0f B=%.0f | with fog R=%.0f G=%.0f B=%.0f",
              R_[0],G_[0],B_[0],R_[1],G_[1],B_[1]);
     printf("   %s\n",b);
-    check("la niebla submarina cambia la imagen",
+    check("underwater fog changes the image",
           fabs(R_[1]-R_[0])+fabs(G_[1]-G_[0])+fabs(B_[1]-B_[0]) > 25.0, "");
-    check("el rojo se absorbe mas que el azul",
-          (R_[0]-R_[1]) > (B_[0]-B_[1]), "absorcion por canal");
+    check("red is absorbed more than blue",
+          (R_[0]-R_[1]) > (B_[0]-B_[1]), "absorption per channel");
     int e=0; while(glGetError()!=GL_NO_ERROR) e++;
-    check("sin errores GL", e==0, "");
-    printf("\n%s (%d fallo%s)\n",fails?"FALLOS":"TODO OK",fails,fails==1?"":"s");
+    check("no GL errors", e==0, "");
+    printf("\n%s (%d failure%s)\n",fails?"FAILURES":"ALL OK",fails,fails==1?"":"s");
     return fails?1:0;
 }

@@ -19,7 +19,7 @@ extern "C" {
 #define G3D_LIGHT_TYPE_POINT 1
 #define G3D_LIGHT_TYPE_SPOT 2
 
-/* luces del juego como mucho (las puntuales se reparten por clusters: cada pixel solo recorre las que le llegan) */
+/* at most this many game lights (point lights are distributed by clusters: each pixel only walks those reaching it) */
 #define G3D_LIGHT_CAP 1024
 
 typedef struct {
@@ -68,21 +68,21 @@ int *g3d_light_impl_get_all(int *count);
 /* Cleanup */
 void g3d_light_impl_shutdown(void);
 
-/* Luces del fotograma: las puntuales/focos del juego + las automaticas de las piezas que brillan (farolas, luces de
-   tunel...). g3d_frame_lights_build una vez por fotograma; luego cada dibujo pide las que le tocan (como mucho 8). */
+/* Frame lights: the game's point/spot lights + the automatic ones of glowing pieces (street lamps, tunnel
+   lights...). g3d_frame_lights_build once per frame; then each draw asks for those that affect it (at most 8). */
 typedef struct {
     int type;          /* G3D_LIGHT_TYPE_POINT / _SPOT */
-    int lid;           /* id de la luz del juego (para su sombra), -1 = automatica */
+    int lid;           /* id of the game light (for its shadow), -1 = automatic */
     Vec3 pos, dir;
     float col[3], intensity, range, cone;
 } G3DFrameLight;
 void g3d_frame_lights_build(Vec3 cam);
-/* las (como mucho maxn) que alcanzan la caja (aabb local de la malla, m16 = su matriz de mundo; m16 NULL = caja ya en mundo) */
-#define G3D_FRAME_PL 16   /* luces puntuales como mucho por dibujo (MAX_PL del PBR) */
+/* those (at most maxn) that reach the box (local aabb of the mesh, m16 = its world matrix; m16 NULL = box already in world space) */
+#define G3D_FRAME_PL 16   /* at most this many point lights per draw (MAX_PL of the PBR) */
 int  g3d_frame_lights_pick(const float aabb_min[3], const float aabb_max[3], const float *m16, int *out, int maxn);
 const G3DFrameLight *g3d_frame_light(int i);
-G3DFrameLight *g3d_frame_light_add(void);   /* para quien aporte luces propias (fuegos) durante g3d_frame_lights_build */
-/* fuerza de las luces automaticas (0 = apagadas; el juego la sube de noche) y si se crean (G3D_AUTO_LIGHTS=0 las quita) */
+G3DFrameLight *g3d_frame_light_add(void);   /* for whoever adds lights of their own (fires) during g3d_frame_lights_build */
+/* strength of the automatic lights (0 = off; the game raises it at night) and whether they are created (G3D_AUTO_LIGHTS=0 removes them) */
 void  g3d_auto_lights_set(float k);
 float g3d_auto_lights_get(void);
 

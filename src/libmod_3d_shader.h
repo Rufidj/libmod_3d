@@ -17,8 +17,8 @@
 #    define G3D_MAX_SC 4
 #  endif
 #endif
-/* PS5: los mapas de sombra de los focos van en UNA textura con capas (sampler2DArray): gasta 1 sampler en vez de 4.
-   G3D_PS5_SHADERS: en PC, generar los mismos shaders que la consola (para preparar su SPIR-V, ver tools/rhi_vk). */
+/* PS5: spotlight shadow maps go in ONE layered texture (sampler2DArray): uses 1 sampler instead of 4.
+   G3D_PS5_SHADERS: on PC, generate the same shaders as the console (to prepare its SPIR-V, see tools/rhi_vk). */
 #if defined(__PROSPERO__) || defined(G3D_FORCE_SPOT_ARRAY) || defined(G3D_PS5_SHADERS)
 #  define G3D_SPOT_ARRAY 1
 #endif
@@ -62,10 +62,10 @@ typedef enum {
  */
 
 typedef struct {
-    int id;                     /* id del programa GL: ESPEJO TRANSITORIO de rhi */
+    int id;                     /* GL program id: TRANSITIONAL MIRROR of rhi */
     int linked;                 /* 1 if successfully linked */
     char error_log[1024];       /* Linking error message */
-    rhi_program *rhi;           /* el programa en el RHI (etapas, enlace y cache de uniformes viven alli) */
+    rhi_program *rhi;           /* the program in the RHI (stages, linking and uniform cache live there) */
 } G3DShaderProgram;
 
 /* ============================================================================
@@ -92,10 +92,10 @@ void g3d_shader_image_barrier(void);
 
 /* Load built-in shader (by type) */
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type);
-G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type);   /* PHONG o SHADOW con skinning por GPU */
-G3DShaderProgram *g3d_shader_load_phong_rt(int refl);   /* PBR con sombra del sol por rayos (Vulkan + ray_query); refl: y reflejos */
-G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl);   /* la misma con skinning por GPU */
-char *g3d_shader_rt_refl_pass_frag(void);               /* fragmento del pase de reflejos del suelo mojado (free) */
+G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type);   /* PHONG or SHADOW with GPU skinning */
+G3DShaderProgram *g3d_shader_load_phong_rt(int refl);   /* PBR with ray traced sun shadow (Vulkan + ray_query); refl: and reflections */
+G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl);   /* the same with GPU skinning */
+char *g3d_shader_rt_refl_pass_frag(void);               /* fragment of the wet ground reflection pass (free) */
 
 /* Free shader program */
 void g3d_shader_free(G3DShaderProgram *program);

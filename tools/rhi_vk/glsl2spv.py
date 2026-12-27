@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""GLSL (libmod_3d, estilo GL con uniformes sueltos) -> SPIR-V Vulkan + metadatos.
+"""GLSL (libmod_3d, GL style with loose uniforms) -> Vulkan SPIR-V + metadata.
 
-Entrada: carpeta volcada con G3D_DUMP_SHADERS (ficheros <hash>.{vert,tesc,tese,frag,comp} + programs.txt).
-Por cada programa: preprocesa cada etapa, recoge los `uniform` sueltos de todas las etapas, los mete en UN bloque std140
-(set 0, binding 0) comun a las etapas, pone los samplers/imagenes en set 1 con binding propio, compila con glslangValidator
-y escribe <salida>/<clave>.<etapa>.spv y <clave>.json (offsets del bloque + bindings), donde clave = los 5 hashes unidos.
-El backend Vulkan resuelve rhi_uniform_*(nombre) con ese json (sin reflexion en ejecucion).
-Uso: glsl2spv.py <carpeta_volcado> <carpeta_salida>
+Input: folder dumped with G3D_DUMP_SHADERS (files <hash>.{vert,tesc,tese,frag,comp} + programs.txt).
+For each program: preprocesses each stage, collects the loose `uniform`s of all stages, puts them in ONE std140 block
+(set 0, binding 0) shared by the stages, puts samplers/images in set 1 with their own binding, compiles with glslangValidator
+and writes <output>/<key>.<stage>.spv, <key>.json and <key>.meta (block offsets + bindings; the .meta is what the C backend
+reads), where key = the 5 hashes joined. The Vulkan backend resolves rhi_uniform_*(name) with it (no reflection at run time).
+Usage: glsl2spv.py <dump_folder> <output_folder>
 """
 import sys, os, re, json, subprocess, hashlib
 
 EXT = ['vert', 'tesc', 'tese', 'frag', 'comp']
 STAGE = {'vert': 'vert', 'tesc': 'tesc', 'tese': 'tese', 'frag': 'frag', 'comp': 'comp'}
-SIZES = {  # tipo: (tamano, alineacion) en std140 para un valor suelto
+SIZES = {  # type: (size, alignment) in std140 for a loose value
     'float': (4, 4), 'int': (4, 4), 'uint': (4, 4), 'bool': (4, 4),
     'vec2': (8, 8), 'ivec2': (8, 8), 'uvec2': (8, 8),
     'vec3': (12, 16), 'ivec3': (12, 16), 'uvec3': (12, 16),
@@ -20,14 +20,14 @@ SIZES = {  # tipo: (tamano, alineacion) en std140 para un valor suelto
     'mat3': (48, 16), 'mat4': (64, 16), 'mat2': (32, 16),
 }
 OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage)')
-# imagenes de almacenamiento (compute): layout(formato, binding = unidad) [readonly|writeonly...] uniform image2D nombre;
+# storage images (compute): layout(format, binding = unit) [readonly|writeonly...] uniform image2D name;
 IMG = re.compile(r'(?<![\w])layout[ \t]*\(([^)]*)\)[ \t]*((?:(?:readonly|writeonly|coherent|restrict|volatile|highp|mediump|lowp)[ \t]+)*)uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?([iu]?image\w+)[ \t]+(\w+)[ \t]*;')
 DECL = re.compile(r'(?<![\w])uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(\w+)[ \t]+([^;{}]+);')
 IFACE = re.compile(r'(?<![\w])([ \t]*)((?:layout[ \t]*\([^)]*\)[ \t]*)?(?:(?:flat|smooth|noperspective|centroid|patch)[ \t]+)*)(in|out)([ \t]+)((?:highp|mediump|lowp)[ \t]+)?(\w+)([ \t]+)(\w+)((?:\[[^\]]*\])?)[ \t]*;', re.M)
 IFBLOCK = re.compile(r'(?<![\w])([ \t]*)((?:patch[ \t]+)?(?:in|out))[ \t]+(\w+)[ \t]*\{([^}]*)\}')
 LOCSZ = {'mat4': 4, 'mat3': 3, 'mat2': 2}
-# declaraciones con su propio 'set = 2' (trazado de rayos: tabla de instancias y texturas de los reflejos, las pone el
-# backend): pasan tal cual, sin moverlas al bloque comun ni al set 1
+# declarations with their own 'set = 2' (ray tracing: instance table and reflection textures, set by the
+# backend): passed through as is, without moving them into the common block or set 1
 SET2 = re.compile(r'layout[ \t]*\([^)]*\bset[ \t]*=[ \t]*2\b[^)]*\)[^;{]*(?:\{[^}]*\}[^;]*)?;')
 
 def run(cmd, inp=None):
@@ -35,7 +35,7 @@ def run(cmd, inp=None):
     return r.returncode, r.stdout, r.stderr
 
 def preprocess(src, ext):
-    # -E preprocesa (macros, #if); lo hacemos por fichero temporal
+    # -E preprocesses (macros, #if); done through a temporary file
     tmp = '/tmp/_g2s_%d.%s' % (os.getpid(), ext)
     open(tmp, 'w').write(src)
     rc, out, err = run(['glslangValidator', '-E', '-S', STAGE[ext], tmp])
@@ -45,7 +45,7 @@ def preprocess(src, ext):
     return out
 
 def parse_decls(pp):
-    """-> lista [(tipo, nombre, cuenta|0, span)] de uniformes sueltos del texto preprocesado"""
+    """-> list [(type, name, count|0, span)] of loose uniforms in the preprocessed text"""
     res = []
     for m in DECL.finditer(pp):
         t = m.group(1)
@@ -53,12 +53,12 @@ def parse_decls(pp):
             part = part.strip()
             mm = re.match(r'^(\w+)\s*(?:\[\s*(\d+)\s*\])?$', part)
             if not mm:
-                raise RuntimeError('uniform no soportado: %s' % m.group(0).strip())
+                raise RuntimeError('unsupported uniform: %s' % m.group(0).strip())
             res.append((t, mm.group(1), int(mm.group(2)) if mm.group(2) else 0))
     return res
 
 def modernize(pp, e):
-    """GLSL 1.x / ES 1.00 (attribute, varying, texture2D...) -> sintaxis de 1.30+, que es la que entiende el resto"""
+    """GLSL 1.x / ES 1.00 (attribute, varying, texture2D...) -> 1.30+ syntax, which is what the rest understands"""
     m = re.search(r'^[ \t]*#version[ \t]+(\d+)', pp, re.M)
     ver = int(m.group(1)) if m else 110
     if ver < 130 or ver == 100:
@@ -81,7 +81,7 @@ def build_program(srcs):
         keep.append(m.group(0)); return '__G3D_SET2_%d__' % (len(keep) - 1)
     pps = {e: SET2.sub(guarda, t) for e, t in pps.items()}
     block, opaque, seen, accel = [], [], {}, []
-    imgs = {}   # nombre -> (tipo, formato, unidad, calificadores)
+    imgs = {}   # name -> (type, format, unit, qualifiers)
     for e in EXT:
         if e not in pps: continue
         for m in IMG.finditer(pps[e]):
@@ -93,16 +93,16 @@ def build_program(srcs):
         pps[e] = IMG.sub('', pps[e])
         for (t, n, c) in parse_decls(pps[e]):
             if n in seen:
-                if seen[n] != (t, c): raise RuntimeError('uniform %s con dos tipos' % n)
+                if seen[n] != (t, c): raise RuntimeError('uniform %s with two types' % n)
                 continue
             seen[n] = (t, c)
-            if t == 'accelerationStructureEXT': accel.append(n)   # trazado de rayos: la TLAS del fotograma (la pone el backend)
+            if t == 'accelerationStructureEXT': accel.append(n)   # ray tracing: the frame's TLAS (set by the backend)
             else: (opaque if OPAQUE.match(t) else block).append((t, n, c))
     # offsets std140
     off, entries = 0, []
     decl = []
     for (t, n, c) in block:
-        if t not in SIZES: raise RuntimeError('tipo %s' % t)
+        if t not in SIZES: raise RuntimeError('type %s' % t)
         sz, al = SIZES[t]
         if c:
             al = 16
@@ -130,12 +130,12 @@ def build_program(srcs):
         bnd = len(binds)
         binds.append({'name': n, 'type': 'accelerationStructureEXT', 'count': 0, 'binding': bnd, 'accel': 1})
         decl_op.append('layout(set = 1, binding = %d) uniform accelerationStructureEXT %s;' % (bnd, n))
-    rq = any('GL_EXT_ray_query' in t for t in pps.values())   # consultas de rayos: GLSL 460 y SPIR-V 1.4+ (Vulkan 1.2)
+    rq = any('GL_EXT_ray_query' in t for t in pps.values())   # ray queries: GLSL 460 and SPIR-V 1.4+ (Vulkan 1.2)
     header = ''
     if decl:
         header += 'layout(std140, set = 0, binding = 0) uniform G3DParams {\n' + '\n'.join(decl) + '\n};\n'
     header += '\n'.join(decl_op) + '\n'
-    # localizaciones de las interfaces entre etapas, por nombre (las ES/GL-330 no las traen)
+    # locations of the interfaces between stages, by name (ES/GL-330 ones do not have them)
     locs, nxt, fouts = {}, [0], {}
     def iface(e, txt):
         def f(m):
@@ -166,7 +166,7 @@ def build_program(srcs):
         if e not in pps: continue
         pp = pps[e]
         txt = iface(e, DECL.sub('', pp))
-        # tras #version / #extension, antes del resto
+        # after #version / #extension, before the rest
         lines = txt.split('\n')
         pos = 0
         for i, l in enumerate(lines):
@@ -174,12 +174,12 @@ def build_program(srcs):
         ver = '#version 460\n' if rq else '#version 450\n'
         body = '\n'.join(l for l in lines if not l.startswith('#version'))
         body = re.sub(r'^(#extension.*\n)', r'\1', body, flags=re.M)
-        # los #extension deben ir antes que cualquier otra cosa
+        # #extension lines must come before anything else
         exts = ''.join(l + '\n' for l in body.split('\n') if l.startswith('#extension'))
-        if rq and 'GL_EXT_ray_query' not in exts: exts += '#extension GL_EXT_ray_query : require\n'   # la TLAS va en la cabecera comun
+        if rq and 'GL_EXT_ray_query' not in exts: exts += '#extension GL_EXT_ray_query : require\n'   # the TLAS goes in the common header
         body = '\n'.join(l for l in body.split('\n') if not l.startswith('#extension'))
         last = 'tese' if 'tese' in pps else 'vert'
-        if e == last:   # GL: z clip en [-w,w]; Vulkan: [0,w]. Se remapea al final de main para no tocar los shaders.
+        if e == last:   # GL: clip z in [-w,w]; Vulkan: [0,w]. Remapped at the end of main so the shaders are not touched.
             body = re.sub(r'void\s+main\s*\(\s*(?:void)?\s*\)', 'void g3d_main()', body, count=1)
             body += '\nvoid main() { g3d_main(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n'
         for k, d in enumerate(keep): body = body.replace('__G3D_SET2_%d__' % k, d)
@@ -206,7 +206,7 @@ def main():
                 rc, out, err = run(['glslangValidator', '-V', '--target-env', 'vulkan1.2' if meta.get('rq') else 'vulkan1.1', '-S', STAGE[e], p, '-o', p + '.spv'])
                 if rc != 0: raise RuntimeError('compile %s: %s%s' % (e, out, err))
             json.dump(meta, open(os.path.join(o, key + '.json'), 'w'), indent=1)
-            with open(os.path.join(o, key + '.meta'), 'w') as mf:   # formato de texto simple para el backend en C
+            with open(os.path.join(o, key + '.meta'), 'w') as mf:   # simple text format for the C backend
                 mf.write('block %d\n' % meta['block_size'])
                 for u in meta['uniforms']: mf.write('u %s %s %d %d %d\n' % (u['name'], u['type'], u['count'], u['offset'], u['stride']))
                 for sm in meta['samplers']:
@@ -216,7 +216,7 @@ def main():
             ok += 1
         except Exception as ex:
             bad += 1
-            print('FALLA', key, str(ex)[:600])
-    print('programas: %d ok, %d fallan' % (ok, bad))
+            print('FAIL', key, str(ex)[:600])
+    print('programs: %d ok, %d failed' % (ok, bad))
 
 main()

@@ -1,12 +1,12 @@
 /*
- * libmod_3d_water_wake.h - Agua que se deforma con lo que se mueve por ella
+ * libmod_3d_water_wake.h - Water deformed by whatever moves through it
  *
- * Un campo de olas de alta resolucion (por omision 256 x 256 celdas de 0,5 m) que sigue a un punto (el barco del
- * jugador, la camara...) y resuelve la ecuacion de ondas en la CPU. Lo que flota empuja el agua (un casco hunde una
- * elipse, al avanzar levanta la ola de proa y deja la estela en V), lo que cae da un golpe (un salto, un delfin) y
- * las ondas se propagan, se cruzan y se amortiguan. El agua del motor lo lee de una textura: la superficie sube y
- * baja de verdad (una malla fina encima de la zona), las normales salen de las olas y la espuma de donde rompen.
- * g3d_water_wake_height() devuelve la altura en un punto: los barcos pueden botar sobre la estela de otro.
+ * A high resolution wave field (by default 256 x 256 cells of 0.5 m) that follows a point (the player's
+ * boat, the camera...) and solves the wave equation on the CPU. What floats pushes the water (a hull sinks an
+ * ellipse, moving forward it raises the bow wave and leaves the V wake), what falls hits it (a jump, a dolphin) and
+ * the ripples spread, cross and die out. The engine's water reads it from a texture: the surface really rises and
+ * falls (a fine mesh over the zone), normals come from the waves and foam from where they break.
+ * g3d_water_wake_height() returns the height at a point: boats can bounce on another one's wake.
  */
 #ifndef __LIBMOD_3D_WATER_WAKE_H
 #define __LIBMOD_3D_WATER_WAKE_H
@@ -15,38 +15,38 @@
 extern "C" {
 #endif
 
-/* lado en metros y celdas por lado (16..1024); celdas <= 0 lo apaga y libera */
+/* side in meters and cells per side (16..1024); cells <= 0 turns it off and frees it */
 int   g3d_water_wake_enable(float size, int cells);
 int   g3d_water_wake_active(void);
-/* el centro de la zona simulada (se desplaza por celdas enteras: lo que sale se pierde, lo que entra esta en calma) */
+/* center of the simulated zone (it shifts by whole cells: what leaves is lost, what enters is calm) */
 void  g3d_water_wake_center(float x, float z);
-/* lo mismo, pero solo si el juego no la ha colocado en el ultimo medio segundo (el render la lleva con la camara) */
+/* the same, but only if the game has not placed it in the last half second (the renderer moves it with the camera) */
 void  g3d_water_wake_center_auto(float x, float z);
-/* un casco en el agua ESTE fotograma: centro, direccion de avance (dx, dz), eslora, manga y cuanto hunde el agua.
-   Hay que llamarlo en cada fotograma mientras flote */
+/* a hull in the water THIS frame: center, forward direction (dx, dz), length, beam and how much it sinks the water.
+   Must be called every frame while it floats */
 void  g3d_water_wake_push(float x, float z, float dx, float dz, float length, float width, float depth);
-/* golpe: fuerza > 0 hunde el agua (algo que cae) y < 0 la levanta (algo que sale); radio en metros */
+/* hit: force > 0 sinks the water (something falling in) and < 0 raises it (something leaving); radius in meters */
 void  g3d_water_wake_impulse(float x, float z, float radius, float strength);
-/* altura de las olas de la estela en (x, z) (0 fuera de la zona) */
+/* height of the wake waves at (x, z) (0 outside the zone) */
 float g3d_water_wake_height(float x, float z);
-/* espuma de la estela en (x, z) (0..1) */
+/* wake foam at (x, z) (0..1) */
 float g3d_water_wake_foam(float x, float z);
-/* velocidad de las olas (m/s), cuanto se amortiguan (por segundo) y cuanta espuma dejan */
+/* wave speed (m/s), how much they are damped (per second) and how much foam they leave */
 void  g3d_water_wake_set_style(float speed, float damping, float foam);
-/* avanza la simulacion (lo llama el render del agua una vez por fotograma) */
+/* advances the simulation (called by the water renderer once per frame) */
 void  g3d_water_wake_step(float dt);
 
-/* para el render del agua: origen (x, z) de la celda 0 y lado en metros; datos (alto, espuma) por celda */
+/* for the water renderer: origin (x, z) of cell 0 and side in meters; data (height, foam) per cell */
 int   g3d_water_wake_layout(float *ox, float *oz, float *size, int *cells);
 const float *g3d_water_wake_texels(unsigned int *revision);
 void  g3d_water_wake_shutdown(void);
 
-/* ESTELA AUTOMATICA (libmod_3d_water.c): la entidad deforma el agua sola mientras la toque. Eslora y manga en metros,
-   alto = lo que mide sobre su origen (que se toma como su base); eslora <= 0 la quita. Enciende la zona de olas si
-   hacia falta (160 m que siguen a la camara si el juego no llama a g3d_water_wake_center). */
+/* AUTOMATIC WAKE (libmod_3d_water.c): the entity deforms the water by itself while touching it. Length and beam in meters,
+   height = how tall it is above its origin (taken as its base); length <= 0 removes it. Turns the wave zone on if
+   needed (160 m following the camera if the game does not call g3d_water_wake_center). */
 int   g3d_entity_set_wake(int entity, float length, float width, float height);
 int   g3d_water_wake_tracked(void);
-/* cada fotograma, desde el render: empuja la estela de las entidades marcadas */
+/* every frame, from the renderer: pushes the wake of the flagged entities */
 void  g3d_water_wake_auto(float dt, float cam_x, float cam_z);
 
 #ifdef __cplusplus

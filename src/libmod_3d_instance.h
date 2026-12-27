@@ -45,12 +45,12 @@ float g3d_instances_get_lod_distance(void);   /* 0 = off */
 void g3d_instances_set_distance(int group, float dist);
 void g3d_instances_set_lod(int group, float dist);
 
-/* Reutiliza el recorte de `src` en vez de calcular el propio. Solo vale cuando
-   los dos grupos tienen las MISMAS transformaciones -- el caso de las piezas de
-   un modelo instanciado, que estan todas en el mismo sitio. */
+/* Reuses the culling of `src` instead of computing its own. Only valid when both
+   groups have the SAME transforms -- the case of the pieces of an instanced model,
+   which are all in the same place. */
 void g3d_instances_share_cull(int group, int src);
-void g3d_instances_clear(int group);      /* lo vacia, pero se queda el hueco */
-void g3d_instances_destroy(int group);    /* devuelve el hueco al fondo */
+void g3d_instances_clear(int group);      /* empties it, but the slot is kept */
+void g3d_instances_destroy(int group);    /* returns the slot to the pool */
 int  g3d_instances_free_slots(void);      /* cuantos quedan libres */
 int g3d_instances_count(int group);
 

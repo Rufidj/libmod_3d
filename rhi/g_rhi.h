@@ -1,12 +1,12 @@
 /*
- * g_rhi.h - capa de abstraccion del renderizado (RHI) de BennuGD2: la usan el 2D (libbggfx, con Vulkan) y libmod_3d
+ * g_rhi.h - BennuGD2 rendering hardware interface (RHI): used by 2D (libbggfx, with Vulkan) and libmod_3d
  *
- * Diseno a nivel de Vulkan/Metal, NO un espejo de la maquina de estados de GL: recursos inmutables y
- * comandos explicitos. El backend GL (libmod_3d_rhi_gl.c) lo implementa por debajo; un backend Vulkan
- * (PS5) lo implementara con los mismos tipos. Ver RHI_PLAN.md.
+ * Designed at the Vulkan/Metal level, NOT a mirror of the GL state machine: immutable resources and
+ * explicit commands. The GL backend (libmod_3d_rhi_gl.c) implements it underneath; a Vulkan backend
+ * (PS5) implements it with the same types. See RHI_PLAN.md.
  *
- * Estado: fase 1 (backend GL sin cambio visible). Cubierto hasta ahora: buffers y geometrias (mesh.c), texturas 2D (texture.c, DDS de gltf.c).
- * Pendiente: texturas 3D/array/cubo, targets, shaders/pipelines, targets, pasadas, compute.
+ * Status: phase 1 (GL backend with no visible change). Covered so far: buffers and geometries (mesh.c), 2D textures (texture.c, DDS from gltf.c).
+ * Pending: 3D/array/cube textures, targets, shaders/pipelines, targets, passes, compute.
  */
 #ifndef __G_RHI_H
 #define __G_RHI_H
@@ -25,15 +25,15 @@ typedef struct rhi_buffer rhi_buffer;
 typedef enum { RHI_BUFFER_VERTEX = 0, RHI_BUFFER_INDEX, RHI_BUFFER_UNIFORM, RHI_BUFFER_STORAGE } rhi_buffer_kind;
 typedef enum { RHI_USAGE_STATIC = 0, RHI_USAGE_DYNAMIC, RHI_USAGE_STREAM } rhi_usage;
 
-/* ---- Geometria: un buffer de vertices con su layout (+ indices opcionales) ---- */
+/* ---- Geometry: a vertex buffer with its layout (+ optional indices) ---- */
 typedef struct rhi_geometry rhi_geometry;
 typedef enum { RHI_ATTR_FLOAT = 0, RHI_ATTR_UBYTE, RHI_ATTR_USHORT, RHI_ATTR_UINT } rhi_attr_type;
 typedef struct {
-    uint8_t location;      /* layout(location = N) del shader */
+    uint8_t location;      /* the shader's layout(location = N) */
     uint8_t components;    /* 1..4 */
     uint8_t type;          /* rhi_attr_type */
     uint8_t normalized;
-    uint32_t offset;       /* bytes desde el inicio del vertice */
+    uint32_t offset;       /* bytes from the start of the vertex */
 } rhi_vertex_attr;
 #define RHI_MAX_VERTEX_ATTRS 8
 #define RHI_MAX_VERTEX_BUFFERS 4
@@ -41,24 +41,24 @@ typedef struct {
     uint32_t stride;
     int attr_count;
     rhi_vertex_attr attrs[RHI_MAX_VERTEX_ATTRS];
-    uint8_t per_instance;  /* 1 = los atributos avanzan una vez por instancia (divisor 1), no por vertice */
+    uint8_t per_instance;  /* 1 = attributes advance once per instance (divisor 1), not per vertex */
 } rhi_vertex_layout;
 typedef enum { RHI_INDEX_NONE = 0, RHI_INDEX_U16, RHI_INDEX_U32 } rhi_index_type;
 typedef enum { RHI_TOPO_TRIANGLES = 0, RHI_TOPO_LINES, RHI_TOPO_POINTS, RHI_TOPO_TRIANGLE_STRIP,
-               RHI_TOPO_PATCH3, RHI_TOPO_PATCH4 /* teselacion: parches de 3 o 4 puntos de control */ } rhi_topology;
+               RHI_TOPO_PATCH3, RHI_TOPO_PATCH4 /* tessellation: patches of 3 or 4 control points */ } rhi_topology;
 
-/* ---- Texturas 2D ----
-   El estado de muestreo viaja en el descriptor (en Vulkan sera un VkSampler cacheado por descriptor; en GL son los
-   parametros de la textura). Los niveles se suben uno a uno (cadena propia) o se generan desde el 0. */
+/* ---- 2D textures ----
+   Sampling state travels in the descriptor (in Vulkan a VkSampler cached per descriptor; in GL the texture
+   parameters). Levels are uploaded one by one (own chain) or generated from level 0. */
 typedef struct rhi_texture rhi_texture;
 typedef enum { RHI_FMT_RGBA8 = 0, RHI_FMT_BC1, RHI_FMT_BC2, RHI_FMT_BC3, RHI_FMT_BC5, RHI_FMT_BC7,
                RHI_FMT_RG8, RHI_FMT_R8, RHI_FMT_RGBA16F, RHI_FMT_D32F,
                RHI_FMT_R16F, RHI_FMT_R32F, RHI_FMT_RG16F, RHI_FMT_RGB16F, RHI_FMT_RGBA32F,
-               RHI_FMT_R32UI /* entero sin signo: imagenes de computo con operaciones atomicas; se muestrea con usampler2D y filtro NEAREST */ } rhi_format;   /* los ultimos, solo como destino de render */
-/* ---- Estado de pipeline y pasadas ----
-   Todo el estado fijo de un draw viaja en una estructura (en Vulkan sera parte del pipeline, cacheado por valor). Inicializada
-   a ceros equivale al estado por omision de GL: sin prueba de profundidad, escritura de profundidad y color activas, sin mezcla,
-   sin cull, relleno solido, sin scissor. */
+               RHI_FMT_R32UI /* unsigned integer: compute images with atomic operations; sampled with usampler2D and NEAREST filter */ } rhi_format;   /* the last ones, only as render targets */
+/* ---- Pipeline state and passes ----
+   All the fixed state of a draw travels in a struct (in Vulkan part of the pipeline, cached by value). Zero
+   initialized it equals GL's default state: no depth test, depth and color writes on, no blending,
+   no culling, solid fill, no scissor. */
 typedef enum { RHI_DEPTH_LESS = 0, RHI_DEPTH_LEQUAL, RHI_DEPTH_ALWAYS } rhi_depth_func;
 typedef enum { RHI_CULL_NONE = 0, RHI_CULL_BACK, RHI_CULL_FRONT } rhi_cull;
 typedef enum { RHI_BLEND_NONE = 0,
@@ -67,29 +67,29 @@ typedef enum { RHI_BLEND_NONE = 0,
                RHI_BLEND_PREMUL,       /* 1, 1-SRC_ALPHA */
                RHI_BLEND_ONE_ONE,      /* 1, 1 */
                RHI_BLEND_ONE_SRCALPHA, /* 1, SRC_ALPHA */
-               RHI_BLEND_CUSTOM        /* factores y operaciones separados de color y alfa: campos bf[] y bop[] */ } rhi_blend;
+               RHI_BLEND_CUSTOM        /* separate color and alpha factors and operations: fields bf[] and bop[] */ } rhi_blend;
 typedef enum { RHI_BF_ZERO = 0, RHI_BF_ONE, RHI_BF_SRC_COLOR, RHI_BF_ONE_MINUS_SRC_COLOR, RHI_BF_SRC_ALPHA, RHI_BF_ONE_MINUS_SRC_ALPHA,
                RHI_BF_DST_ALPHA, RHI_BF_ONE_MINUS_DST_ALPHA, RHI_BF_DST_COLOR, RHI_BF_ONE_MINUS_DST_COLOR, RHI_BF_SRC_ALPHA_SATURATE } rhi_blend_factor;
 typedef enum { RHI_BOP_ADD = 0, RHI_BOP_SUBTRACT, RHI_BOP_REVERSE_SUBTRACT, RHI_BOP_MIN, RHI_BOP_MAX } rhi_blend_op;
 typedef struct {
     uint8_t depth_test;
-    uint8_t depth_write_off;     /* 1 = no escribe profundidad */
+    uint8_t depth_write_off;     /* 1 = does not write depth */
     uint8_t depth_func;          /* rhi_depth_func */
     uint8_t cull;                /* rhi_cull */
-    uint8_t front_cw;            /* 1 = las caras frontales son las de sentido horario (camara con y invertida) */
+    uint8_t front_cw;            /* 1 = front faces are the clockwise ones (camera with flipped y) */
     uint8_t blend;               /* rhi_blend */
     uint8_t bf[4];               /* RHI_BLEND_CUSTOM: factores src_rgb, dst_rgb, src_alpha, dst_alpha (rhi_blend_factor) */
-    uint8_t bop[2];              /* RHI_BLEND_CUSTOM: operacion rgb y alfa (rhi_blend_op) */
-    uint8_t color_write_off;     /* 1 = no escribe color (pasada de profundidad) */
+    uint8_t bop[2];              /* RHI_BLEND_CUSTOM: rgb and alpha operation (rhi_blend_op) */
+    uint8_t color_write_off;     /* 1 = does not write color (depth pass) */
     uint8_t wireframe;
-    uint8_t scissor;             /* 1 = usa scissor_rect {x, y, w, h} */
-    float bias_factor, bias_units;   /* desplazamiento de profundidad (polygon offset); 0,0 = ninguno */
+    uint8_t scissor;             /* 1 = uses scissor_rect {x, y, w, h} */
+    float bias_factor, bias_units;   /* depth offset (polygon offset); 0,0 = none */
     int scissor_rect[4];
 } rhi_state;
 typedef enum { RHI_ACCESS_READ = 0, RHI_ACCESS_WRITE, RHI_ACCESS_READ_WRITE } rhi_access;
 typedef enum { RHI_FILTER_NEAREST = 0, RHI_FILTER_LINEAR } rhi_filter;
 typedef enum { RHI_MIP_NONE = 0, RHI_MIP_LINEAR } rhi_mip_mode;      /* RHI_MIP_LINEAR = trilineal */
-typedef enum { RHI_WRAP_REPEAT = 0, RHI_WRAP_CLAMP, RHI_WRAP_BORDER_WHITE } rhi_wrap;   /* BORDER_WHITE: fuera de la textura lee 1.0 (sombras) */
+typedef enum { RHI_WRAP_REPEAT = 0, RHI_WRAP_CLAMP, RHI_WRAP_BORDER_WHITE } rhi_wrap;   /* BORDER_WHITE: outside the texture reads 1.0 (shadows) */
 typedef struct {
     rhi_filter min_filter, mag_filter;
     rhi_mip_mode mip_mode;
@@ -98,39 +98,39 @@ typedef struct {
 typedef struct {
     rhi_format format;
     uint32_t width, height;
-    uint32_t mip_levels;      /* niveles que tendra la textura; 0 = cadena completa (se genera) */
+    uint32_t mip_levels;      /* levels the texture will have; 0 = full chain (generated) */
     rhi_sampler_desc sampler;
-    /* Texturas de datos (formatos float): se reservan enteras (todos los niveles) al crearlas. */
-    uint32_t layers;          /* > 1: array 2D de `layers` capas */
+    /* Data textures (float formats): allocated whole (all levels) on creation. */
+    uint32_t layers;          /* > 1: 2D array of `layers` layers */
     uint8_t cube;             /* 1: cubemap (6 caras cuadradas width x width) */
-    uint8_t storage;          /* 1: se escribe desde compute como imagen (rhi_texture_bind_image) */
+    uint8_t storage;          /* 1: written from compute as an image (rhi_texture_bind_image) */
 } rhi_texture_desc;
 
-/* ---- Destinos de render (targets) ----
-   Un target es una textura de color (que luego se muestrea) mas, opcionalmente, un buffer de profundidad propio que no se
-   muestrea. El target es dueno de ambos. En Vulkan sera una pasada de dibujo dinamica (dynamic rendering). */
+/* ---- Render targets ----
+   A target is a color texture (sampled afterwards) plus, optionally, its own depth buffer that is not
+   sampled. The target owns both. In Vulkan it is a dynamic rendering pass. */
 typedef struct rhi_target rhi_target;
 typedef struct {
     uint32_t width, height;
-    rhi_format color_format;     /* RGBA8, RG8, R8, RG16F, RGBA16F, o D32F = solo profundidad muestreable (sombras) */
+    rhi_format color_format;     /* RGBA8, RG8, R8, RG16F, RGBA16F, or D32F = sampleable depth only (shadows) */
     uint8_t has_depth;           /* 1 = profundidad D24 propia */
-    rhi_sampler_desc sampler;    /* como se muestrea el color despues */
-    uint8_t depth_sampled;       /* 1 = esa profundidad es una textura muestreable (SSAO, nubes); implica has_depth */
+    rhi_sampler_desc sampler;    /* how the color is sampled afterwards */
+    uint8_t depth_sampled;       /* 1 = that depth is a sampleable texture (SSAO, clouds); implies has_depth */
 } rhi_target_desc;
 #define RHI_CLEAR_COLOR 1
 #define RHI_CLEAR_DEPTH 2
 
-/* ---- Programas de shader ----
-   Fuente GLSL (backend GL). El backend Vulkan compilara el mismo GLSL a SPIR-V en tiempo de compilacion y resolvera por
-   reflexion los uniformes sueltos `rhi_uniform_*(nombre)` a un bloque de uniformes que sube antes de cada draw: asi los
-   ~1.900 usos actuales no cambian de forma. Un programa de compute lleva solo `compute`. */
+/* ---- Shader programs ----
+   GLSL source (GL backend). The Vulkan backend compiles the same GLSL to SPIR-V at build time and resolves by
+   reflection the loose uniforms `rhi_uniform_*(name)` into a uniform block uploaded before each draw: this way the
+   ~1,900 current uses keep their shape. A compute program carries only `compute`. */
 typedef struct rhi_program rhi_program;
-uint64_t rhi_shader_hash(const char *src);   /* FNV-1a 64: clave del SPIR-V precompilado */
+uint64_t rhi_shader_hash(const char *src);   /* FNV-1a 64: key of the precompiled SPIR-V */
 typedef struct {
     const char *vertex, *tess_control, *tess_eval, *fragment, *compute;
 } rhi_program_desc;
 
-/* ---- Tabla de operaciones de un backend ---- */
+/* ---- A backend's operations table ---- */
 typedef struct {
     const char *name;
     rhi_buffer *(*buffer_create)(rhi_buffer_kind kind, rhi_usage usage, size_t size, const void *data);
@@ -182,17 +182,17 @@ typedef struct {
     uint32_t (*geometry_vao)(const rhi_geometry *g);
     rhi_texture *(*target_color)(rhi_target *t);
     rhi_texture *(*target_depth)(rhi_target *t);
-    void (*read_state)(rhi_state *out);      /* lee el estado real de la API (solo GL; en Vulkan no hace nada) */
+    void (*read_state)(rhi_state *out);      /* reads the real API state (GL only; does nothing in Vulkan) */
     void (*texture_set_sampler)(rhi_texture *t, const rhi_sampler_desc *sd);
-    int (*program_attrib_location)(rhi_program *p, const char *name);   /* entrada del shader de vertices por nombre; -1 = no esta */
+    int (*program_attrib_location)(rhi_program *p, const char *name);   /* vertex shader input by name; -1 = not present */
 } rhi_backend_ops;
 
-/* Elige el backend (por omision GL). Hay que llamarlo antes de crear recursos. 0 = ok, -1 = no esta disponible. */
+/* Picks the backend (GL by default). Must be called before creating resources. 0 = ok, -1 = not available. */
 int rhi_select_backend(rhi_backend_id id);
 const char *rhi_backend_name(void);
 rhi_backend_id rhi_backend_current(void);
-int rhi_backend_ready(void);                                   /* 0 = aun no hay backend (GL sin libmod_3d cargado) */
-/* Los backends que no viven en libbggfx se registran al cargar su modulo (libmod_3d registra el de GL). */
+int rhi_backend_ready(void);                                   /* 0 = no backend yet (GL without libmod_3d loaded) */
+/* Backends that do not live in libbggfx register when their module loads (libmod_3d registers the GL one). */
 void rhi_register_backend(rhi_backend_id id, const rhi_backend_ops *ops);
 
 rhi_buffer *rhi_buffer_create(rhi_buffer_kind kind, rhi_usage usage, size_t size, const void *data);
@@ -200,53 +200,53 @@ void rhi_buffer_update(rhi_buffer *b, size_t offset, size_t size, const void *da
 void rhi_buffer_destroy(rhi_buffer *b);
 
 rhi_geometry *rhi_geometry_create(const rhi_vertex_layout *layout, rhi_buffer *vertices, rhi_buffer *indices, rhi_index_type index_type);
-/* Varios buffers de vertices (n <= RHI_MAX_VERTEX_BUFFERS): p. ej. la malla (por vertice) + matrices (por instancia). */
+/* Several vertex buffers (n <= RHI_MAX_VERTEX_BUFFERS): e.g. the mesh (per vertex) + matrices (per instance). */
 rhi_geometry *rhi_geometry_create_multi(const rhi_vertex_layout *layouts, rhi_buffer *const *vbs, int n, rhi_buffer *indices, rhi_index_type index_type);
-/* Cambia el tamano y el contenido del buffer (en Vulkan sera un buffer nuevo; las geometrias que lo usan se actualizan solas). */
+/* Changes the size and contents of the buffer (in Vulkan a new buffer; geometries using it update by themselves). */
 void rhi_buffer_respecify(rhi_buffer *b, size_t size, const void *data);
 void rhi_draw_indexed_instanced(rhi_geometry *g, rhi_topology topo, uint32_t index_count, uint32_t first_index, uint32_t instance_count);
-/* Atajo: geometria de solo floats entrelazados (attr 0..n-1 con comps[i] componentes), sin indices. Devuelve tambien el buffer. */
+/* Shortcut: geometry of interleaved floats only (attr 0..n-1 with comps[i] components), no indices. Also returns the buffer. */
 rhi_geometry *rhi_geometry_create_floats(rhi_usage usage, const void *data, size_t bytes, int n_attrs, const int *comps, rhi_buffer **vb_out);
-/* Geometria sin atributos: los vertices los genera el shader con gl_VertexID (triangulo de pantalla, gotas...). */
+/* Geometry without attributes: vertices are generated by the shader with gl_VertexID (screen triangle, drops...). */
 rhi_geometry *rhi_geometry_create_empty(void);
 void rhi_geometry_destroy(rhi_geometry *g);
 void rhi_draw_indexed(rhi_geometry *g, rhi_topology topo, uint32_t index_count, uint32_t first_index);
 void rhi_draw(rhi_geometry *g, rhi_topology topo, uint32_t first_vertex, uint32_t vertex_count);
-/* Los draw dejan la geometria enlazada (varios draw seguidos no pagan un unbind cada uno); al terminar una tanda de draws se
-   llama a esto. Equivale al glBindVertexArray(0) que cerraba cada bucle de dibujo. */
+/* Draws leave the geometry bound (several draws in a row do not pay an unbind each); call this when a batch of draws
+   ends. Equivalent to the glBindVertexArray(0) that closed each drawing loop. */
 void rhi_geometry_unbind(void);
 
 rhi_texture *rhi_texture_create(const rhi_texture_desc *d);
-/* data: pixeles RGBA8 o bloques comprimidos; size = bytes del nivel (solo lo usan los formatos comprimidos) */
+/* data: RGBA8 pixels or compressed blocks; size = bytes of the level (only used by compressed formats) */
 void rhi_texture_upload_level(rhi_texture *t, uint32_t level, uint32_t w, uint32_t h, const void *data, size_t size);
 void rhi_texture_generate_mips(rhi_texture *t);
-/* Sube una region de un nivel y una capa (o cara de cubo 0..5). data: floats (formatos float) o RGBA8; NULL = no sube nada. */
+/* Uploads a region of one level and one layer (or cube face 0..5). data: floats (float formats) or RGBA8; NULL = uploads nothing. */
 void rhi_texture_update(rhi_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data);
-/* Enlaza un nivel como imagen de compute en la unidad `unit`; layered = todas las capas del array. */
+/* Binds a level as a compute image on unit `unit`; layered = all layers of the array. */
 void rhi_texture_bind_image(rhi_texture *t, int unit, rhi_access access, uint32_t level, int layered);
-/* Cambia el muestreo de una textura ya creada (el 2D de libbggfx cambia filtro/wrap de las imagenes en caliente). */
+/* Changes the sampling of an existing texture (libbggfx 2D changes image filter/wrap on the fly). */
 void rhi_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd);
-void rhi_texture_bind(rhi_texture *t, int unit);   /* provisional: en Vulkan se enlazara por descriptor set */
+void rhi_texture_bind(rhi_texture *t, int unit);   /* provisional: in Vulkan it will be bound through a descriptor set */
 void rhi_texture_destroy(rhi_texture *t);
-/* Tamano en bytes de un nivel comprimido (bloques de 4x4) */
+/* Size in bytes of a compressed level (4x4 blocks) */
 size_t rhi_format_level_size(rhi_format f, uint32_t w, uint32_t h);
 
-rhi_target *rhi_target_create(const rhi_target_desc *d);      /* NULL si el framebuffer queda incompleto */
+rhi_target *rhi_target_create(const rhi_target_desc *d);      /* NULL if the framebuffer is incomplete */
 void rhi_target_destroy(rhi_target *t);
-rhi_texture *rhi_target_depth(rhi_target *t);                 /* la profundidad muestreable (NULL si no se pidio) */
-rhi_texture *rhi_target_color(rhi_target *t);                 /* la textura de color, para muestrearla */
+rhi_texture *rhi_target_depth(rhi_target *t);                 /* the sampleable depth (NULL if not requested) */
+rhi_texture *rhi_target_color(rhi_target *t);                 /* the color texture, to sample it */
 void rhi_target_bind(rhi_target *t);
-/* Target sin textura propia: se le engancha un nivel/cara de una textura existente (cubemap del IBL, capas de sombras...).
-   rhi_target_attach deja el target activo. Destruir el target no destruye la textura. */
+/* Target without its own texture: a level/face of an existing texture is attached (IBL cubemap, shadow layers...).
+   rhi_target_attach leaves the target active. Destroying the target does not destroy the texture. */
 rhi_target *rhi_target_create_view(void);
-void rhi_target_attach(rhi_target *t, rhi_texture *tex, uint32_t level, uint32_t layer);                          /* NULL = la pantalla (framebuffer por omision) */
+void rhi_target_attach(rhi_target *t, rhi_texture *tex, uint32_t level, uint32_t layer);                          /* NULL = the screen (default framebuffer) */
 void rhi_viewport(int x, int y, int w, int h);
 void rhi_clear(int flags, float r, float g, float b, float a);
 
 
 void rhi_set_state(const rhi_state *s);
-/* Cambios de un solo campo, uno a uno como las llamadas GL que sustituyen (aplican siempre, sin comparar): permiten migrar el
-   codigo antiguo mecanicamente. En Vulkan solo marcan el estado pendiente, que se hornea en el pipeline del siguiente draw. */
+/* Single-field changes, one by one like the GL calls they replace (always applied, without comparing): they allow
+   migrating old code mechanically. In Vulkan they only mark pending state, baked into the next draw's pipeline. */
 void rhi_set_depth_test(int on);
 void rhi_set_depth_write(int on);
 void rhi_set_depth_func(rhi_depth_func f);
@@ -258,19 +258,19 @@ void rhi_set_color_write(int on);
 void rhi_set_wireframe(int on);
 void rhi_set_depth_bias(float factor, float units);
 void rhi_set_scissor(int on, int x, int y, int w, int h);
-void rhi_get_state(rhi_state *out);        /* el ultimo estado fijado (para guardar y restaurar) */
-void rhi_get_viewport(int v[4]);           /* el ultimo viewport fijado (tras rhi_state_sync, el real) */
-void rhi_state_sync(void);                 /* relee el estado real (GL) tras codigo ajeno: llamar al empezar un fotograma 3D */
-void rhi_state_invalidate(void);           /* codigo ajeno (2D, SDL_gpu) toco el estado: el siguiente rhi_set_state lo aplica entero */
-/* Una pasada: activa el target (NULL = pantalla), fija el viewport y limpia lo pedido. */
+void rhi_get_state(rhi_state *out);        /* the last state set (to save and restore) */
+void rhi_get_viewport(int v[4]);           /* the last viewport set (after rhi_state_sync, the real one) */
+void rhi_state_sync(void);                 /* re-reads the real state (GL) after foreign code: call at the start of a 3D frame */
+void rhi_state_invalidate(void);           /* foreign code (2D, SDL_gpu) touched the state: the next rhi_set_state applies it whole */
+/* A pass: activates the target (NULL = screen), sets the viewport and clears what is requested. */
 void rhi_begin_pass(rhi_target *t, int vx, int vy, int vw, int vh, int clear_flags, float r, float g, float b, float a);
 
-/* Devuelve NULL y rellena `error` (texto del compilador/enlazador) si falla. */
+/* Returns NULL and fills `error` (compiler/linker text) on failure. */
 rhi_program *rhi_program_create(const rhi_program_desc *d, char *error, size_t error_size);
 void rhi_program_destroy(rhi_program *p);
-void rhi_program_use(rhi_program *p);                 /* provisional: en Vulkan se enlazara con el pipeline */
-int rhi_program_uniform_location(rhi_program *p, const char *name);   /* GL: ubicacion; Vulkan: >= 0 si el uniforme o sampler existe */
-int rhi_program_attrib_location(rhi_program *p, const char *name);    /* ubicacion de una entrada del shader de vertices, -1 = no esta */
+void rhi_program_use(rhi_program *p);                 /* provisional: in Vulkan it will be bound with the pipeline */
+int rhi_program_uniform_location(rhi_program *p, const char *name);   /* GL: location; Vulkan: >= 0 if the uniform or sampler exists */
+int rhi_program_attrib_location(rhi_program *p, const char *name);    /* location of a vertex shader input, -1 = not present */
 void rhi_uniform_mat4(rhi_program *p, const char *name, const float *m, int count);   /* count matrices 4x4 columna-mayor */
 void rhi_uniform_mat3(rhi_program *p, const char *name, const float *m);              /* 9 floats */
 void rhi_uniform_float(rhi_program *p, const char *name, float x);
@@ -279,71 +279,71 @@ void rhi_uniform_vec3(rhi_program *p, const char *name, float x, float y, float 
 void rhi_uniform_vec4(rhi_program *p, const char *name, float x, float y, float z, float w);
 void rhi_uniform_vec4_array(rhi_program *p, const char *name, int count, const float *v);   /* count vec4 seguidos */
 void rhi_uniform_uvec4(rhi_program *p, const char *name, const uint32_t *v);                /* uvec4 */
-void rhi_uniform_int(rhi_program *p, const char *name, int v);                        /* tambien samplers (unidad de textura) */
-void rhi_dispatch(rhi_program *p, int gx, int gy, int gz);   /* compute: el programa ya esta en uso */
-/* Copia el rectangulo (x,y,w,h) del target activo a una textura propia (la escena opaca para refraccion, o su profundidad con
-   RHI_FMT_D32F). Pasa NULL la primera vez; devuelve la textura, que se reutiliza (y se reasigna si cambia tamano/formato).
-   Formatos: RGBA8, RGBA16F o D32F. En Vulkan sera un vkCmdCopyImage entre pasadas. */
+void rhi_uniform_int(rhi_program *p, const char *name, int v);                        /* samplers too (texture unit) */
+void rhi_dispatch(rhi_program *p, int gx, int gy, int gz);   /* compute: the program is already in use */
+/* Copies the rectangle (x,y,w,h) of the active target into an own texture (the opaque scene for refraction, or its depth with
+   RHI_FMT_D32F). Pass NULL the first time; returns the texture, which is reused (and reallocated if size/format changes).
+   Formats: RGBA8, RGBA16F or D32F. In Vulkan a vkCmdCopyImage between passes. */
 rhi_texture *rhi_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h);
-void rhi_image_barrier(void);                                /* escrituras de imagen de compute visibles para lecturas posteriores */
-/* contadores de la cache de ubicaciones de uniformes (para el PERF del renderer) */
+void rhi_image_barrier(void);                                /* compute image writes visible to later reads */
+/* counters of the uniform location cache (for the renderer PERF) */
 extern unsigned int rhi_uloc_gl_calls, rhi_uloc_full;
 
-/* ---- Puente TRANSITORIO hacia el codigo que aun usa GL directamente ----
-   Solo existen con el backend GL; desapareceran cuando los llamantes migren (ver RHI_PLAN.md). */
+/* ---- TRANSITIONAL bridge to code that still uses GL directly ----
+   They only exist with the GL backend; they will disappear when callers migrate (see RHI_PLAN.md). */
 uint32_t rhi_gl_buffer_id(const rhi_buffer *b);
 uint32_t rhi_gl_geometry_vao(const rhi_geometry *g);
 uint32_t rhi_gl_texture_id(const rhi_texture *t);
-void rhi_texture_bind_gl(uint32_t id, int unit);   /* transitorio: enlaza un id GL, por el RHI si lo conoce */
+void rhi_texture_bind_gl(uint32_t id, int unit);   /* transitional: binds a GL id, through the RHI if it knows it */
 uint32_t rhi_gl_program_id(const rhi_program *p);
-uint32_t rhi_gl_target_fbo(const rhi_target *t);   /* el renderer aun pasa FBOs GL crudos (fsr/smaa/mirror) */
+uint32_t rhi_gl_target_fbo(const rhi_target *t);   /* the renderer still passes raw GL FBOs (fsr/smaa/mirror) */
 void rhi_gl_target_bind_raw(uint32_t fbo);          /* equivale a glBindFramebuffer(GL_FRAMEBUFFER, fbo) */
-uint32_t rhi_gl_target_current(void);               /* el FBO enlazado ahora */
+uint32_t rhi_gl_target_current(void);               /* the FBO bound now */
 
 extern const rhi_backend_ops rhi_gl_ops;
-extern const rhi_backend_ops rhi_vk_ops;   /* solo si se compila con G3D_HAVE_VULKAN */
-int rhi_vk_available(void);                 /* 0 = no hay cargador de Vulkan (libvulkan / vulkan-1.dll) en este equipo */
-int rhi_vk_init(void *sdl_window);          /* SDL_Window creada con SDL_WINDOW_VULKAN; 0 = ok */
-const char *rhi_vk_device_name(void);       /* la GPU elegida (tras rhi_vk_init) */
-int rhi_vk_device_type(void);                /* VkPhysicalDeviceType del dispositivo elegido; -1 sin Vulkan */
-int rhi_vk_has_compute(void);                /* compute con imagenes de almacenamiento */
+extern const rhi_backend_ops rhi_vk_ops;   /* only if compiled with G3D_HAVE_VULKAN */
+int rhi_vk_available(void);                 /* 0 = no Vulkan loader (libvulkan / vulkan-1.dll) on this machine */
+int rhi_vk_init(void *sdl_window);          /* SDL_Window created with SDL_WINDOW_VULKAN; 0 = ok */
+const char *rhi_vk_device_name(void);       /* the chosen GPU (after rhi_vk_init) */
+int rhi_vk_device_type(void);                /* VkPhysicalDeviceType of the chosen device; -1 without Vulkan */
+int rhi_vk_has_compute(void);                /* compute with storage images */
 int rhi_vk_has_tessellation(void);
 int rhi_vk_max_texture_size(void);
-void rhi_vk_set_vsync(int mode);       /* 1 = FIFO, 0 = sin esperar, -1 = adaptativa (como SDL_GL_SetSwapInterval) */
-/* Trazado de rayos (Vulkan con VK_KHR_ray_query; ver vulkan/g_rhi_vk_rt.c). Los shaders lo usan con
-   `uniform accelerationStructureEXT nombre;` + rayQueryEXT: el backend enlaza ahi la TLAS del fotograma. */
+void rhi_vk_set_vsync(int mode);       /* 1 = FIFO, 0 = no wait, -1 = adaptive (like SDL_GL_SetSwapInterval) */
+/* Ray tracing (Vulkan with VK_KHR_ray_query; see vulkan/g_rhi_vk_rt.c). Shaders use it with
+   `uniform accelerationStructureEXT name;` + rayQueryEXT: the backend binds the frame's TLAS there. */
 typedef struct rhi_blas rhi_blas;
 int  rhi_vk_rt_supported(void);
 rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, uint32_t nverts, const uint32_t *idx, uint32_t nidx, int dynamic);
 void rhi_vk_blas_update(rhi_blas *b, const float *pos, size_t stride);   /* dinamica: posiciones nuevas, misma topologia */
 void rhi_vk_blas_destroy(rhi_blas *b);
 void rhi_vk_tlas_begin(void);
-void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis3);   /* m16: 4x4 por columnas (Mat4); tex: rhi_vk_rt_texture_slot */
-int  rhi_vk_rt_reflections(void);                                      /* hay tabla de instancias/texturas para los reflejos (set 2) */
-int  rhi_vk_rt_texture_slot(rhi_texture *t);                           /* hueco de la textura en esa tabla (-1 si no cabe o no es 2D) */
-void rhi_vk_tlas_build(void);                                          /* graba la TLAS (fuera de las pasadas) */
-int  rhi_vk_rt_stats(int *blas_built, int *refits);                    /* instancias de la ultima TLAS; pone a 0 los contadores */
-void rhi_vk_resize(void);                     /* la ventana cambio de tamano: la swapchain se rehace al empezar el siguiente fotograma */
-int rhi_vk_screen_flip_h(void);             /* alto de la pantalla si el destino actual es ella (su origen de gl_FragCoord es arriba), si no 0 */
+void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis3);   /* m16: 4x4 column-major (Mat4); tex: rhi_vk_rt_texture_slot */
+int  rhi_vk_rt_reflections(void);                                      /* there is an instance/texture table for reflections (set 2) */
+int  rhi_vk_rt_texture_slot(rhi_texture *t);                           /* slot of the texture in that table (-1 if it does not fit or is not 2D) */
+void rhi_vk_tlas_build(void);                                          /* records the TLAS (outside passes) */
+int  rhi_vk_rt_stats(int *blas_built, int *refits);                    /* instances of the last TLAS; resets the counters */
+void rhi_vk_resize(void);                     /* the window changed size: the swapchain is rebuilt at the start of the next frame */
+int rhi_vk_screen_flip_h(void);             /* screen height if the current target is the screen (its gl_FragCoord origin is at the top), otherwise 0 */
 void rhi_vk_begin_frame(void);
 void rhi_vk_screen_size(int *w, int *h);
-int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, filas de arriba abajo; t NULL = la pantalla */
+int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, rows top to bottom; t NULL = the screen */
 void rhi_vk_present(void);
 void rhi_vk_shutdown(void);
-/* Anfitrion con su propio Vulkan (BennuGD3 y su sdl-gpu): el 3D usa su dispositivo y pinta en una imagen propia RGBA8 que el
-   anfitrion dibuja; rhi_vk_present la envia a su cola y la deja en VK_IMAGE_LAYOUT_GENERAL (no presenta). Los punteros son
-   los objetos de Vulkan (VkInstance, VkPhysicalDevice, VkDevice, VkQueue, PFN_vkGetInstanceProcAddr, VkDeviceCreateInfo *). */
+/* Host with its own Vulkan (BennuGD3 and its sdl-gpu): 3D uses its device and draws into its own RGBA8 image that the
+   host draws; rhi_vk_present submits it to its queue and leaves it in VK_IMAGE_LAYOUT_GENERAL (does not present). The pointers are
+   the Vulkan objects (VkInstance, VkPhysicalDevice, VkDevice, VkQueue, PFN_vkGetInstanceProcAddr, VkDeviceCreateInfo *). */
 int  rhi_vk_host_device_request(void *instance, void *physical, void *get_instance_proc_addr, uint32_t api_version, void *device_create_info);
 int  rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, uint32_t queue_family, void *get_instance_proc_addr, int w, int h);
 void rhi_vk_host_resize(int w, int h);
-int  rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h);   /* la imagen de la pantalla del 3D; 0 = ok */
+int  rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h);   /* the 3D screen image; 0 = ok */
 int  rhi_vk_is_host(void);
-/* Acceso nativo, para bibliotecas que graban sus propias ordenes de Vulkan (reescaladores de terceros). Punteros = objetos de Vulkan. */
+/* Native access, for libraries that record their own Vulkan commands (third party upscalers). Pointers = Vulkan objects. */
 typedef struct { void *instance, *physical, *device, *queue; uint32_t queue_family; void *get_instance_proc_addr, *get_device_proc_addr;
-                 int upscaler_exts; /* 1 = el dispositivo se creo con las extensiones que piden los reescaladores (DLSS) */ } rhi_vk_native_info;
+                 int upscaler_exts; /* 1 = the device was created with the extensions upscalers ask for (DLSS) */ } rhi_vk_native_info;
 int   rhi_vk_native(rhi_vk_native_info *out);                     /* 0 = ok */
 int   rhi_vk_texture_native(rhi_texture *t, uint64_t *image, uint64_t *view, uint32_t *vk_format, uint32_t *w, uint32_t *h);
-void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite);   /* VkCommandBuffer fuera de pasadas */
+void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite);   /* VkCommandBuffer outside passes */
 void  rhi_vk_external_end(void);
 
 /* Console messages of the RHI, by level: 1 errors, 2 warnings (default), 3 info, 4 debug; 0 silent.

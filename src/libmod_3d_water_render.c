@@ -64,7 +64,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
    its detail in real vertices. */
 #define WR_PATCHES_TESS 96
 #define WR_PATCHES_FLAT 320
-#define WR_FINE_EXTENT 1600.0f   /* lado de la rejilla fina alrededor de la camara (sin teselacion): 5 m por cuadro */
+#define WR_FINE_EXTENT 1600.0f   /* side of the fine grid around the camera (without tessellation): 5 m per square */
 
 #ifndef VITA
 
@@ -73,10 +73,10 @@ static struct {
     int failed;                  /* shader build failed: stop retrying */
 
     G3DShaderProgram *prog;
-    G3DShaderProgram *prog_flat;   /* sin teselacion: el mismo si no la hay; con estela se dibuja todo con este */
+    G3DShaderProgram *prog_flat;   /* without tessellation: the same if there is none; with a wake everything is drawn with this one */
     int use_tess;
-    int grid_tess;                 /* la rejilla hecha es de parches (1) o de triangulos (0) */
-    /* la estela (libmod_3d_water_wake.c): su textura y su malla fina (rejilla de 0..1 que se escala a su zona) */
+    int grid_tess;                 /* the built grid is made of patches (1) or triangles (0) */
+    /* the wake (libmod_3d_water_wake.c): its texture and its fine mesh (a 0..1 grid scaled to its zone) */
     struct rhi_texture *wake_rt; int wake_n; unsigned int wake_rev;
     struct rhi_geometry *wgeo; struct rhi_buffer *wvb, *wib; int wgeo_res, wgeo_count;
     int force_tess;              /* -1 auto, 0 off, 1 on */
@@ -126,8 +126,8 @@ static struct {
     int   foam_cur;
     float foam_last_t;
     float foam_decay;
-    float foam_max_cover;    /* techo: el tono del agua nunca se tapa del todo */
-    float inland_waves;      /* oleaje de lagos/pozas/rios respecto al del mar (0..1) */
+    float foam_max_cover;    /* cap: the water tint is never fully hidden */
+    float inland_waves;      /* waves of lakes/pools/rivers relative to the sea's (0..1) */
 } R = {
     .want_spectrum = 1, .spectrum_scale = 1.0f, .caustics = 1.0f,
     .under_visibility = 28.0f, .under_shafts = 1.0f,
@@ -276,7 +276,7 @@ static int wr_build_grid(float extent, int res, int tess) {
         }
     }
 
-    /* la malla se rehace entera al cambiar de resolucion: se libera la anterior y se crea una nueva */
+    /* the mesh is fully rebuilt when the resolution changes: the old one is freed and a new one created */
     rhi_geometry_destroy(R.geo); rhi_buffer_destroy(R.rvb); rhi_buffer_destroy(R.rib);
     {
         int comps[1] = {3};
@@ -338,9 +338,9 @@ static void wr_compute_levels(int i0, int j0, int i1, int j1) {
     }
 }
 
-/* Lo ultimo que se subio de cada celda. Un rio que cruza el mapa hace que el rectangulo mojado sea casi todo el campo,
- * pero de un fotograma a otro solo se mueven de verdad unos cientos de celdas (manantiales, cascadas): con esta copia se
- * suben solo los bloques donde algo cambio mas de lo que se llega a ver, y no unos 9 MB por fotograma. */
+/* What was last uploaded for each cell. A river crossing the map makes the wet rectangle almost the whole field,
+ * but from one frame to the next only a few hundred cells really move (springs, waterfalls): with this copy
+ * only the blocks where something changed more than what can be seen are uploaded, not about 9 MB per frame. */
 #define WR_TILE      32
 #define WR_EPS_DEPTH 0.001f    /* m */
 #define WR_EPS_FLOW  0.02f     /* m/s */
@@ -364,7 +364,7 @@ static int wr_snap_alloc(int S) {
     return 1;
 }
 
-/* niveles + subida de un rectangulo de celdas (y la copia de lo subido, si se pide) */
+/* levels + upload of a rectangle of cells (and the copy of what was uploaded, if asked) */
 static void wr_upload_rect(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz, int snap) {
     int S = g3d_waterfield_side();
     wr_compute_levels(i0, j0, i1, j1);
@@ -388,7 +388,7 @@ static void wr_upload_rect(int i0, int j0, int i1, int j1, const float *d, const
     rhi_texture_update(R.field_rt, 0, 0, (uint32_t)i0, (uint32_t)j0, (uint32_t)w, (uint32_t)h, R.stage);
 }
 
-/* El nivel de una celda seca sale de sus vecinas: un bloque se mira con un anillo de una celda de mas. */
+/* A dry cell's level comes from its neighbours: a block is checked with a ring of one extra cell. */
 static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
     int S = g3d_waterfield_side();
     if (--i0 < 0) i0 = 0;
@@ -399,7 +399,7 @@ static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const
     for (int j = j0; j <= j1; j++) {
         size_t c = (size_t)j * S + i0;
         const float *a = d + c, *b = wr_snap_d + c, *ax = vx + c, *bx = wr_snap_vx + c, *az = vz + c, *bz = wr_snap_vz + c;
-        int ch = 0;                       /* sin salir a media fila: asi el compilador lo hace con SIMD */
+        int ch = 0;                       /* without leaving mid-row: so the compiler does it with SIMD */
         for (int i = 0; i < n; i++)
             ch |= (fabsf(a[i] - b[i]) > WR_EPS_DEPTH) | (fabsf(ax[i] - bx[i]) > WR_EPS_FLOW) | (fabsf(az[i] - bz[i]) > WR_EPS_FLOW);
         if (ch) return 1;
@@ -410,15 +410,15 @@ static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const
 static void wr_upload_dirty_tiles(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
     int S = g3d_waterfield_side(), NT = (S + WR_TILE - 1) / WR_TILE;
     int ti0 = i0 / WR_TILE, tj0 = j0 / WR_TILE, ti1 = i1 / WR_TILE, tj1 = j1 / WR_TILE;
-    /* Primero se marcan todos y luego se suben: si se fuese subiendo, la copia de un bloque ya subido taparia el
-       cambio que su vecino ve en el anillo compartido. */
+    /* First all are marked and then uploaded: if uploading as we go, the copy of an already uploaded block would hide the
+       change its neighbour sees in the shared ring. */
     for (int tj = tj0; tj <= tj1; tj++)
         for (int ti = ti0; ti <= ti1; ti++) {
             int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
             wr_tile_mark[tj * NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
                 ci1 > S - 1 ? S - 1 : ci1, cj1 > S - 1 ? S - 1 : cj1, d, vx, vz);
         }
-    /* los bloques marcados seguidos de una fila van en una sola subida */
+    /* consecutive marked blocks of a row go in a single upload */
     for (int tj = tj0; tj <= tj1; tj++) {
         int run = -1;
         for (int ti = ti0; ti <= ti1 + 1; ti++) {
@@ -448,7 +448,7 @@ static int wr_ensure_field_texture(void) {
         R.level = (float *)malloc((size_t)S * S * sizeof(float));
         if (!R.stage || !R.level) return 0;
 
-        {   /* Con CLAMP importa: muestrear pasado el borde debe repetir la orilla, no envolver el otro lado del mapa. */
+        {   /* With CLAMP it matters: sampling past the edge must repeat the shore, not wrap the other side of the map. */
             rhi_texture_desc fd = {0};
             fd.format = RHI_FMT_RGBA32F; fd.width = fd.height = (uint32_t)S; fd.mip_levels = 1;
             fd.sampler.min_filter = fd.sampler.mag_filter = RHI_FILTER_LINEAR; fd.sampler.wrap_u = fd.sampler.wrap_v = RHI_WRAP_CLAMP;
@@ -511,7 +511,7 @@ static int wr_ensure_field_texture(void) {
         R.up_i0 = 0; R.up_j0 = 0; R.up_i1 = -1; R.up_j1 = -1;
     }
 
-    /* Subida entera: textura nueva, suelo nuevo o sin copia de lo subido. Si no, solo los bloques que han cambiado. */
+    /* Full upload: new texture, new ground or no copy of what was uploaded. Otherwise, only the blocks that changed. */
     unsigned int trev = g3d_waterfield_terrain_revision();
     if (recreate || !wr_snap_d || wr_snap_side != S || trev != wr_snap_trev) {
         if (!wr_snap_alloc(S)) { wr_upload_rect(i0, j0, i1, j1, d, vx, vz, 0); return 1; }
@@ -653,10 +653,10 @@ int g3d_water_render_foam_readback(float *out, int *side) {
     return 1;
 }
 
-/* VOLUMENES DE AGUA MANUALES (g3d_water_volume_add): cajas de agua que el campo no conoce -- el tanque de un
-   acuario bajo tierra, una piscina cubierta --. Dentro, la camara se ve sumergida (ondulacion y tinte) y las
-   causticas iluminan lo que haya en ellas como si su tapa fuera la superficie. Dos como mucho en las causticas
-   (uniformes sueltos: los arrays de uniformes no pasan por la reflexion de Vulkan). */
+/* MANUAL WATER VOLUMES (g3d_water_volume_add): boxes of water the field does not know about -- the tank of an
+   underground aquarium, an indoor pool --. Inside, the camera looks submerged (wobble and tint) and
+   caustics light whatever is in them as if their lid were the surface. Two at most in the caustics
+   (separate uniforms: uniform arrays do not go through Vulkan's reflection). */
 #define WR_VOL_MAX 2
 static struct { float x0, z0, x1, z1, top, bot, caus, post, tint[3]; } g_wvol[WR_VOL_MAX];
 static int g_wvol_n = 0;
@@ -698,7 +698,7 @@ static void wr_caustics(G3DCamera *camera, Mat4 view, Mat4 proj, Mat4 invvp,
         if (v && f) R.caustics_prog = g3d_shader_create(v, f);
         free(v); free(f);
         if (!R.caustics_prog) { R.caustics_failed = 1; return; }
-        R.caustics_geo = rhi_geometry_create_empty();   /* los vertices los genera el shader */
+        R.caustics_geo = rhi_geometry_create_empty();   /* vertices are generated by the shader */
     }
 
     G3DShaderProgram *sh = R.caustics_prog;
@@ -898,8 +898,8 @@ static void wr_swash(G3DCamera *camera, Mat4 invvp, float t, int flip_y) {
    Render
    -------------------------------------------------------------------------- */
 
-/* La estela (libmod_3d_water_wake.c): su textura (alto, espuma por celda) y la malla fina que la dibuja, una rejilla
-   de 0..1 que el vertice escala a la zona (uGridXform). */
+/* The wake (libmod_3d_water_wake.c): its texture (height, foam per cell) and the fine mesh that draws it, a 0..1
+   grid that the vertex shader scales to the zone (uGridXform). */
 static int wr_wake_prepare(void) {
     float ox, oz, size; int n;
     if (!g3d_water_wake_layout(&ox, &oz, &size, &n)) return 0;
@@ -975,8 +975,8 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
                R.use_tess ? "tessellated" : "flat");
     }
     if (!wr_ensure_field_texture()) return;
-    /* Con estela se dibuja sin teselacion: los parches del mar miden cientos de metros y sus olas no casarian con la
-       malla fina de la estela; la rejilla plana tiene cuadros de 5 m alrededor de la camara y se funde con ella. */
+    /* With a wake it is drawn without tessellation: sea patches are hundreds of meters wide and their waves would not
+       match the wake's fine mesh; the flat grid has 5 m squares around the camera and blends with it. */
     int wake = g3d_water_wake_active() && R.prog_flat && wr_wake_prepare();
     int tess = R.use_tess && !wake;
 
@@ -1041,7 +1041,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         if (dbg < 0) { const char *e = getenv("G3D_WATER_DEBUG"); dbg = e ? atoi(e) : 0; }
         g3d_shader_set_int(sh, "uDebug", dbg);
     }
-    {   /* el pie de las cascadas de decorado que caen en este agua (las mas cercanas a la camara) */
+    {   /* the foot of the decorative waterfalls falling into this water (the ones nearest the camera) */
         float imp[8 * 8];
         int n = g3d_cascade_impacts(imp, 8, camera->position.x, camera->position.z);
         g3d_shader_set_int(sh, "uImpactN", n);
@@ -1083,8 +1083,8 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(sh, "uOpacity", R.opacity);
     g3d_shader_set_float(sh, "uFoamAmount", R.foam);
     g3d_shader_set_float(sh, "uFoamMaxCover", R.foam_max_cover);
-    /* Unidad 8: la 5, 6 y 7 son del IBL (g3d_ibl_bind mas abajo). En la 7 la espuma quedaba tapada por la LUT
-       del IBL y el agua leia esa LUT como espuma: lagos y pozas lechosos de orilla a orilla. */
+    /* Unit 8: 5, 6 and 7 belong to IBL (g3d_ibl_bind further below). On 7 the foam was covered by the IBL LUT
+       and the water read that LUT as foam: milky lakes and pools from shore to shore. */
     rhi_texture_bind(R.foam_rt[R.foam_cur], 8);
     g3d_shader_set_int(sh, "uFoamTex", 8);
     glActiveTexture(GL_TEXTURE0);
@@ -1176,7 +1176,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         rhi_texture_bind(R.wake_rt, 9);
         g3d_shader_set_vec4(sh, "uWake", vec4_make(wox, woz, wsz, wsz / (float)wn));
     } else {
-        rhi_texture_bind(R.field_rt, 9);                /* algo valido en la unidad aunque no se lea */
+        rhi_texture_bind(R.field_rt, 9);                /* something valid on the unit even if it is not read */
         g3d_shader_set_vec4(sh, "uWake", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
     }
     g3d_shader_set_int(sh, "uWakeTex", 9);
@@ -1199,14 +1199,14 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec4(sh, "uWakeHole", wake ? vec4_make(wox + wsz * 0.5f, woz + wsz * 0.5f, wsz * 0.5f, 0.0f)
                                                   : vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
         g3d_shader_set_vec4(sh, "uWakeMorph", vec4_make(1.0f, 1.0f, 0.0f, 0.0f));
-        /* Rejilla plana: con WR_PATCHES_FLAT cuadros sobre todo el mundo cada uno mide decenas de metros y un rio
-           estrecho cae entre dos vertices (no se veia en WebGL ni en GL sin teselacion). Se dibuja ademas la misma
-           rejilla encogida a WR_FINE_EXTENT alrededor de la camara, y la gruesa deja ese cuadro sin pintar. */
+        /* Flat grid: with WR_PATCHES_FLAT squares over the whole world each one is tens of meters wide and a narrow
+           river falls between two vertices (it was not visible in WebGL or in GL without tessellation). The same
+           grid shrunk to WR_FINE_EXTENT around the camera is also drawn, and the coarse one leaves that square unpainted. */
         float fine = WR_FINE_EXTENT;
         if (fine > extent) fine = extent;
         float cell = fine / (float)R.grid_res;
         float cx = floorf(camera->position.x / cell + 0.5f) * cell, cz = floorf(camera->position.z / cell + 0.5f) * cell;
-        float half = fine * 0.5f - cell;              /* un cuadro de solape: sin rendija entre las dos */
+        float half = fine * 0.5f - cell;              /* one square of overlap: no gap between the two */
         g3d_shader_set_vec4(sh, "uGridXform", vec4_make(0.0f, 0.0f, 1.0f, 0.0f));
         g3d_shader_set_vec4(sh, "uGridHole", vec4_make(cx, cz, fine < extent ? half : 0.0f, 0.0f));
         rhi_draw_indexed(R.geo, RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
@@ -1216,7 +1216,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
             rhi_draw_indexed(R.geo, RHI_TOPO_TRIANGLES, (uint32_t)R.index_count, 0);
         }
         if (wake) {
-            /* la malla de la estela: en su borde sigue a la rejilla que la rodea (la fina si la hay) */
+            /* the wake mesh: at its edge it follows the surrounding grid (the fine one if any) */
             float lc = (fine < extent) ? cell : extent / (float)R.grid_res;
             float lx = (fine < extent) ? cx - fine * 0.5f : -extent * 0.5f;
             float lz = (fine < extent) ? cz - fine * 0.5f : -extent * 0.5f;

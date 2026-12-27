@@ -17,9 +17,9 @@ static G3DLight g_lights[G3D_LIGHT_CAP];
 static int g_light_count = 0;
 
 int g3d_light_impl_create(int type, float r, float g, float b) {
-    /* Reutiliza el hueco de una luz destruida (la de una escena que ya no existe): sin esto las luces solo
-       aumentaban y a las 32 creadas en toda la partida (sol + faros de cada carrera y cada vuelta al mapa) no
-       se podian crear mas: los faros de los karts dejaban de alumbrar. */
+    /* Reuses the slot of a destroyed light (one from a scene that no longer exists): without this lights only grew,
+       and after 32 created in the whole game (sun + headlights of each race and each return to the map) no more
+       could be created: the karts' headlights stopped lighting. */
     int light_id = -1;
     for (int i = 0; i < g_light_count; i++)
         if (!g_lights[i].active) { light_id = i; break; }
@@ -202,15 +202,16 @@ void g3d_light_impl_shutdown(void) {
 }
 
 /* ============================================================================
-   LUCES AUTOMATICAS Y LUCES DEL FOTOGRAMA
-   Las piezas pequenas de un material que brilla (emisivo del glTF) alumbran solas: cada bombilla de farola, luz de tunel o
-   piloto rojo da una luz puntual de su color, sin marcar nada en el modelo. Las piezas alargadas (neones, franjas) solo brillan.
+   AUTOMATIC LIGHTS AND FRAME LIGHTS
+   Small pieces of a glowing material (glTF emissive) light by themselves: each street lamp bulb, tunnel light or
+   red tail light gives a point light of its color, without marking anything in the model. Elongated pieces (neons,
+   strips) only glow.
    ============================================================================ */
-#define AUTO_MIN_EMIS   0.8f     /* emisivo minimo (el mayor canal) para que una pieza alumbre */
-#define AUTO_MAX_SIZE   2.5f     /* lado mayor de la pieza: mas grande ya no es una bombilla */
-#define AUTO_MAX_MESH   512      /* luces como mucho por malla */
+#define AUTO_MIN_EMIS   0.8f     /* minimum emissive (the largest channel) for a piece to light */
+#define AUTO_MAX_SIZE   2.5f     /* longest side of the piece: bigger than this it is no longer a bulb */
+#define AUTO_MAX_MESH   512      /* at most this many lights per mesh */
 #define AUTO_RANGE      18.0f
-#define AUTO_VIEW_DIST  160.0f   /* las automaticas mas lejos de la camara no cuentan */
+#define AUTO_VIEW_DIST  160.0f   /* automatic lights farther than this from the camera do not count */
 
 static float g_auto_k = 1.0f;
 static int g_auto_on = -1;
@@ -231,7 +232,7 @@ static void mesh_auto_lights(G3DMesh *m) {
     if (!p || !k) { free(p); free(k); return; }
     for (int i = 0; i < n; i++) {
         p[i] = i;
-        const float *v = m->vertices[i].position;   /* misma posicion (costuras del glTF) = mismo vertice */
+        const float *v = m->vertices[i].position;   /* same position (glTF seams) = same vertex */
         int64_t qx = (int64_t)floorf(v[0] * 100.0f) & 0x1FFFFF, qy = (int64_t)floorf(v[1] * 100.0f) & 0x1FFFFF, qz = (int64_t)floorf(v[2] * 100.0f) & 0x1FFFFF;
         k[i].k = (qx << 42) | (qy << 21) | qz; k[i].v = i;
     }
@@ -242,7 +243,7 @@ static void mesh_auto_lights(G3DMesh *m) {
         uint32_t a = m->indices[t], b = m->indices[t + 1], c = m->indices[t + 2];
         if (a < (uint32_t)n && b < (uint32_t)n && c < (uint32_t)n) { uf_join(p, (int)a, (int)b); uf_join(p, (int)b, (int)c); }
     }
-    float *bx = (float *)malloc((size_t)n * 6 * sizeof(float));   /* caja de cada pieza, guardada en su raiz */
+    float *bx = (float *)malloc((size_t)n * 6 * sizeof(float));   /* box of each piece, stored in its root */
     if (!bx) { free(p); return; }
     for (int i = 0; i < n; i++) { bx[i*6] = bx[i*6+1] = bx[i*6+2] = 1e30f; bx[i*6+3] = bx[i*6+4] = bx[i*6+5] = -1e30f; }
     for (int i = 0; i < n; i++) {
@@ -250,7 +251,7 @@ static void mesh_auto_lights(G3DMesh *m) {
         for (int c = 0; c < 3; c++) { if (v[c] < bx[r*6+c]) bx[r*6+c] = v[c]; if (v[c] > bx[r*6+3+c]) bx[r*6+3+c] = v[c]; }
     }
     float col[3] = { m->emissive[0] / em, m->emissive[1] / em, m->emissive[2] / em };
-    float fuerza = (em > 2.0f ? 2.0f : em) * 5.0f;   /* farola (1.2) = 6, luz de tunel (2.2) = 10 */
+    float fuerza = (em > 2.0f ? 2.0f : em) * 5.0f;   /* street lamp (1.2) = 6, tunnel light (2.2) = 10 */
     float *out = NULL; int no = 0, cap = 0;
     for (int i = 0; i < n && no < AUTO_MAX_MESH; i++) {
         if (uf_find(p, i) != i) continue;
@@ -259,7 +260,7 @@ static void mesh_auto_lights(G3DMesh *m) {
         if (lado > AUTO_MAX_SIZE || lado < 0.01f) continue;
         if (no == cap) { cap = cap ? cap * 2 : 16; float *nw = (float *)realloc(out, (size_t)cap * 7 * sizeof(float)); if (!nw) break; out = nw; }
         float *L = out + no * 7;
-        L[0] = (bx[i*6] + bx[i*6+3]) * 0.5f; L[1] = bx[i*6+1] - 0.05f; L[2] = (bx[i*6+2] + bx[i*6+5]) * 0.5f;   /* bajo la bombilla */
+        L[0] = (bx[i*6] + bx[i*6+3]) * 0.5f; L[1] = bx[i*6+1] - 0.05f; L[2] = (bx[i*6+2] + bx[i*6+5]) * 0.5f;   /* under the bulb */
         L[3] = col[0]; L[4] = col[1]; L[5] = col[2]; L[6] = fuerza;
         no++;
     }
@@ -288,7 +289,7 @@ G3DFrameLight *g3d_frame_light_add(void) {
 void g3d_frame_lights_build(Vec3 cam) {
     g_fl_n = 0; g_fl_cam = cam;
     int lc = 0; int *ids = g3d_scene_impl_get_lights(&lc);
-    for (int i = 0; i < lc && ids; i++) {   /* primero las del juego (faros, focos...) */
+    for (int i = 0; i < lc && ids; i++) {   /* first the game's ones (headlights, spotlights...) */
         G3DLight *l = g3d_light_impl_get(ids[i]);
         if (!l || !l->active || (l->type != G3D_LIGHT_TYPE_POINT && l->type != G3D_LIGHT_TYPE_SPOT)) continue;
         G3DFrameLight *f = fl_add(); if (!f) break;
@@ -297,9 +298,9 @@ void g3d_frame_lights_build(Vec3 cam) {
         f->intensity = l->intensity; f->range = (l->range > 0.01f) ? l->range : 20.0f; f->cone = l->cone_angle;
     }
     g_fl_ngame = g_fl_n;
-    g3d_fire_frame_lights(cam);   /* antorchas y hogueras: siempre, de dia tambien */
+    g3d_fire_frame_lights(cam);   /* torches and bonfires: always, also by day */
     static float env_k = 1.0f;
-    if (g_auto_on < 0) { const char *e = getenv("G3D_AUTO_LIGHTS"); g_auto_on = e ? atof(e) > 0.0 : 1; if (e && atof(e) > 0.0) env_k = (float)atof(e); }   /* G3D_AUTO_LIGHTS=0 las quita; =2 el doble de fuerza (pruebas) */
+    if (g_auto_on < 0) { const char *e = getenv("G3D_AUTO_LIGHTS"); g_auto_on = e ? atof(e) > 0.0 : 1; if (e && atof(e) > 0.0) env_k = (float)atof(e); }   /* G3D_AUTO_LIGHTS=0 removes them; =2 doubles their strength (testing) */
     if (!g_auto_on || g_auto_k <= 0.001f) return;
     int ne = 0; int *ents = g3d_scene_impl_get_entities(&ne);
     for (int i = 0; i < ne && ents; i++) {
@@ -307,7 +308,7 @@ void g3d_frame_lights_build(Vec3 cam) {
         if (!e || !e->active || !e->mesh) continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
         if (m->emissive[0] < AUTO_MIN_EMIS && m->emissive[1] < AUTO_MIN_EMIS && m->emissive[2] < AUTO_MIN_EMIS) continue;
-        if (m->auto_n == 0 && !m->auto_l) { mesh_auto_lights(m); if (m->auto_n == 0) m->auto_n = -1; }   /* -1 = calculada, sin luces */
+        if (m->auto_n == 0 && !m->auto_l) { mesh_auto_lights(m); if (m->auto_n == 0) m->auto_n = -1; }   /* -1 = computed, no lights */
         if (m->auto_n <= 0) continue;
         Mat4 w = g3d_entity_impl_get_world_matrix(ents[i]);
         for (int j = 0; j < m->auto_n; j++) {
@@ -327,7 +328,7 @@ void g3d_frame_lights_build(Vec3 cam) {
 
 int g3d_frame_lights_pick(const float mn[3], const float mx[3], const float *M, int *out, int maxn) {
     float a[3], b[3];
-    if (M) {   /* caja de mundo de la caja local transformada */
+    if (M) {   /* world box of the transformed local box */
         for (int c = 0; c < 3; c++) { a[c] = b[c] = M[12 + c]; }
         for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) {
             float e = M[c * 4 + r] * mn[c], f = M[c * 4 + r] * mx[c];
@@ -340,10 +341,10 @@ int g3d_frame_lights_pick(const float mn[3], const float mx[3], const float *M, 
         const G3DFrameLight *f = &g_fl[i];
         float p[3] = { f->pos.x, f->pos.y, f->pos.z }, d2 = 0.0f;
         for (int c = 0; c < 3; c++) { float v = p[c] < a[c] ? a[c] - p[c] : (p[c] > b[c] ? p[c] - b[c] : 0.0f); d2 += v * v; }
-        if (d2 > f->range * f->range) continue;   /* no llega a la caja */
+        if (d2 > f->range * f->range) continue;   /* does not reach the box */
         float dx = p[0] - g_fl_cam.x, dy = p[1] - g_fl_cam.y, dz = p[2] - g_fl_cam.z;
         float s = dx*dx + dy*dy + dz*dz + d2 * 4.0f;
-        if (f->lid >= 0) s *= 0.5f;   /* las del juego (faros) un poco por delante */
+        if (f->lid >= 0) s *= 0.5f;   /* the game's ones (headlights) a little ahead */
         if (n < maxn) { int j = n++; while (j > 0 && sc[j-1] > s) { sc[j] = sc[j-1]; out[j] = out[j-1]; j--; } sc[j] = s; out[j] = i; }
         else if (maxn > 0 && s < sc[maxn-1]) { int j = maxn - 1; while (j > 0 && sc[j-1] > s) { sc[j] = sc[j-1]; out[j] = out[j-1]; j--; } sc[j] = s; out[j] = i; }
     }

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Genera lo que hace falta para usar libmod_3d desde BennuGD3 en C nativo (bgd3c -t c), sin tocar BennuGD3:
+"""Generates what is needed to use libmod_3d from BennuGD3 in native C (bgd3c -t c), without touching BennuGD3:
 
-  libmod_3d.bgdn       manifiesto: cada funcion llama a `g3dn_<funcion>( $0, $1, $s2 ... )`, con firma C (ver
-                       typed() mas abajo); solo las que devuelven cadena van por `@wrap`. El @init rellena los
-                       desplazamientos de las locales con $loc() y arranca el modulo.
-  g3d_native_wrap.c    compila libmod_3d.c tal cual (G3D_NATIVE: INSTANCE = bgc_instance, cadenas = punteros)
-                       y define las g3dn_* (los cuerpos de los envoltorios reescritos) y los `bgdn_w_*` que quedan.
+  libmod_3d.bgdn       manifest: each function calls `g3dn_<function>( $0, $1, $s2 ... )`, with a C signature (see
+                       typed() below); only those returning a string go through `@wrap`. The @init fills in the
+                       offsets of the locals with $loc() and starts the module.
+  g3d_native_wrap.c    compiles libmod_3d.c as is (G3D_NATIVE: INSTANCE = bgc_instance, strings = pointers)
+                       and defines the g3dn_* (the bodies of the rewritten wrappers) and the remaining `bgdn_w_*`.
 
-Uso: gen_native.py <carpeta de salida> <carpeta de libg3dnative para @libdir: ruta, o '${DIR}/..' si va junto al bin>"""
+Usage: gen_native.py <output folder> <libg3dnative folder for @libdir: a path, or '${DIR}/..' if it sits next to the bin>"""
 import os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 g3d = os.path.join(os.path.dirname(here), 'src')
 out, libdir = sys.argv[1], sys.argv[2]
-if not libdir.startswith('$'):   # '${DIR}/..' = relativa a la carpeta del .bgdn (bgd3c la expande)
+if not libdir.startswith('$'):   # '${DIR}/..' = relative to the .bgdn folder (bgd3c expands it)
     libdir = os.path.abspath(libdir)
 os.makedirs(out, exist_ok=True)
 
@@ -33,15 +33,15 @@ locs = re.findall(r'\{\s*"([\w.]+)"', fix)
 syms = sorted({f[3] for f in funcs})
 
 # ---------------------------------------------------------------------------------------------------------------
-# Funciones con firma C: cada envoltorio `int64_t x_bgd(INSTANCE *my, int64_t *params)` se reescribe de forma
-# mecanica como `T g3dn_x([bgc_instance *my,] T0 p0, T1 p1, ...)` con los tipos de su firma (I/P -> int64_t,
-# F -> float, S -> const char *), igual que hizo BennuGD3 con sus modulos (scripts/bgd3/native/typed_wraps.py):
-#   *(float *)&params[k] -> pk   string_get(params[k]) -> pk   string_discard(params[k]); -> (lo hace bgd3c)
-#   params[k] -> pk              retorno float empaquetado (G3D_RF, *(int32_t *)&v) -> float de verdad
-# La plantilla del .bgdn llama a g3dn_x( [me, ]$0, $1, $s2 ): el C generado pasa argumentos con su tipo, sin
-# array. Lo que no se puede reescribir con seguridad (pasa `params` entero, varias firmas, definido dos veces bajo
-# #ifdef) va por un adaptador con firma C (abajo); lo que devuelve cadena, por @wrap. El cuerpo es el mismo texto
-# que usa el interprete.
+# Functions with a C signature: each wrapper `int64_t x_bgd(INSTANCE *my, int64_t *params)` is rewritten
+# mechanically as `T g3dn_x([bgc_instance *my,] T0 p0, T1 p1, ...)` with the types of its signature (I/P -> int64_t,
+# F -> float, S -> const char *), as BennuGD3 did with its own modules (scripts/bgd3/native/typed_wraps.py):
+#   *(float *)&params[k] -> pk   string_get(params[k]) -> pk   string_discard(params[k]); -> (bgd3c does it)
+#   params[k] -> pk              packed float return (G3D_RF, *(int32_t *)&v) -> a real float
+# The .bgdn template calls g3dn_x( [me, ]$0, $1, $s2 ): the generated C passes typed arguments, no
+# array. What cannot be rewritten safely (passes the whole `params`, several signatures, defined twice under
+# #ifdef) goes through an adapter with a C signature (below); what returns a string, through @wrap. The body is the same text
+# the interpreter uses.
 # ---------------------------------------------------------------------------------------------------------------
 def wrapper_bodies(text):
     bodies = {}; seen = {}
@@ -54,7 +54,7 @@ def wrapper_bodies(text):
             j += 1
         bodies[m.group(1)] = text[i:j - 1]
         seen[m.group(1)] = seen.get(m.group(1), 0) + 1
-    # definido mas de una vez (#ifdef USE_JOLT ... #else stub): no se sabe cual compila, se queda por @wrap
+    # defined more than once (#ifdef USE_JOLT ... #else stub): unknown which one compiles, it stays on @wrap
     return {k: v for k, v in bodies.items() if seen[k] == 1}
 
 bodies = wrapper_bodies(src)
@@ -66,17 +66,17 @@ def strip_c_comments(b):
     return re.sub(r'/\*.*?\*/', '', re.sub(r'//[^\n]*', '', b, flags=0), flags=re.S)
 
 def typed(wrapper, sig, rt):
-    """(codigo de la funcion, usa my) o (None, motivo)"""
+    """(function code, uses my) or (None, reason)"""
     if rt == 'TYPE_STRING': return None, 'devuelve cadena'
     if len(sigs_of[wrapper]) > 1: return None, 'varias firmas'
-    if wrapper not in bodies: return None, 'sin cuerpo o con varios'
+    if wrapper not in bodies: return None, 'no body or several bodies'
     b = strip_c_comments(bodies[wrapper])
     b = re.sub(r'\(\s*void\s*\)\s*params\s*;', '', b)
     if re.search(r'\bp\d+\b', b): return None, 'nombres pN ocupados'
     for k, L in enumerate(sig):
         if L == 'F':
             b = re.sub(r'\*\s*\(\s*float\s*\*\s*\)\s*&\s*params\[\s*%d\s*\]' % k, 'p%d' % k, b)
-            b = re.sub(r'\bF\(\s*%d\s*\)' % k, 'p%d' % k, b)          # #define F(i) de libmod_3d.c
+            b = re.sub(r'\bF\(\s*%d\s*\)' % k, 'p%d' % k, b)          # #define F(i) from libmod_3d.c
         elif L == 'S':
             b = re.sub(r'\s*string_discard\s*\(\s*params\[\s*%d\s*\]\s*\)\s*;' % k, '', b)
             b = re.sub(r'(\(\s*const\s+char\s*\*\s*\)\s*)?string_get\s*\(\s*params\[\s*%d\s*\]\s*\)' % k, 'p%d' % k, b)
@@ -106,9 +106,9 @@ for name, sig, rt, s in funcs:
     if r: typed_ok[s] = r
     else: typed_no[s] = why
 
-# Lo que no se pudo reescribir tambien tiene firma C, por un adaptador: arma el array y llama al MISMO envoltorio
-# (el que compile, si hay #ifdef). Una por firma: (nombre del envoltorio, firma) -> funcion. Las que reciben o
-# devuelven cadenas siguen por @wrap: el envoltorio libera sus cadenas y bgd3c tambien lo haria.
+# What could not be rewritten also gets a C signature, through an adapter: it builds the array and calls the SAME wrapper
+# (whichever compiles, if there is an #ifdef). One per signature: (wrapper name, signature) -> function. Those that take or
+# return strings stay on @wrap: the wrapper frees its strings and bgd3c would too.
 adapters = {}
 for name, sig, rt, s in funcs:
     if s in typed_ok or (s, sig) in adapters or 'S' in sig or rt not in ('TYPE_INT', 'TYPE_QWORD', 'TYPE_FLOAT'):
@@ -124,21 +124,21 @@ for name, sig, rt, s in funcs:
     adapters[(s, sig)] = ('%s %s( %s )' % (ret, fn, ', '.join(ps)), body, True)
 
 with open(os.path.join(out, 'g3d_native_wrap.c'), 'w') as f:
-    f.write('/* generado por bgd3/gen_native.py: no editar */\n#define G3D_NATIVE 1\n#include "%s"\n\n' % os.path.join(g3d, 'libmod_3d.c'))
+    f.write('/* generated by bgd3/gen_native.py: do not edit */\n#define G3D_NATIVE 1\n#include "%s"\n\n' % os.path.join(g3d, 'libmod_3d.c'))
     wrap_left = {s for name, sig, rt, s in funcs if s not in typed_ok and (s, sig) not in adapters}
     for s in syms:
         if s in wrap_left:
             f.write('int64_t bgdn_w_%s( bgc_instance * me, int64_t * p ) { return %s( me, p ); }\n' % (s, s))
-    f.write('\n/* ---- funciones con firma C (ver typed() en gen_native.py) ---- */\n')
+    f.write('\n/* ---- functions with a C signature (see typed() in gen_native.py) ---- */\n')
     for s in sorted(typed_ok):
         proto, body, _ = typed_ok[s]
         f.write('%s {%s}\n' % (proto, body))
-    f.write('\n/* ---- adaptadores con firma C de los que no se pudieron reescribir ---- */\n#include <string.h>\n')
+    f.write('\n/* ---- C signature adapters for those that could not be rewritten ---- */\n#include <string.h>\n')
     for k in sorted(adapters):
         proto, body, _ = adapters[k]
         f.write('%s {%s}\n' % (proto, body))
     f.write('''
-/* o[i] = desplazamiento de la local i de libmod_3d_locals_fixup (-1 = el programa no la tiene) */
+/* o[i] = offset of local i of libmod_3d_locals_fixup (-1 = the program does not have it) */
 void g3d_native_init( const int64_t * o ) {
     for ( int i = 0; libmod_3d_locals_fixup[i].var; i++ ) {
         libmod_3d_locals_fixup[i].data_offset = ( void * )( intptr_t ) o[i];
@@ -150,8 +150,8 @@ void g3d_native_fini( void ) { libmod_3d_module_finalize(); }
 ''')
 
 with open(os.path.join(out, 'libmod_3d.bgdn'), 'w') as f:
-    f.write('# libmod_3d.bgdn - generado por bgd3/gen_native.py: no editar\n')
-    # -rpath solo fuera de Windows (alli las DLL se buscan junto al .exe), como los modulos oficiales
+    f.write('# libmod_3d.bgdn - generated by bgd3/gen_native.py: do not edit\n')
+    # -rpath only outside Windows (there DLLs are looked up next to the .exe), like the official modules
     f.write('@libdir %s\n@lib g3dnative\n@ldflags[!windows] -Wl,-rpath,%s\n\n' % (libdir, libdir))
     f.write('@init\n    { void g3d_native_init( const int64_t * ); static const int64_t o[] = { %s }; g3d_native_init( o ); }\n@end\n\n' %
             ', '.join('$loc(%s)' % l for l in locs))
@@ -174,5 +174,5 @@ with open(os.path.join(out, 'libmod_3d.bgdn'), 'w') as f:
             f.write('%-34s %-12s : %s( %s )\n' % (name, sig or '-', fn, ', '.join(args)))
         else:
             f.write('%-34s %-12s : @wrap %s\n' % (name, sig or '-', s))
-print('%d funciones, %d envoltorios, %d locales; firma C: %d reescritas + %d adaptadores; por @wrap: %d (%s)' % (
+print('%d functions, %d wrappers, %d locals; C signature: %d rewritten + %d adapters; through @wrap: %d (%s)' % (
     len(funcs), len(syms), len(locs), len(typed_ok), len(adapters), len(wrap_left), ', '.join(sorted(wrap_left))))

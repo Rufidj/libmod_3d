@@ -50,7 +50,7 @@ static struct {
     int rw, rh, dw, dh;
     GLuint in_tex, in_fbo;         /* render-res frame: EASU's input */
     GLuint up_tex, up_fbo;         /* display-res upscaled: RCAS's input */
-    rhi_target *in_rt, *up_rt;     /* los destinos en el RHI; *_tex/_fbo son su espejo GL */
+    rhi_target *in_rt, *up_rt;     /* the targets in the RHI; *_tex/_fbo are their GL mirror */
     rhi_geometry *geo; rhi_buffer *rvb;
     G3DShaderProgram *sh_easu, *sh_rcas;
 } g;
@@ -180,7 +180,7 @@ static int fsr_init(void) {
                and renders into FBO 0) those differ and the image comes out
                shifted by the offset. */
             "    vec2 fc = gl_FragCoord.xy;\n"
-            /* Vulkan: en la pantalla gl_FragCoord.y empieza arriba; uFlipH = alto de la pantalla lo devuelve al origen de GL */
+            /* Vulkan: on the screen gl_FragCoord.y starts at the top; uFlipH = screen height brings it back to the GL origin */
             "    if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
             "    FsrRcasF(c.r, c.g, c.b, AU2(fc - uOutOffset), uConRcas);\n"
             "    FragColor = vec4(c, 1.0);\n"

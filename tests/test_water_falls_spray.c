@@ -1,8 +1,8 @@
-/* Una cascada tiene que echar espuma DONDE CAE.
-   La niebla del pie no se coloca a mano: sale del mismo sitio donde el modulo de
-   cascadas cuelga la cortina, para que no pueda separarse de ella cuando el rio
-   se mueva. Aqui se comprueba justo eso -- que el pie esta al fondo del salto y
-   no arriba, y que solo hay gotas si de verdad hay cascada. */
+/* A waterfall must foam WHERE IT FALLS.
+   The mist at the foot is not placed by hand: it comes from the same place where the waterfall
+   module hangs the curtain, so it cannot drift away from it when the river
+   moves. That is exactly what is checked here -- that the foot is at the bottom of the drop and
+   not at the top, and that there are droplets only if there really is a waterfall. */
 #include <SDL2/SDL.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -45,9 +45,9 @@ int main(void) {
                                      SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext ctx = SDL_GL_CreateContext(w);
 
-    /* Meseta con pendiente y un cauce en V que lleva el agua hasta el borde,
-       donde cae en seco: un acantilado limpio. Sin cauce el manantial se
-       desparrama por la meseta y no llega nunca al salto. */
+    /* Sloped plateau with a V channel that carries the water to the edge,
+       where it drops straight down: a clean cliff. Without a channel the spring
+       spreads over the plateau and never reaches the drop. */
     const float TOP = 20.0f, BOT = 4.0f;
     for (int j = 0; j < S; j++)
         for (int i = 0; i < S; i++) {
@@ -67,8 +67,8 @@ int main(void) {
     char buf[200];
     float feet[64 * 5];
     int n = g3d_water_falls_feet(feet, 64);
-    snprintf(buf, sizeof buf, "%d pies, %d cortinas", n, g3d_water_falls_count());
-    check("el salto produce cascada", n > 0, buf);
+    snprintf(buf, sizeof buf, "%d feet, %d curtains", n, g3d_water_falls_count());
+    check("the drop produces a waterfall", n > 0, buf);
 
     if (n > 0) {
         float lowest = 1e9f, highest = -1e9f;
@@ -76,30 +76,30 @@ int main(void) {
             if (feet[i*5+1] < lowest)  lowest  = feet[i*5+1];
             if (feet[i*5+1] > highest) highest = feet[i*5+1];
         }
-        snprintf(buf, sizeof buf, "pie mas alto=%.2f, borde=%.2f", highest, TOP);
-        check("el pie esta ABAJO, no en el borde", highest < TOP - 2.0f, buf);
+        snprintf(buf, sizeof buf, "highest foot=%.2f, edge=%.2f", highest, TOP);
+        check("the foot is at the BOTTOM, not at the edge", highest < TOP - 2.0f, buf);
 
         g_bursts = 0; g_droplets = 0; g_low = 1e9f; g_high = -1e9f;
         for (int f = 0; f < 60; f++) g3d_water_splash_tick(1.0f / 60.0f);
-        snprintf(buf, sizeof buf, "%d gotas en 1 s (%d rafagas)", g_droplets, g_bursts);
-        check("hay niebla en el pie", g_droplets > 0, buf);
+        snprintf(buf, sizeof buf, "%d droplets in 1 s (%d bursts)", g_droplets, g_bursts);
+        check("there is mist at the foot", g_droplets > 0, buf);
 
-        snprintf(buf, sizeof buf, "gotas entre y=%.2f y y=%.2f", g_low, g_high);
-        check("y sale del fondo del salto", g_high < TOP - 2.0f, buf);
+        snprintf(buf, sizeof buf, "droplets between y=%.2f and y=%.2f", g_low, g_high);
+        check("and it comes from the bottom of the drop", g_high < TOP - 2.0f, buf);
     }
 
-    /* Sin agua no hay cascada, y por tanto tampoco niebla. */
-    printf("y sin rio, ni cascada ni niebla\n");
+    /* Without water there is no waterfall, and therefore no mist either. */
+    printf("and without a river, neither waterfall nor mist\n");
     g3d_waterfield_shutdown();
     g3d_waterfield_init(terr, S, WS);
     g3d_waterfield_settle(2.0f);
     int dry = g3d_water_falls_feet(feet, 64);
     g_droplets = 0;
     for (int f = 0; f < 30; f++) g3d_water_splash_tick(1.0f / 60.0f);
-    snprintf(buf, sizeof buf, "%d pies, %d gotas", dry, g_droplets);
-    check("acantilado seco, nada", dry == 0 && g_droplets == 0, buf);
+    snprintf(buf, sizeof buf, "%d feet, %d droplets", dry, g_droplets);
+    check("dry cliff, nothing", dry == 0 && g_droplets == 0, buf);
 
-    printf("\n%s (%d fallo%s)\n", fails ? "FALLOS" : "TODO OK", fails, fails == 1 ? "" : "s");
+    printf("\n%s (%d failure%s)\n", fails ? "FAILURES" : "ALL OK", fails, fails == 1 ? "" : "s");
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(w);
     return fails ? 1 : 0;

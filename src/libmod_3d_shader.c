@@ -48,7 +48,7 @@
 #endif
 
 /* ============================================================================
-   SHADER COMPILATION  (compilacion, enlace y uniformes en el RHI: libmod_3d_rhi.h)
+   SHADER COMPILATION  (compiling, linking and uniforms live in the RHI: libmod_3d_rhi.h)
    ============================================================================
  */
 
@@ -167,7 +167,7 @@ void g3d_shader_use(G3DShaderProgram *program) {
 }
 
 /* ============================================================================
-   UNIFORM MANAGEMENT  (la cache de ubicaciones vive en el backend del RHI)
+   UNIFORM MANAGEMENT  (the location cache lives in the RHI backend)
    ============================================================================
  */
 
@@ -265,7 +265,7 @@ uniform sampler2D uAlbedoTexture;
 uniform sampler2D uNormalMap; uniform int uHasNormalMap;
 uniform sampler2D uMetalMap;  uniform int uHasMetalMap;
 uniform sampler2D uRoughMap;  uniform int uHasRoughMap;
-uniform sampler2D uHeightMap; uniform int uHasHeightMap; uniform float uParallax;   // relieve por paralaje (POM): blanco = alto; uParallax = profundidad en UV
+uniform sampler2D uHeightMap; uniform int uHasHeightMap; uniform float uParallax;   // parallax occlusion mapping (POM): white = high; uParallax = depth in UV
 uniform sampler2D uShadowMap;
 
 uniform vec3 uAlbedoColor;
@@ -290,12 +290,12 @@ uniform vec3  uEntityColor; // per-entity RGB tint (1,1,1 = none), multiplies al
 uniform vec4  uWet;         // x: surface wetness, y: puddle level, z: rain falling on them, w: time (all 0 = dry)
 uniform int   uWetGround;   // 1 = this mesh is big enough to be ground (puddles form on it, not on small props)
 uniform float uSnow;        // snow cover 0..1 (G3D_WEATHER_SNOW)
-uniform sampler2D uRoof;    // mapa de techos (libmod_3d_weather.c): altura de lo primero que hay encima, por celda
+uniform sampler2D uRoof;    // roof map (libmod_3d_weather.c): height of the first thing above, per cell
 uniform float uRoofOn, uRoofCs, uRoofN, uRoofHalf; uniform vec2 uRoofCtr;
 float roofCell(vec2 c, float y) {
     return smoothstep(0.8, 2.0, texelFetch(uRoof, ivec2(mod(c, uRoofN)), 0).r - y);
 }
-float roofCover(vec3 p) {   // 0..1: bajo techo (tunel, puente, cueva) no llueve: ni mojado ni charcos
+float roofCover(vec3 p) {   // 0..1: under a roof (tunnel, bridge, cave) it does not rain: neither wet nor puddles
     if (uRoofOn < 0.5) return 0.0;
     float d = max(abs(p.x - uRoofCtr.x), abs(p.z - uRoofCtr.y));
     if (d > uRoofHalf) return 0.0;
@@ -355,10 +355,10 @@ uniform float uPLInt[MAX_PL];
 uniform float uPLRange[MAX_PL];
 uniform float uPLCosIn[MAX_PL];   // cos(inner cone half-angle)
 uniform float uPLCosOut[MAX_PL];  // cos(outer cone half-angle)
-uniform int uClustered;           // 1 = las luces vienen de la rejilla de clusters (libmod_3d_cluster.c), no de uPL
+uniform int uClustered;           // 1 = lights come from the cluster grid (libmod_3d_cluster.c), not from uPL
 )glsl" G3D_CLUSTER_GLSL R"glsl(
 // Dynamic shadow maps for up to 4 spot/point lights (torches). Each shadows the point
-// light in uPL slot uCasterSlot[k] (con clusters: su indice en la rejilla).
+// light in uPL slot uCasterSlot[k] (with clusters: its index in the grid).
 )glsl" "#define MAX_SC " G3D_STR(G3D_MAX_SC) "\n"
 #ifdef G3D_SPOT_ARRAY
 "#define SPOT_ARRAY 1\n"
@@ -411,7 +411,7 @@ uniform sampler2D uBiomeSand;
 uniform sampler2D uBiomeGrass;
 uniform sampler2D uBiomeRock;
 uniform sampler2D uBiomeSnow;
-uniform int       uSplat;      // 1 = mezcla por mapa (G3D_MODEL_SET_MATERIAL_SPLAT): capas = uBiome*, pesos = uSplatMap (R arena, G hierba, B roca, A = 1 - nieve)
+uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
 
 out vec4 FragColor;
@@ -428,8 +428,8 @@ float biomeNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Sombra del sol en dos cascadas dentro de un atlas (ver g3d_renderer_shadow_pass): la cercana ocupa el 2/3 izquierdo del ancho; la
-// lejana, el 1/3 derecho (mitad inferior de alto). Se mezclan en el borde de la cercana y la lejana se desvanece al llegar a su limite.
+// Sun shadow in two cascades inside an atlas (see g3d_renderer_shadow_pass): the near one takes the left 2/3 of the width; the
+// far one, the right 1/3 (bottom half of the height). They blend at the near one's edge and the far one fades out at its limit.
 float pcfAtlas(vec2 uv, float depth, float bias) {
     vec2 ts = 1.0 / vec2(textureSize(uShadowMap, 0));
     float s = 0.0;
@@ -442,11 +442,11 @@ float pcfAtlas(vec2 uv, float depth, float bias) {
 float calculateShadow() {
     if (uCastShadow == 0) return 0.0;
 
-    // desplazada un poco por la normal (mas en la lejana, de texel mas grande): sin bandas de autosombra en laderas con sol rasante
+    // offset a bit along the normal (more in the far one, with bigger texels): no self-shadow bands on slopes under grazing sun
     vec3 sn = normalize(fs_in.normal);
     vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position + sn * 0.06, 1.0);
     vec3 nc = n4.xyz / n4.w * 0.5 + 0.5;
-    float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;        // 0 en el centro de la cascada cercana, 1 en su borde
+    float en = max(abs(nc.x - 0.5), abs(nc.y - 0.5)) * 2.0;        // 0 at the center of the near cascade, 1 at its edge
     float sN = 0.0;
     if (en < 0.97 && nc.z <= 1.0) sN = pcfAtlas(vec2(nc.x * (2.0 / 3.0), nc.y), nc.z, 0.005);
     if (en < 0.80) return sN;
@@ -455,8 +455,8 @@ float calculateShadow() {
     vec3 fc = f4.xyz / f4.w * 0.5 + 0.5;
     float ef = max(abs(fc.x - 0.5), abs(fc.y - 0.5)) * 2.0;
     float sF = 0.0;
-    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1,9 m con 600 m de profundidad (SHADOW_FAR_DIST)
-    sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // lejos: la sombra se desvanece en vez de aparecer de golpe
+    if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1.9 m with 600 m of depth (SHADOW_FAR_DIST)
+    sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // far away: the shadow fades out instead of popping in
     return mix(sN, sF, smoothstep(0.80, 0.96, en));
 }
 
@@ -535,10 +535,10 @@ void main() {
     if (uClipEnable == 1 &&
         dot(fs_in.position, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
 
-    // ---- relieve por paralaje (POM): se busca donde corta el rayo de vista al mapa de alturas y todo se lee alli ----
+    // ---- parallax occlusion mapping (POM): find where the view ray hits the height map and read everything there ----
     vec2 uvp = fs_in.texcoord;
     float pomShadow = 1.0;
-    vec3 pomN = vec3(0.0);   // normal en espacio tangente sacada del mapa de alturas (si no hay mapa de normales)
+    vec3 pomN = vec3(0.0);   // tangent-space normal derived from the height map (if there is no normal map)
     if (uHasHeightMap == 1 && uParallax > 0.0) {
         vec3 gN = normalize(fs_in.normal);
         bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
@@ -550,7 +550,7 @@ void main() {
         vec3 B = normalize(dp2p * du1.y + dp1p * du2.y);
         vec3 Vw = normalize(uCameraPosition - fs_in.position);
         vec3 Vt = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, gN));
-        // a lo lejos (mip alto) el relieve no se aprecia: se desvanece entre el mip 1 y el 3,5 y deja de calcularse
+        // far away (high mip) the relief is not noticeable: it fades between mip 1 and 3.5 and stops being computed
         vec2 hsz = vec2(textureSize(uHeightMap, 0));
         float lod = log2(max(max(length(du1 * hsz), length(du2 * hsz)), 1e-6));
         float pomK = 1.0 - smoothstep(1.0, 3.5, lod);
@@ -567,11 +567,11 @@ void main() {
                 cuv -= dUV; cur += dl;
                 d = 1.0 - textureGrad(uHeightMap, cuv, du1, du2).r;
             }
-            vec2 puv = cuv + dUV;   // refinamiento entre la ultima capa por encima y la primera por debajo
+            vec2 puv = cuv + dUV;   // refinement between the last layer above and the first one below
             float after = d - cur, before = (1.0 - textureGrad(uHeightMap, puv, du1, du2).r) - (cur - dl);
             float w = after / min(after - before, -1e-5);
             uvp = mix(cuv, puv, clamp(w, 0.0, 1.0));
-            // autosombra del sol dentro del relieve
+            // sun self-shadowing inside the relief
             vec3 Lw = normalize(-uLightDirection);
             vec3 Lt = vec3(dot(Lw, T), dot(Lw, B), dot(Lw, gN));
             if (Lt.z > 0.0 && uLightIntensity > 0.0) {
@@ -584,7 +584,7 @@ void main() {
                 }
                 pomShadow = 1.0 - clamp(occ * 6.0, 0.0, 1.0);
             }
-            if (uHasNormalMap == 0) {   // sin mapa de normales: la del propio relieve
+            if (uHasNormalMap == 0) {   // without a normal map: the relief's own one
                 vec2 ts = 1.0 / vec2(textureSize(uHeightMap, 0));
                 float hl = textureGrad(uHeightMap, uvp - vec2(ts.x, 0.0), du1, du2).r, hr = textureGrad(uHeightMap, uvp + vec2(ts.x, 0.0), du1, du2).r;
                 float hd = textureGrad(uHeightMap, uvp - vec2(0.0, ts.y), du1, du2).r, hu = textureGrad(uHeightMap, uvp + vec2(0.0, ts.y), du1, du2).r;
@@ -671,12 +671,12 @@ void main() {
         albedo = col;
     }
 
-    // ---- Suelo con mezcla por mapa (splat): RGBA = arena, hierba, roca, nieve; el resto, el albedo propio ----
+    // ---- Ground with map blending (splat): RGBA = sand, grass, rock, snow; the rest, the own albedo ----
     if (uSplat == 1) {
         vec4 w = texture(uSplatMap, fs_in.texcoord);
-        w.a = 1.0 - w.a;                       // el alfa guarda 1 - nieve (opaco = sin nieve)
+        w.a = 1.0 - w.a;                       // alpha stores 1 - snow (opaque = no snow)
         vec3 wp = fs_in.position;
-        // dos escalas giradas para que no se note la repeticion de cada capa
+        // two rotated scales so each layer's tiling is not noticeable
         vec2 t1 = wp.xz * uBiomeTexScale;
         vec2 t2 = mat2(0.8, -0.6, 0.6, 0.8) * wp.xz * (uBiomeTexScale * 0.31) + 0.37;
         float nz = biomeNoise(wp.xz * 0.05);
@@ -684,8 +684,8 @@ void main() {
         if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * mix(texture(uBiomeSand,  t1).rgb, texture(uBiomeSand,  t2).rgb, 0.3 + 0.4 * nz); sw += w.r; }
         if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * mix(texture(uBiomeGrass, t1).rgb, texture(uBiomeGrass, t2).rgb, 0.3 + 0.4 * nz); sw += w.g; }
         if (uBiomeTexMask.z > 0.5 && w.b > 0.003) {
-            // la roca, en triplanar: en laderas y acantilados no se estira; la segunda
-            // escala (variacion grande) solo donde la cara mira hacia arriba
+            // rock, triplanar: it does not stretch on slopes and cliffs; the second
+            // scale (large variation) only where the face points up
             vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
             vec3 rk = texture(uBiomeRock, t1).rgb * an.y
                     + texture(uBiomeRock, wp.zy * uBiomeTexScale).rgb * an.x
@@ -720,8 +720,8 @@ void main() {
         float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
         normal = normalize(mat3(T * invmax, B * invmax, normal) * nT);
     }
-    if (uHasHeightMap == 1 && uParallax > 0.0 && uHasNormalMap == 0) {   // relieve sin mapa de normales: la normal sale de las alturas
-        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);   // derivadas fuera de lo que cambia por pixel
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uHasNormalMap == 0) {   // relief without a normal map: the normal comes from the heights
+        vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);   // derivatives outside of what changes per pixel
         vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
         vec3 T = normalize(dp2p * du1.x + dp1p * du2.x), B = normalize(dp2p * du1.y + dp1p * du2.y);
@@ -811,7 +811,7 @@ void main() {
 #endif
 
     // Direct: point / spot lights
-    if (uClustered == 1) {   // solo las de la celda de este pixel
+    if (uClustered == 1) {   // only those of this pixel's cell
         vec4 hc = clFetch(clCell(fs_in.position));
         int o0 = int(hc.x), nc = int(hc.y);
         for (int j = 0; j < nc; j++) {
@@ -829,7 +829,7 @@ void main() {
                 spotF = clamp((dot(normalize(lc.xyz), -L) - lc.w) / max(lb.w - lc.w, 0.0001), 0.0, 1.0);
                 if (spotF <= 0.0) continue;
             }
-            if (uNumShadowCasters > 0) {   // los focos con sombra (como mucho MAX_SC)
+            if (uNumShadowCasters > 0) {   // spotlights with shadow (at most MAX_SC)
 #ifdef SPOT_ARRAY
                 if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
                     for (int k = 0; k < MAX_SC; k++)
@@ -855,10 +855,10 @@ void main() {
             spotF = clamp((theta - uPLCosOut[i]) /
                           max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);
         }
-        if (att * spotF <= 0.0) continue;       // esta luz no llega a este pixel: ni sombra ni BRDF (con 8 luces de noche, la mayoria no llegan)
+        if (att * spotF <= 0.0) continue;       // this light does not reach this pixel: neither shadow nor BRDF (with 8 lights at night, most do not reach)
         // apply the shadow map whose caster slot matches this light
 #ifdef SPOT_ARRAY
-        // con la textura de capas el indice puede ser dinamico: la sombra (9 lecturas) solo se calcula donde la luz llega
+        // with the layered texture the index can be dynamic: the shadow (9 reads) is only computed where the light reaches
         if (uSpotShadowEnabled == 1 && att * spotF > 0.003) {
             for (int k = 0; k < MAX_SC; k++)
                 if (k < uNumShadowCasters && uCasterSlot[k] == i) spotF *= 1.0 - calcCasterShadow(k, uSpotLightSpaceMatrix[k]);
@@ -1011,9 +1011,9 @@ void main() {
 )glsl";
 
 #ifdef __vita__
-/* Variantes del PBR para la Vita (vita/gl_vita.c las reconoce por las marcas): con recorte de alfa (en la GPU de la Vita
-   un fragment shader con discard impide descartar lo tapado, asi que solo se usa en las texturas que de verdad tienen
-   huecos) y con faros (solo cuando hay un foco encendido: de dia no cuesta nada). */
+/* PBR variants for the Vita (vita/gl_vita.c recognises them by their markers): with alpha test (on the Vita GPU
+   a fragment shader with discard prevents discarding hidden fragments, so it is only used on textures that really have
+   holes) and with headlights (only when a spotlight is on: during the day it costs nothing). */
 static char *vita_marcar(const char *src, const char *a, const char *b) {
     size_t n = strlen(src);
     char *f = (char *)malloc(n + 64);
@@ -1033,17 +1033,17 @@ G3DShaderProgram *g3d_shader_vita_variante(int recorte, int faro) {
     return p;
 }
 #endif
-/* El PBR con trazado de rayos (solo Vulkan con ray_query, ver libmod_3d_rt.c). Se monta sobre el texto de siempre (que
-   no cambia: su SPIR-V ya hecho sigue valiendo): la extension y G3D_RT tras el #version, y un rayo hacia el sol al
-   principio de calculateShadow() contra la escena (TLAS con las mallas de las entidades): sombra exacta a cualquier
-   distancia, sin cascadas ni dientes de sierra. Lo que no esta en la TLAS (vegetacion por instancias, sprites) sigue en el
-   mapa de sombras, que con el trazado solo los lleva a ellos. OpenGL nunca ve este texto. */
-/* ---- Variante del PBR con trazado de rayos (Vulkan + VK_KHR_ray_query) ----
-   Se monta parcheando el texto del PBR normal (que no cambia: su SPIR-V ya hecho sigue valiendo):
-   - sombra del sol por un rayo (sustituye al mapa de sombras para las entidades);
-   - con refl: reflejos de verdad en charcos, suelo mojado y superficies brillantes. El rayo choca con la escena (TLAS) y
-     el punto tocado se pinta con la textura y el color de su material (tabla de instancias y array de texturas del set 2,
-     ver g_rhi_vk_rt.c), iluminado por el sol (con su sombra), el ambiente y las luces puntuales/focos. */
+/* The ray traced PBR (Vulkan with ray_query only, see libmod_3d_rt.c). It is built on top of the usual text (which
+   does not change: its prebuilt SPIR-V is still valid): the extension and G3D_RT after #version, and a ray towards the sun at
+   the start of calculateShadow() against the scene (TLAS with the entities' meshes): exact shadow at any
+   distance, without cascades or jaggies. What is not in the TLAS (instanced vegetation, sprites) stays in the
+   shadow map, which with ray tracing only carries them. OpenGL never sees this text. */
+/* ---- PBR variant with ray tracing (Vulkan + VK_KHR_ray_query) ----
+   Built by patching the text of the normal PBR (which does not change: its prebuilt SPIR-V is still valid):
+   - sun shadow by a ray (replaces the shadow map for entities);
+   - with refl: real reflections on puddles, wet ground and shiny surfaces. The ray hits the scene (TLAS) and
+     the hit point is shaded with its material's texture and color (instance table and texture array in set 2,
+     see g_rhi_vk_rt.c), lit by the sun (with its shadow), the ambient and point/spot lights. */
 static const char g3d_rt_cabecera[] = "#extension GL_EXT_ray_query : require\n#define G3D_RT 1\n";
 static const char g3d_rt_cabecera_refl[] =
 "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n#define G3D_RT_REFL 1\n";
@@ -1054,9 +1054,9 @@ static const char g3d_rt_sombra_despues[] =
 "float rtSunShadow() {\n"
 "    vec3 L = normalize(-uLightDirection);\n"
 "    vec3 n = normalize(fs_in.normal);\n"
-"    if (dot(n, L) < 0.0) n = -n;\n"                                       /* caras dobles: desplazar del lado de la luz */
+"    if (dot(n, L) < 0.0) n = -n;\n"                                       /* double-sided faces: offset towards the light side */
 "    float d = length(fs_in.position - uCameraPosition);\n"
-"    vec3 o = fs_in.position + n * (0.01 + d * 0.0004) + L * 0.005;\n"     /* fuera de la propia superficie (acne) */
+"    vec3 o = fs_in.position + n * (0.01 + d * 0.0004) + L * 0.005;\n"     /* off the surface itself (acne) */
 "    rayQueryEXT rq;\n"
 "    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, L, 3000.0);\n"
 "    while (rayQueryProceedEXT(rq)) {}\n"
@@ -1064,7 +1064,7 @@ static const char g3d_rt_sombra_despues[] =
 "}\n"
 "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
 "    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
-/* antes de main: la funcion del reflejo (necesita el cielo, las luces y las nubes ya declarados) */
+/* before main: the reflection function (needs the sky, lights and clouds already declared) */
 static const char g3d_rt_reflejo[] =
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTU { uint v[]; };\n"
@@ -1074,7 +1074,7 @@ static const char g3d_rt_reflejo[] =
 "uniform int uRTRefl;\n"
 "vec3 rtPos(uvec2 a, uint i) { RTF p = RTF(a); return vec3(p.v[i * 3u], p.v[i * 3u + 1u], p.v[i * 3u + 2u]); }\n"
 "vec2 rtUV(uvec2 a, uint i) { RTF p = RTF(a); return vec2(p.v[i * 2u], p.v[i * 2u + 1u]); }\n"
-/* color de lo que se ve en la direccion R desde P (n: normal de P, para salir de la superficie); miss si no hay nada */
+/* color of what is seen in direction R from P (n: normal at P, to leave the surface); miss if there is nothing */
 "vec3 rtReflect(vec3 P, vec3 n, vec3 R, vec3 miss, float tmax, bool sombra) {\n"
 "    float d = length(P - uCameraPosition);\n"
 "    vec3 o = P + n * (0.02 + d * 0.0005);\n"
@@ -1098,13 +1098,13 @@ static const char g3d_rt_reflejo[] =
 "    }\n"
 "    if (dot(hn, R) > 0.0) hn = -hn;\n"
 "    vec4 mc = unpackUnorm4x8(it.color);\n"
-"    vec3 alb = mc.rgb * mc.rgb;\n"                                       /* el color va en raiz cuadrada (mas precision en oscuros) */
+"    vec3 alb = mc.rgb * mc.rgb;\n"                                       /* color is stored as square root (more precision in the darks) */
 "    if (it.tex != 0xFFFFFFFFu && it.uv != uvec2(0u)) {\n"
 "        vec2 uv = rtUV(it.uv, i0) * (1.0 - bc.x - bc.y) + rtUV(it.uv, i1) * bc.x + rtUV(it.uv, i2) * bc.y;\n"
-"        float lod = clamp(log2(1.0 + (d + t) * 0.08), 0.0, 9.0);\n"         /* sin derivadas: nivel por distancia */
+"        float lod = clamp(log2(1.0 + (d + t) * 0.08), 0.0, 9.0);\n"         /* no derivatives: level by distance */
 "        alb *= textureLod(uRTTex[nonuniformEXT(it.tex)], uv, lod).rgb;\n"
 "    }\n"
-"    if ((it.flags & 1u) != 0u) return alb;\n"                              /* pantallas: se ven tal cual */
+"    if ((it.flags & 1u) != 0u) return alb;\n"                              /* screens: seen as they are */
 "    vec3 L = normalize(-uLightDirection);\n"
 "    float ndl = max(dot(hn, L), 0.0);\n"
 "    if (ndl > 0.0 && sombra) {\n"
@@ -1115,38 +1115,38 @@ static const char g3d_rt_reflejo[] =
 "    }\n"
 "    vec3 amb = (uHasIBL == 1) ? texture(uIrradiance, hn).rgb * uIBLIntensity : uAmbientLight * uAmbientIntensity;\n"
 "    vec3 col = alb * (amb + uLightColor * uLightIntensity * ndl * cloudShadow(hp));\n"
-"    for (int i = 0; i < uNumPL; i++) {\n"                                  /* farolas, faros: tambien alumbran lo reflejado */
+"    for (int i = 0; i < uNumPL; i++) {\n"                                  /* street lamps, headlights: they also light what is reflected */
 "        vec3 toL = uPLPos[i] - hp; float dist = length(toL); vec3 Lp = toL / max(dist, 0.0001);\n"
 "        float att = clamp(1.0 - dist / max(uPLRange[i], 0.0001), 0.0, 1.0); att *= att;\n"
 "        if (uPLType[i] == 2) att *= clamp((dot(normalize(uPLDir[i]), -Lp) - uPLCosOut[i]) / max(uPLCosIn[i] - uPLCosOut[i], 0.0001), 0.0, 1.0);\n"
 "        col += alb * uPLCol[i] * uPLInt[i] * att * max(dot(hn, Lp), 0.0);\n"
 "    }\n"
-"    col += vec3(unpackHalf2x16(it.em0), unpackHalf2x16(it.em1).x) * alb;\n"   /* farolas, letreros: su luz propia */
+"    col += vec3(unpackHalf2x16(it.em0), unpackHalf2x16(it.em1).x) * alb;\n"   /* street lamps, signs: their own light */
 "    if (uFogEnabled == 1) col = mix(uFogColor, col, clamp((uFogEnd - t) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0));\n"
 "    return col;\n"
 "}\n";
-/* parches de la variante: { ancla, texto, modo } (0 = sustituir el ancla, 1 = insertar antes, 2 = insertar despues) */
+/* variant patches: { anchor, text, mode } (0 = replace the anchor, 1 = insert before, 2 = insert after) */
 typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
 static const g3d_rt_parche g3d_rt_parches[] = {
     { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 0, 0 },
     { "void main() {\n    if (uClipEnable == 1 &&", g3d_rt_reflejo, 1, 1 },
-    /* charcos: aqui no se mezcla el cielo; se apunta su peso y el reflejo de verdad (edificios, karts, farolas, y el
-       cielo si el rayo no choca) lo pone el pase de pantalla g3d_renderer_rt_refl_pass, un rayo por pixel visible */
+    /* puddles: the sky is not mixed here; its weight is recorded and the real reflection (buildings, karts, lamps, and the
+       sky if the ray hits nothing) is added by the screen pass g3d_renderer_rt_refl_pass, one ray per visible pixel */
     { "    // a puddle mirrors the sky, more the flatter you look at it\n", "    float g3dPuddleW = 0.0;\n", 1, 1 },
     { "        result = mix(result, sky, puddle * fres);\n",
-      /* con rayos el charco refleja mas aun mirandolo desde arriba (exagerado a proposito: si no, solo se ve en rasante) */
+      /* with rays the puddle reflects more even when seen from above (exaggerated on purpose: otherwise it only shows at grazing angles) */
       "        if (uRTRefl >= 1) g3dPuddleW = clamp(puddle * (0.45 + 0.50 * pow(1.0 - max(dot(N, V), 0.0), 2.0)), 0.0, 1.0); else result = mix(result, sky, puddle * fres);\n", 0, 1 },
-    /* superficies brillantes (pintura, cristal, metal pulido): el especular del entorno pasa a ser la escena */
+    /* shiny surfaces (paint, glass, polished metal): the environment specular becomes the scene */
     { "    vec3 result = iblDiff + iblSpec + Lo;\n",
-      "    float g3dGlossD = length(fs_in.position - uCameraPosition);\n"   /* lejos ya no se distingue: sin rayos (cristales de los edificios) */
+      "    float g3dGlossD = length(fs_in.position - uCameraPosition);\n"   /* far away it cannot be told apart: no rays (building windows) */
       "    if (uRTRefl >= 1 && rough < 0.4 && puddle < 0.5 && wetV.x * wetUp < 0.05 && g3dGlossD < 90.0) {\n"
       "        vec3 envR = (uHasIBL == 1) ? textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity : skyEnv(R);\n"
       "        vec2 ab2 = texture(uBRDFLUT, vec2(NdotV, rough)).rg;\n"
       "        vec3 w = (uHasIBL == 1) ? (Fenv * ab2.x + ab2.y) : Fenv * (1.0 - rough * 0.6);\n"
       "        iblSpec = mix(iblSpec, rtReflect(fs_in.position, N, R, envR, 1500.0, true) * w, (1.0 - smoothstep(0.12, 0.4, rough)) * (1.0 - smoothstep(60.0, 90.0, g3dGlossD)));\n"
       "    }\n", 1, 1 },
-    /* el peso del charco va en el alfa de salida (el HDR no lo usa) para el pase de reflejos; el resto del suelo mojado
-       no refleja la escena (seria un espejo: no se veria el asfalto) */
+    /* the puddle weight goes in the output alpha (HDR does not use it) for the reflection pass; the rest of the wet ground
+       does not reflect the scene (it would be a mirror: the asphalt would not be seen) */
     { "    // Lava glows (emissive)",
       "    float g3dRefMask = (uRTRefl >= 1 && uWetGround == 1) ? g3dPuddleW : 0.0;\n", 1, 1 },
     { "    FragColor = vec4(result, uOpacity);\n",
@@ -1162,7 +1162,7 @@ static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     memcpy(w, src, (size_t)(nl + 1 - src)); w += nl + 1 - src;            /* #version */
     w += sprintf(w, "%s%s", g3d_rt_cabecera, refl ? g3d_rt_cabecera_refl : "");
     const char *r = nl + 1;
-    for (;;) {   /* el siguiente parche que toque en el texto */
+    for (;;) {   /* the next patch to apply in the text */
         const g3d_rt_parche *pc = NULL; const char *at = NULL;
         for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++) {
             if (g3d_rt_parches[i].solo_refl && !refl) continue;
@@ -1178,7 +1178,7 @@ static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
         r = at + la;
     }
     strcpy(w, r);
-    /* todos los parches tienen que haber encontrado su sitio */
+    /* every patch must have found its place */
     int falta = 0;
     for (size_t i = 0; i < sizeof(g3d_rt_parches) / sizeof(g3d_rt_parches[0]); i++)
         if ((!g3d_rt_parches[i].solo_refl || refl) && !strstr(src, g3d_rt_parches[i].ancla)) { g3d_log(G3D_LOG_ERROR, "the PBR shader changed: anchor %d of the ray-traced variant is missing\n", (int)i); falta = 1; }
@@ -1187,9 +1187,9 @@ static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     return p;
 }
 G3DShaderProgram *g3d_shader_load_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_vert_gl33, refl); }
-/* Fragmento del pase de reflejos del suelo mojado (pantalla completa, tras lo opaco y el cielo): reconstruye posicion y
-   normal desde la profundidad, lee del alfa de la escena cuanto refleja cada pixel y lanza el rayo con rtReflect.
-   Salida: color reflejado y su peso (se mezcla con RHI_BLEND_ALPHA). Devuelve memoria propia (free). */
+/* Fragment of the wet ground reflection pass (full screen, after opaque geometry and the sky): rebuilds position and
+   normal from depth, reads from the scene alpha how much each pixel reflects and casts the ray with rtReflect.
+   Output: reflected color and its weight (blended with RHI_BLEND_ALPHA). Returns owned memory (free). */
 char *g3d_shader_rt_refl_pass_frag(void) {
     static const char cab[] =
         "#version 330 core\n#extension GL_EXT_ray_query : require\n"
@@ -1214,8 +1214,8 @@ char *g3d_shader_rt_refl_pass_frag(void) {
         "    float m = 1.0 - texture(uScene, vUV).a;\n"
         "    if (d0 >= 1.0 || m < 0.004) { F = vec4(0.0); return; }\n"
         "    vec3 P = wpos(vUV, d0);\n"
-        /* la superficie exacta con un rayo desde la camara (triangulo, normal y punto reales): sacar la normal de la
-           profundidad da bandas, sobre todo a mucha resolucion (filas de pixeles con la misma profundidad cuantizada) */
+        /* the exact surface with a ray from the camera (real triangle, normal and point): deriving the normal from
+           depth gives bands, especially at high resolution (rows of pixels with the same quantized depth) */
         "    vec3 N = vec3(0.0); bool ok = false;\n"
         "    {\n"
         "        vec3 dir = P - uCameraPosition; float L = length(dir); dir /= max(L, 1e-4);\n"
@@ -1233,7 +1233,7 @@ char *g3d_shader_rt_refl_pass_frag(void) {
         "            }\n"
         "        }\n"
         "    }\n"
-        "    if (!ok) {\n"   /* sin triangulo (p. ej. lo que no esta en la escena de rayos): la profundidad, enderezada si casi es suelo */
+        "    if (!ok) {\n"   /* no triangle (e.g. something not in the ray traced scene): depth, straightened if it is almost floor */
         "        vec2 ex = vec2(uTexel.x, 0.0) * 2.0, ey = vec2(0.0, uTexel.y) * 2.0;\n"
         "        float dl = texture(uDepth, vUV - ex).r, dr = texture(uDepth, vUV + ex).r, dd = texture(uDepth, vUV - ey).r, du = texture(uDepth, vUV + ey).r;\n"
         "        vec3 dx = abs(dr - d0) < abs(d0 - dl) ? wpos(vUV + ex, dr) - P : P - wpos(vUV - ex, dl);\n"
@@ -1255,9 +1255,9 @@ char *g3d_shader_rt_refl_pass_frag(void) {
     if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
     return f;
 }
-/* Skinning por GPU de las entidades: los mismos shaders con la malla en reposo deformada por los huesos del modelo
-   (atributos 7 = huesos, 8 = pesos; uBones = model->joint_matrix; uSkinOffset = el recentrado del modelo). El fragmento es
-   el de siempre: la variante solo cambia de donde sale la posicion y la normal. */
+/* GPU skinning of entities: the same shaders with the rest mesh deformed by the model's bones
+   (attributes 7 = bones, 8 = weights; uBones = model->joint_matrix; uSkinOffset = the model's recentering). The fragment is
+   the usual one: the variant only changes where position and normal come from. */
 #define G3D_SKIN_STR_(x) #x
 #define G3D_SKIN_STR(x) G3D_SKIN_STR_(x)
 #define G3D_SKIN_GLSL \
@@ -1305,7 +1305,7 @@ static const char *g3d_shader_shadow_skin_vert =
     "    vec3 p = (skinMatrix() * vec4(position, 1.0)).xyz + uSkinOffset;\n"
     "    gl_Position = uLightSpaceMatrix * uModel * vec4(p, 1.0);\n"
     "}\n";
-/* la variante con trazado de rayos para las mallas con piel deformadas en la GPU (su BLAS la reajusta libmod_3d_rt.c desde la CPU) */
+/* the ray traced variant for skinned meshes deformed on the GPU (their BLAS is refitted by libmod_3d_rt.c from the CPU) */
 G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_skin_vert, refl); }
 G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type) {
     switch (type) {

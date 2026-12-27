@@ -1,4 +1,4 @@
-/* libmod_3d_lvl.c - formato binario de niveles (.lvl). Ver libmod_3d_lvl.h */
+/* libmod_3d_lvl.c - binary level format (.lvl). See libmod_3d_lvl.h */
 #include "libmod_3d_lvl.h"
 #include "libmod_3d_handle.h"
 #include <stdio.h>
@@ -65,7 +65,7 @@ void g3d_lvl_set_links(G3DLvl *l, const char *text) {
     if (text && text[0]) { size_t n = strlen(text); l->links = (char *)malloc(n + 1); if (l->links) memcpy(l->links, text, n + 1); }
 }
 
-/* ---- fichero ---- */
+/* ---- file ---- */
 static void w16(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); }
 static void w32(FILE *f, unsigned v) { w16(f, v & 0xFFFF); w16(f, (v >> 16) & 0xFFFF); }
 static int r16(FILE *f, unsigned *v) { int a = fgetc(f), b = fgetc(f); if (a < 0 || b < 0) return 0; *v = (unsigned)a | ((unsigned)b << 8); return 1; }
@@ -73,7 +73,7 @@ static int r32(FILE *f, unsigned *v) { unsigned a, b; if (!r16(f, &a) || !r16(f,
 
 int g3d_lvl_save(const G3DLvl *l, const char *path) {
     if (!l || !path) return 0;
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);       /* se escribe aparte y se renombra: un fallo no deja el nivel a medias */
+    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);       /* written separately and renamed: a failure does not leave the level half written */
     FILE *f = fopen(tmp, "wb"); if (!f) return 0;
     fwrite("BLVL", 1, 4, f); w16(f, G3D_LVL_VERSION); w16(f, 0);
     for (int i = 0; i < G3D_LVL_MAX_PLANES; i++) {

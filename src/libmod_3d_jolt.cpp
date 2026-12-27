@@ -77,7 +77,7 @@ static OvBImpl g_ovb;
 static OLPImpl g_olp;
 static bool    g_inited   = false;
 static bool    g_terrain_added = false;
-static bool    g_terrain_has = false;      /* hay un cuerpo de terreno creado */
+static bool    g_terrain_has = false;      /* there is a terrain body created */
 static BodyID  g_terrain_bid;
 static float   g_gravity  = 24.0f;
 
@@ -94,7 +94,7 @@ static void jolt_init() {
     g_temp = new TempAllocatorImpl(24 * 1024 * 1024);
     int nthreads = (int)std::thread::hardware_concurrency() - 1; if (nthreads < 1) nthreads = 1;
 #if defined(__EMSCRIPTEN__) || defined(__vita__)
-    nthreads = 0;   // web sin pthreads / Vita (sus hilos abortan al arrancar): los trabajos se ejecutan en el hilo que espera la barrera
+    nthreads = 0;   // web without pthreads / Vita (its threads abort at startup): jobs run on the thread that waits at the barrier
 #endif
     g_job = new JobSystemThreadPool(cMaxPhysicsJobs, cMaxPhysicsBarriers, nthreads);
     g_ps  = new PhysicsSystem();
@@ -139,9 +139,9 @@ static inline bool jrb_ok(int id) { return id >= 0 && id < JRB_MAX && g_rb[id].a
 /* ============================ C API ==================================== */
 extern "C" {
 
-/* Terreno de la escena como suelo de Jolt: on = 1 (por defecto) lo crea al primer paso; on = 0 lo quita y no lo vuelve a crear.
-   Hace falta apagarlo cuando el nivel es una malla con zonas POR DEBAJO de y = 0 (tuneles, trincheras): un terreno plano en
-   y = 0 haria de tapa sobre la carretera. */
+/* Scene terrain as Jolt ground: on = 1 (default) creates it on the first step; on = 0 removes it and does not create it again.
+   It must be turned off when the level is a mesh with zones BELOW y = 0 (tunnels, trenches): a flat terrain at
+   y = 0 would act as a lid over the road. */
 void g3d_jolt_set_ground(int on) {
     if (on) { if (!g_terrain_has) g_terrain_added = false; return; }
     g_terrain_added = true;
@@ -167,10 +167,10 @@ static int jrb_add_dynamic(Shape *shape, float x, float y, float z, float mass,
                            float hx, float hy, float hz, float oy) {
     int s = jrb_slot();
     if (s < 0) return -1;
-    /* masa 0 = cuerpo FIJO: choca con todo pero no lo mueve nada. Es lo que hace
-       falta para el decorado solido (un barco, una roca, un cajon que no se
-       empuja) sin tener que ponerle un muro invisible a mano encima. Antes se
-       creaba dinamico igualmente y salia flotando a la deriva. */
+    /* mass 0 = STATIC body: collides with everything but nothing moves it. It is
+       what solid scenery needs (a ship, a rock, a crate that cannot be pushed)
+       without putting an invisible wall on top of it by hand. It used to be
+       created dynamic anyway and drifted away. */
     bool fijo = (mass <= 0.0f);
     BodyCreationSettings bcs(shape, RVec3(x, y, z), Quat::sIdentity(),
                              fijo ? EMotionType::Static  : EMotionType::Dynamic,
@@ -260,20 +260,20 @@ void g3d_rigidbody_set_ccd(int id, int enabled) {
 }
 
 /* Static triangle-mesh collider from a model submesh (level geometry). */
-/* ---- El MODELO ENTERO, de una vez ----
-   Un objeto del editor es un modelo con sus submallas (una silla trae asiento,
-   patas y respaldo). Las dos funciones de arriba trabajan submalla a submalla,
-   asi que para poner la colision de un objeto completo habia que llamarlas en
-   bucle y salian N cuerpos. Estas dos juntan todas las submallas en UNA forma:
-   la exacta para lo que no se mueve, y la envolvente para lo que si. */
+/* ---- The WHOLE MODEL, at once ----
+   An editor object is a model with its submeshes (a chair has seat, legs and
+   back). The two functions above work submesh by submesh, so to give a whole
+   object its collision you had to call them in a loop and got N bodies. These
+   two join all the submeshes into ONE shape: the exact one for what does not
+   move, and the hull for what does. */
 
-/* Malla exacta (triangulo a triangulo) de todas las submallas: paredes, suelos,
-   escaleras, un nivel entero. No se mueve nunca (Jolt no admite malla movil). */
+/* Exact mesh (triangle by triangle) of all the submeshes: walls, floors, stairs,
+   a whole level. It never moves (Jolt does not support a moving mesh). */
 int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float scale, float yaw_deg);
 int g3d_collider_add_model(void *model, float x, float y, float z, float scale) {
     return g3d_collider_add_model_yaw(model, x, y, z, scale, 0.0f);
 }
-/* Igual, con la malla girada yaw_deg grados alrededor de Y (una pista importada que hay que orientar) */
+/* The same, with the mesh rotated yaw_deg degrees around Y (an imported track that needs orienting) */
 int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float scale, float yaw_deg) {
     jolt_init();
     int nsub = g3d_physics_submesh_count(model);
@@ -282,8 +282,8 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
 
     Ref<Shape> forma;
 #ifdef __vita__
-    /* la malla del mapa del modo historia (cientos de miles de triangulos) se construye una vez y se guarda: rehacerla al
-       volver de una carrera pide decenas de MB de golpe y la consola se quedaba sin memoria. Los modelos asi no se liberan. */
+    /* the mesh of the story mode map (hundreds of thousands of triangles) is built once and kept: rebuilding it when
+       coming back from a race asks for tens of MB at once and the console ran out of memory. Such models are not freed. */
     static void *g_mapa_modelo = nullptr; static float g_mapa_escala = 0.0f; static Ref<Shape> g_mapa_forma;
     if (model == g_mapa_modelo && scale == g_mapa_escala) {
         forma = g_mapa_forma;
@@ -294,9 +294,9 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     VertexList verts;
     IndexedTriangleList tris;
     for (int sm = 0; sm < nsub; sm++) {
-        /* las piezas animadas no entran en la malla estatica del nivel: su choque no podria seguir a la animacion
-           (una roca que se rompe o una puerta que se abre taparian el paso para siempre). El juego cierra esos pasos
-           con cajas (g3d_collider_add_box) mientras estan cerrados. */
+        /* animated pieces do not go into the static level mesh: their collision could not follow the animation
+           (a breaking rock or an opening door would block the way forever). The game closes those passages
+           with boxes (g3d_collider_add_box) while they are closed. */
         if (g3d_physics_submesh_animated(model, sm)) continue;
         const float *pos = nullptr; const unsigned int *idx = nullptr;
         int stride = 0, icount = 0;
@@ -315,9 +315,9 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     if (r.HasError()) return -1;
     forma = r.Get();
 #ifdef __vita__
-    /* solo el mapa pasa de aqui (371.780 triangulos): el circuito mas grande tiene 202.596. Con un umbral mas bajo un
-       circuito desalojaba al mapa y la consola se caia al reconstruirlo; ademas los circuitos se liberan y su puntero
-       puede reutilizarse. */
+    /* only the map goes past this (371,780 triangles): the biggest track has 202,596. With a lower threshold a track
+       evicted the map and the console crashed rebuilding it; besides, tracks are freed and their pointer may be
+       reused. */
     if (tris.size() > 250000) { g_mapa_modelo = model; g_mapa_escala = scale; g_mapa_forma = forma; }
 #endif
     }
@@ -338,9 +338,9 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     return s;
 }
 
-/* Envolvente convexa de TODAS las submallas: la forma del modelo, sin huecos ni
-   concavidades. Es lo que hay que usar para lo que se mueve (un barril, una
-   caja, una roca que rueda): se ajusta al modelo sin tener que dar tamanios. */
+/* Convex hull of ALL the submeshes: the shape of the model, without holes nor
+   concavities. It is what to use for what moves (a barrel, a crate, a rolling
+   rock): it fits the model without having to give sizes. */
 int g3d_rigidbody_create_convex_model(float x, float y, float z,
                                       void *model, float scale, float mass) {
     jolt_init();
@@ -348,8 +348,8 @@ int g3d_rigidbody_create_convex_model(float x, float y, float z,
     if (nsub <= 0) return -1;
     if (scale <= 0.0f) scale = 1.0f;
 
-    /* Una envolvente solo necesita PUNTOS, asi que juntar las submallas es tan
-       simple como amontonar sus vertices: no hay indices que rehacer. */
+    /* A hull only needs POINTS, so joining the submeshes is as simple as piling up
+       their vertices: no indices to rebuild. */
     Array<Vec3> pts;
     double cx = 0, cy = 0, cz = 0; int total = 0;
     for (int sm = 0; sm < nsub; sm++) {
@@ -363,7 +363,7 @@ int g3d_rigidbody_create_convex_model(float x, float y, float z,
     }
     if (total < 4) return -1;
     cx /= total; cy /= total; cz /= total;
-    /* el centro, para que el cuerpo gire por donde debe (igual que la caja) */
+    /* the center, so the body rotates where it should (like the box) */
     for (int sm = 0; sm < nsub; sm++) {
         const float *pos = nullptr; int stride = 0;
         int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, nullptr, nullptr);
@@ -425,9 +425,9 @@ int g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, f
     return s;
 }
 
-/* Malla estatica a partir de triangulos sueltos (xyz consecutivos + indices). Devuelve un
-   identificador PROPIO (no ocupa hueco de g3d_rigidbody_*, asi g3d_rigidbody_clear no lo quita
-   y nadie reutiliza su hueco) o 0xFFFFFFFF si falla. Lo usa la carretera cuando cuenta como suelo. */
+/* Static mesh from loose triangles (consecutive xyz + indices). Returns its OWN
+   identifier (it takes no g3d_rigidbody_* slot, so g3d_rigidbody_clear does not
+   remove it and nobody reuses its slot) or 0xFFFFFFFF on failure. Used by the road when it counts as ground. */
 unsigned int g3d_jolt_static_mesh_add(const float *xyz, int nverts, const unsigned int *idx, int nidx) {
     jolt_init();
     if (!xyz || !idx || nverts < 3 || nidx < 3) return 0xFFFFFFFFu;
@@ -462,30 +462,30 @@ void g3d_rigidbody_destroy(int id) {
 }
 void g3d_rigidbody_clear(void) { for (int i = 0; i < JRB_MAX; i++) g3d_rigidbody_destroy(i); g_mesh_count = 0; }
 
-/* Adrizamiento: lleva el "arriba" del cuerpo hacia el "arriba" del mundo.
-   El par correcto es cross(arriba_del_cuerpo, arriba_del_mundo): eje y magnitud
-   salen a la vez y funciona con cualquier orientacion. Hacerlo con angulos de
-   Euler desde el script no vale, porque con giro combinado el eje no apunta
-   donde debe y el cuerpo acaba dando vueltas en vez de enderezarse. */
+/* Righting: takes the body's "up" towards the world's "up".
+   The right torque is cross(body_up, world_up): axis and magnitude come out at
+   once and it works with any orientation. Doing it with Euler angles from the
+   script does not work, because with combined rotation the axis does not point
+   where it should and the body ends up spinning instead of straightening up. */
 static void jolt_apply_upright(float dt) {
     BodyInterface &bi = g_ps->GetBodyInterface();
     for (int i = 0; i < JRB_MAX; i++) {
         if (!g_rb[i].active || g_rb[i].upright <= 0.0f) continue;
         Vec3 up = bi.GetRotation(g_rb[i].id) * Vec3(0, 1, 0);
-        Vec3 tor = up.Cross(Vec3(0, 1, 0));            /* (-up.z, 0, up.x); 0 si ya esta derecho */
+        Vec3 tor = up.Cross(Vec3(0, 1, 0));            /* (-up.z, 0, up.x); 0 if it is already upright */
         if (tor.LengthSq() < 1.0e-8f) continue;
         bi.ActivateBody(g_rb[i].id);
         bi.AddAngularImpulse(g_rb[i].id, tor * (g_rb[i].upright * dt));
     }
 }
-/* Flotacion REAL: el empuje no se aplica en el centro, se reparte por el volumen
-   sumergido. El cuerpo se divide en 8 celdas y cada una empuja segun lo hundida
-   que este, en su propia posicion. De ahi salen solos el par que endereza y la
-   estabilidad: uno ancho y bajo aguanta, uno alto y estrecho vuelca, y un
-   empujon suficientemente fuerte tumba a cualquiera. Nada de esto esta escrito
-   en ninguna parte, es consecuencia de donde empuja el agua.
+/* REAL buoyancy: the push is not applied at the center, it is spread over the
+   submerged volume. The body is split into 8 cells and each pushes according to
+   how submerged it is, at its own position. The righting torque and the stability
+   come out by themselves: a wide, low one holds, a tall, narrow one capsizes, and
+   a strong enough push tips anything over. None of this is written anywhere, it
+   follows from where the water pushes.
 
-   densidad es relativa al agua: <1 flota, 1 queda a flor, >1 se hunde. */
+   density is relative to water: <1 floats, 1 stays at the surface, >1 sinks. */
 void g3d_rigidbody_set_buoyancy(int id, float water_y, float rel_density) {
     if (!jrb_ok(id)) return;
     g_rb[id].buoy_y = water_y;
@@ -503,21 +503,21 @@ static void jolt_apply_buoyancy(float dt) {
         float hz = b.hz > 0.01f ? b.hz : 0.5f;
         RVec3 pos = bi.GetPosition(b.id);
         Quat  rot = bi.GetRotation(b.id);
-        /* Empuje a inmersion total = peso / densidad relativa: con densidad 0.5 el
-           cuerpo aguanta el doble de su peso, o sea flota a media agua. */
+        /* Push at full immersion = weight / relative density: with density 0.5 the
+           body holds twice its weight, i.e. it floats half submerged. */
         float cellF = b.mass * g_gravity / b.buoy_dens * inv;
-        float ramp  = 2.0f * hy / (float)N;         /* altura de una celda */
-        /* Se acumulan fuerza y par y se aplican de una vez: es lo mismo que 64
-           impulsos en 64 puntos, pero sin 64 bloqueos del cuerpo. */
+        float ramp  = 2.0f * hy / (float)N;         /* height of a cell */
+        /* Force and torque are accumulated and applied at once: it is the same as 64
+           impulses at 64 points, but without 64 body locks. */
         float Fy = 0.0f; float Tx = 0.0f, Tz = 0.0f;
         for (int ix = 0; ix < N; ix++)
         for (int iy = 0; iy < N; iy++)
         for (int iz = 0; iz < N; iz++) {
-            /* centro de la celda en coordenadas del cuerpo */
+            /* center of the cell in body coordinates */
             Vec3 loc(hx * (2.0f*(ix+0.5f)/N - 1.0f),
                      hy * (2.0f*(iy+0.5f)/N - 1.0f),
                      hz * (2.0f*(iz+0.5f)/N - 1.0f));
-            Vec3 r = rot * loc;                     /* brazo respecto al centro */
+            Vec3 r = rot * loc;                     /* lever arm relative to the center */
             float f = (b.buoy_y - (pos.GetY() + r.GetY())) / ramp + 0.5f;
             if (f <= 0.0f) continue; if (f > 1.0f) f = 1.0f;
             float J = cellF * f * dt;
@@ -526,19 +526,19 @@ static void jolt_apply_buoyancy(float dt) {
             Tx -= r.GetZ() * J;
             Tz += r.GetX() * J;
         }
-        if (Fy <= 0.0f) continue;                   /* fuera del agua */
-        /* Si el empuje supera al peso el cuerpo deberia subir: hay que despertarlo,
-           porque dormido ignoraria los impulsos y se quedaria hundido. */
+        if (Fy <= 0.0f) continue;                   /* out of the water */
+        /* If the push exceeds the weight the body should rise: it must be woken up,
+           because asleep it would ignore the impulses and stay sunk. */
         if (Fy > b.mass * g_gravity * dt) bi.ActivateBody(b.id);
         bi.AddImpulse(b.id, Vec3(0.0f, Fy, 0.0f));
         bi.AddAngularImpulse(b.id, Vec3(Tx, 0.0f, Tz));
     }
 }
-/* El personaje empuja los cuerpos. No es un cuerpo de Jolt (es un controlador
-   propio con su deslizamiento en pendiente, su ground snap y su modo nado), asi
-   que el contacto no sale solo: se busca que cuerpos toca la capsula y se les
-   iguala la velocidad hacia donde empuja, sin pasarse. Asi un barril flotando se
-   deja empujar y uno pesado apenas se mueve, que es lo que uno espera. */
+/* The character pushes the bodies. It is not a Jolt body (it is our own
+   controller with its slope sliding, ground snap and swim mode), so the contact
+   does not happen by itself: the bodies the capsule touches are found and their
+   velocity towards the push is matched, without overshooting. So a floating
+   barrel can be pushed and a heavy one barely moves, which is what one expects. */
 void g3d_jolt_char_push(float *px, float py, float *pz, float radius, float height,
                         float cvx, float cvz, float fuerza, float dt) {
     if (!g_inited || !g_ps || dt <= 0.0f) return;
@@ -546,10 +546,10 @@ void g3d_jolt_char_push(float *px, float py, float *pz, float radius, float heig
     for (int i = 0; i < JRB_MAX; i++) {
         JRBody &b = g_rb[i];
         if (!b.active) continue;
-        /* Las mallas estaticas del nivel (g3d_collider_add_model/mesh) tambien estan en g_rb, con tamano 0
-           y en el origen del mundo: sin este filtro actuaban como un poste invisible en (0,0) que
-           impedia al personaje pasar a menos de su radio cuando su altura era <= 0 (dependia del ruido
-           de coma flotante). El nivel ya lo resuelven el deslizamiento de la capsula y el rayo al suelo. */
+        /* The static level meshes (g3d_collider_add_model/mesh) are also in g_rb, with size 0
+           and at the world origin: without this filter they acted as an invisible pole at (0,0) that
+           kept the character from passing closer than its radius when its height was <= 0 (depending on
+           floating point noise). The level is already handled by the capsule sliding and the ground ray. */
         if (bi.GetMotionType(b.id) == EMotionType::Static) continue;
         RVec3 bp = bi.GetPosition(b.id);
         float dx = (float)bp.GetX() - *px, dz = (float)bp.GetZ() - *pz;
@@ -558,29 +558,29 @@ void g3d_jolt_char_push(float *px, float py, float *pz, float radius, float heig
         float d2 = dx*dx + dz*dz;
         if (d2 > reach*reach) continue;
         float by = (float)bp.GetY();
-        if (by + b.hy < py || by - b.hy > py + height) continue;   /* no se solapan en altura */
+        if (by + b.hy < py || by - b.hy > py + height) continue;   /* they do not overlap in height */
         float d = sqrtf(d2);
         float nx, nz;
-        if (d < 1.0e-4f) { nx = 1.0f; nz = 0.0f; d = 0.0f; }       /* justo encima: aparta a un lado */
+        if (d < 1.0e-4f) { nx = 1.0f; nz = 0.0f; d = 0.0f; }       /* right on top: push aside */
         else             { nx = dx/d; nz = dz/d; }
 
-        /* El cuerpo frena al personaje: sin esto lo atravesaba y el empujon duraba
-           dos frames. Se saca al personaje del solape, y por eso el cuerpo va
-           delante mientras siga andando contra el. */
+        /* The body slows the character down: without this it went through it and the
+           push lasted two frames. The character is taken out of the overlap, which
+           is why the body goes ahead while it keeps walking against it. */
         float dentro = reach - d;
         if (dentro > 0.0f) { *px -= nx * dentro; *pz -= nz * dentro; }
 
-        float hacia = cvx*nx + cvz*nz;              /* velocidad del personaje hacia el cuerpo */
-        if (hacia <= 0.0f) continue;                /* se aleja: no empuja */
+        float hacia = cvx*nx + cvz*nz;              /* velocity of the character towards the body */
+        if (hacia <= 0.0f) continue;                /* moving away: no push */
         Vec3 v = bi.GetLinearVelocity(b.id);
         float vn = v.GetX()*nx + v.GetZ()*nz;
-        if (vn >= hacia) continue;                  /* ya va mas rapido que el empuje */
-        /* La masa tiene que importar: el personaje solo puede hacer una fuerza,
-           no igualar velocidades. Sin este tope, un barril de 50 kg salia
-           disparado igual que uno de 1 kg. Lo pesado apenas se mueve y encima le
-           corta el paso, porque de el si que lo aparta siempre. */
-        float J = (hacia - vn) * b.mass;            /* el que haria falta */
-        float Jmax = fuerza * dt;                   /* el que puede hacer */
+        if (vn >= hacia) continue;                  /* already faster than the push */
+        /* Mass must matter: the character can only apply a force, not match
+           velocities. Without this cap, a 50 kg barrel flew off just like a 1 kg
+           one. Heavy things barely move and also block the way, because the
+           character is always pushed back by them. */
+        float J = (hacia - vn) * b.mass;            /* the one that would be needed */
+        float Jmax = fuerza * dt;                   /* the one it can apply */
         if (J > Jmax) J = Jmax;
         bi.ActivateBody(b.id);
         bi.AddImpulse(b.id, Vec3(nx*J, 0.0f, nz*J));
@@ -601,18 +601,17 @@ void g3d_rigidbody_step(float dt) {
 
 void g3d_rigidbody_apply_impulse(int id, float ix, float iy, float iz) {
     if (!jrb_ok(id)) return;
-    /* Jolt duerme los cuerpos que se quedan quietos, y un cuerpo dormido IGNORA
-       los impulsos. Sin despertarlo, cosas como la flotacion no funcionaban: un
-       barril se hundia, se posaba en el fondo, se dormia y ya no habia empuje
-       que lo sacara. Si alguien aplica un impulso, espera que el cuerpo
-       reaccione. */
+    /* Jolt puts to sleep the bodies that stay still, and a sleeping body IGNORES
+       impulses. Without waking it up, things like buoyancy did not work: a barrel
+       sank, settled on the bottom, fell asleep and no push could bring it up.
+       Whoever applies an impulse expects the body to react. */
     BodyInterface &bi = g_ps->GetBodyInterface();
     bi.ActivateBody(g_rb[id].id);
     bi.AddImpulse(g_rb[id].id, Vec3(ix, iy, iz));
 }
-/* Impulso angular: gira el cuerpo sin moverlo de sitio. Hace falta, por ejemplo,
-   para enderezar lo que flota: la flotacion empuja desde el centro y por si sola
-   no endereza nada, asi que un barril se quedaria inclinado como cayo. */
+/* Angular impulse: rotates the body without moving it. Needed, for example, to
+   right what floats: buoyancy pushes from the center and on its own rights
+   nothing, so a barrel would stay tilted the way it fell. */
 void g3d_rigidbody_apply_angular_impulse(int id, float ax, float ay, float az) {
     if (!jrb_ok(id)) return;
     BodyInterface &bi = g_ps->GetBodyInterface();
@@ -622,17 +621,17 @@ void g3d_rigidbody_apply_angular_impulse(int id, float ax, float ay, float az) {
 void g3d_rigidbody_set_velocity(int id, float vx, float vy, float vz) {
     if (!jrb_ok(id)) return;
     BodyInterface &bi = g_ps->GetBodyInterface();
-    bi.ActivateBody(g_rb[id].id);      /* un cuerpo dormido ignoraria la velocidad */
+    bi.ActivateBody(g_rb[id].id);      /* a sleeping body would ignore the velocity */
     bi.SetLinearVelocity(g_rb[id].id, Vec3(vx, vy, vz));
 }
 void g3d_rigidbody_set_angular_velocity(int id, float wx, float wy, float wz) {
     if (!jrb_ok(id)) return;
     BodyInterface &bi = g_ps->GetBodyInterface();
-    bi.ActivateBody(g_rb[id].id);      /* idem: si duerme, no haria caso */
+    bi.ActivateBody(g_rb[id].id);      /* ditto: asleep, it would ignore it */
     bi.SetAngularVelocity(g_rb[id].id, Vec3(wx, wy, wz));
 }
-/* Resistencia del medio. Jolt la aplica el mismo en cada substep, que es mucho
-   mejor que frenar a mano desde el script una vez por frame. */
+/* Drag of the medium. Jolt applies it itself on every substep, which is much
+   better than braking by hand from the script once per frame. */
 void g3d_rigidbody_set_damping(int id, float lin, float ang) {
     if (!jrb_ok(id)) return;
     BodyLockWrite lock(g_ps->GetBodyLockInterface(), g_rb[id].id);
@@ -701,10 +700,10 @@ float g3d_rigidbody_render_z(int id) { return jrb_ok(id) ? jrb_render(id).GetZ()
    heightmap demos) behave exactly as before. */
 int g3d_jolt_mesh_count(void) { return g_mesh_count; }
 
-/* Triangulos en el mundo de todos los cuerpos ESTATICOS (mallas de nivel, carreteras, cajas...), sin el relieve
-   (la navegacion lo toma de g3d_scene_heightfield a resolucion completa: aqui va recortado a 256). Para la malla de
-   navegacion: lo que es suelo o pared para la fisica lo es tambien para la IA. Devuelve el numero de triangulos y en
-   *out un bloque de malloc (9 floats por triangulo) que libera quien llama; 0 si no hay. */
+/* World triangles of all the STATIC bodies (level meshes, roads, boxes...), without the relief (navigation takes it
+   from g3d_scene_heightfield at full resolution: here it is clipped to 256). For the navigation mesh: what is floor or
+   wall for physics is also floor or wall for the AI. Returns the number of triangles and in *out a malloc block (9
+   floats per triangle) the caller frees; 0 if none. */
 int g3d_jolt_static_triangles(float **out) {
     *out = nullptr;
     if (!g_inited || !g_ps) return 0;

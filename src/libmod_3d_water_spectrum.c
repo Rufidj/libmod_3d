@@ -75,14 +75,14 @@ static struct {
 static rhi_texture *tex2d(int n, rhi_format fmt) {
     rhi_texture_desc d = {0};
     d.format = fmt; d.width = d.height = (uint32_t)n; d.mip_levels = 1; d.storage = 1;
-    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR;     /* wrap por omision: repetir */
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR;     /* default wrap: repeat */
     return rhi_texture_create(&d);
 }
 
 static rhi_texture *tex2d_array(int n, int layers, rhi_format fmt) {
-    /* Con mips a proposito. Muestreada al nivel 0 desde lejos, una malla de olas hace aliasing: cada pixel cae en una ola
-       cualquiera y la superficie reluce. La cadena de mips promedia las olas que el pixel cubre de verdad, que es lo unico
-       que hace que un mar lejano se vea calmado y no ruido. rhi_texture_create reserva TODOS los niveles. */
+    /* With mips on purpose. Sampled at level 0 from afar, a wave mesh aliases: each pixel lands on some
+       random wave and the surface sparkles. The mip chain averages the waves the pixel really covers, which is the only
+       thing that makes a distant sea look calm and not noisy. rhi_texture_create allocates ALL levels. */
     int levels = 0;
     for (int sz = n; sz >= 1; sz >>= 1) { levels++; if (sz == 1) break; }
     rhi_texture_desc d = {0};
@@ -199,7 +199,7 @@ int g3d_water_spectrum_init(int resolution) {
     {
         rhi_texture_desc bd = {0};
         bd.format = RHI_FMT_RGBA32F; bd.width = (uint32_t)S.stages; bd.height = (uint32_t)S.N; bd.mip_levels = 1; bd.storage = 1;
-        S.butterfly = rhi_texture_create(&bd);     /* filtro NEAREST (por omision) */
+        S.butterfly = rhi_texture_create(&bd);     /* NEAREST filter (default) */
     }
 
     for (int c = 0; c < G3D_WATER_CASCADES; c++) S.h0[c] = tex2d(S.N, RHI_FMT_RGBA32F);

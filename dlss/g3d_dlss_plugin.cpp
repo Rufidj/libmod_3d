@@ -1,7 +1,7 @@
 /*
- * g3d_dlss_plugin.cpp - Complemento de DLSS (Super Resolution / DLAA) para libmod_3d, sobre el SDK de NVIDIA para Vulkan.
- * Se compila solo con el SDK presente (vendor/dlss_sdk) y se distribuye como binario aparte, con libnvidia-ngx-dlss.so al lado.
- * La interfaz con el motor esta en g3d_dlss_plugin.h.
+ * g3d_dlss_plugin.cpp - DLSS plugin (Super Resolution / DLAA) for libmod_3d, on top of NVIDIA's SDK for Vulkan.
+ * Only compiled when the SDK is present (vendor/dlss_sdk) and distributed as a separate binary, with libnvidia-ngx-dlss.so next to it.
+ * The interface with the engine is in g3d_dlss_plugin.h.
  */
 #include <vulkan/vulkan.h>
 #include <cstdio>
@@ -22,7 +22,7 @@ extern "C" {
 #define G3D_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-static const char *PROJECT_ID = "c79cbf8b-e1f7-4ae4-a788-c94e4e997d13";   /* identificador de proyecto de libmod_3d (motor propio) */
+static const char *PROJECT_ID = "c79cbf8b-e1f7-4ae4-a788-c94e4e997d13";   /* libmod_3d project identifier (own engine) */
 
 static struct {
     int ready;
@@ -30,7 +30,7 @@ static struct {
     PFN_vkDeviceWaitIdle wait_idle;
     NVSDK_NGX_Parameter *params;
     NVSDK_NGX_Handle *feature;
-    int rw, rh, ow, oh, quality, inverted, model;   /* con lo que se creo la funcion */
+    int rw, rh, ow, oh, quality, inverted, model;   /* what the feature was created with */
 } D;
 
 static std::wstring widen(const char *s) {
@@ -111,7 +111,7 @@ G3D_EXPORT int g3d_dlssp_evaluate(const g3d_dlssp_eval *e) {
         cp.Feature.InPerfQualityValue = perf_value(e->quality);
         cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure
                                 | (e->depth_inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
-        {   /* G3D_DLSS_PRESET=E/F/J/K/L/M: modelo de red (por omision el que elige NVIDIA para cada calidad) */
+        {   /* G3D_DLSS_PRESET=E/F/J/K/L/M: network model (by default the one NVIDIA picks for each quality) */
             const char *ps = getenv("G3D_DLSS_PRESET");
             unsigned pv = e->model == 1 ? NVSDK_NGX_DLSS_Hint_Render_Preset_E : e->model == 2 ? NVSDK_NGX_DLSS_Hint_Render_Preset_K : NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
             if (ps && *ps >= 'A' && *ps <= 'O') pv = (unsigned)(*ps - 'A' + 1);
@@ -123,7 +123,7 @@ G3D_EXPORT int g3d_dlssp_evaluate(const g3d_dlssp_eval *e) {
         NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(cb, 1, 1, &D.feature, D.params, &cp);
         if (NVSDK_NGX_FAILED(r) || !D.feature) { fprintf(stderr, "G3D: DLSS: cannot create the feature (0x%x)\n", (unsigned)r); D.feature = NULL; return -1; }
         D.rw = e->render_w; D.rh = e->render_h; D.ow = e->out_w; D.oh = e->out_h; D.quality = e->quality; D.inverted = e->depth_inverted; D.model = e->model;
-        fprintf(stderr, "G3D: DLSS %dx%d -> %dx%d (calidad %d, modelo %d)\n", D.rw, D.rh, D.ow, D.oh, D.quality, D.model);
+        fprintf(stderr, "G3D: DLSS %dx%d -> %dx%d (quality %d, model %d)\n", D.rw, D.rh, D.ow, D.oh, D.quality, D.model);
         reset = 1;
     }
     NVSDK_NGX_Resource_VK c = res(&e->color, 0, false), d = res(&e->depth, 1, false), m = res(&e->motion, 0, false), o = res(&e->output, 0, true);

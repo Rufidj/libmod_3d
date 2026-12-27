@@ -27,10 +27,10 @@ static Mat4 mat_from_ufbx(ufbx_matrix m) {
 static Vec3 v3f(ufbx_vec3 v) { return vec3_make((float)v.x, (float)v.y, (float)v.z); }
 static Quat q4f(ufbx_quat q) { Quat r; r.x=(float)q.x; r.y=(float)q.y; r.z=(float)q.z; r.w=(float)q.w; return r; }
 
-/* Recentrado del modelo al cargar (ON = comportamiento de siempre). Desactivalo
-   con g3d_fbx_set_recenter(0) para mallas con esqueleto cuya pose BIND no
-   representa la pose real: ahi el AABB de la bind desplaza el modelo respecto a
-   donde lo coloca el juego. */
+/* Recentering of the model at load time (ON = the usual behaviour). Turn it off
+   with g3d_fbx_set_recenter(0) for skinned meshes whose BIND pose does not
+   represent the real pose: there the bind AABB displaces the model from where the
+   game places it. */
 static int g_fbx_recenter = 1;
 void g3d_fbx_set_recenter(int on) { g_fbx_recenter = on ? 1 : 0; }
 
@@ -345,12 +345,12 @@ G3DModel *g3d_fbx_load(const char *filepath) {
 
     /* Recenter: rest the bottom on Y=0 and centre on X/Z (like the glTF loader), so
        placing at terrain height sits the model ON the ground instead of half-buried.
-       CUIDADO con mallas SKINNED: esto mide la pose BIND, que en algunos FBX no es
-       la pose real (p.ej. lara_animada.fbx tiene la bind TUMBADA -> "centrarla en Z"
-       la desplazaba -4.25 uds del sitio donde la coloca el juego, con la capsula de
-       colision en un lado y el modelo dibujado en otro). En un modelo con esqueleto
-       la posicion la da el skinning, no el AABB de la bind: por eso
-       g3d_fbx_set_recenter(0) permite desactivarlo. */
+       CAREFUL with SKINNED meshes: this measures the BIND pose, which in some FBX is
+       not the real pose (e.g. lara_animada.fbx has its bind LYING DOWN -> "centering
+       it on Z" moved it -4.25 units from where the game places it, with the collision
+       capsule on one side and the drawn model on the other). In a model with a skeleton
+       the position comes from skinning, not from the bind AABB: that is why
+       g3d_fbx_set_recenter(0) can turn it off. */
     if (g_fbx_recenter) {
         float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
         for (int s = 0; s < scount; s++)
@@ -374,7 +374,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     model->meshes = meshes; model->mesh_count = (uint32_t)scount;
     model->mesh_textures = textures; model->albedo_texture = textures[0];
     model->mesh_normal = normals; model->mesh_metallic = metals; model->mesh_roughness = roughs;
-    /* relieve automatico donde el FBX no trae normal map (ver g3d_texture_auto_normal) */
+    /* automatic relief where the FBX has no normal map (see g3d_texture_auto_normal) */
     if (normals && g3d_texture_auto_normal_get() > 0.0f) {
         for (int s2 = 0; s2 < scount; s2++)
             if (!normals[s2] && textures[s2]) normals[s2] = g3d_texture_auto_normal((G3DTexture *)textures[s2]);
