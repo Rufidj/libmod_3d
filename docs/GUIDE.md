@@ -221,6 +221,29 @@ cp /tmp/g3d/libmod_3d.bgdn bgdmodules/libmod_3d/
   is printed on stderr and the call does nothing (see the [README](../README.md#errors)).
 - Everything else (functions, constants, local variables, angle and signature conventions) is the same.
 
+### 3b.5 Against an installed BennuGD3
+
+A standalone `libbgd3core` can be installed on its own (`cmake -S <BennuGD3>/bgdcore -DBGDCORE_SHARED=ON ...` and
+`cmake --install`), which leaves the headers, the library and `bgdcore.pc`. Against that, [`../bgd3/CMakeLists.txt`](../bgd3/CMakeLists.txt)
+builds the native engine without the BennuGD3 sources:
+
+```bash
+export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
+cmake -S bgd3 -B build-g3dnative -DSDL_GPU_INCLUDE_DIR=<BennuGD3>/vendor/sdl-gpu/include
+cmake --build build-g3dnative && cmake --install build-g3dnative --prefix <prefix>
+# -> <prefix>/lib/libg3dnative.so and <prefix>/lib/bgdn/libmod_3d.bgdn
+BGDN_PATH=<prefix>/lib/bgdn:<bgd3c dir>/bgdn bgd3c --project out/ --bgdcore <prefix> game.prg
+```
+
+Notes:
+
+- `SDL_gpu.h` is not installed by bgdcore, so its folder is given by hand.
+- The installed `libbgd3core.so` has no rpath to the sdl-gpu it was built with: linking the game needs
+  `-Wl,-rpath-link,<sdl-gpu lib dir>` (or sdl-gpu installed in a system folder), and running it needs that folder in the
+  library path. This is a detail of BennuGD3's install, not of the module.
+- Only the native library can be built this way. The module for `bgd3i` (`libmod3_3d`) needs `bgdapps/include` and
+  `bgdrtm`, which BennuGD3 does not install, so it is built inside the BennuGD3 tree (§3b.2).
+
 ---
 
 ## 4. Source file map
