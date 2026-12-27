@@ -143,9 +143,9 @@ The sources are in `tests/`. `tools/validate_water_glsl.py` checks the water sha
 | `rhi/` | the rendering abstraction (GL and Vulkan backends) for hosts without one. BennuGD2 builds use the identical copy in its `libbggpu`; `tools/sync_rhi.sh` checks and syncs the two |
 | `third_party/` | bundled third-party code, see `THIRD_PARTY.md` |
 | `dlss/` | optional NVIDIA DLSS plugin (the SDK is not included) |
-| `tests/`, `TEST/`, `examples/` | C tests, BennuGD test programs, examples |
+| `tests/`, `TEST/`, `examples/` | C tests (run by ctest), BennuGD test programs, examples. `TEST/` keeps only the `.PRG` sources (about 1 MB): they show each subsystem and are the quickest way to try a change by hand. Their models and textures are not in the repository (`TEST/assets/` is ignored), so most of them need assets of your own |
 | `tools/` | generators and checkers |
-| `spv_cache/` | precompiled SPIR-V for targets without a GLSL compiler at run time (the PS5 packaging copies it) |
+| `spv_cache/` | precompiled SPIR-V for targets without a GLSL compiler at run time (the BennuGD2 PS5 Vulkan packaging, `ps5/tools/link-title-vk.sh`, copies it). It is a snapshot of the programs of one test game and goes stale whenever a shader's text changes (the key is a hash of the GLSL). On PC nothing reads it: missing SPIR-V is generated into the game's `spv/` folder, and that folder is what a game should ship |
 
 ## License
 
