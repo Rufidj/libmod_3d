@@ -42,7 +42,7 @@
 static struct {
     int inited, failed;
     G3DShaderProgram *prog;
-    unsigned int vao, vbo;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb;
     int sheets;                   /* quads currently built */
     int capacity;                 /* verts the VBO can hold */
     unsigned int field_rev;       /* field revision the geometry reflects */
@@ -298,6 +298,9 @@ static void falls_build(void) {
     float ws = g3d_waterfield_world_size();
     const float *d = g3d_waterfield_depth_array();
     const float *t = g3d_waterfield_terrain_array();
+    /* Cells under an obstacle have no water (it was displaced) and their terrain is the river bed: seen as a cell like
+       any other, the water around a rock standing in a still lake "fell" into the hole down to the bed. They are solid. */
+    const unsigned char *ob = g3d_waterfield_obstacle_array();
     int i0, j0, i1, j1;
     if (!g3d_waterfield_wet_bounds(&i0, &j0, &i1, &j1)) return;
 
@@ -348,6 +351,7 @@ static void falls_build(void) {
                     int ni = ci + di[k], nj = cj + dj[k];
                     if (ni < 0 || nj < 0 || ni >= S || nj >= S) continue;
                     int nc = nj * S + ni;
+                    if (ob && ob[nc]) continue;          /* into a rock: not a fall */
                     float below = (d[nc] > 0.01f) ? (t[nc] + d[nc]) : t[nc];
                     float drop = surf - below;
                     if (drop > bestDrop) { bestDrop = drop; best = k; }
@@ -436,27 +440,13 @@ static void falls_build(void) {
     /* No point uploading sheets nobody draws: with the curtains off this build
        only exists for the feet and the counts, which are CPU-side. */
     if (nv > 0 && F.curtains) {
-        if (!F.vao) glGenVertexArrays(1, &F.vao);
-        if (!F.vbo) glGenBuffers(1, &F.vbo);
-        glBindVertexArray(F.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, F.vbo);
+        if (!F.geo) { int comps[2] = {3, 3}; F.geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, NULL, 64, 2, comps, &F.rvb); F.capacity = 0; }
         if (nv > F.capacity) {
-            glBufferData(GL_ARRAY_BUFFER,
-                         (GLsizeiptr)nv * WF_FLOATS_PER_VERT * sizeof(float),
-                         verts, GL_DYNAMIC_DRAW);
+            rhi_buffer_respecify(F.rvb, (size_t)nv * WF_FLOATS_PER_VERT * sizeof(float), verts);
             F.capacity = nv;
         } else {
-            glBufferSubData(GL_ARRAY_BUFFER, 0,
-                            (GLsizeiptr)nv * WF_FLOATS_PER_VERT * sizeof(float), verts);
+            rhi_buffer_update(F.rvb, 0, (size_t)nv * WF_FLOATS_PER_VERT * sizeof(float), verts);
         }
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
-                              WF_FLOATS_PER_VERT * sizeof(float), (void *)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE,
-                              WF_FLOATS_PER_VERT * sizeof(float),
-                              (void *)(3 * sizeof(float)));
-        glBindVertexArray(0);
     }
     F.sheets = quads;
     free(verts);
@@ -499,7 +489,7 @@ void g3d_water_falls_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_mat4(sh, "uView", view);
     g3d_shader_set_mat4(sh, "uProjection", proj);
     g3d_shader_set_vec3(sh, "uCameraPos", camera->position);
-    g3d_shader_set_float(sh, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(sh, "uFoamAmount", F.foam);
     g3d_shader_set_float(sh, "uMist", F.mist);
     g3d_shader_set_vec3(sh, "uScatterColor", vec3_make(0.30f, 0.45f, 0.50f));
@@ -522,17 +512,15 @@ void g3d_water_falls_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uFogEnd", fnd);
     }
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);      /* a curtain is visible from both sides */
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
+    rhi_set_cull(RHI_CULL_NONE);      /* a curtain is visible from both sides */
 
-    glBindVertexArray(F.vao);
-    glDrawArrays(GL_TRIANGLES, 0, F.sheets * 6);
-    glBindVertexArray(0);
+    rhi_draw(F.geo, RHI_TOPO_TRIANGLES, 0, (uint32_t)(F.sheets * 6));
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
+    rhi_set_depth_write(1);
 }
 
 void g3d_water_falls_set_threshold(float drop) {
@@ -581,8 +569,7 @@ void g3d_water_falls_set_obstacles(const float *boxes, int n) {
 
 void g3d_water_falls_shutdown(void) {
     if (F.prog) { g3d_shader_free(F.prog); F.prog = NULL; }
-    if (F.vbo) { glDeleteBuffers(1, &F.vbo); F.vbo = 0; }
-    if (F.vao) { glDeleteVertexArrays(1, &F.vao); F.vao = 0; }
+    rhi_geometry_destroy(F.geo); rhi_buffer_destroy(F.rvb); F.geo = NULL; F.rvb = NULL; F.capacity = 0;
     F.inited = 0; F.failed = 0; F.sheets = 0; F.capacity = 0; F.field_rev = 0;
 }
 

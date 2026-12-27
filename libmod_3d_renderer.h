@@ -52,6 +52,10 @@ typedef struct {
     /* Shadow mapping */
     uint32_t shadow_map_width;
     uint32_t shadow_map_height;
+    struct rhi_target *shadow_rt, *refl_rt, *hdr_rt, *bloom_rt[2], *ssao_rt[2], *cloud_rt;
+    struct rhi_target *spot_rt[4]; struct rhi_texture *spot_rhi;
+    struct rhi_geometry *post_geo; struct rhi_buffer *post_vb;
+    struct rhi_texture *white_rhi, *noise_rhi, *scene_cap, *scene_depth_cap;
     uint32_t shadow_framebuffer;
     uint32_t shadow_texture;
     int shadow_enabled;
@@ -184,6 +188,7 @@ void g3d_renderer_set_shadow_resolution(uint32_t resolution);
 
 /* Set clear color */
 void g3d_renderer_set_clear_color(float r, float g, float b, float a);
+void g3d_renderer_get_clear_color(float out[4]);
 
 /* HDR post pipeline */
 void g3d_renderer_set_hdr(int enabled);                 /* master toggle (default on) */
@@ -193,6 +198,13 @@ void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* world-space volumetric low clouds */
+void g3d_renderer_volfog_pass(void);                    /* niebla volumetrica (haces de luz) */
+/* Niebla volumetrica: densidad (extincion por metro bajo `height`), altura de la capa, caida por metro por encima (0 = uniforme),
+   anisotropia (0 = igual en todas direcciones, 0.6 = brilla mirando hacia la luz). */
+void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
+void g3d_renderer_set_volumetric_fog_distance(float dist);   /* hasta donde se recorre el rayo en el cielo (120 m) */
+void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* cuanto dispersa cada fuente (1, 1, 1) */
+void g3d_renderer_rt_refl_pass(void);                    /* reflejos por rayos del suelo mojado (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 
 /* Enable/disable features */
@@ -223,6 +235,10 @@ uint32_t g3d_renderer_reflection_texture(void);
    and return its GL handle. Call right before the transparent water pass. */
 uint32_t g3d_renderer_capture_scene(void);
 uint32_t g3d_renderer_scene_texture(void);
+void g3d_renderer_bind_scene(int unit);
+void g3d_renderer_bind_scene_depth(int unit);
+void g3d_renderer_bind_reflection(int unit);
+void g3d_renderer_bind_shadow(int unit);
 uint32_t g3d_renderer_capture_depth(void);         /* copy scene depth (for water SSR) */
 uint32_t g3d_renderer_scene_depth_texture(void);
 
@@ -253,6 +269,7 @@ void g3d_renderer_render_mesh(void *mesh,           /* G3DMesh* */
 
 /* Linear fog: blends scene toward color between start and end distance */
 void g3d_renderer_set_fog(int enabled, Vec3 color, float start, float end);
+void g3d_renderer_set_fog_sky(float amount);
 void g3d_renderer_get_fog(int *enabled, Vec3 *color, float *start, float *end);
 
 /* Set lighting uniforms */
@@ -270,8 +287,17 @@ uint32_t g3d_renderer_get_culled_entities(void);
 void g3d_renderer_draw_bounding_box(Vec3 min, Vec3 max, Vec3 color);
 void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color);
 
+/* Bandera del anfitrion: si vale 1 al dibujar, el motor borra la pantalla y la pone a 0. */
+void g3d_renderer_set_deferred_clear_flag(int *flag);
+
 #ifdef __cplusplus
 }
 #endif
+
+/* Reloj de los efectos (agua, fuego, particulas, cascadas, vegetacion, cielo...): milisegundos como SDL_GetTicks,
+   pero con escala. 0 = todo quieto (modo foto, pausa), 0.25 = camara lenta, 1 = normal. */
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
+void g3d_set_time_scale(float s);
+float g3d_get_time_scale(void);
 
 #endif /* __LIBMOD_3D_RENDERER_H */

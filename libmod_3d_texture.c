@@ -5,9 +5,13 @@
  */
 
 #include "libmod_3d_texture.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_mem.h"
+#include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #ifndef VITA
 #define GL_GLEXT_PROTOTYPES
@@ -17,6 +21,9 @@
 #else
 #include "libmod_ray_vita_gl.h"
 #endif
+
+static int g_an_count;
+static void auto_normal_forget(G3DTexture *t);
 
 /* ============================================================================
    TEXTURE LOADING
@@ -45,6 +52,8 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
     }
 
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     if (!texture) {
         SDL_FreeSurface(surface);
         return NULL;
@@ -121,9 +130,10 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
             }
         }
     } else {
-        fprintf(stderr, "G3D: Unsupported texture format (channels=%d)\n",
+        g3d_log(G3D_LOG_ERROR, "Unsupported texture format (channels=%d)\n",
                 texture->channels);
         free(texture->data);
+        g3d_handle_del(texture);
         free(texture);
         SDL_FreeSurface(surface);
         return NULL;
@@ -131,7 +141,7 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
 
     SDL_FreeSurface(surface);
 
-    printf("G3D: Texture loaded: %dx%d, RGBA\n", texture->width,
+    g3d_log(G3D_LOG_DEBUG, "Texture loaded: %dx%d, RGBA\n", texture->width,
            texture->height);
 
     return texture;
@@ -140,20 +150,21 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
 
 G3DTexture *g3d_texture_load_impl(const char *filepath) {
     if (!filepath) {
-        fprintf(stderr, "G3D: No filepath provided for texture\n");
+        g3d_log(G3D_LOG_ERROR, "No filepath provided for texture\n");
         return NULL;
     }
-    printf("G3D: Loading texture: %s\n", filepath);
+    g3d_log(G3D_LOG_DEBUG, "Loading texture: %s\n", filepath);
 #ifndef VITA
     SDL_Surface *surface = IMG_Load(filepath);
     if (!surface) {
-        fprintf(stderr, "G3D: Failed to load texture: %s\n", IMG_GetError());
+        g3d_log(G3D_LOG_ERROR, "Failed to load texture: %s\n", IMG_GetError());
         return NULL;
     }
     return surface_to_g3d(surface, filepath);
 #else
     /* VITA: Stub */
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     memset(texture, 0, sizeof(G3DTexture));
     strncpy(texture->filepath, filepath, 255);
     return texture;
@@ -169,10 +180,10 @@ G3DTexture *g3d_texture_load_mem(const char *name, const void *data, unsigned lo
     if (!rw) return NULL;
     SDL_Surface *surface = IMG_Load_RW(rw, 1);   /* 1 = free the RWops */
     if (!surface) {
-        fprintf(stderr, "G3D: embedded texture decode failed: %s\n", IMG_GetError());
+        g3d_log(G3D_LOG_ERROR, "embedded texture decode failed: %s\n", IMG_GetError());
         return NULL;
     }
-    printf("G3D: embedded texture '%s' %dx%d\n", name ? name : "?", surface->w, surface->h);
+    g3d_log(G3D_LOG_DEBUG, "embedded texture '%s' %dx%d\n", name ? name : "?", surface->w, surface->h);
     return surface_to_g3d(surface, name);
 #else
     (void)name; (void)data; (void)size; return NULL;
@@ -183,6 +194,7 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
                                           uint32_t height, uint32_t channels,
                                           uint8_t *data) {
     G3DTexture *texture = (G3DTexture *)malloc(sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, texture);
     if (!texture)
         return NULL;
 
@@ -199,6 +211,7 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
     if (data) {
         texture->data = (uint8_t *)malloc(texture->data_size);
         if (!texture->data) {
+            g3d_handle_del(texture);
             free(texture);
             return NULL;
         }
@@ -213,6 +226,10 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
    ============================================================================
  */
 
+#ifdef __vita__
+static unsigned char g_vita_huecos[4096];
+int g3d_vita_textura_con_huecos(unsigned int handle) { return g_vita_huecos[handle & 4095]; }
+#endif
 int g3d_texture_upload_gpu(G3DTexture *texture) {
     if (!texture || !texture->data)
         return 0;
@@ -221,26 +238,27 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
         return 1;  /* Already uploaded */
 
 #ifndef VITA
-    glGenTextures(1, &texture->gl_handle);
-    glBindTexture(GL_TEXTURE_2D, texture->gl_handle);
-
-    /* Texture parameters: trilinear with mipmaps to kill minification aliasing
-       (the "static/noise" look when a detailed texture is tiled into the
-       distance). */
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    /* Upload to GPU */
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture->width, texture->height,
-                 0, GL_RGBA, GL_UNSIGNED_BYTE, texture->data);
-    glGenerateMipmap(GL_TEXTURE_2D);
+    /* Filtro trilineal con mipmaps: quita el aliasing de minificacion (el "ruido" de una textura detallada en bucle
+       hacia el horizonte). */
+    {
+        rhi_texture_desc d = { RHI_FMT_RGBA8, texture->width, texture->height, 0,
+                               { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_LINEAR, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+        texture->rhi = rhi_texture_create(&d);
+        rhi_texture_upload_level(texture->rhi, 0, texture->width, texture->height, texture->data, 0);
+        rhi_texture_generate_mips(texture->rhi);
+        texture->gl_handle = rhi_gl_texture_id(texture->rhi);   /* espejo transitorio */
+    }
+#ifdef __vita__
+    {   /* se apunta si la textura tiene huecos (alfa < 128) */
+        size_t n = (size_t)texture->width * texture->height, k;
+        for (k = 0; k < n && texture->data[k * 4 + 3] >= 128; k++) ;
+        g_vita_huecos[texture->gl_handle & 4095] = k < n;
+    }
+#endif
 
     texture->gpu_uploaded = 1;
 
-    printf("G3D: Texture uploaded to GPU (handle=%u)\n", texture->gl_handle);
+    g3d_log(G3D_LOG_DEBUG, "Texture uploaded to GPU (handle=%u)\n", texture->gl_handle);
 
     return 1;
 #else
@@ -316,17 +334,14 @@ static int mip_worker(void *arg) {
 /* GL side of one texture: all levels from the prepared chain. Main thread only. */
 static void upload_prepared(PendingTex *p) {
     G3DTexture *t = p->tex;
-    glGenTextures(1, &t->gl_handle);
-    glBindTexture(GL_TEXTURE_2D, t->gl_handle);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    p->nlev > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    for (uint32_t l = 0; l < p->nlev; l++)
-        glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA, (GLsizei)p->lw[l], (GLsizei)p->lh[l],
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, p->lev[l]);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)p->nlev - 1);
+    {
+        rhi_texture_desc d = { RHI_FMT_RGBA8, p->lw[0], p->lh[0], p->nlev,
+                               { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, p->nlev > 1 ? RHI_MIP_LINEAR : RHI_MIP_NONE, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+        t->rhi = rhi_texture_create(&d);
+        for (uint32_t l = 0; l < p->nlev; l++)
+            rhi_texture_upload_level(t->rhi, l, p->lw[l], p->lh[l], p->lev[l], 0);
+        t->gl_handle = rhi_gl_texture_id(t->rhi);   /* espejo transitorio */
+    }
     t->gpu_uploaded = 1;
     for (uint32_t l = 1; l < p->nlev; l++) free(p->lev[l]);
 }
@@ -336,6 +351,12 @@ static void upload_prepared(PendingTex *p) {
    CPU data only (gl_handle == 0), so it must not be bound before the flush. */
 void g3d_texture_defer_upload(G3DTexture *tex) {
     if (!tex || !tex->data || tex->gpu_uploaded) return;
+#ifdef __vita__
+    /* vitaGL solo reserva niveles de mipmap hasta que el lado MENOR llega a 1; subir la cadena completa a mano en una
+       textura no cuadrada escribe fuera de la reserva y pisa otras texturas. Aqui los genera vitaGL. */
+    g3d_texture_upload_gpu(tex);
+    return;
+#endif
 #ifndef VITA
     if (g_npending == g_pending_cap) {
         int cap = g_pending_cap ? g_pending_cap * 2 : 256;
@@ -375,7 +396,8 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit) {
         return;
 
 #ifndef VITA
-    glActiveTexture(GL_TEXTURE0 + texture_unit);
+    if (texture->rhi) { rhi_texture_bind(texture->rhi, texture_unit); return; }
+    glActiveTexture(GL_TEXTURE0 + texture_unit);      /* handle GL puesto a mano por otro modulo */
     glBindTexture(GL_TEXTURE_2D, texture->gl_handle);
 #endif
 }
@@ -383,9 +405,13 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit) {
 void g3d_texture_free(G3DTexture *texture) {
     if (!texture)
         return;
+    if (g_an_count) auto_normal_forget(texture);
 
 #ifndef VITA
-    if (texture->gl_handle) {
+    if (texture->rhi) {
+        rhi_texture_destroy(texture->rhi);
+        texture->rhi = NULL;
+    } else if (texture->gl_handle) {
         glDeleteTextures(1, &texture->gl_handle);
     }
 #endif
@@ -394,7 +420,202 @@ void g3d_texture_free(G3DTexture *texture) {
         free(texture->data);
     }
 
+    g3d_handle_del(texture);
     free(texture);
+}
+
+/* ============================================================================
+   NORMAL MAPS AUTOMATICOS (relieve sacado de la textura de color)
+   ============================================================================
+   Muchos modelos (todos los de KartsJuego, por ejemplo) solo traen la textura de
+   color: sin normal map el shader ilumina cada cara como un plano perfecto y el
+   asfalto, la piedra o los ladrillos se ven pintados. Aqui se fabrica uno: la
+   luminancia hace de altura (lo claro sobresale, lo oscuro -juntas, grietas- se
+   hunde), se suaviza 3x3 para no convertir el ruido de la foto en granulado y se
+   deriva con Sobel. La altura se normaliza por el contraste de la textura, asi
+   una textura apagada y otra muy contrastada dan un relieve parecido.
+   Las texturas lisas (un color, degradados suaves) no reciben normal map.
+   Fuerza global: g3d_texture_auto_normal_set() / variable G3D_AUTO_NORMAL
+   (0 = desactivado). Se aplica al CARGAR, no a lo ya cargado. */
+
+#ifdef __vita__
+static float g_auto_normal = 0.0f;     /* poca memoria: apagado salvo que se pida */
+#else
+static float g_auto_normal = 1.0f;
+#endif
+static int g_auto_normal_env = 0;
+
+typedef struct { G3DTexture *alb, *nrm; } AutoNormalEntry;
+static AutoNormalEntry *g_an = NULL;
+static int g_an_count = 0;
+static int g_an_cap = 0;
+
+void g3d_texture_auto_normal_set(float strength) {
+    g_auto_normal_env = 1;              /* el script manda sobre la variable de entorno */
+    g_auto_normal = strength < 0.0f ? 0.0f : strength;
+}
+
+float g3d_texture_auto_normal_get(void) {
+    if (!g_auto_normal_env) {
+        g_auto_normal_env = 1;
+        const char *e = getenv("G3D_AUTO_NORMAL");
+        if (e && *e) { g_auto_normal = (float)atof(e); if (g_auto_normal < 0.0f) g_auto_normal = 0.0f; }
+    }
+    return g_auto_normal;
+}
+
+static void auto_normal_remember(G3DTexture *alb, G3DTexture *nrm) {
+    if (g_an_count == g_an_cap) {
+        int cap = g_an_cap ? g_an_cap * 2 : 64;
+        AutoNormalEntry *n = (AutoNormalEntry *)realloc(g_an, (size_t)cap * sizeof *n);
+        if (!n) return;
+        g_an = n; g_an_cap = cap;
+    }
+    g_an[g_an_count].alb = alb; g_an[g_an_count].nrm = nrm; g_an_count++;
+}
+
+/* Al liberar una textura de color se libera tambien su normal map generado (y se
+   olvida la pareja: otra textura podria reutilizar la misma direccion). */
+static void auto_normal_forget(G3DTexture *t) {
+    for (int i = 0; i < g_an_count; i++) {
+        if (g_an[i].alb != t && g_an[i].nrm != t) continue;
+        G3DTexture *nrm = (g_an[i].alb == t) ? g_an[i].nrm : NULL;
+        g_an[i] = g_an[--g_an_count];
+        if (nrm) g3d_texture_free(nrm);
+        return;
+    }
+}
+
+G3DTexture *g3d_texture_auto_normal(G3DTexture *alb) {
+    float strength = g3d_texture_auto_normal_get();
+    if (!alb || strength <= 0.0f) return NULL;
+    for (int i = 0; i < g_an_count; i++)
+        if (g_an[i].alb == alb) return g_an[i].nrm;     /* NULL tambien se recuerda: textura lisa */
+
+    G3DTexture *out = NULL;
+    uint32_t w = alb->width, h = alb->height;
+    /* solo RGBA sin comprimir (una DDS trae bloques BCn, no pixeles) y de un tamano con detalle */
+    if (alb->data && alb->channels == 4 && w >= 32 && h >= 32 && alb->data_size == (size_t)w * h * 4) {
+        size_t n = (size_t)w * h;
+        float *lum = (float *)malloc(n * sizeof(float));
+        float *hgt = (float *)malloc(n * sizeof(float));
+        if (lum && hgt) {
+            double sum = 0.0, sum2 = 0.0;
+            const uint8_t *p = alb->data;
+            for (size_t i = 0; i < n; i++, p += 4) {
+                float l = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.0f / 255.0f);
+                lum[i] = l; sum += l; sum2 += (double)l * l;
+            }
+            double mean = sum / n, var = sum2 / n - mean * mean;
+            float sd = var > 0.0 ? (float)sqrt(var) : 0.0f;
+            if (sd >= 0.012f) {                          /* por debajo: color liso, sin relieve que sacar */
+                /* suavizado 3x3 con repeticion (las texturas se repiten en bucle) */
+                for (uint32_t y = 0; y < h; y++) {
+                    uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
+                    for (uint32_t x = 0; x < w; x++) {
+                        uint32_t xm = (x + w - 1) % w, xp = (x + 1) % w;
+                        float s = lum[ym*w+xm] + 2*lum[ym*w+x] + lum[ym*w+xp]
+                                + 2*lum[y*w+xm] + 4*lum[y*w+x] + 2*lum[y*w+xp]
+                                + lum[yp*w+xm] + 2*lum[yp*w+x] + lum[yp*w+xp];
+                        hgt[y*w+x] = s * (1.0f / 16.0f);
+                    }
+                }
+                /* altura en unidades de contraste; el tamano de la textura escala la
+                   pendiente para que 512 y 2048 del mismo material den el mismo relieve */
+                float res = (float)(w > h ? w : h) / 512.0f;
+                if (res < 0.5f) res = 0.5f; else if (res > 4.0f) res = 4.0f;
+                float k = strength * 0.45f * res / (sd < 0.04f ? 0.04f : sd);
+                uint8_t *nd = (uint8_t *)malloc(n * 4);
+                if (nd) {
+                    for (uint32_t y = 0; y < h; y++) {
+                        uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
+                        for (uint32_t x = 0; x < w; x++) {
+                            uint32_t xm = (x + w - 1) % w, xp = (x + 1) % w;
+                            /* Sobel: gx = dh/du (u crece hacia la derecha), gy = dh/dv (v crece
+                               hacia abajo en la imagen, igual que el eje B del marco del shader) */
+                            float gx = (hgt[ym*w+xp] + 2*hgt[y*w+xp] + hgt[yp*w+xp])
+                                     - (hgt[ym*w+xm] + 2*hgt[y*w+xm] + hgt[yp*w+xm]);
+                            float gy = (hgt[yp*w+xm] + 2*hgt[yp*w+x] + hgt[yp*w+xp])
+                                     - (hgt[ym*w+xm] + 2*hgt[ym*w+x] + hgt[ym*w+xp]);
+                            float nx = -gx * k * 0.125f, ny = -gy * k * 0.125f, nz = 1.0f;
+                            float il = 1.0f / sqrtf(nx*nx + ny*ny + nz*nz);
+                            uint8_t *o = nd + ((size_t)y * w + x) * 4;
+                            o[0] = (uint8_t)((nx * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+                            o[1] = (uint8_t)((ny * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+                            o[2] = (uint8_t)((nz * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+                            o[3] = 255;
+                        }
+                    }
+                    out = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+                    g3d_handle_add(G3D_HT_G3DTexture, out);
+                    if (out) {
+                        out->id = 1;
+                        snprintf(out->name, sizeof(out->name), "auto_normal");
+                        out->width = w; out->height = h; out->channels = 4;
+                        out->data = nd; out->data_size = n * 4;
+                        g3d_texture_defer_upload(out);
+                    } else free(nd);
+                }
+            }
+        }
+        free(lum); free(hgt);
+    }
+    auto_normal_remember(alb, out);
+    return out;
+}
+
+/* Altura aproximada para el relieve por paralaje (POM) sacada del brillo de la textura de color: lo oscuro (juntas,
+   grietas) queda hondo y lo claro alto. Normalizada por el contraste de la textura y suavizada 3x3 (en bucle, las texturas
+   se repiten). Se recuerda por textura; NULL si no hay pixeles RGBA o el color es liso. Va en .r (RGBA). */
+typedef struct { G3DTexture *alb, *hgt; } AutoHeightEntry;
+static AutoHeightEntry *g_ah = NULL; static int g_ah_count = 0, g_ah_cap = 0;
+G3DTexture *g3d_texture_auto_height(G3DTexture *alb) {
+    if (!alb) return NULL;
+    for (int i = 0; i < g_ah_count; i++) if (g_ah[i].alb == alb) return g_ah[i].hgt;
+    G3DTexture *out = NULL;
+    uint32_t w = alb->width, h = alb->height;
+    if (alb->data && alb->channels == 4 && w >= 32 && h >= 32 && alb->data_size == (size_t)w * h * 4) {
+        size_t n = (size_t)w * h;
+        float *lum = (float *)malloc(n * sizeof(float));
+        uint8_t *hd = (uint8_t *)malloc(n * 4);
+        if (lum && hd) {
+            double sum = 0.0, sum2 = 0.0;
+            const uint8_t *p = alb->data;
+            for (size_t i = 0; i < n; i++, p += 4) {
+                float l = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.0f / 255.0f);
+                lum[i] = l; sum += l; sum2 += (double)l * l;
+            }
+            double mean = sum / n, var = sum2 / n - mean * mean;
+            float sd = var > 0.0 ? (float)sqrt(var) : 0.0f;
+            if (sd >= 0.012f) {
+                float k = 1.0f / (4.0f * sd);                 /* media +- 2 desviaciones -> 0..1 */
+                for (uint32_t y = 0; y < h; y++) {
+                    uint32_t ym = (y + h - 1) % h, yp = (y + 1) % h;
+                    for (uint32_t x = 0; x < w; x++) {
+                        uint32_t xm = (x + w - 1) % w, xp = (x + 1) % w;
+                        float b = (lum[ym*w+xm] + 2*lum[ym*w+x] + lum[ym*w+xp] + 2*lum[y*w+xm] + 4*lum[y*w+x] + 2*lum[y*w+xp]
+                                 + lum[yp*w+xm] + 2*lum[yp*w+x] + lum[yp*w+xp]) * (1.0f / 16.0f);
+                        float v = 0.5f + ((float)(b - mean)) * k;
+                        v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                        uint8_t q = (uint8_t)(v * 255.0f + 0.5f), *o = hd + ((size_t)y * w + x) * 4;
+                        o[0] = o[1] = o[2] = q; o[3] = 255;
+                    }
+                }
+                out = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+                g3d_handle_add(G3D_HT_G3DTexture, out);
+                if (out) {
+                    out->id = 1; snprintf(out->name, sizeof(out->name), "auto_height");
+                    out->width = w; out->height = h; out->channels = 4; out->data = hd; out->data_size = n * 4; hd = NULL;
+                    g3d_texture_defer_upload(out);
+                    g3d_texture_flush_pending();
+                }
+            }
+        }
+        free(lum); free(hd);
+    }
+    if (g_ah_count >= g_ah_cap) { g_ah_cap = g_ah_cap ? g_ah_cap * 2 : 32; g_ah = (AutoHeightEntry *)G3D_XREALLOC(g_ah, (size_t)g_ah_cap * sizeof(*g_ah)); }
+    if (g_ah) { g_ah[g_ah_count].alb = alb; g_ah[g_ah_count].hgt = out; g_ah_count++; }
+    return out;
 }
 
 /* ============================================================================

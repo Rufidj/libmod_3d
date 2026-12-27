@@ -1,0 +1,14 @@
+block 224
+u uViewRot mat4 0 0 0
+u uProjection mat4 0 64 0
+u uTopColor vec3 0 128 0
+u uHorizonColor vec3 0 144 0
+u uSunDir vec3 0 160 0
+u uSunColor vec3 0 176 0
+u uHasTex int 0 188 0
+u uTime float 0 192 0
+u uCloudAmt float 0 196 0
+u uCloudSpeed float 0 200 0
+u uCloudLow float 0 204 0
+u uCloudHigh float 0 208 0
+s uPanorama sampler2D 0 0

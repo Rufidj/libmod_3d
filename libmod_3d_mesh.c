@@ -5,6 +5,8 @@
  */
 
 #include "libmod_3d_mesh.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +33,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     G3DMesh *mesh = (G3DMesh *)malloc(sizeof(G3DMesh));
     if (!mesh)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DMesh, mesh);
 
     memset(mesh, 0, sizeof(G3DMesh));
 
@@ -41,6 +44,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     /* Copy vertex data */
     mesh->vertices = (G3DVertex *)malloc(vertex_count * sizeof(G3DVertex));
     if (!mesh->vertices) {
+        g3d_handle_del(mesh);
         free(mesh);
         return NULL;
     }
@@ -51,6 +55,7 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     mesh->indices = (uint32_t *)malloc(index_count * sizeof(uint32_t));
     if (!mesh->indices) {
         free(mesh->vertices);
+        g3d_handle_del(mesh);
         free(mesh);
         return NULL;
     }
@@ -64,7 +69,8 @@ G3DMesh *g3d_mesh_create(const char *name, G3DVertex *vertices,
     /* Calculate bounds */
     g3d_mesh_calculate_bounds(mesh);
 
-//    printf("G3D: Mesh created: %s (%u vertices, %u indices)\n", name, vertex_count, index_count);
+    g3d_log(G3D_LOG_DEBUG, "Mesh created: %s (%u vertices, %u indices)\n", name,
+           vertex_count, index_count);
 
     return mesh;
 }
@@ -111,6 +117,42 @@ static double g3d_mesh_prof_now(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
+#ifdef __vita__
+/* ---- SECTORES: la geometria de un mapa grande (miles de trozos de 128 m) entera no cabe en la memoria grafica. Se queda en
+   la del programa (la colision la usa) y cada trozo se sube cuando la camara se acerca y se suelta cuando lleva un rato
+   lejos. Como mucho PRESUPUESTO bytes nuevos por fotograma (lo de al lado entra siempre): lo lejano puede aparecer tarde. */
+#define VITA_RESIDENTES  4096
+#define PRESUPUESTO      (384 * 1024)
+static G3DMesh *g_res[VITA_RESIDENTES];
+static int g_nres = 0, g_presupuesto = 0;
+static unsigned int g_fotograma = 0;
+
+static void sector_soltar(int i) {
+    G3DMesh *m = g_res[i];
+    rhi_geometry_destroy(m->rhi_geo); rhi_buffer_destroy(m->rhi_vb); rhi_buffer_destroy(m->rhi_ib);
+    m->rhi_geo = NULL; m->rhi_vb = m->rhi_ib = NULL;
+    m->vao = m->vbo = m->ebo = 0; m->gpu_uploaded = 0;
+    g_res[i] = g_res[--g_nres];
+}
+
+void g3d_vita_sectores_fotograma(unsigned int fotograma) {
+    g_fotograma = fotograma; g_presupuesto = PRESUPUESTO;
+    if (fotograma % 20 == 0)
+        for (int i = g_nres - 1; i >= 0; i--) if (fotograma - g_res[i]->ultimo_uso > 60) sector_soltar(i);
+    if (fotograma % 300 == 0 && g_nres) g3d_log(G3D_LOG_DEBUG, "sectors in GPU memory: %d\n", g_nres);
+}
+
+int g3d_vita_sector_pedir(G3DMesh *m, int al_lado) {
+    m->ultimo_uso = g_fotograma;
+    if (m->gpu_uploaded) return 1;
+    if ((!al_lado && g_presupuesto <= 0) || g_nres >= VITA_RESIDENTES) return 0;
+    g_presupuesto -= (int)(m->vertex_count * sizeof(G3DVertex) + m->index_count * sizeof(uint32_t));
+    g3d_mesh_upload_gpu(m);
+    g_res[g_nres++] = m;
+    return 1;
+}
+#endif
+
 int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     if (!mesh || mesh->gpu_uploaded)
         return 1;  /* Already uploaded */
@@ -118,54 +160,32 @@ int g3d_mesh_upload_gpu(G3DMesh *mesh) {
     double T[8]; int ti = 0; T[ti++] = g3d_mesh_prof_now();
 
 #ifndef VITA
-    /* Create VAO */
-    glGenVertexArrays(1, &mesh->vao);
-    glBindVertexArray(mesh->vao);
-    T[ti++] = g3d_mesh_prof_now();   /* 1: after genVAO+bindVAO */
-
-    /* Create VBO (vertex buffer) */
-    glGenBuffers(1, &mesh->vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
-    T[ti++] = g3d_mesh_prof_now();   /* 2: after genBuffer+bind */
-    glBufferData(GL_ARRAY_BUFFER, mesh->vertex_count * sizeof(G3DVertex),
-                 mesh->vertices, GL_STATIC_DRAW);
-    T[ti++] = g3d_mesh_prof_now();   /* 3: after VBO glBufferData */
-
-    /* Vertex attributes */
-    /* Position (location 0) */
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, position));
-
-    /* Normal (location 1) */
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, normal));
-
-    /* Texcoord (location 2) */
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(G3DVertex),
-                          (void *)offsetof(G3DVertex, texcoord));
-
-    /* Create EBO (element buffer) */
-    glGenBuffers(1, &mesh->ebo);
-    T[ti++] = g3d_mesh_prof_now();   /* 4: after attribs */
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, mesh->index_count * sizeof(uint32_t),
-                 mesh->indices, GL_STATIC_DRAW);
-    T[ti++] = g3d_mesh_prof_now();   /* 5: after EBO glBufferData */
-
-    /* Unbind VAO */
-    glBindVertexArray(0);
-    T[ti++] = g3d_mesh_prof_now();   /* 6: end */
-    { static int n = 0; if (n++ < 12) printf("G3D: PROF upload#%d v=%u i=%u: vao=%.1f genbuf=%.1f vbo=%.1f attribs=%.1f ebo=%.1f unbind=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2], T[4]-T[3], T[5]-T[4], T[6]-T[5]); }
+    /* Buffers y geometria por el RHI (el backend GL hace lo mismo que el codigo directo de antes) */
+    {
+        static const rhi_vertex_layout layout = { sizeof(G3DVertex), 3, {
+            { 0, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, position) },
+            { 1, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, normal) },
+            { 2, 2, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, texcoord) } } };
+        mesh->rhi_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, mesh->vertex_count * sizeof(G3DVertex), mesh->vertices);
+        T[ti++] = g3d_mesh_prof_now();   /* 1: VBO */
+        mesh->rhi_ib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, mesh->index_count * sizeof(uint32_t), mesh->indices);
+        T[ti++] = g3d_mesh_prof_now();   /* 2: EBO */
+        mesh->rhi_geo = rhi_geometry_create(&layout, mesh->rhi_vb, mesh->rhi_ib, RHI_INDEX_U32);
+        T[ti++] = g3d_mesh_prof_now();   /* 3: geometria */
+        mesh->vbo = rhi_gl_buffer_id(mesh->rhi_vb);        /* espejo transitorio */
+        mesh->ebo = rhi_gl_buffer_id(mesh->rhi_ib);
+        mesh->vao = rhi_gl_geometry_vao(mesh->rhi_geo);
+    }
+    { static int n = 0; if (n++ < 12) g3d_log(G3D_LOG_DEBUG, "PROF upload#%d v=%u i=%u: vbo=%.1f ebo=%.1f geometry=%.1f ms\n", n, mesh->vertex_count, mesh->index_count, T[1]-T[0], T[2]-T[1], T[3]-T[2]); }
 
     mesh->gpu_uploaded = 1;
+    if (mesh->sector) return 1;             /* se suben cientos mientras se conduce: sin registro */
 
-    printf("G3D: TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
+    g3d_log(G3D_LOG_DEBUG, "TIMING upload v=%u i=%u bytes=%u ms=%u\n", mesh->vertex_count, mesh->index_count,
            (unsigned)(mesh->vertex_count * sizeof(G3DVertex) + mesh->index_count * sizeof(uint32_t)),
            (unsigned)(SDL_GetTicks() - up_t0));
-//    printf("G3D: Mesh uploaded to GPU (VAO=%u, VBO=%u, EBO=%u)\n", mesh->vao, mesh->vbo, mesh->ebo);
+    g3d_log(G3D_LOG_DEBUG, "Mesh uploaded to GPU (VAO=%u, VBO=%u, EBO=%u)\n", mesh->vao,
+           mesh->vbo, mesh->ebo);
 
     return 1;
 #else
@@ -184,9 +204,8 @@ void g3d_mesh_render(G3DMesh *mesh) {
         return;
 
 #ifndef VITA
-    glBindVertexArray(mesh->vao);
-    glDrawElements(GL_TRIANGLES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
+    rhi_draw_indexed(mesh->rhi_geo, RHI_TOPO_TRIANGLES, mesh->index_count, 0);
+    rhi_geometry_unbind();
 #endif
 }
 
@@ -196,23 +215,49 @@ void g3d_mesh_update_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->vertices)
         return;
 #ifndef VITA
-    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
-    glBufferSubData(GL_ARRAY_BUFFER, 0,
-                    (long)(mesh->vertex_count * sizeof(G3DVertex)),
-                    mesh->vertices);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    rhi_buffer_update(mesh->rhi_vb, 0, mesh->vertex_count * sizeof(G3DVertex), mesh->vertices);
 #endif
 }
+
+#ifndef VITA
+/* Skinning por GPU: la malla en su pose de reposo con huesos y pesos, intercalados en un solo buffer de 64 bytes por vertice
+   (posicion, normal, uv, huesos, pesos -> atributos 0, 1, 2, 7, 8; los mismos que las instancias con piel). Se crea la
+   primera vez que hace falta; skin_geo_pos es la misma sin normal ni uv, para las pasadas de sombra. NULL = no se puede. */
+static const rhi_vertex_layout LAY_SKIN_MESH = { 64, 5, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 },
+    { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+static const rhi_vertex_layout LAY_SKIN_MESH_POS = { 64, 3, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos) {
+    if (!m || !m->skinned || !m->bind_pos || !m->bind_nrm || !m->vjoints || !m->vweights || !m->vertex_count) return NULL;
+    if (!m->skin_vb) {
+        if (!m->gpu_uploaded && !g3d_mesh_upload_gpu(m)) return NULL;   /* el buffer de indices es el de la malla */
+        if (!m->rhi_ib) return NULL;
+        uint32_t vc = m->vertex_count;
+        float *buf = (float *)malloc((size_t)vc * 16 * sizeof(float));
+        if (!buf) return NULL;
+        for (uint32_t v = 0; v < vc; v++) {
+            float *o = &buf[v * 16];
+            o[0] = m->bind_pos[v * 3 + 0]; o[1] = m->bind_pos[v * 3 + 1]; o[2] = m->bind_pos[v * 3 + 2];
+            o[3] = m->bind_nrm[v * 3 + 0]; o[4] = m->bind_nrm[v * 3 + 1]; o[5] = m->bind_nrm[v * 3 + 2];
+            o[6] = m->vertices[v].texcoord[0]; o[7] = m->vertices[v].texcoord[1];
+            for (int k = 0; k < 4; k++) { o[8 + k] = (float)m->vjoints[v * 4 + k]; o[12 + k] = m->vweights[v * 4 + k]; }
+        }
+        m->skin_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)vc * 16 * sizeof(float), buf);
+        free(buf);
+        if (!m->skin_vb) return NULL;
+        m->skin_geo = rhi_geometry_create(&LAY_SKIN_MESH, m->skin_vb, m->rhi_ib, RHI_INDEX_U32);
+        m->skin_geo_pos = rhi_geometry_create(&LAY_SKIN_MESH_POS, m->skin_vb, m->rhi_ib, RHI_INDEX_U32);
+    }
+    return solo_pos ? m->skin_geo_pos : m->skin_geo;
+}
+#endif
 
 void g3d_mesh_update_indices_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->indices)
         return;
 #ifndef VITA
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->ebo);
-    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0,
-                    (long)(mesh->index_count * sizeof(uint32_t)),
-                    mesh->indices);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    rhi_buffer_update(mesh->rhi_ib, 0, mesh->index_count * sizeof(uint32_t), mesh->indices);
 #endif
 }
 
@@ -314,6 +359,7 @@ G3DMesh *g3d_mesh_lod(G3DMesh *mesh) {
     if (!mesh) return NULL;
     if (mesh->lod) return (G3DMesh *)mesh->lod;
     G3DMesh *l = (mesh->vertex_count >= 48) ? g3d_mesh_simplify(mesh, 12) : NULL;
+    if (l) { memcpy(l->emissive, mesh->emissive, sizeof(l->emissive)); memcpy(l->gloss, mesh->gloss, sizeof(l->gloss)); }
     mesh->lod = l ? l : mesh;   /* cache (self if not simplifiable) */
     return (G3DMesh *)mesh->lod;
 }
@@ -326,15 +372,23 @@ G3DMesh *g3d_mesh_lod(G3DMesh *mesh) {
 void g3d_mesh_free(G3DMesh *mesh) {
     if (!mesh)
         return;
-
-#ifndef VITA
-    if (mesh->vao)
-        glDeleteVertexArrays(1, &mesh->vao);
-    if (mesh->vbo)
-        glDeleteBuffers(1, &mesh->vbo);
-    if (mesh->ebo)
-        glDeleteBuffers(1, &mesh->ebo);
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+    for (int i = g_nres - 1; i >= 0; i--) if (g_res[i] == mesh) sector_soltar(i);
 #endif
+
+    {   extern void g3d_rt_mesh_free(G3DMesh *m); g3d_rt_mesh_free(mesh); }   /* su BLAS, si la tiene */
+#ifndef VITA
+    rhi_geometry_destroy(mesh->rhi_geo);
+    rhi_buffer_destroy(mesh->rhi_vb);
+    rhi_buffer_destroy(mesh->rhi_ib);
+    mesh->rhi_geo = NULL; mesh->rhi_vb = mesh->rhi_ib = NULL; mesh->vao = mesh->vbo = mesh->ebo = 0;
+    rhi_geometry_destroy(mesh->skin_geo);
+    rhi_geometry_destroy(mesh->skin_geo_pos);
+    rhi_buffer_destroy(mesh->skin_vb);
+    mesh->skin_geo = mesh->skin_geo_pos = NULL; mesh->skin_vb = NULL;
+#endif
+    free(mesh->skin_jrad);
 
     if (mesh->vertices)
         free(mesh->vertices);
@@ -345,8 +399,25 @@ void g3d_mesh_free(G3DMesh *mesh) {
     free(mesh->vjoints);
     free(mesh->vweights);
     free(mesh->terrain_holes);
+    free(mesh->phys_pos);
+    free(mesh->auto_l);
 
+    g3d_handle_del(mesh);
     free(mesh);
+}
+
+/* Como g3d_mesh_free para una malla que vive DENTRO de un array (las de un modelo): suelta lo suyo, no la estructura. */
+void g3d_mesh_release(G3DMesh *mesh) {
+    if (!mesh) return;
+    G3DMesh *copia = (G3DMesh *)malloc(sizeof(G3DMesh));
+    if (!copia) return;
+    if (mesh->lod) { g3d_mesh_free((G3DMesh *)mesh->lod); mesh->lod = NULL; }
+#ifdef __vita__
+    for (int i = 0; i < g_nres; i++) if (g_res[i] == mesh) { sector_soltar(i); break; }
+#endif
+    *copia = *mesh;
+    memset(mesh, 0, sizeof(*mesh));
+    g3d_mesh_free(copia);
 }
 
 /* ============================================================================
@@ -358,6 +429,7 @@ G3DModel *g3d_model_create(const char *name, const char *filepath) {
     G3DModel *model = (G3DModel *)malloc(sizeof(G3DModel));
     if (!model)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DModel, model);
 
     memset(model, 0, sizeof(G3DModel));
 
@@ -419,13 +491,17 @@ void g3d_model_calculate_bounds(G3DModel *model) {
 void g3d_model_free(G3DModel *model) {
     if (!model)
         return;
+    {   extern void g3d_animator_destroy_model(G3DModel *m); g3d_animator_destroy_model(model); }
 
+    g3d_handle_del(model);
     for (uint32_t i = 0; i < model->mesh_count; i++) {
-        g3d_mesh_free(&model->meshes[i]);
+        g3d_mesh_release(&model->meshes[i]);
     }
 
     if (model->meshes)
         free(model->meshes);
+    if (model->spawn_lod) { g3d_mesh_free(model->spawn_lod); model->spawn_lod = NULL; }
+    free(model->fire_pts); model->fire_pts = NULL; model->fire_n = 0;
 
     free(model);
 }

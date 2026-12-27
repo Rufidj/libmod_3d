@@ -8,6 +8,7 @@
  * Backed by Jolt Physics (github.com/jrouwe/JoltPhysics, MIT). The scene terrain
  * heightmap is fed to Jolt as a HeightFieldShape so bodies collide with it.
  */
+#include <cstdio>
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -38,6 +39,7 @@
    quaternion->Euler conversion we need is reimplemented below to match. */
 extern "C" {
 #include "libmod_3d_physics.h"
+#include "libmod_3d_log.h"
 int g3d_scene_heightfield(const float **H, int *side, float *world_size);
 }
 #include <vector>
@@ -91,6 +93,9 @@ static void jolt_init() {
     RegisterTypes();
     g_temp = new TempAllocatorImpl(24 * 1024 * 1024);
     int nthreads = (int)std::thread::hardware_concurrency() - 1; if (nthreads < 1) nthreads = 1;
+#if defined(__EMSCRIPTEN__) || defined(__vita__)
+    nthreads = 0;   // web sin pthreads / Vita (sus hilos abortan al arrancar): los trabajos se ejecutan en el hilo que espera la barrera
+#endif
     g_job = new JobSystemThreadPool(cMaxPhysicsJobs, cMaxPhysicsBarriers, nthreads);
     g_ps  = new PhysicsSystem();
     g_ps->Init(8192, 0, 16384, 8192, g_bp, g_ovb, g_olp);
@@ -275,9 +280,24 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     if (nsub <= 0) return -1;
     if (scale <= 0.0f) scale = 1.0f;
 
+    Ref<Shape> forma;
+#ifdef __vita__
+    /* la malla del mapa del modo historia (cientos de miles de triangulos) se construye una vez y se guarda: rehacerla al
+       volver de una carrera pide decenas de MB de golpe y la consola se quedaba sin memoria. Los modelos asi no se liberan. */
+    static void *g_mapa_modelo = nullptr; static float g_mapa_escala = 0.0f; static Ref<Shape> g_mapa_forma;
+    if (model == g_mapa_modelo && scale == g_mapa_escala) {
+        forma = g_mapa_forma;
+        g3d_log(G3D_LOG_INFO, "map collision reused\n");
+    }
+#endif
+    if (forma == nullptr) {
     VertexList verts;
     IndexedTriangleList tris;
     for (int sm = 0; sm < nsub; sm++) {
+        /* las piezas animadas no entran en la malla estatica del nivel: su choque no podria seguir a la animacion
+           (una roca que se rompe o una puerta que se abre taparian el paso para siempre). El juego cierra esos pasos
+           con cajas (g3d_collider_add_box) mientras estan cerrados. */
+        if (g3d_physics_submesh_animated(model, sm)) continue;
         const float *pos = nullptr; const unsigned int *idx = nullptr;
         int stride = 0, icount = 0;
         int vcount = g3d_physics_submesh_geom(model, sm, &pos, &stride, &idx, &icount);
@@ -293,8 +313,16 @@ int g3d_collider_add_model_yaw(void *model, float x, float y, float z, float sca
     MeshShapeSettings ms(verts, tris);
     ShapeSettings::ShapeResult r = ms.Create();
     if (r.HasError()) return -1;
+    forma = r.Get();
+#ifdef __vita__
+    /* solo el mapa pasa de aqui (371.780 triangulos): el circuito mas grande tiene 202.596. Con un umbral mas bajo un
+       circuito desalojaba al mapa y la consola se caia al reconstruirlo; ademas los circuitos se liberan y su puntero
+       puede reutilizarse. */
+    if (tris.size() > 250000) { g_mapa_modelo = model; g_mapa_escala = scale; g_mapa_forma = forma; }
+#endif
+    }
 
-    BodyCreationSettings bcs(r.Get(), RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw_deg * 0.017453292f),
+    BodyCreationSettings bcs(forma, RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw_deg * 0.017453292f),
                              EMotionType::Static, Layers::NON_MOVING);
     bcs.mFriction = 0.6f;
     BodyInterface &bi = g_ps->GetBodyInterface();
@@ -364,7 +392,7 @@ int g3d_collider_add_mesh(void *model, int submesh, float x, float y, float z, f
     int stride = 0, icount = 0;
     int vcount = g3d_physics_submesh_geom(model, submesh, &pos, &stride, &idx, &icount);
     if (vcount < 3 || icount < 3 || !pos || !idx) {
-        printf("G3D jolt: add_mesh submesh %d FALLA (v=%d i=%d pos=%p idx=%p)\n",
+        g3d_log(G3D_LOG_ERROR, "jolt: add_mesh submesh %d FAILED (v=%d i=%d pos=%p idx=%p)\n",
                submesh, vcount, icount, (void*)pos, (void*)idx);
         return -1;
     }
@@ -672,6 +700,40 @@ float g3d_rigidbody_render_z(int id) { return jrb_ok(id) ? jrb_render(id).GetZ()
    consults Jolt when this is > 0, so scenes that never call add_mesh (all the
    heightmap demos) behave exactly as before. */
 int g3d_jolt_mesh_count(void) { return g_mesh_count; }
+
+/* Triangulos en el mundo de todos los cuerpos ESTATICOS (mallas de nivel, carreteras, cajas...), sin el relieve
+   (la navegacion lo toma de g3d_scene_heightfield a resolucion completa: aqui va recortado a 256). Para la malla de
+   navegacion: lo que es suelo o pared para la fisica lo es tambien para la IA. Devuelve el numero de triangulos y en
+   *out un bloque de malloc (9 floats por triangulo) que libera quien llama; 0 si no hay. */
+int g3d_jolt_static_triangles(float **out) {
+    *out = nullptr;
+    if (!g_inited || !g_ps) return 0;
+    BodyIDVector ids; g_ps->GetBodies(ids);
+    std::vector<float> v;
+    const BodyLockInterface &li = g_ps->GetBodyLockInterfaceNoLock();
+    const int K = Shape::cGetTrianglesMinTrianglesRequested;
+    Float3 tri[K * 3];
+    for (const BodyID &id : ids) {
+        if (g_terrain_has && id == g_terrain_bid) continue;
+        BodyLockRead lock(li, id);
+        if (!lock.Succeeded()) continue;
+        const Body &b = lock.GetBody();
+        if (!b.IsStatic() || b.IsSensor()) continue;
+        const Shape *s = b.GetShape();
+        Shape::GetTrianglesContext ctx;
+        s->GetTrianglesStart(ctx, AABox::sBiggest(), b.GetCenterOfMassPosition(), b.GetRotation(), Vec3::sReplicate(1.0f));
+        for (;;) {
+            int n = s->GetTrianglesNext(ctx, K, tri, nullptr);
+            if (n <= 0) break;
+            for (int i = 0; i < n * 3; i++) { v.push_back(tri[i].x); v.push_back(tri[i].y); v.push_back(tri[i].z); }
+        }
+    }
+    if (v.empty()) return 0;
+    *out = (float *)malloc(v.size() * sizeof(float));
+    if (!*out) return 0;
+    memcpy(*out, v.data(), v.size() * sizeof(float));
+    return (int)(v.size() / 9);
+}
 
 /* Highest solid Y directly under (x,z), searching down from y_top to y_min.
    Returns -1e30 if the ray hits nothing (open air below the character). */

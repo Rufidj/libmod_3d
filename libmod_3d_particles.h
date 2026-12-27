@@ -29,6 +29,21 @@ void g3d_particles_set_color(int id, float r, float g, float b);
 /* Particles falling below `y` respawn (so a spray vanishes at the water). */
 void g3d_particles_set_floor(int id, float y);
 
+/* Move the emitter's spawn box (an emitter that follows something: a wheel, a torch). */
+void g3d_particles_set_origin(int id, float x, float y, float z);
+
+/* Change the base velocity of new particles. */
+void g3d_particles_set_velocity(int id, float vx, float vy, float vz);
+
+/* Emission 0..1: at 1 every particle respawns when it dies (default); lower, only
+   that share does, the rest stay off until the rate rises again. 0 = the stream
+   fades out on its own (tyre smoke, dust, exhaust). */
+void g3d_particles_set_rate(int id, float rate);
+
+/* Look: `growth` = extra size at the end of life (2 = three times bigger: smoke
+   that spreads), `alpha` = peak opacity 0..1. Defaults 0 and 1. */
+void g3d_particles_set_style(int id, float growth, float alpha);
+
 /* One-shot droplet burst (splashes): spawn `count` short-lived droplets at
    world (x,y,z) flying up and outward at ~`speed`, falling under gravity, drawn
    at `size`, living `life` seconds in colour (r,g,b). They do NOT recycle: once

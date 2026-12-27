@@ -1,5 +1,6 @@
 /* libmod_3d_lvl.c - formato binario de niveles (.lvl). Ver libmod_3d_lvl.h */
 #include "libmod_3d_lvl.h"
+#include "libmod_3d_handle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,12 +13,13 @@ static void plane_clear(LvlPlane *p) {
     p->w = p->h = 0;
 }
 
-G3DLvl *g3d_lvl_new(void) { return (G3DLvl *)calloc(1, sizeof(G3DLvl)); }
+G3DLvl *g3d_lvl_new(void) { G3DLvl *l = (G3DLvl *)calloc(1, sizeof(G3DLvl)); g3d_handle_add(G3D_HT_G3DLvl, l); return l; }
 
 void g3d_lvl_free(G3DLvl *l) {
     if (!l) return;
     for (int i = 0; i < G3D_LVL_MAX_PLANES; i++) plane_clear(&l->p[i]);
     free(l->links);
+    g3d_handle_del(l);
     free(l);
 }
 

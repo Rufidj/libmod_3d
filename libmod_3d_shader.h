@@ -8,19 +8,26 @@
 #ifndef __LIBMOD_3D_SHADER_H
 /* How many torch/spot lights can cast a dynamic shadow at once. Each one costs a
    fragment-shader sampler in the main lit shader, and PS5's GL only allows 16
-   samplers per fragment shader (the shader needs 14 + this). */
+   samplers per fragment shader (the shader needs 14 + this). WebGL2 in many
+   browsers also caps MAX_TEXTURE_IMAGE_UNITS at 16. */
 #ifndef G3D_MAX_SC
-#  ifdef __PROSPERO__
+#  if defined(__EMSCRIPTEN__)
 #    define G3D_MAX_SC 2
 #  else
 #    define G3D_MAX_SC 4
 #  endif
+#endif
+/* PS5: los mapas de sombra de los focos van en UNA textura con capas (sampler2DArray): gasta 1 sampler en vez de 4.
+   G3D_PS5_SHADERS: en PC, generar los mismos shaders que la consola (para preparar su SPIR-V, ver tools/rhi_vk). */
+#if defined(__PROSPERO__) || defined(G3D_FORCE_SPOT_ARRAY) || defined(G3D_PS5_SHADERS)
+#  define G3D_SPOT_ARRAY 1
 #endif
 #define G3D_STR_(x) #x
 #define G3D_STR(x) G3D_STR_(x)
 #define __LIBMOD_3D_SHADER_H
 
 #include "libmod_3d_math.h"
+#include "libmod_3d_rhi.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -55,34 +62,10 @@ typedef enum {
  */
 
 typedef struct {
-    int id;                     /* GL shader object id */
-    uint32_t type;              /* GL_VERTEX_SHADER, GL_FRAGMENT_SHADER */
-    const char *source;         /* GLSL source code */
-    int compiled;               /* 1 if successfully compiled */
-    char error_log[1024];       /* Compilation error message */
-} G3DShader;
-
-typedef struct {
-    int id;                     /* GL program object id */
+    int id;                     /* id del programa GL: ESPEJO TRANSITORIO de rhi */
     int linked;                 /* 1 if successfully linked */
     char error_log[1024];       /* Linking error message */
-
-    /* Vertex and fragment shaders */
-    G3DShader vertex_shader;
-    G3DShader fragment_shader;
-
-    /* Uniform location cache. Sized well past what any shader here uses: the
-       PBR program alone declares 68 uniforms, and the indexed ones
-       (uPLPos[i], uSpotShadowMap[k]...) are a separate name each, so a small
-       cache silently overflows and every name past it falls through to
-       glGetUniformLocation on EVERY set - a driver string lookup per uniform
-       per draw. Misses (-1, uniform absent or optimised out) are cached too,
-       for the same reason. Looked up by hash, not a strcmp scan. */
-    #define G3D_MAX_UNIFORMS 256
-    int uniform_locations[G3D_MAX_UNIFORMS];
-    unsigned int uniform_hashes[G3D_MAX_UNIFORMS];
-    char uniform_names[G3D_MAX_UNIFORMS][64];
-    int uniform_count;
+    rhi_program *rhi;           /* el programa en el RHI (etapas, enlace y cache de uniformes viven alli) */
 } G3DShaderProgram;
 
 /* ============================================================================
@@ -109,6 +92,10 @@ void g3d_shader_image_barrier(void);
 
 /* Load built-in shader (by type) */
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type);
+G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type);   /* PHONG o SHADOW con skinning por GPU */
+G3DShaderProgram *g3d_shader_load_phong_rt(int refl);   /* PBR con sombra del sol por rayos (Vulkan + ray_query); refl: y reflejos */
+G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl);   /* la misma con skinning por GPU */
+char *g3d_shader_rt_refl_pass_frag(void);               /* fragmento del pase de reflejos del suelo mojado (free) */
 
 /* Free shader program */
 void g3d_shader_free(G3DShaderProgram *program);

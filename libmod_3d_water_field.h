@@ -37,6 +37,9 @@ extern "C" {
    world_size units centred on the origin). A private copy of the terrain is
    kept. Clears any previous state. Returns 1 on success. */
 int  g3d_waterfield_init(const float *terrain, int side, float world_size);
+/* Maximum side of the field grid (0 = the terrain's own). Set it before the field
+   starts: a bigger terrain is resampled, so a large world costs no more to simulate. */
+void g3d_waterfield_set_max_side(int n);
 
 /* Replace the terrain after sculpting (same dimensions). Water depths are
    preserved, so an edit displaces the water rather than resetting it. */
@@ -156,6 +159,12 @@ void g3d_waterfield_settle(float seconds);
 /* Bump the internal revision so renderers know the field changed. Read it to
    skip GPU re-uploads when nothing moved. */
 unsigned int g3d_waterfield_revision(void);
+/* El mismo paso que g3d_waterfield_step, pero en otro hilo: vuelve enseguida. g3d_waterfield_join espera a que acabe
+   (antes de usar lo que ha calculado). Lo que cambia el campo ya espera solo. En web y Vita es el paso normal. */
+void g3d_waterfield_step_async(float dt);
+void g3d_waterfield_join(void);
+/* Cambia cuando cambia el suelo del campo (init / set_terrain): lo que guarde una copia del nivel debe rehacerla entera. */
+unsigned int g3d_waterfield_terrain_revision(void);
 
 /* ---- Queries (physics, gameplay, buoyancy) ------------------------------ */
 
@@ -181,6 +190,8 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n);
 
 /* Is (x,z) inside a registered obstacle? */
 int g3d_waterfield_obstacle_at(float x, float z);
+/* The obstacle mask, one byte per cell (1 = blocked), or NULL when there are none. Same layout as the depth array. */
+const unsigned char *g3d_waterfield_obstacle_array(void);
 
 /* Horizontal flow velocity at (x,z) in units/second. Drives buoyant objects
    downstream, particle spawn direction and the shader's flow-map scroll. */

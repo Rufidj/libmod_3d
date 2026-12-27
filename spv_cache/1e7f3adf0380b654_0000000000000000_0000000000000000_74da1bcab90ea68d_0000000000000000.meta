@@ -1,0 +1,12 @@
+block 144
+u uInvViewProj mat4 0 0 0
+u uCamPos vec3 0 64 0
+u uSunDir vec3 0 80 0
+u uSunColor vec3 0 96 0
+u uAmbient vec3 0 112 0
+u uTime float 0 124 0
+u uCloudCover float 0 128 0
+u uCloudSpeed float 0 132 0
+u uCloudBase float 0 136 0
+u uCloudThick float 0 140 0
+s uDepth sampler2D 0 0

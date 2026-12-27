@@ -4,8 +4,11 @@
  * Designed for Mixamo-style exports (one skinned mesh + skeleton + animation stacks).
  */
 #include "libmod_3d_fbx.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_mem.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
-#include "ufbx.h"
+#include "third_party/ufbx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,9 +168,10 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     opts.generate_missing_normals = true;
     ufbx_error err;
     ufbx_scene *scene = ufbx_load_file(filepath, &opts, &err);
-    if (!scene) { fprintf(stderr, "G3D: FBX load failed: %s (%s)\n", filepath, err.description.data); return NULL; }
+    if (!scene) { g3d_log(G3D_LOG_ERROR, "FBX load failed: %s (%s)\n", filepath, err.description.data); return NULL; }
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
+    g3d_handle_add(G3D_HT_G3DModel, model);
 
     /* ---- node hierarchy ---- */
     int nc = (int)scene->nodes.count;
@@ -211,7 +215,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                 if (!cl->bone_node) continue;
                 int bn = (int)cl->bone_node->typed_id;
                 if (node_to_joint[bn] >= 0) continue;
-                if (jc >= jcap) { jcap *= 2; joint_node = realloc(joint_node, jcap*sizeof(int)); inv_bind = realloc(inv_bind, jcap*sizeof(Mat4)); }
+                if (jc >= jcap) { jcap *= 2; joint_node = G3D_XREALLOC(joint_node, jcap*sizeof(int)); inv_bind = G3D_XREALLOC(inv_bind, jcap*sizeof(Mat4)); }
                 node_to_joint[bn] = jc;
                 joint_node[jc] = bn;
                 inv_bind[jc] = mat_from_ufbx(cl->geometry_to_bone);
@@ -282,8 +286,8 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                     }
                     v.texcoord[0]=(float)uv.x; v.texcoord[1]=1.0f-(float)uv.y;   /* FBX V is bottom-left; engine samples top-left */
                     if (vn >= vcap) { vcap = vcap ? vcap*2 : 512;
-                        verts = realloc(verts, (size_t)vcap*sizeof(G3DVertex));
-                        if (sk) { vj = realloc(vj, (size_t)vcap*4*sizeof(uint16_t)); vw = realloc(vw, (size_t)vcap*4*sizeof(float)); } }
+                        verts = G3D_XREALLOC(verts, (size_t)vcap*sizeof(G3DVertex));
+                        if (sk) { vj = G3D_XREALLOC(vj, (size_t)vcap*4*sizeof(uint16_t)); vw = G3D_XREALLOC(vw, (size_t)vcap*4*sizeof(float)); } }
                     if (sk) {
                         uint32_t vtx = mesh->vertex_indices.data[ix];   /* control point */
                         ufbx_skin_vertex sv = sk->vertices.data[vtx];
@@ -320,10 +324,10 @@ G3DModel *g3d_fbx_load(const char *filepath) {
                 }
                 m->vjoints = vj; m->vweights = vw;
             } else { free(vj); free(vw); }
-            if (scount >= scap) { scap*=2; meshes=realloc(meshes,scap*sizeof(G3DMesh));
-                textures=realloc(textures,scap*sizeof(void*)); normals=realloc(normals,scap*sizeof(void*));
-                metals=realloc(metals,scap*sizeof(void*)); roughs=realloc(roughs,scap*sizeof(void*)); }
-            meshes[scount] = *m; free(m);   /* upload happens after recentering */
+            if (scount >= scap) { scap*=2; meshes=G3D_XREALLOC(meshes,scap*sizeof(G3DMesh));
+                textures=G3D_XREALLOC(textures,scap*sizeof(void*)); normals=G3D_XREALLOC(normals,scap*sizeof(void*));
+                metals=G3D_XREALLOC(metals,scap*sizeof(void*)); roughs=G3D_XREALLOC(roughs,scap*sizeof(void*)); }
+            meshes[scount] = *m; g3d_handle_del(m); free(m);   /* upload happens after recentering */
             textures[scount] = normals[scount] = metals[scount] = roughs[scount] = NULL;
             if ((int)mesh->materials.count > matg) {
                 ufbx_material *mat = mesh->materials.data[matg];
@@ -337,7 +341,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     }
     free(node_to_joint);
 
-    if (scount == 0) { fprintf(stderr, "G3D: FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); free(model); return NULL; }
+    if (scount == 0) { g3d_log(G3D_LOG_ERROR, "FBX has no geometry: %s\n", filepath); ufbx_free_scene(scene); free(meshes); free(textures); g3d_handle_del(model); free(model); return NULL; }
 
     /* Recenter: rest the bottom on Y=0 and centre on X/Z (like the glTF loader), so
        placing at terrain height sits the model ON the ground instead of half-buried.
@@ -370,6 +374,12 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     model->meshes = meshes; model->mesh_count = (uint32_t)scount;
     model->mesh_textures = textures; model->albedo_texture = textures[0];
     model->mesh_normal = normals; model->mesh_metallic = metals; model->mesh_roughness = roughs;
+    /* relieve automatico donde el FBX no trae normal map (ver g3d_texture_auto_normal) */
+    if (normals && g3d_texture_auto_normal_get() > 0.0f) {
+        for (int s2 = 0; s2 < scount; s2++)
+            if (!normals[s2] && textures[s2]) normals[s2] = g3d_texture_auto_normal((G3DTexture *)textures[s2]);
+        g3d_texture_flush_pending();
+    }
     model->skinned = any_skin;
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
 
@@ -408,7 +418,7 @@ G3DModel *g3d_fbx_load(const char *filepath) {
     }
 
     g3d_model_calculate_bounds(model);
-    printf("G3D: FBX loaded: %s (%d submeshes, %d joints, %d anims, skinned=%d)\n",
+    g3d_log(G3D_LOG_INFO, "FBX loaded: %s (%d submeshes, %d joints, %d anims, skinned=%d)\n",
            filepath, scount, jc, ac, any_skin);
     ufbx_free_scene(scene);
     return model;

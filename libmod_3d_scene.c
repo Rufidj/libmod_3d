@@ -3,7 +3,9 @@
  */
 
 #include "libmod_3d_scene.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_entity.h"
+#include "libmod_3d_light.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +16,7 @@ static int g_active_scene_id = -1;
 
 int g3d_scene_impl_create(const char *name) {
     if (g_scene_count >= 16) {
-        fprintf(stderr, "G3D: Max scenes reached\n");
+        g3d_log(G3D_LOG_ERROR, "Max scenes reached\n");
         return -1;
     }
 
@@ -32,22 +34,22 @@ int g3d_scene_impl_create(const char *name) {
     scene->name[63] = '\0';
 
     scene->entity_ids = (int *)calloc(4096, sizeof(int));
-    scene->light_ids = (int *)calloc(32, sizeof(int));
+    scene->light_ids = (int *)calloc(G3D_LIGHT_CAP, sizeof(int));
 
     if (!scene->entity_ids || !scene->light_ids) {
         free(scene->entity_ids);
         free(scene->light_ids);
-        fprintf(stderr, "G3D: Failed to allocate scene arrays\n");
+        g3d_log(G3D_LOG_ERROR, "Failed to allocate scene arrays\n");
         return -1;
     }
 
     /* Initialize IDs to -1 (invalid) */
     for (uint32_t i = 0; i < 4096; i++)
         scene->entity_ids[i] = -1;
-    for (uint32_t i = 0; i < 32; i++)
+    for (uint32_t i = 0; i < G3D_LIGHT_CAP; i++)
         scene->light_ids[i] = -1;
 
-    printf("G3D: Scene created: %s (id=%d)\n", name, scene_id);
+    g3d_log(G3D_LOG_DEBUG, "Scene created: %s (id=%d)\n", name, scene_id);
     return scene_id;
 }
 
@@ -63,6 +65,13 @@ int g3d_scene_impl_destroy(int scene_id) {
     /* Las entidades de la escena se van con ella: si no, se quedan activas (y, p. ej., ocluyen lo de la escena siguiente) */
     g3d_entity_impl_destroy_all_in_scene(scene_id);
 
+    /* Las luces de la escena se van con ella (si no, se quedan ocupando un hueco de luz para siempre) */
+    while (scene->light_ids && scene->light_count > 0) {
+        int lid = scene->light_ids[scene->light_count - 1];
+        if (!g3d_light_impl_destroy(lid)) {                     /* ya estaba apagada: se quita de la lista a mano */
+            scene->light_ids[scene->light_count - 1] = -1; scene->light_count--;
+        }
+    }
     free(scene->entity_ids);  scene->entity_ids = NULL;
     if (scene->light_ids) { free(scene->light_ids); scene->light_ids = NULL; }
     scene->entity_count = 0;
@@ -70,7 +79,7 @@ int g3d_scene_impl_destroy(int scene_id) {
     if (g_active_scene_id == scene_id)
         g_active_scene_id = -1;
 
-    printf("G3D: Scene destroyed: %s\n", scene->name);
+    g3d_log(G3D_LOG_DEBUG, "Scene destroyed: %s\n", scene->name);
     return 1;
 }
 
@@ -79,7 +88,7 @@ int g3d_scene_impl_set_active(int scene_id) {
         return 0;
 
     g_active_scene_id = scene_id;
-    printf("G3D: Active scene set to: %s\n", g_scenes[scene_id].name);
+    g3d_log(G3D_LOG_DEBUG, "Active scene set to: %s\n", g_scenes[scene_id].name);
     return 1;
 }
 
@@ -125,7 +134,7 @@ int g3d_scene_impl_add_light(int scene_id, int light_id) {
 
     G3DScene *scene = &g_scenes[scene_id];
 
-    if (scene->light_count >= 32)
+    if (scene->light_count >= G3D_LIGHT_CAP)
         return 0;
 
     scene->light_ids[scene->light_count++] = light_id;

@@ -1,0 +1,6 @@
+block 64
+u uCon0 uvec4 0 0 0
+u uCon1 uvec4 0 16 0
+u uCon2 uvec4 0 32 0
+u uCon3 uvec4 0 48 0
+s uInput sampler2D 0 0

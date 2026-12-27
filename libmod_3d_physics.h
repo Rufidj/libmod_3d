@@ -68,6 +68,8 @@ float g3d_camera_safe_distance(float tx, float ty, float tz,
 void g3d_collider_set_box(int id, float minx, float miny, float minz,
                           float maxx, float maxy, float maxz);
 void g3d_collider_remove_box(int id);
+int  g3d_collider_box_max(void);
+int  g3d_collider_box_get(int id, float mn[3], float mx[3]);
 int  g3d_collider_add_box(float minx, float miny, float minz,
                           float maxx, float maxy, float maxz);
 void g3d_collider_clear(void);
@@ -141,6 +143,7 @@ int  g3d_rigidbody_create_convex_model(float x, float y, float z,
 
 /* Read a submesh's CPU geometry (implemented in libmod_3d.c). */
 int  g3d_physics_submesh_count(void *model);
+int  g3d_physics_submesh_animated(void *model, int submesh);
 int  g3d_physics_submesh_geom(void *model, int submesh, const float **pos,
                               int *stride_floats, const unsigned int **indices, int *icount);
 void g3d_rigidbody_destroy(int id);

@@ -38,7 +38,7 @@ Plataforma principal: **PC (Linux/Windows/macOS), OpenGL 3.3+/4.0**. Hay ganchos
 previstos para VITA/Android con degradación (renderer alternativo aún no incluido).
 
 Estado global en `g_3d_engine` (ver [`libmod_3d.h`](libmod_3d.h)): límites fijos de
-4096 entidades, 16 escenas, 16 cámaras, 32 luces, 256 materiales, 512 modelos, 1024 texturas.
+4096 entidades, 16 escenas, 16 cámaras, 1024 luces, 256 materiales, 512 modelos, 1024 texturas.
 
 ---
 
@@ -235,6 +235,7 @@ Todos los `.c` listados están en el `CMakeLists.txt` (39 fuentes propias, más
 | Ruta | Contenido |
 |---|---|
 | `jolt/` | Jolt Physics (fuente completa, MIT). |
+| `recast/` | Recast, Detour y DetourCrowd 1.6.0 (zlib): malla de navegación, caminos y multitudes. |
 | `smaa/`, `smaa_shader.h` | Shaders/LUTs oficiales de SMAA. |
 | `fsr/`, `fsr_shader.h` | Shaders de AMD FidelityFX Super Resolution 1. |
 | `cgltf.h` | Parser glTF *single‑file*. |
@@ -344,6 +345,9 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH` | `II`→I | Devuelve la submalla `i`. |
 | `G3D_MODEL_SUBMESH_TEXTURE` | `II`→I | Textura de la submalla `i` (−1 si no hay). |
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | Mapa PBR de la submalla `i` por tipo (1 normal, 2 metallic, 3 roughness). |
+| `G3D_MODEL_SET_MATERIAL_MAP` | (modelo I, material S, tipo I, textura I)→I | Asigna un mapa a las submallas de un modelo cargado cuyo material (nombre del glTF) empieza por `material` (sin distinguir mayúsculas; "" = todas): tipo 1 normal, 2 metálico, 3 rugosidad, 4 altura (relieve por paralaje; con `textura` 0 se saca del brillo de su color). Llamar antes de `G3D_MODEL_SPAWN`. Devuelve cuántas submallas cambió. |
+| `G3D_MODEL_SET_MATERIAL_PARALLAX` | (modelo I, material S, profundidad F)→I | Profundidad del relieve de esas submallas (0 = sin relieve). Antes de `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SUBMESH_MATERIAL` | (modelo I, submalla I)→S | Nombre del material de esa submalla. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Fija/consulta el LOD de una submalla. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Centro (x/y/z) de la AABB de la submalla `i`. |
 | `G3D_MODEL_SUBMESH_HX/HY/HZ` | `II`→F | Semiejes (x/y/z) de la AABB de la submalla `i`. |
@@ -375,7 +379,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_METALLIC` | `IF`→I | Factor metálico 0..1. |
 | `G3D_MATERIAL_SET_ROUGHNESS` | `IF`→I | Rugosidad 0..1. |
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Asigna textura a un *slot* `(material, slot, texture)`. |
-| `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness. |
+| `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con profundidad 0.04 si no se había fijado). |
+| `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |
 
 ### 6.7 Luces
 
@@ -392,6 +397,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_LIGHT_SET_SHADOW_QUALITY` | `II`→I | Resolución del shadow map (1024/2048/4096). |
 | `G3D_SET_SUN` | `F`→I | Ajusta el sol (elevación/parámetro global de luz solar). |
 
+Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en una rejilla de celdas (16×9 en pantalla × 24 cortes de profundidad, *clustered lighting*): cada píxel solo evalúa las luces que le tocan, sin el antiguo límite de 16 luces por objeto. Medido a 1080p con 1000 luces pequeñas: GL 409→750 fps. `G3D_CLUSTERS=0` (variable de entorno) vuelve al método antiguo; `G3D_CLUSTERS_DEBUG=1` imprime estadísticas.
+
 ### 6.8 Entorno y configuración de render
 
 | Función | Firma | Descripción |
@@ -402,10 +409,22 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WEATHER_SET` | `IF`→I | **Clima**: `(tipo, intensidad)`. tipo 0 = nada, 1 = nieve, 2 = lluvia; intensidad 0..1 (cuántas partículas se ven: sube y baja poco a poco para entrar y salir de una zona). Las partículas las calcula la GPU alrededor de la cámara (no hay que emitirlas) y las paredes las tapan. |
 | `G3D_WEATHER_WIND` | `FF`→I | Viento horizontal `(x, z)` en m/s: los copos derivan; la lluvia, un poco. |
 | `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(tamaño, velocidad_caída, r, g, b, lado_caja)`: multiplicadores (1 = normal), color y lado en m de la caja que sigue a la cámara (50 por defecto). Sin llamarla: nieve blanca y lluvia azulada. |
+| `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, cuánto está a cubierto ese punto (túnel, techo, puente, cueva). Bajo techo el motor ya no dibuja gotas ni moja el suelo; sirve para que el juego tampoco salpique allí. Solo se sabe cerca de la cámara (unos 90 m) y mientras llueve, nieva o el suelo está mojado (si no, 0). Necesita el nivel en Jolt. |
+| `G3D_WEATHER_SHELTER` | `""`→F | 0..1: cuánto está a cubierto la cámara (media de unos 6 m alrededor, cambia poco a poco al entrar en un túnel): para bajar el sonido de la lluvia. |
 | `G3D_SET_WIREFRAME_MODE` | `I`→I | Modo alambre on/off. |
 | `G3D_SET_SHADOWS` | `I`→I | Sombras globales on/off. |
 | `G3D_SET_HDR` | `I`→I | Render HDR on/off. |
-| `G3D_SET_TONEMAP` | `I`→I | Tonemapping on/off. |
+| `G3D_SET_TONEMAP` | `I`→I | Curva de tonos: 0 = recorte (por omisión), 1 = ACES, 2 = AgX (luces que se desaturan con naturalidad, como Blender), 3 = Khronos PBR Neutral (respeta los colores de las texturas y solo comprime las luces). |
+| `G3D_SET_AUTO_EXPOSURE` | (on I, compensación F, velocidad F)→I | Exposición automática, como el ojo o una cámara: mide la luz (con más peso en el centro) y se adapta poco a poco; a la luz se adapta el doble de rápido que a la oscuridad. `compensación` en pasos (+1 = el doble de claro); `velocidad` en 1/s (0 = 1.5). Con ella encendida, `G3D_SET_EXPOSURE` queda compensada: para aclarar u oscurecer se usa `compensación`. |
+| `G3D_SET_EXPOSURE_RANGE` | (mín F, máx F)→I | Cuánto puede corregir la exposición automática, en pasos (por omisión −4..+4). |
+| `G3D_SET_GRADING` | (temperatura F, tinte F, contraste F, saturación F)→I | Gradación de color: temperatura −1..1 (+ = cálido), tinte −1..1 (+ = magenta), contraste y saturación (1 = sin cambio, 0 de saturación = blanco y negro). |
+| `G3D_SET_LENS` | (viñeta F, grano F, aberración F)→I | Efectos de lente, 0..1 cada uno (0 = apagado). La aberración cromática es la más cara (~0,4 ms a 1440p). |
+| `G3D_SET_LUT` | (ruta S, fuerza F)→I | Tabla de color 3D: PNG en tira (N·N × N, el formato de Unity/Unreal; también vertical) o `.cube` (DaVinci Resolve, Photoshop, Premiere...). `fuerza` 0..1 mezcla con la imagen original. Ruta `""` la quita. Devuelve 1 si se cargó. |
+| `G3D_SET_DOF` | (on I, foco F, apertura F, desenfoque máx F)→I | Profundidad de campo con bokeh: `foco` en metros (≤ 0 = automático: enfoca lo más cercano del centro de la imagen y se adapta en ~¼ s), `apertura` = cuánto se desenfoca lo que no está a esa distancia (1 = suave, 2 = fuerte), `desenfoque máx` en píxeles a 1080p (por omisión 12). Primer plano y fondo se desenfocan por separado, sin bordes duros. ~0,2 ms a 1440p. |
+| `G3D_SET_MOTION_BLUR` | (on I, fuerza F)→I | Desenfoque de movimiento de cámara y de cada objeto (personajes animados incluidos, con su propio vector). `fuerza` = parte del movimiento de un fotograma a 60 fps (0.5 = obturador de 180°, el del cine); no depende de los fps reales. Funciona con o sin TAA/FSR3. ~0,3 ms a 1440p. |
+| `G3D_SET_VOLUMETRIC_FOG` | (on I, densidad F, altura F, caída F, anisotropía F)→I | Niebla volumétrica con haces de luz: el sol (con sus sombras), las luces de punto/foco y el ambiente iluminan la niebla. `densidad` por metro (0.005–0.03), la niebla se va aclarando por encima de `altura` según `caída` (0 = uniforme), `anisotropía` −1..1 (0.6 = brilla mirando hacia la luz). Media resolución con acumulación temporal. ~1 ms a 1080p. |
+| `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Distancia máxima que recorre la niebla (por omisión 120 m). |
+| `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sol F, luces F, ambiente F)→I | Multiplicadores de cuánto aporta cada fuente a la niebla (por omisión 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |
@@ -413,6 +432,12 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
 | `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling por hardware on/off. |
 | `G3D_SET_SMAA` | `I`→I | Antialias SMAA on/off. |
+| `G3D_SET_TAA` | `I`→I | Antialias temporal on/off (requiere HDR). Desplaza la cámara una fracción de píxel por fotograma y acumula; quita dientes y parpadeo de detalles finos. Lo que se mueve por su cuenta (entidades, piezas animadas, personajes con piel por GPU) lleva su propio vector de movimiento. Variable de entorno `G3D_TAA=0/1` lo fuerza; `G3D_TAA_VEL=0` quita los vectores por objeto (para comparar). |
+| `G3D_TAA_BLEND` | `F`→I | Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más estable, más = responde antes. |
+| `G3D_TAA_RESET` | (—)→I | Olvida el historial del TAA: llamarlo en cortes de cámara o cambios de escena. |
+| `G3D_SET_FSR3` | (on I, scale F, sharpness F)→I | Reescalado temporal AMD FSR 3.1 (MIT, todas las GPU): dibuja a `scale` de la resolución (0.5 rendimiento, 0.59 equilibrado, 0.67 calidad, 1.0 solo antialias) y reconstruye a resolución completa con vectores de movimiento por objeto. Sustituye al TAA, al SMAA y a FSR1 mientras está activo. `sharpness` 0..1 = afilado RCAS (0 = sin afilado). Necesita HDR y cómputo (GL 4.3 / Vulkan). `G3D_TAA_RESET` también reinicia su historial. Variables de entorno: `G3D_FSR3=1`, `G3D_FSR3_SCALE`. |
+| `G3D_SET_DLSS` | (on I, calidad I)→I | NVIDIA DLSS (reescalado temporal por IA): `calidad` 0 = DLAA (resolución nativa, solo antialias), 1 = calidad (67 %), 2 = equilibrado (58 %), 3 = rendimiento (50 %), 4 = ultra rendimiento (33 %). Sustituye al TAA y a FSR. Necesita Vulkan, GPU NVIDIA RTX y el complemento `libg3d_dlss.so` junto al módulo (se compila aparte solo si está el SDK de NVIDIA en `vendor/dlss_sdk`, ver `dlss/dlss.cmake`; el SDK tiene licencia propia y no va en el repositorio). Si no lo hay, pone FSR 3.1 con una escala parecida. Devuelve 1 = DLSS, 2 = FSR 3.1 en su lugar, 0 = apagado. RTX 2070 SUPER, 1080p: ~2,5 ms (modelo transformer) o ~1,4 ms (ligero). |
+| `G3D_SET_DLSS_MODEL` | `I`→I | Red de DLSS: 0 = la que elige NVIDIA (transformer en calidad/DLAA), 1 = ligera (CNN, ~la mitad de coste en RTX 20/30), 2 = transformer (más nítida). |
 | `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, escala_de_render, nitidez)` — reescalado espacial (escala < 1 = renderiza a menos y sube). |
 | `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configura FSR por altura de render. |
 | `G3D_SET_LOD` | `F`→I | Distancia base de LOD. |
@@ -679,6 +704,145 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MOUSE_UPDATE` | (—)→I | Lee el delta del ratón este frame. |
 | `G3D_MOUSE_DX` | (—)→I | Delta X desde el último `UPDATE`. |
 | `G3D_MOUSE_DY` | (—)→I | Delta Y desde el último `UPDATE`. |
+
+### 6.29 Calcas (`libmod_3d_decal.c`)
+
+Marcas sobre lo ya dibujado (huellas de ruedas, pisadas, manchas): un anillo de 4096 calcas que se dibuja en
+**una sola llamada**, con mezcla multiplicativa (oscurece o tiñe el suelo), desvanecido en la GPU y niebla.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_DECAL_ADD` | `FFFFFFFFFFFF`→I | `(x, y, z, pitch, yaw, ancho, largo, r, g, b, alfa, vida)`; ángulos en grados, `vida` en segundos (0 = para siempre). La mitad final de su vida se desvanece. Al llenarse el anillo pisa la más vieja. |
+| `G3D_DECAL_CLEAR` | (—)→I | Quita todas. |
+| `G3D_DECAL_COUNT` | (—)→I | Calcas visibles ahora. |
+
+### 6.30 Navegación de la IA (`libmod_3d_nav.cpp`, Recast/Detour)
+
+Malla de navegación por baldosas construida **sola a partir del mundo de colisión**: el relieve de la escena
+(`G3D_SET_TERRAIN_COLLIDER` / `.scene`), los cuerpos estáticos de Jolt (`G3D_COLLIDER_ADD_MESH/MODEL`,
+carreteras) y las cajas de `G3D_COLLIDER_ADD_BOX`. Lo que es suelo para la física es suelo para la IA.
+La construcción reparte las baldosas entre los hilos de la CPU (el mapa de GTA3 entero, 1,4 millones de
+triángulos: 0,7 s); se puede guardar y cargar ya hecha (el mismo mapa: 13 ms).
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_NAV_BUILD` | `FFFFF`→I | `(radio, altura, escalón, pendiente_grados, celda)` del agente tipo; `celda` 0 = radio/2. Devuelve los polígonos (‑1 si no hay geometría). Borra los agentes. |
+| `G3D_NAV_SET_SOURCES` | `I`→I | Qué geometría usa: suma de 1 relieve, 2 Jolt estático, 4 cajas (por omisión 7). |
+| `G3D_NAV_REBUILD_AREA` | `FFFF`→I | Rehace solo las baldosas del rectángulo `(minx, minz, maxx, maxz)` con la geometría de ahora (una puerta, un puente que cae). |
+| `G3D_NAV_SAVE` / `G3D_NAV_LOAD` | `S`→I | Guarda/carga la malla (para no construirla al jugar, p. ej. en consolas). |
+| `G3D_NAV_CLEAR` / `G3D_NAV_READY` | (—)→I | Borra la malla / 1 si hay malla. |
+| `G3D_NAV_PATH` | `FFFFFF`→I | Camino de `(sx,sy,sz)` a `(ex,ey,ez)`: número de puntos de giro (0 = no hay). |
+| `G3D_NAV_PATH_X/Y/Z` | `I`→F | Punto `i` del último camino. |
+| `G3D_NAV_PATH_PARTIAL` | (—)→I | 1 si el destino no se alcanza y el camino acaba en lo más cercano. |
+| `G3D_NAV_NEAREST` | `FFF`→I | Punto de la malla más cercano (resultado en `G3D_NAV_POINT_X/Y/Z`). |
+| `G3D_NAV_RANDOM` / `G3D_NAV_RANDOM_NEAR` | (—) / `FFFF`→I | Punto transitable al azar (en toda la malla / a menos de un radio). Para patrullas y deambular. |
+| `G3D_NAV_RAYCAST` | `FFFFFF`→I | 1 si se puede ir en línea recta por el suelo; si no, el corte queda en `G3D_NAV_POINT_*`. |
+| `G3D_NAV_POINT_X/Y/Z` | (—)→F | Resultado de `NEAREST`, `RANDOM*` y `RAYCAST`. |
+| `G3D_NAV_AGENT_ADD` | `FFFFFF`→I | Agente `(x, y, z, radio, altura, velocidad)`; se coloca en la malla. Hasta 256. |
+| `G3D_NAV_AGENT_TARGET` | `IFFF`→I | Destino: el agente va solo, esquivando a los demás y anticipando las curvas. |
+| `G3D_NAV_AGENT_STOP` / `_REMOVE` | `I`→I | Parar / quitar. |
+| `G3D_NAV_AGENT_TELEPORT` | `IFFF`→I | Mover al instante (conserva el destino). |
+| `G3D_NAV_AGENT_SET_SPEED` | `IF`→I | Velocidad máxima. |
+| `G3D_NAV_AGENT_X/Y/Z`, `_VX/VY/VZ` | `I`→F | Posición (ya sobre el suelo) y velocidad: para colocar el modelo y elegir su animación. |
+| `G3D_NAV_AGENT_STATE` | `I`→I | 0 parado o sin camino, 1 yendo, 2 ha llegado, ‑1 no existe. |
+| `G3D_NAV_UPDATE` | `F`→I | Avanza a todos los agentes `dt` segundos (una vez por fotograma). |
+| `G3D_NAV_DEBUG` | `I`→I | Dibuja la malla (bordes oscuros = paredes y precipicios), los agentes y el último camino. |
+
+```
+g3d_set_terrain_collider(suelo);            // y/o g3d_collider_add_model(nivel, ...)
+g3d_nav_build(0.5, 2.0, 0.4, 45.0, 0.0);    // una vez al cargar (o g3d_nav_load)
+enemigo = g3d_nav_agent_add(x, y, z, 0.5, 2.0, 5.0);
+LOOP
+    g3d_nav_agent_target(enemigo, jugador_x, jugador_y, jugador_z);
+    g3d_nav_update(1.0 / 60.0);
+    g3d_entity_set_position(modelo, g3d_nav_agent_x(enemigo), g3d_nav_agent_y(enemigo), g3d_nav_agent_z(enemigo));
+    FRAME;
+END
+```
+
+### 6.31 Abolladuras: deformación real de la carrocería (`libmod_3d_entity.c`)
+
+Hunde de verdad los vértices de las piezas de un modelo puesto con `G3D_MODEL_SPAWN` (coches que chocan, chapa
+golpeada, un poste doblado). Cada pieza tocada recibe una **copia propia** de su malla: los demás objetos del mismo
+modelo no cambian. Válido en GL y Vulkan (PC, web, PS5); no toca mallas con piel ni con animación de nodos.
+
+- **Sin grietas ni costuras**: el hundimiento depende solo de la posición, así que los vértices duplicados de las
+  costuras de UV y de las aristas vivas se mueven igual.
+- **Normales correctas**: se giran con la inversa traspuesta del jacobiano de la deformación (no se promedian
+  caras), así que las aristas vivas siguen vivas y el sombreado de la abolladura es exacto.
+- **Chapa fina**: los triángulos grandes de la zona se subdividen (≈7 cm) antes de hundir. Sin esto, una chapa
+  de pocos triángulos no se dobla y el tapizado de detrás, más fino, la atraviesa.
+- La zona es un elipsoide algo alargado en la dirección del golpe: lo que hay detrás de la chapa se hunde casi
+  lo mismo y no asoma. Los pliegues (`arrugas`) dependen solo de la posición sobre la chapa.
+- Coste: unos 5–12 ms por coche y golpe (≈100 000 vértices), todo en el fotograma del golpe; a la GPU solo se suben
+  los tramos que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- `G3D_DENT_LOG=1` en el entorno escribe el tiempo de cada golpe por fases (`=2`, además, cada pieza).
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_ENTITY_DENT` | `ISFFFFFFFFF`→I | `(raíz, piezas, x, y, z, dx, dy, dz, radio, hondura, arrugas)`: golpe en el punto `(x,y,z)` del mundo, hundiendo hacia `(dx,dy,dz)`; `radio` y `hondura` en metros (la hondura se limita a 0,6·radio); `arrugas` 0 = chapa lisa … 1 = muy arrugada. `piezas` filtra por el nombre del material como `G3D_ENTITY_SET_PART_EMISSIVE` (`""` todas; `"!rueda"` todas menos las que empiezan por *rueda*). Devuelve las piezas abolladas. |
+| `G3D_ENTITY_DENT_LOCAL` | `ISFFFFFFFFF`→I | Lo mismo con el punto y la dirección en el espacio del propio modelo (+Z el morro de un coche, +Y arriba). Sirve aunque esté volcado, y una repetición puede volver a aplicar los golpes donde estén los objetos. |
+| `G3D_ENTITY_DENT_PREPARE` | `IS`→I | Crea ya las copias de las piezas (al cargar): el primer golpe no da tirón. Devuelve cuántas. |
+| `G3D_ENTITY_DENT_RESET` | `I`→I | Deja el modelo como nuevo (solo se restaura lo que se tocó; las copias siguen preparadas). |
+
+```
+// el coche del trafico i recibe un alcance por detras y el del jugador en el morro
+G3D_ENTITY_DENT_LOCAL(coche[i], "!rueda", 0.0, 0.6, -2.25,  0.0, 0.1, 1.0,  1.1, 0.25, 0.45);
+G3D_ENTITY_DENT_LOCAL(jugador,  "!rueda", 0.0, 0.55, 2.2,   0.0, 0.1, -1.0, 1.1, 0.25, 0.45);
+```
+
+### 6.32 Agua que se deforma: estelas, golpes y salpicaduras (`libmod_3d_water_wake.c`, `libmod_3d_fx.c`)
+
+Un campo de olas de alta resolución (por omisión 192 m con celdas de 0,6 m) que **sigue a un punto** (la lancha del
+jugador) y resuelve la ecuación de ondas en la CPU, en el hilo del render, una vez por fotograma y con el reloj de los
+efectos (la cámara lenta de `G3D_SET_TIME_SCALE` también lo frena). Todo lo que flota empuja el agua: un casco hunde
+una elipse, al avanzar levanta la ola de proa y deja la **estela en V**; lo que cae da un golpe (un salto, un delfín)
+y las ondas se propagan, rebotan, se cruzan y se amortiguan. El agua del motor lo lee de una textura (unidad 9):
+
+- la superficie **sube y baja de verdad**: con la estela activa el agua se dibuja sin teselación, con la rejilla fina
+  de siempre y encima una malla propia de la zona (hasta 512 × 512) que encaja sin grietas con la de alrededor;
+- las normales salen de las olas de la estela (reflejos y brillos se doblan con ella) y la **espuma** de donde rompen;
+- `G3D_WATER_WAKE_HEIGHT` devuelve la altura en un punto: los barcos botan sobre la estela de otro.
+
+Los bordes del cuadrado son una esponja (las olas no rebotan contra el borde) y el centro se mueve por celdas enteras:
+lo que sale se pierde y lo que entra está en calma.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_WATER_WAKE_ENABLE` | `FI`→I | `(lado_m, celdas)`: crea la zona (16…1024 celdas por lado); `celdas` 0 la apaga y libera. Devuelve 1 si quedó activa. |
+| `G3D_WATER_WAKE_CENTER` | `FF`→I | `(x, z)`: el centro de la zona (llamarlo cada fotograma; conviene adelantarlo o atrasarlo para ver más estela). |
+| `G3D_WATER_WAKE_PUSH` | `FFFFFFF`→I | `(x, z, dx, dz, eslora, manga, hondura)`: un casco en el agua **este fotograma** (llamarlo en cada uno mientras flote), avanzando hacia `(dx, dz)`. Una lancha: eslora 9, manga 2,2, hondura 0,25…0,7 según la velocidad. |
+| `G3D_WATER_WAKE_IMPULSE` | `FFFF`→I | `(x, z, radio, fuerza)`: golpe; fuerza > 0 hunde el agua (algo que cae) y < 0 la levanta (algo que sale). |
+| `G3D_WATER_WAKE_HEIGHT` | `FF`→F | Altura de las olas de la estela en `(x, z)` (0 fuera de la zona). |
+| `G3D_WATER_WAKE_FOAM` | `FF`→F | Espuma de la estela en `(x, z)` (0…1). |
+| `G3D_WATER_WAKE_SET_STYLE` | `FFF`→I | `(velocidad, amortiguación, espuma)`: velocidad de las olas en m/s (7,5), cuánto se amortiguan por segundo (0,3) y cuánta espuma dejan (1). |
+| `G3D_ENTITY_SET_WAKE` | `IFFF`→I | `(entidad, eslora, manga, alto)`: **estela automática**. El motor mira cada fotograma dónde está la entidad y, si toca el agua, empuja él solo (proa, estela en V según su velocidad, golpe al caer y al salir). `alto` es cuánto del objeto puede estar bajo el agua y seguir contando. Eslora ≤ 0 la quita. Activa la zona sola si no lo estaba (160 m) y la centra en la cámara salvo que el juego llame a `G3D_WATER_WAKE_CENTER`. Hasta 128 entidades. |
+
+Con `G3D_ENTITY_SET_WAKE` basta marcar una vez cada barco, boya o animal: no hace falta llamar a
+`G3D_WATER_WAKE_PUSH` ni a `G3D_WATER_WAKE_IMPULSE` cada fotograma (siguen disponibles para casos a mano).
+
+**Espuma de contacto**: donde el agua profunda toca un objeto (una pared, una roca, un casco, un pilar) aparece una
+franja de espuma de unos 2 m que respira, como el agua que lame la roca. Sale de la profundidad de la escena, así que
+funciona con cualquier malla sin configurar nada.
+
+**Crestas del mar abierto**: la espuma de las olas (pliegue del espectro FFT y altura de la cresta) se calcula por
+píxel y solo con las olas cortas, no con el mar de fondo: así no salen rombos del tamaño de la rejilla ni zonas
+enteras blancas al pasar una ola larga.
+
+**Salpicaduras**: `G3D_FX_EMIT` tiene el tipo **3 = agua** (además de 0 humo, 1 llama y 2 chispas). Con la paleta 0
+son gotas que caen con la gravedad y el rozamiento del aire; con la paleta 1, bruma que flota y se frena. Se ordenan
+con el humo (transparentes). `(tipo, paleta, x, y, z, vx, vy, vz, vida, tamaño0, tamaño1, alfa, estirado, rvx, rvy, rvz)`.
+
+```
+// cada fotograma: la zona sigue a la lancha y cada casco empuja el agua
+G3D_WATER_WAKE_CENTER(x - sin(rumbo) * 35.0, z - cos(rumbo) * 35.0);
+G3D_WATER_WAKE_PUSH(x, z, sin(rumbo), cos(rumbo), 9.0, 2.2, 0.25 + 0.45 * v / 52.0);
+// (o, una sola vez al crearla: G3D_ENTITY_SET_WAKE(lancha, 9.0, 2.2, 1.2); y el motor hace el resto)
+y = nivel + G3D_WATER_WAKE_HEIGHT(x, z);                   // flota sobre la estela de los demas
+// al caer de un salto: el golpe en el agua y la salpicadura
+G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);
+G3D_FX_EMIT(3, 0, x, y, z, vx, 8.0, vz, 1.2, 0.3, 0.8, 0.9, 0.3, 0.0, 0.0, 0.0);
+```
 
 ---
 

@@ -2,7 +2,9 @@
  * libmod_3d_sky.c - Skybox / sky dome implementation
  */
 
+unsigned int g3d_ticks(void);   /* reloj de los efectos (escala y pausa: g3d_set_time_scale) */
 #include "libmod_3d_sky.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_scene.h"
@@ -145,7 +147,7 @@ static struct {
     int enabled;
     int initialized;
     G3DShaderProgram *shader;
-    unsigned int vao, vbo;
+    struct rhi_geometry *geo; struct rhi_buffer *rvb;
     float top[3];
     float horizon[3];
     unsigned int tex_handle;  /* equirectangular panorama (0 = gradient) */
@@ -162,17 +164,10 @@ static int sky_init(void) {
 #ifndef VITA
     g_sky.shader = g3d_shader_create(sky_vert, sky_frag);
     if (!g_sky.shader) {
-        fprintf(stderr, "G3D: sky shader failed\n");
+        g3d_log(G3D_LOG_ERROR, "sky shader failed\n");
         return 0;
     }
-    glGenVertexArrays(1, &g_sky.vao);
-    glGenBuffers(1, &g_sky.vbo);
-    glBindVertexArray(g_sky.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_sky.vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(CUBE), CUBE, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int comps[1] = {3}; g_sky.geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, CUBE, sizeof(CUBE), 1, comps, &g_sky.rvb); }
 #endif
     /* sensible default daytime gradient */
     g_sky.top[0] = 0.25f; g_sky.top[1] = 0.45f; g_sky.top[2] = 0.85f;
@@ -190,6 +185,15 @@ void g3d_sky_set_gradient(float tr, float tg, float tb,
     g_sky.tex_handle = 0;
     g_sky.enabled = 1;
     g3d_ibl_invalidate();   /* the sky IS the environment: re-capture it */
+}
+
+/* El color con el que el cielo pinta el HORIZONTE (no uHorizonColor: a la altura 0 el degradado ya lleva un 68 % del color de
+   arriba). Para que la niebla case con el cielo (G3D_SET_FOG_SKY). 0 si el cielo no es un degradado. */
+int g3d_sky_horizon_color(float out[3]) {
+    if (!g_sky.initialized || !g_sky.enabled || g_sky.tex_handle) return 0;
+    float t = powf(0.5f + 0.5f * 0.01f, 0.55f);
+    for (int i = 0; i < 3; i++) out[i] = g_sky.horizon[i] + (g_sky.top[i] - g_sky.horizon[i]) * t;
+    return 1;
 }
 
 void g3d_sky_set_clouds(float amount, float speed) {
@@ -287,27 +291,25 @@ static void sky_draw(Mat4 view_rot, Mat4 proj) {
     g3d_shader_set_vec3(g_sky.shader, "uSunColor", sun_col);
     g_sky.sun_dir[0]=sun_dir.x; g_sky.sun_dir[1]=sun_dir.y; g_sky.sun_dir[2]=sun_dir.z;
     g_sky.sun_col[0]=sun_col.x; g_sky.sun_col[1]=sun_col.y; g_sky.sun_col[2]=sun_col.z;
-    g3d_shader_set_float(g_sky.shader, "uTime", (float)SDL_GetTicks() / 1000.0f);
+    g3d_shader_set_float(g_sky.shader, "uTime", (float)g3d_ticks() / 1000.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudAmt", g_sky.cloud_amt);
     g3d_shader_set_float(g_sky.shader, "uCloudSpeed", g_sky.cloud_speed > 0.0f ? g_sky.cloud_speed : 1.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudLow", 260.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudHigh", 520.0f);
 
     if (g_sky.tex_handle) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_sky.tex_handle);
+        rhi_texture_bind_gl(g_sky.tex_handle, 0);
         g3d_shader_set_int(g_sky.shader, "uPanorama", 0);
         g3d_shader_set_int(g_sky.shader, "uHasTex", 1);
     } else {
         g3d_shader_set_int(g_sky.shader, "uHasTex", 0);
     }
 
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
+    rhi_set_cull(RHI_CULL_NONE);
+    rhi_set_blend(RHI_BLEND_NONE);
 
-    glBindVertexArray(g_sky.vao);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
-    glBindVertexArray(0);
+    rhi_draw(g_sky.geo, RHI_TOPO_TRIANGLES, 0, 36);
+    rhi_geometry_unbind();
 }
 #endif
 
@@ -332,13 +334,13 @@ void g3d_sky_render_pass(G3DCamera *camera, int flip_y) {
 
     /* Background: depth test LEQUAL so it only fills pixels still at the far
        plane (no opaque geometry), don't write depth, no culling. */
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
+    rhi_set_depth_test(1);
+    rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+    rhi_set_depth_write(0);
 
     sky_draw(view_rot, proj);
 
-    glDepthMask(GL_TRUE);
+    rhi_set_depth_write(1);
 #endif
 }
 
@@ -350,7 +352,7 @@ int g3d_sky_render_env(Mat4 view_rot, Mat4 proj) {
 #ifndef VITA
     if (!g_sky.initialized || !g_sky.shader)
         return 0;
-    glDisable(GL_DEPTH_TEST);
+    rhi_set_depth_test(0);
     sky_draw(view_rot, proj);
     return 1;
 #else
@@ -361,11 +363,10 @@ int g3d_sky_render_env(Mat4 view_rot, Mat4 proj) {
 
 void g3d_sky_shutdown(void) {
 #ifndef VITA
-    if (g_sky.vbo) glDeleteBuffers(1, &g_sky.vbo);
-    if (g_sky.vao) glDeleteVertexArrays(1, &g_sky.vao);
+    rhi_geometry_destroy(g_sky.geo); rhi_buffer_destroy(g_sky.rvb);
     if (g_sky.shader) g3d_shader_free(g_sky.shader);
 #endif
-    g_sky.vao = g_sky.vbo = 0;
+    g_sky.geo = NULL; g_sky.rvb = NULL;
     g_sky.shader = NULL;
     g_sky.initialized = 0;
     g_sky.enabled = 0;

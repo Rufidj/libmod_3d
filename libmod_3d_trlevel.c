@@ -18,8 +18,11 @@
  */
 
 #include "libmod_3d_trlevel.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_mem.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
-#include "ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
+#include "third_party/ufbx.h"          /* reuse ufbx's zlib inflate for TR4/5 (no -lz dep) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,7 +124,7 @@ typedef struct {
 static void room_push(TRRoom *rm, uint32_t a, uint32_t b, uint32_t c) {
     if (rm->nidx + 3 > rm->idxcap) {
         rm->idxcap = rm->idxcap ? rm->idxcap * 2 : 256;
-        rm->idx = (uint32_t *)realloc(rm->idx, rm->idxcap * sizeof(uint32_t));
+        rm->idx = (uint32_t *)G3D_XREALLOC(rm->idx, rm->idxcap * sizeof(uint32_t));
     }
     rm->idx[rm->nidx++] = a;
     rm->idx[rm->nidx++] = b;
@@ -172,6 +175,8 @@ static G3DTexture *tr1_build_atlas(const unsigned char *tiles, int ntiles,
     }
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     if (!tex) { free(rgba); return NULL; }
     tex->width = w;
     tex->height = h;
@@ -331,7 +336,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             }
         }
         int nt = tr_i16(r);
-        ftex = (unsigned short *)realloc(ftex, (size_t)(fn + (nt > 0 ? nt : 1) + 1) * sizeof(unsigned short));
+        ftex = (unsigned short *)G3D_XREALLOC(ftex, (size_t)(fn + (nt > 0 ? nt : 1) + 1) * sizeof(unsigned short));
         for (int t3 = 0; t3 < nt; t3++) {
             unsigned short a = tr_u16(r), b = tr_u16(r), c = tr_u16(r);
             unsigned short t = tr_u16(r);
@@ -361,7 +366,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             unsigned short oid = tr_u16(r);
             if (nstatics >= staticscap) {
                 staticscap = staticscap ? staticscap * 2 : 128;
-                statics = (TRStatic *)realloc(statics, (size_t)staticscap * sizeof(TRStatic));
+                statics = (TRStatic *)G3D_XREALLOC(statics, (size_t)staticscap * sizeof(TRStatic));
             }
             if (statics) { statics[nstatics].x = ex; statics[nstatics].y = ey;
                            statics[nstatics].z = ez; statics[nstatics].angle = ang;
@@ -508,7 +513,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
     /* Need the object textures always; the palette only when we build the atlas
        here (TR1-3). TR4 has no palette - it comes in with its 32-bit atlas. */
     if (!otex || (!pal && !prebuilt_atlas)) {
-        fprintf(stderr, "G3D: TR%d parse failed (otex=%p pal=%p): %s\n",
+        g3d_log(G3D_LOG_ERROR, "TR%d parse failed (otex=%p pal=%p): %s\n",
                 ver, (void *)otex, (void *)pal, filepath);
         for (int i = 0; i < nrooms; i++) { free(rooms[i].verts); free(rooms[i].idx); free(face_tex[i]); }
         free(rooms); free(face_tex); free(face_n); free(otex);
@@ -630,7 +635,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
         TRRoom *rm = &rooms[i];
         if (rm->nidx == 0 || rm->nverts == 0) continue;
         G3DMesh *m = g3d_mesh_create("TRroom", rm->verts, rm->nverts, rm->idx, rm->nidx);
-        if (m) { meshes[sub] = *m; free(m); texs[sub] = atlas;
+        if (m) { meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas;
                  if (swater) swater[sub] = (unsigned char)rm->water; sub++; }
     }
 
@@ -657,7 +662,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
             for (uint32_t k = 0; k < svn; k++) sidx[k] = k;
             G3DMesh *m = g3d_mesh_create("TRstatic", sv, svn, sidx, svn);
             free(sv); free(sidx);
-            if (m) { meshes[sub] = *m; free(m); texs[sub] = atlas;
+            if (m) { meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas;
                      if (swater) swater[sub] = 0; sub++; nstatic_built++; }
         }
     }
@@ -681,6 +686,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(texs); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = texs;
@@ -689,7 +695,7 @@ static G3DModel *tr_build_rooms(TRReader *r, const char *filepath, int ver,
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
     g3d_model_calculate_bounds(model);
 
-    printf("G3D: TR%d level loaded: %s (%d submeshes = %d rooms + %d objetos, %u textiles, atlas %dx%d)\n",
+    g3d_log(G3D_LOG_INFO, "TR%d level loaded: %s (%d submeshes = %d rooms + %d objects, %u textiles, atlas %dx%d)\n",
            ver, filepath, sub, sub - nstatic_built, nstatic_built, ntiles, TEXTILE_W, TEXTILE_H * atlas_tiles);
     return model;
 }
@@ -749,6 +755,7 @@ static G3DTexture *tr4_build_atlas(const unsigned char *t32, int ntiles) {
         rgba[i*4+3] = t32[i*4+3];
     }
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     if (!tex) { free(rgba); return NULL; }
     tex->width = w; tex->height = h; tex->channels = 4;
     tex->data = rgba; tex->data_size = (size_t)w * h * 4;
@@ -779,7 +786,7 @@ static G3DModel *tr4_load(TRReader *r, const char *filepath) {
     unsigned char *t32 = tr_inflate(t32_src, t32_comp, t32_unc);
     unsigned char *lvl = tr_inflate(lvl_src, lvl_comp, lvl_unc);
     if (!t32 || !lvl) {
-        fprintf(stderr, "G3D: TR4 zlib inflate failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "TR4 zlib inflate failed: %s\n", filepath);
         free(t32); free(lvl); return NULL;
     }
 
@@ -852,13 +859,13 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
     size_t N = lvl_unc;
 
     unsigned char *t32 = tr_inflate(t32_src, t32_comp, t32_unc);
-    if (!t32) { fprintf(stderr, "G3D: TR5 textile inflate failed: %s\n", filepath); return NULL; }
+    if (!t32) { g3d_log(G3D_LOG_ERROR, "TR5 textile inflate failed: %s\n", filepath); return NULL; }
     G3DTexture *atlas = tr4_build_atlas(t32, (int)ntiles);
     free(t32);
 
     unsigned int nobjtex = 0;
     TRObjTex *otex = tr5_object_textures(lvl, N, ntiles, &nobjtex);
-    if (!otex) { fprintf(stderr, "G3D: TR5 object textures not found: %s\n", filepath); return NULL; }
+    if (!otex) { g3d_log(G3D_LOG_ERROR, "TR5 object textures not found: %s\n", filepath); return NULL; }
 
     unsigned int nrooms = (unsigned int)lvl[4] | ((unsigned int)lvl[5]<<8) |
                           ((unsigned int)lvl[6]<<16) | ((unsigned int)lvl[7]<<24);
@@ -908,7 +915,7 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
         uint32_t fcap = 256, o2 = 0;
         G3DVertex *fv = (G3DVertex *)malloc(fcap * sizeof(G3DVertex));
         #define EMIT(vx, ot, corner) do { \
-            if (o2 >= fcap) { fcap *= 2; fv = realloc(fv, fcap * sizeof(G3DVertex)); } \
+            if (o2 >= fcap) { fcap *= 2; fv = G3D_XREALLOC(fv, fcap * sizeof(G3DVertex)); } \
             G3DVertex _v = (vx); \
             if (ot) { _v.texcoord[0] = (ot)->u[corner]; \
                       _v.texcoord[1] = ((ot)->v[corner] + (float)(ot)->tile) / (float)ntiles; } \
@@ -965,7 +972,7 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
         }
         G3DMesh *m = g3d_mesh_create("TR5room", fv, o2, fi, o2);
         free(fv); free(fi);
-        if (m) { g3d_mesh_upload_gpu(m); meshes[sub] = *m; free(m); texs[sub] = atlas; sub++; }
+        if (m) { g3d_mesh_upload_gpu(m); meshes[sub] = *m; g3d_handle_del(m); free(m); texs[sub] = atlas; sub++; }
 
         ro = rend;
     }
@@ -974,11 +981,12 @@ static G3DModel *tr5_load(TRReader *r, const char *filepath) {
     if (sub == 0) { free(meshes); free(texs); return NULL; }
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(texs); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes; model->mesh_count = (uint32_t)sub;
     model->mesh_textures = texs; model->albedo_texture = atlas;
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
     g3d_model_calculate_bounds(model);
-    printf("G3D: TR5 level loaded: %s (%d rooms, %u textiles, %u object textures)\n",
+    g3d_log(G3D_LOG_INFO, "TR5 level loaded: %s (%d rooms, %u textiles, %u object textures)\n",
            filepath, sub, ntiles, nobjtex);
     return model;
 }
@@ -989,7 +997,7 @@ G3DModel *g3d_tr_load(const char *filepath) {
     if (!filepath) return NULL;
     FILE *f = fopen(filepath, "rb");
     if (!f) {
-        fprintf(stderr, "G3D: TR level not found: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "TR level not found: %s\n", filepath);
         return NULL;
     }
     fseek(f, 0, SEEK_END);
@@ -1014,7 +1022,7 @@ G3DModel *g3d_tr_load(const char *filepath) {
     } else if (ver == G3D_TR5) {
         model = tr5_load(&r, filepath);
     } else {
-        fprintf(stderr, "G3D: not a Tomb Raider level (magic 0x%08X): %s\n", magic, filepath);
+        g3d_log(G3D_LOG_ERROR, "not a Tomb Raider level (magic 0x%08X): %s\n", magic, filepath);
     }
     free(data);
     return model;

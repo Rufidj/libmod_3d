@@ -69,7 +69,7 @@ static int    g_spr_n   = 0;
 #ifndef VITA
 static G3DShaderProgram *g_shader = NULL;
 static G3DShaderProgram *g_shader_depth = NULL;
-static GLuint g_vao = 0, g_vbo = 0;
+static rhi_geometry *g_geo = NULL; static rhi_buffer *g_rvb = NULL;
 /* Muestreadores propios: el filtrado NO se toca en la textura, que es la misma
    que usa BennuGD2 para dibujar en 2D y no hay que cambiarsela por detras. */
 static GLuint g_smp_nearest = 0, g_smp_linear = 0;
@@ -118,19 +118,12 @@ static const char *spr_frag_depth =
     "void main(){ if (texture(uTex, vUV).a < uCutout) discard; }\n";
 
 static void ensure_gl(void) {
-    if (g_vao) return;
+    if (g_geo) return;
     g_shader       = g3d_shader_create(spr_vert, spr_frag);
     g_shader_depth = g3d_shader_create(spr_vert, spr_frag_depth);
     /* esquinas: (0,0) arriba-izquierda del grafico, (1,1) abajo-derecha */
     float quad[8] = { 0.0f,1.0f,  1.0f,1.0f,  0.0f,0.0f,  1.0f,0.0f };
-    glGenVertexArrays(1, &g_vao);
-    glGenBuffers(1, &g_vbo);
-    glBindVertexArray(g_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    { int comps[1] = {2}; g_geo = rhi_geometry_create_floats(RHI_USAGE_STATIC, quad, sizeof(quad), 1, comps, &g_rvb); }
 
     glGenSamplers(1, &g_smp_nearest);
     glSamplerParameteri(g_smp_nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -367,7 +360,6 @@ static void draw_all(G3DShaderProgram *sh, Mat4 vp, Vec3 right, Vec3 up,
     g3d_shader_set_vec3(sh, "uUp", up);
     g3d_shader_set_int(sh, "uTex", 0);
     glActiveTexture(GL_TEXTURE0);
-    glBindVertexArray(g_vao);
     for (int i = 0; i < g_spr_top; i++) {
         Sprite *s = &g_spr[i];
         if (!s->used || !s->visible || !s->tex) continue;
@@ -391,7 +383,7 @@ static void draw_all(G3DShaderProgram *sh, Mat4 vp, Vec3 right, Vec3 up,
         }
         g3d_shader_set_float(sh, "uFlip", s->flip_x ? 1.0f : 0.0f);
         {   GLint vp4[4] = { 0, 0, 0, 0 };
-            glGetIntegerv(GL_VIEWPORT, vp4);
+            rhi_get_viewport(vp4);
             g3d_shader_set_vec3(sh, "uSnap",
                                 vec3_make((s->snap && !only_shadow) ? 1.0f : 0.0f,
                                           (float)(vp4[2] > 0 ? vp4[2] : 1),
@@ -404,10 +396,10 @@ static void draw_all(G3DShaderProgram *sh, Mat4 vp, Vec3 right, Vec3 up,
                                                    : vec3_make(1.0f, 1.0f, 1.0f));
         }
         glBindSampler(0, s->smooth ? g_smp_linear : g_smp_nearest);
-        glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        rhi_texture_bind_gl((GLuint)s->tex, 0);
+        rhi_draw(g_geo, RHI_TOPO_TRIANGLE_STRIP, 0, 4);
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
     /* El muestreador se desata SIEMPRE. Si se queda puesto en la unidad 0, todo
        lo que se dibuje despues en el frame (terreno, cielo, agua, el resuelto
        HDR) se muestrea con el filtro del sprite -- que es justo lo que pasaba:
@@ -439,26 +431,22 @@ void g3d_sprites_render(G3DCamera *camera, int flip_y) {
 
     /* Se guarda el estado y se devuelve al salir: este pase va EN MEDIO del
        frame, y lo que se deje puesto se lo come todo lo que venga detras. */
-    GLboolean prev_blend = glIsEnabled(GL_BLEND);
-    GLboolean prev_cull  = glIsEnabled(GL_CULL_FACE);
-    GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
-    GLint prev_depth_mask = GL_TRUE;
-    glGetIntegerv(GL_DEPTH_WRITEMASK, &prev_depth_mask);
+    rhi_state prev; rhi_get_state(&prev);
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);        /* opaco: escribe profundidad y se ordena solo */
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(1);        /* opaco: escribe profundidad y se ordena solo */
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
 
     /* Dos pasadas, una por modo, para no reorientar sprite a sprite. */
     draw_all(g_shader, vp, right_c, up_c, 0, G3D_SPRITE_CYLINDRICAL);
     draw_all(g_shader, vp, right_s, up_s, 0, G3D_SPRITE_SPHERICAL);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    if (prev_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    if (prev_cull)  glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-    if (prev_depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    glDepthMask((GLboolean)prev_depth_mask);
+    rhi_set_blend((rhi_blend)prev.blend);
+    rhi_set_cull((rhi_cull)prev.cull);
+    rhi_set_depth_test(prev.depth_test);
+    rhi_set_depth_write(!prev.depth_write_off);
 #else
     (void)camera; (void)flip_y;
 #endif
@@ -480,10 +468,10 @@ void g3d_sprites_render_depth(const float *light_view_proj16) {
     Vec3 right = vec3_cross(lf, up);
     if (vec3_length(right) < 1e-4f) right = vec3_make(1.0f, 0.0f, 0.0f);
     right = vec3_normalize(right);
-    GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
-    glDisable(GL_CULL_FACE);
+    rhi_state prev; rhi_get_state(&prev);
+    rhi_set_cull(RHI_CULL_NONE);
     draw_all(g_shader_depth, vp, right, up, 1, -1);
-    if (prev_cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    rhi_set_cull((rhi_cull)prev.cull);
 #else
     (void)light_view_proj16;
 #endif
@@ -491,8 +479,8 @@ void g3d_sprites_render_depth(const float *light_view_proj16) {
 
 void g3d_sprites_shutdown(void) {
 #ifndef VITA
-    if (g_vao) { glDeleteVertexArrays(1, &g_vao); g_vao = 0; }
-    if (g_vbo) { glDeleteBuffers(1, &g_vbo); g_vbo = 0; }
+    if (g_geo) { rhi_geometry_destroy(g_geo); g_geo = NULL; }
+    if (g_rvb) { rhi_buffer_destroy(g_rvb); g_rvb = NULL; }
     if (g_smp_nearest) { glDeleteSamplers(1, &g_smp_nearest); g_smp_nearest = 0; }
     if (g_smp_linear)  { glDeleteSamplers(1, &g_smp_linear);  g_smp_linear = 0; }
     if (g_shader) { g3d_shader_free(g_shader); g_shader = NULL; }

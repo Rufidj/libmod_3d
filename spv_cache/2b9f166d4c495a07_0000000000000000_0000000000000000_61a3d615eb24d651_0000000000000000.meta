@@ -1,0 +1,9 @@
+block 144
+u uCenter vec3 0 0 0
+u uRight vec3 0 16 0
+u uUp vec3 0 32 0
+u uSize float 0 44 0
+u uViewProj mat4 0 48 0
+u uColor vec3 0 112 0
+u uAlpha float 0 124 0
+u uSoft float 0 128 0

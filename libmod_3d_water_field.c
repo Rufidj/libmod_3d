@@ -70,6 +70,9 @@ static struct {
    nothing updates. Costs one global; removes a whole class of stale-cache bugs
    that only appear when a scene is reloaded. */
 static unsigned int g_wf_revision_seq = 1;
+void g3d_waterfield_join(void);
+#define wf_join() g3d_waterfield_join()
+static unsigned int g_wf_terrain_rev = 1;   /* cambia cuando cambia el suelo (o el campo entero): el render lo vuelve a subir todo */
 
 /* --------------------------------------------------------------------------
    Grid helpers
@@ -180,10 +183,38 @@ static void wf_free_arrays(void) {
     W.vx = W.vz = NULL;
 }
 
-int g3d_waterfield_init(const float *terrain, int side, float world_size) {
+/* Tope de resolucion del campo (g3d_waterfield_set_max_side): con mundos grandes el coste de la simulacion
+   crece con las celdas; por encima del tope el relieve se remuestrea (bilineal) a una rejilla mas gruesa. */
+static int g_wf_max_side = 0;
+static int g_wf_src_side = 0;
+void g3d_waterfield_set_max_side(int n) { wf_join(); g_wf_max_side = n >= 2 ? n : 0; }
+
+static float *wf_resample(const float *src, int ss, int ds) {
+    float *o = (float *)malloc((size_t)ds * ds * sizeof(float));
+    if (!o) return NULL;
+    for (int j = 0; j < ds; j++) {
+        float fj = (float)j * (float)(ss - 1) / (float)(ds - 1);
+        int j0 = (int)fj; if (j0 > ss - 2) j0 = ss - 2; float tj = fj - (float)j0;
+        for (int i = 0; i < ds; i++) {
+            float fi = (float)i * (float)(ss - 1) / (float)(ds - 1);
+            int i0 = (int)fi; if (i0 > ss - 2) i0 = ss - 2; float ti = fi - (float)i0;
+            const float *a = src + (size_t)j0 * ss + i0, *b = a + ss;
+            o[(size_t)j * ds + i] = (a[0] * (1.0f - ti) + a[1] * ti) * (1.0f - tj) + (b[0] * (1.0f - ti) + b[1] * ti) * tj;
+        }
+    }
+    return o;
+}
+
+int g3d_waterfield_init(const float *terrain, int side, float world_size) { wf_join();
     if (!terrain || side < 2 || world_size <= 0.0f) return 0;
     wf_free_arrays();
     memset(&W, 0, sizeof(W));
+    g_wf_src_side = side;
+    float *rs = NULL;
+    if (g_wf_max_side >= 2 && side > g_wf_max_side) {
+        rs = wf_resample(terrain, side, g_wf_max_side);
+        if (rs) { terrain = rs; side = g_wf_max_side; }
+    }
 
     int N = side * side;
     W.side = side;
@@ -203,9 +234,11 @@ int g3d_waterfield_init(const float *terrain, int side, float world_size) {
     if (!W.terr || !W.route || !W.d || !W.fL || !W.fR || !W.fT || !W.fB || !W.vx || !W.vz) {
         wf_free_arrays();
         memset(&W, 0, sizeof(W));
+        free(rs);
         return 0;
     }
     memcpy(W.terr, terrain, (size_t)N * sizeof(float));
+    free(rs);
 
     W.sea = G3D_NO_WATER;
     W.rain = 0.0f;
@@ -222,21 +255,29 @@ int g3d_waterfield_init(const float *terrain, int side, float world_size) {
     W.bi0 = W.bj0 = 0;
     W.bi1 = W.bj1 = side - 1;
     W.revision = ++g_wf_revision_seq;
+    g_wf_terrain_rev++;
     W.active = 1;
     return 1;
 }
 
-void g3d_waterfield_set_terrain(const float *terrain) {
+void g3d_waterfield_set_terrain(const float *terrain) { wf_join();
     if (!W.active || !terrain) return;
     /* Depths are kept: raising ground under a lake displaces the water rather
        than deleting it, and the sim redistributes it over the next steps. */
-    memcpy(W.terr, terrain, (size_t)(W.side * W.side) * sizeof(float));
+    if (g_wf_src_side != W.side && g_wf_src_side >= 2) {
+        float *rs = wf_resample(terrain, g_wf_src_side, W.side);
+        if (!rs) return;
+        memcpy(W.terr, rs, (size_t)(W.side * W.side) * sizeof(float));
+        free(rs);
+    } else
+        memcpy(W.terr, terrain, (size_t)(W.side * W.side) * sizeof(float));
     wf_rebuild_routing();
     W.sea_dirty = 1;   /* the sea must re-claim cells the edit lowered */
     W.revision = ++g_wf_revision_seq;
+    g_wf_terrain_rev++;
 }
 
-void g3d_waterfield_shutdown(void) {
+void g3d_waterfield_shutdown(void) { wf_join();
     wf_free_arrays();
     memset(&W, 0, sizeof(W));
 }
@@ -252,6 +293,7 @@ void g3d_waterfield_flow_arrays(const float **vx, const float **vz) {
     if (vz) *vz = W.vz;
 }
 unsigned int g3d_waterfield_revision(void)      { return W.revision; }
+unsigned int g3d_waterfield_terrain_revision(void) { return g_wf_terrain_rev; }
 
 
 /* --------------------------------------------------------------------------
@@ -260,7 +302,7 @@ unsigned int g3d_waterfield_revision(void)      { return W.revision; }
 
 static void wf_touch_bounds(int i, int j);
 
-int g3d_waterfield_add_spring_tagged(float x, float z, float rate, int tag) {
+int g3d_waterfield_add_spring_tagged(float x, float z, float rate, int tag) { wf_join();
     if (!W.active || W.nspring >= WF_MAX_SPRINGS) return -1;
     WFSpring *s = &W.springs[W.nspring];
     s->cell = wf_cell_of(x, z);
@@ -280,14 +322,14 @@ int g3d_waterfield_add_spring(float x, float z, float rate) {
     return g3d_waterfield_add_spring_tagged(x, z, rate, 0);
 }
 
-void g3d_waterfield_clear_springs_tagged(int tag) {
+void g3d_waterfield_clear_springs_tagged(int tag) { wf_join();
     int n = 0;
     for (int i = 0; i < W.nspring; i++)
         if (W.springs[i].tag != tag) W.springs[n++] = W.springs[i];
     W.nspring = n;
 }
 
-void g3d_waterfield_clear_springs(void) { W.nspring = 0; }
+void g3d_waterfield_clear_springs(void) { wf_join(); W.nspring = 0; }
 int  g3d_waterfield_spring_count(void)  { return W.nspring; }
 
 int g3d_waterfield_get_spring(int i, float *x, float *z, float *rate) {
@@ -298,7 +340,7 @@ int g3d_waterfield_get_spring(int i, float *x, float *z, float *rate) {
     return 1;
 }
 
-void g3d_waterfield_set_sea_level(float y) {
+void g3d_waterfield_set_sea_level(float y) { wf_join();
     /* Only a real change forces the full-grid sweep. Callers re-assert the sea
        level every frame, and marking it dirty each time would make every
        sub-step scan the whole map instead of just the wet region. */
@@ -325,11 +367,11 @@ void g3d_waterfield_set_sea_level(float y) {
     W.revision = ++g_wf_revision_seq;
 }
 float g3d_waterfield_get_sea_level(void)      { return W.sea; }
-void g3d_waterfield_set_rain(float rate)      { W.rain = rate > 0.0f ? rate : 0.0f; }
-void g3d_waterfield_set_evaporation(float r)  { W.evap = r > 0.0f ? r : 0.0f; }
-void g3d_waterfield_set_viscosity(float s)    { W.visc = s < 0.0f ? 0.0f : s; }
+void g3d_waterfield_set_rain(float rate)      { wf_join(); W.rain = rate > 0.0f ? rate : 0.0f; }
+void g3d_waterfield_set_evaporation(float r)  { wf_join(); W.evap = r > 0.0f ? r : 0.0f; }
+void g3d_waterfield_set_viscosity(float s)    { wf_join(); W.visc = s < 0.0f ? 0.0f : s; }
 
-void g3d_waterfield_set_routing(int passes, float tolerance) {
+void g3d_waterfield_set_routing(int passes, float tolerance) { wf_join();
     if (passes < 0) passes = 0;
     if (passes > 8) passes = 8;
     if (tolerance < 0.0f) tolerance = 0.0f;
@@ -363,7 +405,7 @@ static void wf_touch_bounds(int i, int j) {
    (el editor al mover un lago, al borrarlo, o al previsualizar) solo podia
    ANADIR: el agua de la version anterior se quedaba encima y el mapa se
    inundaba solo con pasar el raton. */
-void g3d_waterfield_clear_water(void) {
+void g3d_waterfield_clear_water(void) { wf_join();
     if (!W.active) return;
     int N = W.side * W.side;
     if (W.d)  memset(W.d,  0, (size_t)N * sizeof(float));
@@ -380,7 +422,7 @@ void g3d_waterfield_clear_water(void) {
     W.revision = ++g_wf_revision_seq;
 }
 
-void g3d_waterfield_clear_holds(void) {
+void g3d_waterfield_clear_holds(void) { wf_join();
     if (W.hold) { free(W.hold); W.hold = NULL; W.revision = ++g_wf_revision_seq; }
 }
 
@@ -395,7 +437,7 @@ static void wf_hold_cell(int c, float level) {
     if (level > W.hold[c]) W.hold[c] = level;
 }
 
-int g3d_waterfield_fill_basin(float x, float z, float level, float max_radius) {
+int g3d_waterfield_fill_basin(float x, float z, float level, float max_radius) { wf_join();
     if (!W.active) return 0;
     int S = W.side, N = S * S;
     int seed = wf_cell_of(x, z);
@@ -443,7 +485,7 @@ int g3d_waterfield_fill_basin(float x, float z, float level, float max_radius) {
     return filled;
 }
 
-int g3d_waterfield_add_channel(const float *pts_xyz, int n, float width) {
+int g3d_waterfield_add_channel(const float *pts_xyz, int n, float width) { wf_join();
     if (!W.active || !pts_xyz || n < 2) return 0;
     int S = W.side;
     float half = width * 0.5f;
@@ -740,7 +782,22 @@ static float wf_stable_step(float maxd) {
    mask actually CHANGED, so a rock that has not moved does not force everything
    keyed on the field (waterfall geometry, GPU uploads) to rebuild 30 times a
    second. */
-int g3d_waterfield_set_obstacles(const float *boxes, int n) {
+const unsigned char *g3d_waterfield_obstacle_array(void) { return W.active ? W.obst : NULL; }
+
+/* A cell an obstacle no longer covers gets back the water of a placed body (fill_basin, add_lake...): held cells only
+   give away what is ABOVE their level, so the hole left by a rock taken out of a still lake never refilled and the
+   water around it kept "falling" into it. */
+static void wf_refill_freed(const unsigned char *old_mask, const unsigned char *new_mask) {
+    if (!W.hold || !W.d) return;
+    for (int c = 0, N = W.side * W.side; c < N; c++) {
+        if (!old_mask[c] || (new_mask && new_mask[c])) continue;
+        if (W.hold[c] <= G3D_NO_WATER_TEST) continue;
+        float keep = W.hold[c] - W.terr[c];
+        if (W.d[c] < keep) W.d[c] = keep;
+    }
+}
+
+int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
     if (!W.active) return 0;
     int S = W.side, N = S * S;
     float cell = W.world_size / (float)(S - 1);
@@ -748,6 +805,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) {
 
     if (n <= 0 || !boxes) {
         if (!W.obst) return 0;
+        wf_refill_freed(W.obst, NULL);
         free(W.obst); W.obst = NULL;
         W.revision = ++g_wf_revision_seq;
         return 0;
@@ -792,6 +850,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) {
             }
     }
 
+    if (W.obst) wf_refill_freed(W.obst, mask);
     free(W.obst);
     W.obst = mask;
     W.revision = ++g_wf_revision_seq;
@@ -808,7 +867,7 @@ int g3d_waterfield_obstacle_at(float x, float z) {
     return W.obst[j * S + i] ? 1 : 0;
 }
 
-void g3d_waterfield_step(float dt) {
+static void wf_step_sync(float dt) {
     if (!W.active || dt <= 0.0f) return;
     if (dt > 0.25f) dt = 0.25f;          /* ignore hitches / breakpoints */
 
@@ -833,7 +892,46 @@ void g3d_waterfield_step(float dt) {
     if (n > 0) W.revision = ++g_wf_revision_seq;
 }
 
-void g3d_waterfield_settle(float seconds) {
+/* --------------------------------------------------------------------------
+   Paso en otro hilo
+
+   El campo de un mapa grande son cientos de miles de celdas por sub-paso: en el hilo principal se comia varios ms de cada
+   fotograma. El renderer lanza el paso al empezar el fotograma (g3d_waterfield_step_async) y lo espera justo antes de
+   usar el agua (g3d_waterfield_join), asi corre a la vez que las sombras y la pasada principal. Mientras tanto se puede
+   LEER el campo (como mucho se ve el valor de antes o el de despues de una celda); lo que lo cambia espera antes al hilo.
+   -------------------------------------------------------------------------- */
+#if !defined(__EMSCRIPTEN__) && !defined(__vita__) && !defined(VITA)
+#include <SDL.h>
+static SDL_Thread *wf_thr;
+static SDL_sem *wf_go, *wf_done;
+static int wf_busy, wf_thr_failed;
+static float wf_async_dt;
+static int wf_worker(void *arg) {
+    (void)arg;
+    for (;;) { SDL_SemWait(wf_go); wf_step_sync(wf_async_dt); SDL_SemPost(wf_done); }
+    return 0;
+}
+void g3d_waterfield_join(void) { if (wf_busy) { SDL_SemWait(wf_done); wf_busy = 0; } }
+void g3d_waterfield_step_async(float dt) {
+    wf_join();
+    if (!W.active || dt <= 0.0f) return;
+    if (!wf_thr && !wf_thr_failed && !getenv("G3D_WATER_SYNC")) {
+        wf_go = SDL_CreateSemaphore(0); wf_done = SDL_CreateSemaphore(0);
+        wf_thr = (wf_go && wf_done) ? SDL_CreateThread(wf_worker, "g3d_water", NULL) : NULL;
+        if (wf_thr) SDL_DetachThread(wf_thr); else wf_thr_failed = 1;
+    }
+    if (!wf_thr) { wf_step_sync(dt); return; }
+    wf_async_dt = dt; wf_busy = 1;
+    SDL_SemPost(wf_go);
+}
+#else
+void g3d_waterfield_join(void) {}
+void g3d_waterfield_step_async(float dt) { wf_step_sync(dt); }
+#endif
+
+void g3d_waterfield_step(float dt) { wf_join(); wf_step_sync(dt); }
+
+void g3d_waterfield_settle(float seconds) { wf_join();
     if (!W.active || seconds <= 0.0f) return;
 
     /* El paso estable se calcula con el agua MAS HONDA que ya hay. Arrancar de

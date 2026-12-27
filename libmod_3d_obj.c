@@ -2,6 +2,9 @@
  * libmod_3d_obj.c - Wavefront .obj loader (static meshes, one submesh per material).
  */
 #include "libmod_3d_obj.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_mem.h"
+#include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,12 +14,12 @@
 /* ---- tiny growable vectors -------------------------------------------- */
 typedef struct { float *d; int n, cap; } Vf;
 static void vf_push(Vf *v, float x) {
-    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = realloc(v->d, (size_t)v->cap * sizeof(float)); }
+    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = G3D_XREALLOC(v->d, (size_t)v->cap * sizeof(float)); }
     v->d[v->n++] = x;
 }
 typedef struct { G3DVertex *d; int n, cap; } Vv;
 static void vv_push(Vv *v, G3DVertex vert) {
-    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = realloc(v->d, (size_t)v->cap * sizeof(G3DVertex)); }
+    if (v->n >= v->cap) { v->cap = v->cap ? v->cap * 2 : 256; v->d = G3D_XREALLOC(v->d, (size_t)v->cap * sizeof(G3DVertex)); }
     v->d[v->n++] = vert;
 }
 
@@ -54,7 +57,7 @@ static int parse_mtl(const char *mtlpath, const char *dir, Mtl *out, int maxm) {
 G3DModel *g3d_obj_load(const char *filepath) {
     if (!filepath) return NULL;
     FILE *f = fopen(filepath, "r");
-    if (!f) { fprintf(stderr, "G3D: obj open failed: %s\n", filepath); return NULL; }
+    if (!f) { g3d_log(G3D_LOG_ERROR, "obj open failed: %s\n", filepath); return NULL; }
 
     char dir[256]; dir_of(filepath, dir, sizeof(dir));
     Vf pos = {0}, nrm = {0}, uv = {0};
@@ -141,7 +144,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
     /* build the model: one G3DMesh per non-empty submesh */
     int valid = 0;
     for (int i = 0; i < nsub; i++) if (subs[i].verts.n >= 3) valid++;
-    if (valid == 0) { for (int i=0;i<nsub;i++) free(subs[i].verts.d); fprintf(stderr, "G3D: obj has no geometry: %s\n", filepath); return NULL; }
+    if (valid == 0) { for (int i=0;i<nsub;i++) free(subs[i].verts.d); g3d_log(G3D_LOG_ERROR, "obj has no geometry: %s\n", filepath); return NULL; }
 
     G3DMesh *meshes = (G3DMesh *)calloc(valid, sizeof(G3DMesh));
     void **textures = (void **)calloc(valid, sizeof(void *));
@@ -154,7 +157,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
         G3DMesh *m = g3d_mesh_create("objsub", subs[i].verts.d, (uint32_t)vc, idx, (uint32_t)vc);
         free(idx); free(subs[i].verts.d);
         if (!m) continue;
-        meshes[out] = *m; free(m);   /* upload after recentering */
+        meshes[out] = *m; g3d_handle_del(m); free(m);   /* upload after recentering */
         /* texture from the matching material's map_Kd */
         for (int mi = 0; mi < nmtl; mi++)
             if (!strcmp(mtls[mi].name, subs[i].mtl) && mtls[mi].tex[0]) {
@@ -187,6 +190,7 @@ G3DModel *g3d_obj_load(const char *filepath) {
     }
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)out;
     model->mesh_textures = textures;
@@ -194,6 +198,6 @@ G3DModel *g3d_obj_load(const char *filepath) {
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
     model->skinned = 0;
     g3d_model_calculate_bounds(model);
-    printf("G3D: OBJ loaded: %s (%d submeshes)\n", filepath, out);
+    g3d_log(G3D_LOG_INFO, "OBJ loaded: %s (%d submeshes)\n", filepath, out);
     return model;
 }

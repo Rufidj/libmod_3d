@@ -67,6 +67,11 @@ void g3d_model_pose_apply(G3DModel *model);
 /* Root-motion lock: 1 (default) keeps the character in place, 0 lets the root
    bone translate (e.g. a walk cycle that moves forward). */
 void g3d_model_set_lock_root(G3DModel *model, int enable);
+/* Piezas internas para el animador (libmod_3d_animator.c) */
+void g3d_anim_sample(G3DModel *model, int anim, float time, int loop, Vec3 *T, Quat *R, Vec3 *S);
+Vec3 g3d_anim_node_translation(G3DModel *model, int anim, int node, float time);
+void g3d_anim_globals(G3DModel *model);
+void g3d_anim_finish(G3DModel *model);
 
 #ifdef __cplusplus
 }

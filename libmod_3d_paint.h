@@ -21,7 +21,8 @@ typedef struct {
     int width;
     int height;
     unsigned char *pixels;   /* RGBA, width*height*4 */
-    unsigned int gl_handle;  /* OpenGL texture */
+    unsigned int gl_handle;  /* OpenGL texture (espejo transitorio de rhi) */
+    struct rhi_texture *rhi;
     int gpu_uploaded;
     void *cached_tex;        /* lazy G3DTexture wrapper (use as material albedo) */
 } G3DPaintCanvas;

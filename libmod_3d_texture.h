@@ -9,6 +9,7 @@
 #define __LIBMOD_3D_TEXTURE_H
 
 #include <stdint.h>
+#include "libmod_3d_rhi.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -36,7 +37,8 @@ typedef struct {
     uint32_t channels;           /* 3 or 4 */
 
     /* GPU Object */
-    uint32_t gl_handle;          /* OpenGL texture handle */
+    uint32_t gl_handle;          /* OpenGL texture handle (ESPEJO TRANSITORIO de rhi; tambien lo rellenan a mano otros modulos) */
+    rhi_texture *rhi;            /* recurso del RHI (NULL si el handle GL viene de fuera) */
     int gpu_uploaded;            /* 1 if uploaded to GPU */
 
     /* Pixel data (CPU-side) */
@@ -75,6 +77,15 @@ void g3d_texture_bind(G3DTexture *texture, int texture_unit);
 
 /* Free texture (GPU and CPU memory) */
 void g3d_texture_free(G3DTexture *texture);
+
+/* Normal map generado a partir de la textura de color (relieve por luminancia).
+   Cacheado por textura; NULL si la textura es lisa, comprimida o esta apagado.
+   La fuerza (1 = por defecto, 0 = apagado) vale para lo que se cargue despues;
+   la variable de entorno G3D_AUTO_NORMAL la fija si el script no la cambia. */
+G3DTexture *g3d_texture_auto_normal(G3DTexture *albedo);
+G3DTexture *g3d_texture_auto_height(G3DTexture *albedo);   /* altura para POM desde el brillo del color (se recuerda) */
+void g3d_texture_auto_normal_set(float strength);
+float g3d_texture_auto_normal_get(void);
 
 /* Generate default white/normal textures */
 G3DTexture *g3d_texture_create_default_white(void);

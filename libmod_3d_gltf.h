@@ -70,6 +70,8 @@ void g3d_gltf_set_chunking(float cell);
  * Free glTF model and all associated resources
  */
 void g3d_gltf_free(G3DModel *model);
+/* mallas y texturas incluidas (ver .c) */
+void g3d_gltf_unload(G3DModel *model);
 G3DModel *g3d_gltf_unshare(const char *filepath);   /* saca un modelo de la cache compartida y lo devuelve */
 
 /* ============================================================================

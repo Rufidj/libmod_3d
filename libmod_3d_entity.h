@@ -21,6 +21,8 @@ typedef struct {
     int model_id;
     int material_id;
     int parent_id;
+    unsigned char has_child; /* alguna vez tuvo hijos: si no, ni se buscan */
+    unsigned char tree_ok;   /* bits 1=alpha 2=color 4=mezcla: los hijos ya tienen mi valor (ver tree_*) */
     int active;
 
     /* Direct mesh pointer (set via g3d_entity_set_mesh) - avoids storing a
@@ -40,6 +42,7 @@ typedef struct {
     /* Cached matrix */
     Mat4 world_matrix;
     int world_matrix_dirty;
+    unsigned int world_stamp;      /* PS Vita: fotograma en el que se calculo world_matrix */
 
     /* Collision: 1 = solid box collider (uses the mesh world AABB) */
     int collider;
@@ -50,6 +53,8 @@ typedef struct {
     unsigned int occ_query;    /* GL query object, 0 = not created yet */
     int occ_pending;           /* a query is in flight */
     int occ_visible;           /* 0 = fully behind other geometry */
+    float occ_lastpos[3];      /* web: donde estaba al ultimo fotograma (lo que se mueve no entra en el reparto de consultas) */
+    int occ_moving;            /* web: fotogramas que quedan de "se esta moviendo" */
 
     /* Model far-LOD: on a g3d_model_spawn root, a single merged+decimated mesh
        drawn (with lod_material) when the model is beyond g3d_set_lod distance,
@@ -68,6 +73,9 @@ typedef struct {
        blended). Set from BennuGD's 0..255 `alpha` local via g3d_entity_set_alpha. */
     float opacity;
 
+    /* Nieve cuajada en esta entidad: snow_set = 1 -> la de G3D_WEATHER_SNOW por snow_mul (0 = nada: un interior). */
+    int snow_set; float snow_mul;
+
     /* RGB tint 0..1 multiplied into the albedo (1,1,1 = no tint). Like BennuGD's
        per-graphic colour. Set via g3d_entity_set_color (0..255). */
     float tint[3];
@@ -84,6 +92,10 @@ typedef struct {
     int xray;
     float xray_fade;
     float xray_base;
+
+    /* Marcada para proyectar sombra (en la raiz de un g3d_model_spawn vale para todo el modelo). En PS Vita, si en la
+       escena hay alguna marcada, SOLO las marcadas proyectan sombra del sol. */
+    int sombra_marcada;
 } G3DEntity;
 
 /* Blend modes - values MATCH BennuGD's g_blit.h so the process `blendmode` local
@@ -132,6 +144,7 @@ int g3d_entity_impl_set_material(int entity_id, int material_id);
 /* Opacity 0..1 (applied to the entity and all its children, so it works on a
    whole g3d_model_spawn tree). 1 = opaque, < 1 = alpha blended. */
 int g3d_entity_impl_set_alpha(int entity_id, float opacity);
+int g3d_entity_impl_set_snow(int entity_id, float mul);
 
 /* RGB tint 0..1 multiplied into the albedo (applied to the whole tree). */
 int g3d_entity_impl_set_color(int entity_id, float r, float g, float b);
@@ -165,8 +178,23 @@ int g3d_model_spawn(int scene_id, void *model, float x, float y, float z,
 /* Cleanup */
 void g3d_entity_impl_shutdown(void);
 
+int g3d_entity_impl_set_part_emissive(int root, const char *name, float r, float g, float b);
+
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef __vita__
+extern unsigned int g3d_entity_world_stamp;
+#endif
+
+int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
+int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
+/* Abolladuras: hunde la chapa de las piezas de un modelo puesto (copia propia de la malla por pieza); ver entity.c */
+int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float wz, float dx, float dy, float dz,
+                         float radio, float prof, float arrugas);
+int g3d_entity_impl_dent_reset(int root);
+int g3d_entity_impl_dent_prepare(int root, const char *nombre);
+int g3d_entity_impl_dent_copies(void);
 
 #endif /* __LIBMOD_3D_ENTITY_H */

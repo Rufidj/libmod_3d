@@ -5,6 +5,8 @@
  */
 
 #include "libmod_3d_camera.h"
+#include "libmod_3d_handle.h"
+#include "libmod_3d_taa.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -18,6 +20,7 @@ G3DCamera *g3d_camera_impl_create(G3DCameraType type) {
     G3DCamera *camera = (G3DCamera *)malloc(sizeof(G3DCamera));
     if (!camera)
         return NULL;
+    g3d_handle_add(G3D_HT_G3DCamera, camera);
 
     camera->id = 1;  /* TODO: proper ID pool */
     camera->active = 0;
@@ -217,7 +220,9 @@ Mat4 g3d_camera_get_projection(G3DCamera *camera) {
     if (!camera)
         return mat4_identity();
 
-    return camera->projection_matrix;
+    Mat4 p = camera->projection_matrix;
+    g3d_taa_apply_jitter(&p);          /* TAA: solo mientras se dibuja la escena */
+    return p;
 }
 
 Mat4 g3d_camera_get_view_projection(G3DCamera *camera) {
@@ -405,6 +410,7 @@ int g3d_camera_frustum_contains_aabb(G3DCamera *camera, Vec3 aabb_min,
 void g3d_camera_free(G3DCamera *camera) {
     if (!camera)
         return;
+    g3d_handle_del(camera);
 
     free(camera);
 }

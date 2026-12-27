@@ -1,309 +1,152 @@
-# libmod_3d - Modern 3D Rendering Engine for BennuGD2
+# libmod_3d
 
-A forward-rendering 3D engine for BennuGD2 with real-time shadow mapping support.
+A 3D engine for BennuGD, as a module: BennuGD programs drive it with `G3D_*` functions and with their own
+processes (a process can be a 3D entity, light, camera or sprite and follows its `x`, `y`, `z`, angles,
+`size`, `alpha`...). The same engine has a plain C API (`g3d.h`) with no BennuGD dependency.
 
-**Status:** MVP Core (Initialization, Scene Graph, Camera, Lighting, Physics)  
-**Target:** PC/Linux/Windows (OpenGL 3.3+) — Future: Android/VITA downgrade  
-**Features:** Multi-scene management, dynamic lighting with shadows, entity hierarchy, glTF/MD3 support
+It is used with **BennuGD2** (branch `vulkan`, in `modules/libmod_3d`) and with **BennuGD3**
+(branch `bgd3`, as the `bgdmodules/libmod_3d/src` submodule of the BennuGD3 fork). The sources are
+the same in both.
 
-## Features (MVP)
+## What it does
 
-- ✅ Scene graph with hierarchical transforms
-- ✅ Multiple cameras (perspective, orthographic)
-- ✅ Dynamic lighting (directional, point, spot)
-- ✅ Shadow mapping ready (implementation pending)
-- ✅ Material system (Phong-based)
-- ✅ Physics bodies (gravity, velocity, collision)
-- ✅ Asset loading stubs (glTF, MD3, textures)
-- ⏳ Forward rendering pipeline (under development)
+- **Rendering:** an RHI with OpenGL 3.3+ and Vulkan backends. PBR materials, image based lighting,
+  cascaded shadows, HDR with tone mapping, SMAA, TAA, AMD FSR 1 and FSR 3.1, NVIDIA DLSS (as a separate
+  plugin, see `THIRD_PARTY.md`), clustered lights, volumetric fog, parallax occlusion, depth of field,
+  motion blur. With Vulkan, ray traced shadows and reflections where the GPU supports them.
+- **Assets:** glTF/GLB, FBX, OBJ and Tomb Raider levels; skeletal animation with blending, masks and IK.
+- **World:** sculpted and painted terrain, voxel caves, simulated water (lakes, rivers, waterfalls, wakes
+  and waves), weather, vegetation scattering, instancing with LOD, occlusion culling and streaming.
+- **Gameplay:** Jolt physics (rigid bodies, mesh colliders, vehicles, ropes, cloth, fracture), a character
+  controller, navigation meshes and agents (Recast/Detour), replays, 2D sprites in the 3D world
+  ([HD-2D](docs/SPRITES_HD2D.md)).
 
-## Sprites 2D en el mundo 3D (estilo HD-2D / Octopath)
+Platforms: Linux and Windows in both BennuGD versions; with BennuGD2 also the web (Emscripten), PS5 and
+PS Vita.
 
-Un sprite es un **proceso de BennuGD2 de toda la vida**, pero puesto en el espacio 3D:
-mira siempre a la camara, se dibuja en el pase opaco con recorte alfa (asi tapa y es
-tapado por la geometria sin ordenar nada) y proyecta su silueta en el mapa de sombras.
-La textura es **el mismo grafico de BennuGD2** (`map_load` / `fpg_load`), sin cargarlo
-dos veces ni inventar formatos.
+## Quick start
 
-```prg
-PROCESS heroe()
+[`examples/quickstart.prg`](examples/quickstart.prg) is a lit, rotating cube:
+
+```
+import "libmod_gfx";
+import "libmod_input";
+import "libmod_misc";
+import "libmod_3d";
+
+PROCESS main()
+PRIVATE
+    int scene; int camera; int light; int mesh; int material; int cube;
+    float spin;
+END
 BEGIN
-    ctype = C_3D;  csubtype = C3D_SPRITE;
-    entity = g3d_sprite_create(scene, 0.0, 0.0, 0.0);
-    g3d_sprite_set_height(entity, 3.5);      // alto en unidades de mundo
-    file = 0;  graph = hoja;                 // el grafico manda, como en 2D
-    sprite.cols = 8;  sprite.rows = 4;       // hoja de sprites partida en celdas
-    LOOP
-        x += 0.1;  angle = rumbo;            // se mueve por el mundo 3D
-        // 16 posturas: la direccion se calcula respecto a la CAMARA
-        sprite.frame = g3d_sprite_dir(entity, angle, 16) * pasos + paso;
+    set_mode(1280, 720, MODE_WINDOW);
+
+    scene = g3d_scene_create("quickstart");
+    g3d_scene_set_active(scene);
+
+    camera = g3d_camera_create();
+    g3d_camera_set_active(camera);
+    g3d_camera_set_position(camera, 0.0, 2.0, 6.0);
+    g3d_camera_look_at(camera, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+
+    g3d_sky_set_gradient(0.35, 0.55, 0.85, 0.85, 0.90, 0.97);   // a sky is required: it lights the scene
+    g3d_sky_enable(1);
+    g3d_set_ambient_light(0.3, 0.3, 0.35, 1.0);
+
+    light = g3d_light_create(G3D_LIGHT_DIRECTIONAL, 1.0, 0.97, 0.9);
+    g3d_light_set_direction(light, -0.5, -1.0, -0.4);
+    g3d_light_set_intensity(light, 1.5);
+
+    mesh = g3d_primitive_cube();
+    material = g3d_material_create();
+    g3d_material_set_color(material, 0.9, 0.3, 0.2, 1.0);
+    g3d_material_set_roughness(material, 0.5);
+
+    cube = g3d_entity_spawn(scene, 0, 0.0, 0.0, 0.0);        // scene, model id (0 = none), x, y, z
+    g3d_entity_set_mesh(cube, mesh);
+    g3d_entity_set_material(cube, material);
+    g3d_entity_set_scale(cube, 1.5, 1.5, 1.5);
+
+    WHILE (NOT key(_ESC))
+        spin += 1.0;                                          // degrees
+        g3d_entity_set_rotation(cube, spin * 300.0, spin * 1000.0, 0.0);   // millidegrees, like BennuGD angles
         FRAME;
     END
+    exit();
 END
 ```
 
-- **Locales:** `x/y/z` (posicion en el mundo), `angle`, `size`, `alpha`, `color_r/g/b`,
-  `flags` (1 = espejo) y `file`/`graph`. Animar = cambiar `graph` (FPG) o
-  `sprite.frame` (hoja de sprites).
-- **Anclaje:** el punto de control 0 del grafico (`center_set`) es el que se planta en
-  x,y,z — ponlo en los pies y el personaje se apoya solo en el suelo.
-- **Luz:** `g3d_sprite_set_lit(entity, 1)` (por defecto) hace que el sprite reciba la
-  luz ambiental y la del sol de la escena, para que se apague de noche.
-- **Colision movil:** `g3d_collider_add_box` + `g3d_collider_set_box(caja, ...)` para
-  un NPC que corta el paso mientras anda (`g3d_collider_remove_box` lo quita).
-- **Funciones:** `g3d_sprite_create`, `g3d_sprite_set_height`,
-  `g3d_sprite_set_pixels_per_unit`, `g3d_sprite_set_anchor`, `g3d_sprite_set_billboard`
-  (`G3D_SPRITE_UPRIGHT` / `G3D_SPRITE_FACING`), `g3d_sprite_set_cutout`,
-  `g3d_sprite_set_smooth`, `g3d_sprite_set_shadow`, `g3d_sprite_set_cell`,
-  `g3d_sprite_dir`, `g3d_sprite_destroy`.
-
-## Quick Start
-
-```prg
-import "libmod_3d";
-
-program my_3d_game;
-begin
-    // Initialize
-    G3D_INIT(1920, 1080);
-    
-    // Create scene
-    scene_id = G3D_SCENE_CREATE("Level1");
-    G3D_SCENE_SET_ACTIVE(scene_id);
-    
-    // Create camera
-    cam_id = G3D_CAMERA_CREATE();
-    G3D_CAMERA_SET_ACTIVE(cam_id);
-    G3D_CAMERA_SET_POSITION(cam_id, 0, 5, 10);
-    G3D_CAMERA_LOOK_AT(cam_id, 0, 0, 0, 0, 1, 0);
-    
-    // Create lighting
-    sun_id = G3D_LIGHT_CREATE(G3D_LIGHT_DIRECTIONAL, 1.0, 1.0, 0.95);
-    G3D_LIGHT_SET_POSITION(sun_id, 100, 200, 100);
-    G3D_LIGHT_ENABLE_SHADOW(sun_id, 1);
-    
-    // Render loop
-    loop
-        G3D_RENDER();
-        frame;
-    end
-end
+```
+bgdc quickstart.prg && bgdi quickstart.dcb            # BennuGD2
+bgd3c quickstart.prg && bgd3i quickstart.dcb3         # BennuGD3 (bgd3c -t c ... for native C)
 ```
 
-## Architecture
+`TEST/` has larger examples (characters, vehicles, water, terrain, physics...).
 
-```
-libmod_3d/
-├── libmod_3d.c              Core (init, lifecycle, main render loop)
-├── libmod_3d_scene.c        Scene graph management
-├── libmod_3d_camera.c       Camera system
-├── libmod_3d_renderer.c     Forward rendering pipeline
-├── libmod_3d_shadow.c       Shadow mapping
-├── libmod_3d_asset.c        Asset loading (glTF, MD3, textures)
-├── libmod_3d_material.c     Material system
-├── libmod_3d_light.c        Lighting
-├── libmod_3d_physics.c      Physics simulation
-└── shaders/
-    ├── phong.vert           Main lighting shader
-    ├── phong.frag
-    ├── shadow.vert          Shadow pass
-    └── shadow.frag
-```
+## Errors
 
-## Rendering Pipeline
+Object identifiers (models, meshes, textures, cameras, levels, paint canvases) are checked. An identifier that was
+freed, is of another type or was never returned by the module is an error: in BennuGD3 it goes to
+`ON ERROR` (and is fatal without a handler, like a process id that does not exist); in BennuGD2 it is
+printed on stderr and the call does nothing. `0` and `-1` mean "none". Scenes, entities, materials and
+lights are slot numbers instead: a wrong one is not an error, the call does nothing and returns `0`.
 
-### Current Phase
-- Scene graph initialization
-- Camera management
-- Entity spawning/positioning
-- Light creation/configuration
+Loads (`G3D_LOAD_GLTF`, `G3D_LOAD_TEXTURE`...) return `-1` when they fail (`G3D_LVL_LOAD` returns `0`; the table
+is in `docs/API.md`); `G3D_ERROR()` gives the reason
+and `G3D_SET_STRICT(1)` makes load failures errors too.
 
-### Phase 2: Forward Rendering
-1. **Frustum Culling** — Cull entities outside camera view
-2. **Shadow Pass** — Render depth from light perspective
-3. **Forward Rendering** — Render opaque geometry with Phong lighting
-4. **Transparency** — Back-to-front sorted transparent objects
-5. **Post-processing** — Fog, effects (future)
+## Console messages
 
-### Platform Support
-
-| Platform | Status | Features |
-|----------|--------|----------|
-| PC/Linux | MVP | Full OpenGL 3.3+, shadow maps 4096x4096 |
-| Android | Future | GLES2, simplified lighting, LOD |
-| VITA | Future | VitaGL, aggressive optimization |
-
-## API Overview
-
-### Core
-```
-G3D_INIT(width, height)                    Initialize engine
-G3D_SHUTDOWN()                              Cleanup
-G3D_RENDER()                                Render current frame
-```
-
-### Scenes
-```
-scene_id = G3D_SCENE_CREATE(name)
-G3D_SCENE_SET_ACTIVE(scene_id)
-G3D_SCENE_DESTROY(scene_id)
-```
-
-### Entities
-```
-entity_id = G3D_ENTITY_SPAWN(scene, model, x, y, z)
-G3D_ENTITY_SET_POSITION(entity, x, y, z)
-G3D_ENTITY_SET_ROTATION(entity, pitch, yaw, roll)
-G3D_ENTITY_SET_SCALE(entity, sx, sy, sz)
-G3D_ENTITY_SET_PARENT(entity, parent)  // Hierarchies
-```
-
-### Cameras
-```
-cam = G3D_CAMERA_CREATE()
-G3D_CAMERA_SET_ACTIVE(cam)
-G3D_CAMERA_SET_POSITION(cam, x, y, z)
-G3D_CAMERA_LOOK_AT(cam, tx, ty, tz, ux, uy, uz)
-G3D_CAMERA_SET_FOV(cam, 75)
-```
-
-### Lighting
-```
-light_id = G3D_LIGHT_CREATE(type, r, g, b)    // type: DIRECTIONAL, POINT, SPOT
-G3D_LIGHT_SET_POSITION(light, x, y, z)
-G3D_LIGHT_SET_INTENSITY(light, value)
-G3D_LIGHT_ENABLE_SHADOW(light, 1)
-G3D_LIGHT_SET_SHADOW_QUALITY(light, 2048)     // 1024, 2048, 4096
-```
-
-### Physics
-```
-body = G3D_PHYSICS_BODY_CREATE(entity, shape, mass, radius)
-G3D_PHYSICS_BODY_SET_VELOCITY(body, vx, vy, vz)
-G3D_PHYSICS_STEP(delta_time)
-```
-
-### Materials
-```
-mat = G3D_MATERIAL_CREATE()
-G3D_MATERIAL_SET_COLOR(mat, r, g, b, a)
-G3D_MATERIAL_SET_METALLIC(mat, 0.5)
-G3D_MATERIAL_SET_ROUGHNESS(mat, 0.3)
-```
-
-## Development Roadmap
-
-### Phase 1 (Current): MVP Core
-- [x] Module structure & build integration
-- [x] Scene graph
-- [x] Entity management
-- [x] Camera system
-- [x] Lighting (creation, configuration)
-- [x] Material system (stubs)
-- [x] Physics (stubs)
-- [ ] Shaders (Phong, Shadow)
-- [ ] Forward rendering pipeline
-
-### Phase 2: Rendering & Assets
-- [ ] glTF loader (using cgltf.h)
-- [ ] MD3 loader
-- [ ] Texture loading (PNG, JPG)
-- [ ] Forward rendering implementation
-- [ ] Shadow mapping (PCF, soft shadows)
-- [ ] Mesh rendering pipeline
-
-### Phase 3: Polish
-- [ ] Animation playback
-- [ ] Fog/atmosphere
-- [ ] Billboard particles
-- [ ] Skybox support
-- [ ] Debug visualization (normals, bboxes, wireframe)
-
-### Phase 4: Optimization & Downgrade
-- [ ] Android/GLES2 support
-- [ ] VITA/VitaGL support
-- [ ] Texture compression
-- [ ] LOD system
-- [ ] Instancing
-
-## Dependencies
-
-- **BennuGD2** core (bgdrtm, bggfx)
-- **SDL2** (cross-platform window/input)
-- **SDL_gpu** (GPU rendering abstraction)
-- **cgltf.h** (glTF parsing, included from libmod_ray)
-- **OpenGL 3.3+** (for PC/Linux)
+By default the engine only prints errors and warnings, on stderr (a failed shader, a missing file, an effect the
+GPU cannot do and that is turned off). `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable chooses more or
+less: `0`/`off`, `1`/`error`, `2`/`warn` (default), `3`/`info` (what is loaded and set up) and `4`/`debug` (load
+timings and the `G3D: PERF` line every 120 frames, with the cost of each render stage). The last error is also
+what `G3D_ERROR()` returns.
 
 ## Building
 
-```bash
-cd /path/to/BennuGD2
-./build.sh                  # Builds all modules including libmod_3d
+- **BennuGD2:** part of the normal build (`./build.sh` at the root of BennuGD2); the module is
+  `libmod_3d.so` / `.dll`. Jolt is on by default (`-DUSE_JOLT=OFF` uses the simple built-in physics).
+- **BennuGD3:** `bgdmodules/libmod_3d` is built with BennuGD3 when its dependencies are found. It produces
+  the module for the interpreter and `libg3dnative` for `bgd3c -t c`; `libmod_3d.bgdn` is generated by
+  `bgd3/gen_native.py` (`'${DIR}/..'` keeps the paths relative).
+- **C only:** the `g3d` target (BennuGD2 build, `make g3d`) is the engine without the BennuGD module;
+  `tools/g3d_demo/cubos.c` shows how to use it.
+
+## Tests
+
+```
+cmake -DG3D_TESTS=ON <build dir> && cmake --build <build dir> --target g3d_tests
+ctest --test-dir <build dir>/modules/libmod_3d -L cpu       # no window needed
+ctest --test-dir <build dir>/modules/libmod_3d -L gpu       # open windows: needs a display
 ```
 
-Or specific module:
-```bash
-cd build/linux-gnu
-cmake -DENABLE_MOD_3D=1 ..
-make mod_3d
-```
+The sources are in `tests/`. `tools/validate_water_glsl.py` checks the water shaders with glslangValidator.
 
-## Testing
+## Documentation
 
-Basic test:
-```bash
-cat > test_init.prg << 'EOF'
-import "libmod_3d";
-program test;
-begin
-    if (G3D_INIT(800, 600)) {
-        printf("G3D: Engine initialized\n");
-        G3D_SHUTDOWN();
-    end
-end
-EOF
+- [docs/API.md](docs/API.md): every function and constant with its parameter types (generated by
+  `tools/gen_api_doc.py`; run it after changing `libmod_3d_exports.h`).
+- [DOCUMENTACION_MOTOR_3D.md](DOCUMENTACION_MOTOR_3D.md): the guide (in Spanish): architecture, source
+  map and the API by subsystem.
+- [docs/RHI_PLAN.md](docs/RHI_PLAN.md): the rendering abstraction. [docs/history/](docs/history/): early
+  plans, kept as a record.
 
-bgdc test_init.prg -o test_init.dcb
-bgdplay test_init.dcb
-```
+## Layout
 
-## Architecture Decisions
+| Where | What |
+|---|---|
+| `libmod_3d_*.c/h`, `g3d_api.c`, `g3d.h` | the engine and its C API |
+| `libmod_3d.c`, `libmod_3d_exports.h` | the BennuGD module: wrappers and the exported names |
+| `bgd3/` | BennuGD3 integration: the `.bgdn` generator (the build is `bgdmodules/libmod_3d/CMakeLists.txt` of the BennuGD3 fork) |
+| `rhi/` | the rendering abstraction (GL and Vulkan backends) for hosts without one. BennuGD2 builds use the identical copy in its `libbggpu`; `tools/sync_rhi.sh` checks and syncs the two |
+| `third_party/` | bundled third-party code, see `THIRD_PARTY.md` |
+| `dlss/` | optional NVIDIA DLSS plugin (the SDK is not included) |
+| `tests/`, `TEST/`, `examples/` | C tests, BennuGD test programs, examples |
+| `tools/` | generators and checkers |
+| `spv_cache/` | precompiled SPIR-V for targets without a GLSL compiler at run time (the PS5 packaging copies it) |
 
-### Why Forward Rendering (MVP)?
-- Simpler to implement than deferred
-- Supports transparency naturally
-- Suitable for PC + mobile downgrade path
-- Easier to add shadows as post-process
+## License
 
-### Why Phong (not PBR)?
-- Faster on lower-end hardware
-- Easier to understand/debug
-- PBR path available in Phase 4
-
-### Why Shadow Mapping?
-- Industry standard since 2000s
-- Hardware-accelerated on all target platforms
-- Scales from 1-light (VITA) to 4+ lights (PC)
-
-## Known Limitations
-
-- **No deferred rendering yet** (forward only)
-- **No instancing/batching yet** (will add in optimization phase)
-- **Transparency sorting is naive** (back-to-front, no deep sorting)
-- **Physics is basic** (no constraints, only gravity + collision)
-- **No animation blending yet** (play one animation at a time)
-
-## Contributing
-
-New renderer backends should follow this structure:
-- `libmod_3d_renderer_<platform>.c` (GPU interface)
-- `shaders/<platform>/` (platform-specific shader variants)
-- Update CMakeLists.txt with platform detection
-
-## References
-
-- libmod_ray (existing 3D module, raycasting-based)
-- libmod_gfx (2D graphics module)
-- BennuGD2 module system (bgddl.h, dlvaracc.h)
-- OpenGL 3.3 documentation
-- Shadow Mapping techniques (GPU Gems 3)
+MIT, see [LICENSE](LICENSE). Third-party code keeps its own license: [THIRD_PARTY.md](THIRD_PARTY.md).

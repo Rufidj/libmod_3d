@@ -3,6 +3,8 @@
  */
 
 #include "libmod_3d_water.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_water_render.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_scenefile.h"
 #include "libmod_3d_watersim.h"   /* flotacion en el agua que fluye (sim) */
@@ -15,6 +17,7 @@
 #include "libmod_3d_particles.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 #include <SDL.h>
@@ -27,6 +30,7 @@
 
 /* ---- shaders ----------------------------------------------------------- */
 
+#ifndef __vita__
 static const char *water_vert =
     "#version 330 core\n"
     "layout(location = 0) in vec3 position;\n"
@@ -393,6 +397,67 @@ static const char *water_frag =
     "}\n";
 
 /* ---- tessellation stages (GL4): give the ocean real geometric wave VOLUME ---- */
+#else
+/* PS Vita: el shader de agua de PC (olas de Gerstner, reflejos, refraccion, burbujas) no se puede compilar aqui: vitaGL se
+   cae al intentarlo (crash al montar la lava del circuito 5). Version ligera con los mismos uniforms: dos ondas por vertice
+   y, en el pixel, solo la mezcla de los dos colores con un dibujo de senos; la lava brilla sola y el agua sigue a la luz. */
+static const char *water_vert =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 position;\n"
+    "layout(location = 2) in vec2 texcoord;\n"
+    "uniform mat4 uModel;\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform float uTime;\n"
+    "uniform float uWaveAmp;\n"
+    "uniform float uWaveLen;\n"
+    "uniform float uWaveSpeed;\n"
+    "uniform float uLava;\n"
+    "uniform vec3 uCameraPos;\n"
+    "uniform int uFogEnabled;\n"
+    "uniform float uFogStart;\n"
+    "uniform float uFogEnd;\n"
+    "uniform vec3 uLightColor;\n"
+    "out vec2 vP;\n"
+    "out float vOla;\n"
+    "out float vNiebla;\n"
+    "out vec3 vLuz;\n"
+    "void main() {\n"
+    "    vec4 w = uModel * vec4(position, 1.0);\n"
+    "    float k = 6.2831853 / uWaveLen;\n"
+    "    float a = sin((w.x + w.z * 0.35) * k + uTime * uWaveSpeed);\n"
+    "    float b = sin((w.z - w.x * 0.45) * k * 1.6 + uTime * uWaveSpeed * 1.3);\n"
+    "    w.y += (a + b * 0.55) * uWaveAmp + uLava * a * b * 0.25;\n"
+    "    gl_Position = uProjection * (uView * w);\n"
+    "    vP = w.xz * (0.09 + 0.05 * uLava);\n"
+    "    vOla = (a + b) * 0.25 + 0.5;\n"
+    "    vNiebla = 0.0;\n"
+    "    if (uFogEnabled == 1) vNiebla = clamp((distance(w.xyz, uCameraPos) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "    vLuz = mix(clamp(uLightColor * 0.7 + vec3(0.25), 0.0, 1.0), vec3(1.0), uLava);\n"
+    "}\n";
+static const char *water_frag =
+    "#version 330 core\n"
+    "in vec2 vP;\n"
+    "in float vOla;\n"
+    "in float vNiebla;\n"
+    "in vec3 vLuz;\n"
+    "uniform float uTime;\n"
+    "uniform float uLava;\n"
+    "uniform float uOpacity;\n"
+    "uniform vec3 uWaterDeep;\n"
+    "uniform vec3 uWaterShallow;\n"
+    "uniform vec3 uFogColor;\n"
+    "out vec4 F;\n"
+    "void main() {\n"
+    "    float t = uTime * 0.35;\n"
+    "    float m = sin(vP.x * 6.0 + sin(vP.y * 4.0 + t) * 2.0) * sin(vP.y * 5.0 + sin(vP.x * 3.0 - t) * 2.0);\n"
+    "    float lava = clamp(1.0 - abs(m) * 2.2, 0.0, 1.0);\n"                       /* grietas encendidas entre costras */
+    "    float agua = clamp(vOla * 0.8 + m * 0.25, 0.0, 1.0);\n"
+    "    vec3 c = mix(uWaterDeep, uWaterShallow, mix(agua, lava * lava + vOla * 0.15, uLava)) * vLuz;\n"
+    "    F = vec4(mix(c, uFogColor, vNiebla * (1.0 - 0.5 * uLava)), mix(uOpacity, 1.0, uLava));\n"
+    "}\n";
+#endif
+
 static const char *water_tvert =
     "#version 400 core\n"
     "layout(location=0) in vec3 position;\n"
@@ -504,7 +569,7 @@ static float g_ripple_strength = 1.0f;
 void g3d_water_set_ripple_strength(float s) { g_ripple_strength = s < 0.0f ? 0.0f : s; }
 
 void g3d_water_ripple(float x, float z, float strength) {
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     int slot = -1; float oldest = 1e30f;
     for (int i = 0; i < MAX_RIPPLES; i++) {
         if (!g_ripples[i].active) { slot = i; break; }
@@ -543,7 +608,7 @@ void g3d_water_add_ripple_source(float x, float z, float strength) {
 
 void g3d_water_tick(void) {
     static float last = -1.0f;
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     if (now - last < 0.35f) return;
     last = now;
     for (int i = 0; i < g_ripple_src_count; i++)
@@ -552,7 +617,7 @@ void g3d_water_tick(void) {
 
 /* Upload the active ripples to whichever water shader is bound. */
 static void set_ripple_uniforms(G3DShaderProgram *sh) {
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     float data[MAX_RIPPLES * 4];
     int n = 0;
     for (int i = 0; i < MAX_RIPPLES; i++) {
@@ -566,8 +631,7 @@ static void set_ripple_uniforms(G3DShaderProgram *sh) {
         n++;
     }
 #ifndef VITA
-    int loc = g3d_shader_get_uniform(sh, "uRipples");
-    if (loc >= 0 && n > 0) glUniform4fv(loc, (GLsizei)n, data);
+    if (n > 0) rhi_uniform_vec4_array(sh->rhi, "uRipples", n, data);
 #endif
     g3d_shader_set_int(sh, "uRippleCount", n);
     g3d_shader_set_float(sh, "uRippleStrength", g_ripple_strength);
@@ -606,8 +670,8 @@ int g3d_water_ensure_field(void) {
         return 0;                      /* no terrain yet: try again next frame */
     if (!g3d_waterfield_init(H, side, ws))
         return 0;
-    printf("G3D: unified water field started from the scene terrain "
-           "(%dx%d over %.0f units)\n", side, side, ws);
+    g3d_log(G3D_LOG_INFO, "unified water field started from the scene terrain "
+           "(%dx%d over %.0f units; terrain %dx%d)\n", g3d_waterfield_side(), g3d_waterfield_side(), ws, side, side);
     return 1;
 }
 
@@ -629,7 +693,7 @@ static int water_ensure_field_or_open_sea(float level, float size) {
         if (g3d_scene_heightfield(&H2, &side2, &ws2) && side2 >= 2 && ws2 > 0.0f) {
             g3d_waterfield_shutdown();
             g_field_is_open_sea = 0;
-            printf("G3D: terrain appeared; rebuilding the water field over it\n");
+            g3d_log(G3D_LOG_INFO, "terrain appeared; rebuilding the water field over it\n");
         }
     }
     if (g3d_water_ensure_field()) { g_field_is_open_sea = 0; return 1; }
@@ -643,7 +707,7 @@ static int water_ensure_field_or_open_sea(float level, float size) {
     free(flat);
     if (ok) {
         g_field_is_open_sea = 1;
-        printf("G3D: unified water field started as open sea "
+        g3d_log(G3D_LOG_INFO, "unified water field started as open sea "
                "(no terrain; %.0f units, floor at %.1f)\n", extent, floor_y);
     }
     return ok;
@@ -679,7 +743,7 @@ int g3d_water_create(float level, float size, int subdiv) {
     if (!g_water.shader) {
         g_water.shader = g3d_shader_create(water_vert, water_frag);
         if (!g_water.shader) {
-            fprintf(stderr, "G3D: water shader failed\n");
+            g3d_log(G3D_LOG_ERROR, "water shader failed\n");
             return 0;
         }
     }
@@ -704,7 +768,7 @@ int g3d_water_create(float level, float size, int subdiv) {
     }
     g_water.enabled = 1;
     g_water.initialized = 1;
-    printf("G3D: water created (level=%.1f size=%.1f subdiv=%d)\n", level, size,
+    g3d_log(G3D_LOG_INFO, "water created (level=%.1f size=%.1f subdiv=%d)\n", level, size,
            subdiv);
     return 1;
 }
@@ -764,7 +828,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
         proj.m[13] = -proj.m[13];
     }
     Mat4 model = mat4_translate(0.0f, g_water.level, 0.0f);
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(g_water.shader);
     g3d_shader_set_mat4(g_water.shader, "uModel", model);
@@ -783,8 +847,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
     {
         uint32_t scn = g3d_renderer_scene_texture();
         if (scn) {
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, scn);
+            g3d_renderer_bind_scene(2);
             g3d_shader_set_int(g_water.shader, "uSceneTex", 2);
             g3d_shader_set_int(g_water.shader, "uHasScene", 1);
             g3d_shader_set_float(g_water.shader, "uRefract", 0.14f);
@@ -826,8 +889,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
 
     /* Optional surface texture (ripple detail + tint) */
     if (g_water.tex_handle) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_water.tex_handle);
+        rhi_texture_bind_gl(g_water.tex_handle, 0);
         g3d_shader_set_int(g_water.shader, "uWaterTex", 0);
         g3d_shader_set_int(g_water.shader, "uHasTex", 1);
     } else {
@@ -836,8 +898,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
 
     /* Planar reflection texture (unit 1) */
     if (g_water.refl_enabled) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, g3d_renderer_reflection_texture());
+        g3d_renderer_bind_reflection(1);
         g3d_shader_set_int(g_water.shader, "uReflTex", 1);
         g3d_shader_set_int(g_water.shader, "uHasRefl", 1);
         g3d_shader_set_float(g_water.shader, "uReflStrength", g_water.refl_strength);
@@ -848,17 +909,15 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
     }
 
     /* Transparent surface: blend, keep depth test, don't write depth */
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
 
-    glBindVertexArray(g_water.mesh->vao);
-    glDrawElements(GL_TRIANGLES, g_water.mesh->index_count, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
+    rhi_draw_indexed(g_water.mesh->rhi_geo, RHI_TOPO_TRIANGLES, g_water.mesh->index_count, 0);
+    rhi_geometry_unbind();
 
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -930,6 +989,15 @@ int g3d_fluid_count(void) { return g_fluid.count; }
    renderer's underwater post-process. Called by the renderer each frame. */
 void g3d_water_update_underwater(G3DCamera *camera) {
     if (!camera) return;
+
+    /* Un volumen de agua manual (g3d_water_volume_add) manda sobre el campo: alli el campo no tiene agua. */
+    {
+        float vt[3], vw = 1.0f;
+        if (g3d_water_render_volume_at(camera->position.x, camera->position.y, camera->position.z, vt, &vw)) {
+            g3d_renderer_set_underwater(1, vt[0], vt[1], vt[2], vw);
+            return;
+        }
+    }
 
     /* Ask the field. It knows about every kind of water -- sea, lake, river,
        the pool under a waterfall -- so submersion is one query instead of a
@@ -1055,7 +1123,11 @@ int g3d_fluid_add(float cx, float cz, float size_x, float size_z,
     if (size_z < 0.1f) size_z = 0.1f;
     if (!g_fluid.unit_mesh) {
         /* unit grid spanning [-0.5,0.5] on XZ, flat (waves come from the shader) */
+        #ifdef __vita__
+        g_fluid.unit_mesh = g3d_primitive_create_terrain(24, 1.0f, 0.0f, 1.0f, 0);   /* 100 serian 20.000 triangulos por pozo */
+#else
         g_fluid.unit_mesh = g3d_primitive_create_terrain(100, 1.0f, 0.0f, 1.0f, 0);
+#endif
         if (g_fluid.unit_mesh) g3d_mesh_upload_gpu(g_fluid.unit_mesh);
     }
     if (!g_water.shader) {
@@ -1115,7 +1187,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
        no hay, cae al shader plano de forma segura. */
     if (!g_water.tess_checked) {
         GLint major = 0; glGetIntegerv(GL_MAJOR_VERSION, &major);
-        g_water.tess_avail = (major >= 4) ? 1 : 0;
+        g_water.tess_avail = (major >= 4 && rhi_backend_current() == RHI_BACKEND_GL) ? 1 : 0;   /* con Vulkan: agua plana (Windows tiene un contexto GL de apoyo que diria 4) */
         if (!g_water.tess_init) g_water.tess = 1;
         g_water.tess_checked = 1;
     }
@@ -1132,7 +1204,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5];
         proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13];
     }
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(sh);
     g3d_shader_set_mat4(sh, "uView", view);
@@ -1162,8 +1234,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
     set_ripple_uniforms(sh);
     uint32_t scn = g3d_renderer_scene_texture();
     if (scn) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, scn);
+        g3d_renderer_bind_scene(2);
         g3d_shader_set_int(sh, "uSceneTex", 2);
         g3d_shader_set_int(sh, "uHasScene", 1);
         g3d_shader_set_float(sh, "uRefract", 0.13f);
@@ -1178,8 +1249,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_mat4(sh, "uViewProj", mat4_multiply(proj, view));
         g3d_shader_set_mat4(sh, "uInvProj", mat4_inverse(proj));
         g3d_shader_set_mat4(sh, "uInvViewProj", mat4_inverse(mat4_multiply(proj, view)));
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, dep);
+        g3d_renderer_bind_scene_depth(3);
         g3d_shader_set_int(sh, "uDepthTex", 3);
         g3d_shader_set_int(sh, "uHasDepth", 1);
         g3d_shader_set_int(sh, "uDepthShore", 1);   /* orilla suave por pixel */
@@ -1206,10 +1276,9 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(sh, "uLightDir", ldir);
     g3d_shader_set_vec3(sh, "uLightColor", lcol);
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
     if (use_tess) glPatchParameteri(GL_PATCH_VERTICES, 3);
     for (int i = 0; i < g_fluid.count; i++) {
         FluidZone *z = &g_fluid.zones[i];
@@ -1228,35 +1297,32 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec3(sh, "uWaterShallow", vec3_make(shc[0], shc[1], shc[2]));
         g3d_shader_set_float(sh, "uOpacity", op > 0.0f ? op : 0.85f);
         if (tex) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, tex);
+            rhi_texture_bind_gl(tex, 0);
             g3d_shader_set_int(sh, "uWaterTex", 0);
             g3d_shader_set_int(sh, "uHasTex", 1);
         } else {
             g3d_shader_set_int(sh, "uHasTex", 0);
         }
         g3d_shader_set_float(sh, "uDepth", z->depth);
-        GLenum prim = use_tess ? GL_PATCHES : GL_TRIANGLES;
+        rhi_topology prim = use_tess ? RHI_TOPO_PATCH3 : RHI_TOPO_TRIANGLES;
         if (z->mesh) {
             /* custom lake surface: already in world space at its level; its
                texcoord.x carries the shore depth, so enable shoreline foam */
             g3d_shader_set_int(sh, "uShoreFoam", 1);
             g3d_shader_set_mat4(sh, "uModel", mat4_identity());
-            glBindVertexArray(z->mesh->vao);
-            glDrawElements(prim, z->mesh->index_count, GL_UNSIGNED_INT, 0);
+            rhi_draw_indexed(z->mesh->rhi_geo, prim, z->mesh->index_count, 0);
         } else {
             g3d_shader_set_int(sh, "uShoreFoam", 0);
             Mat4 model = mat4_multiply(mat4_translate(z->cx, z->level, z->cz),
                                        mat4_scale(z->size_x, 1.0f, z->size_z));
             g3d_shader_set_mat4(sh, "uModel", model);
-            glBindVertexArray(g_fluid.unit_mesh ? g_fluid.unit_mesh->vao : 0);
             if (g_fluid.unit_mesh)
-                glDrawElements(prim, g_fluid.unit_mesh->index_count, GL_UNSIGNED_INT, 0);
+                rhi_draw_indexed(g_fluid.unit_mesh->rhi_geo, prim, g_fluid.unit_mesh->index_count, 0);
         }
     }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #endif
 }
 
@@ -1316,7 +1382,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     /* GL4 tessellation: detect once, lazily build the tess program; fall back safely. */
     if (!g_water.tess_checked) {
         GLint major = 0; glGetIntegerv(GL_MAJOR_VERSION, &major);
-        g_water.tess_avail = (major >= 4) ? 1 : 0;
+        g_water.tess_avail = (major >= 4 && rhi_backend_current() == RHI_BACKEND_GL) ? 1 : 0;   /* con Vulkan: agua plana (Windows tiene un contexto GL de apoyo que diria 4) */
         if (!g_water.tess_init) g_water.tess = 1;   /* default on when GL4 is present */
         g_water.tess_checked = 1;
     }
@@ -1333,7 +1399,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
         proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5];
         proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13];
     }
-    float t = (float)SDL_GetTicks() / 1000.0f;
+    float t = (float)g3d_ticks() / 1000.0f;
 
     g3d_shader_use(sh);
     g3d_shader_set_mat4(sh, "uView", view);
@@ -1372,8 +1438,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     {
         uint32_t scn = g3d_renderer_scene_texture();
         if (scn) {
-            glActiveTexture(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D, scn);
+            g3d_renderer_bind_scene(2);
             g3d_shader_set_int(sh, "uSceneTex", 2);
             g3d_shader_set_int(sh, "uHasScene", 1);
             g3d_shader_set_float(sh, "uRefract", 0.13f);
@@ -1387,8 +1452,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
         if (scn && dep) {
             g3d_shader_set_mat4(sh, "uViewProj", mat4_multiply(proj, view));
             g3d_shader_set_mat4(sh, "uInvProj", mat4_inverse(proj));
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D, dep);
+            g3d_renderer_bind_scene_depth(3);
             g3d_shader_set_int(sh, "uDepthTex", 3);
             g3d_shader_set_int(sh, "uHasDepth", 1);
             g3d_shader_set_int(sh, "uSSR", g_water.ssr ? 1 : 0);
@@ -1415,28 +1479,20 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
     g3d_shader_set_vec3(sh, "uLightDir", ldir);
     g3d_shader_set_vec3(sh, "uLightColor", lcol);
     if (g_fluid.tex) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_fluid.tex);
+        rhi_texture_bind_gl(g_fluid.tex, 0);
         g3d_shader_set_int(sh, "uWaterTex", 0);
         g3d_shader_set_int(sh, "uHasTex", 1);
     } else {
         g3d_shader_set_int(sh, "uHasTex", 0);
     }
 
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glBindVertexArray(mesh->vao);
-    if (use_tess) {
-        glPatchParameteri(GL_PATCH_VERTICES, 3);
-        glDrawElements(GL_PATCHES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    } else {
-        glDrawElements(GL_TRIANGLES, mesh->index_count, GL_UNSIGNED_INT, 0);
-    }
-    glBindVertexArray(0);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_depth_test(1);
+    rhi_set_depth_write(0);
+    rhi_draw_indexed(mesh->rhi_geo, use_tess ? RHI_TOPO_PATCH3 : RHI_TOPO_TRIANGLES, mesh->index_count, 0);
+    rhi_geometry_unbind();
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
 #else
     (void)mesh; (void)camera; (void)flip_y;
 #endif
@@ -1455,4 +1511,75 @@ void g3d_water_shutdown(void) {
     }
     g_water.enabled = 0;
     g_water.initialized = 0;
+}
+
+/* ===================================================================================================================
+   ESTELA AUTOMATICA: lo que se mueve por el agua la deforma solo (g3d_entity_set_wake)
+   Cada fotograma (g3d_water_wake_auto, desde el render) mira las entidades marcadas: si tocan el agua empujan la
+   estela (la ola de proa y la V detras, en la direccion en que se mueven) y, al caer de golpe o salir de un salto, dan
+   el golpe con su onda. El origen de la entidad se toma como su base (como lo deja g3d_load_gltf: la quilla en y = 0).
+   =================================================================================================================== */
+#include "libmod_3d_entity.h"
+#include "libmod_3d_water_wake.h"
+#define WKT_MAX 128
+typedef struct { int ent; float len, wid, alto; float px, py, pz; int prev, wet; } WkTrack;
+static WkTrack g_wkt[WKT_MAX];
+static int g_wkt_n;
+
+int g3d_entity_set_wake(int ent, float length, float width, float height) {
+    int i;
+    for (i = 0; i < g_wkt_n; i++) if (g_wkt[i].ent == ent) break;
+    if (length <= 0.0f || width <= 0.0f) {                 /* quitarla */
+        if (i < g_wkt_n) g_wkt[i] = g_wkt[--g_wkt_n];
+        return 1;
+    }
+    if (!g3d_entity_impl_get(ent)) return 0;
+    if (i == g_wkt_n) { if (g_wkt_n >= WKT_MAX) return 0; g_wkt_n++; memset(&g_wkt[i], 0, sizeof(g_wkt[i])); g_wkt[i].ent = ent; }
+    g_wkt[i].len = length; g_wkt[i].wid = width;
+    g_wkt[i].alto = height > 0.0f ? height : (length > width ? length : width) * 0.5f;
+    if (!g3d_water_wake_active()) g3d_water_wake_enable(160.0f, 320);     /* la primera: la zona de olas, 160 m */
+    return 1;
+}
+
+int g3d_water_wake_tracked(void) { return g_wkt_n; }
+
+void g3d_water_wake_auto(float dt, float cam_x, float cam_z) {
+    if (!g3d_water_wake_active()) return;
+    g3d_water_wake_center_auto(cam_x, cam_z);              /* si el juego no la coloca, va con la camara */
+    if (dt <= 0.0f) return;
+    for (int i = 0; i < g_wkt_n; i++) {
+        WkTrack *t = &g_wkt[i];
+        G3DEntity *e = g3d_entity_impl_get(t->ent);
+        if (!e || !e->active) { g_wkt[i--] = g_wkt[--g_wkt_n]; continue; }   /* destruida: fuera */
+        float x = e->position.x, y = e->position.y, z = e->position.z;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        if (t->prev) {
+            vx = (x - t->px) / dt; vy = (y - t->py) / dt; vz = (z - t->pz) / dt;
+            if (vx * vx + vy * vy + vz * vz > 300.0f * 300.0f) vx = vy = vz = 0.0f;   /* teletransporte / origen flotante */
+        }
+        t->px = x; t->py = y; t->pz = z; t->prev = 1;
+        float lvl = g3d_water_level_at(x, z);
+        if (lvl < G3D_NO_WATER_TEST) { t->wet = 0; continue; }
+        float sub = lvl - y;                                 /* cuanto esta metida la base */
+        int wet = sub > -0.05f && sub < t->alto + 0.3f;      /* toca la superficie (ni en el aire ni hundida del todo) */
+        float r = 0.5f * (t->len > t->wid ? t->len : t->wid);
+        if (wet && !t->wet && vy < -1.5f) {                  /* cae al agua: el golpe */
+            float s = -vy * 0.10f * (0.5f + 0.5f * r); if (s > 3.0f) s = 3.0f;
+            g3d_water_wake_impulse(x, z, r * 1.2f + 0.5f, s);
+        }
+        if (!wet && t->wet && vy > 2.0f && sub < 0.0f)       /* sale de un salto: el agua se levanta un poco */
+            g3d_water_wake_impulse(x, z, r, -0.15f * (vy < 8.0f ? vy : 8.0f) * 0.2f);
+        t->wet = wet;
+        if (!wet) continue;
+        float sp = sqrtf(vx * vx + vz * vz), dx, dz;
+        if (sp > 0.3f) { dx = vx / sp; dz = vz / sp; }
+        else {                                               /* parada: hacia donde mira */
+            Quat q = e->rotation;
+            dx = 2.0f * (q.x * q.z + q.w * q.y); dz = 1.0f - 2.0f * (q.x * q.x + q.y * q.y);
+        }
+        float hondo = sub < t->alto ? sub : t->alto;
+        float dep = 0.25f + 0.35f * hondo; if (dep > 1.0f) dep = 1.0f;
+        if (sp < 0.3f) dep *= 0.4f;                          /* flotando quieta: apenas hunde */
+        g3d_water_wake_push(x, z, dx, dz, t->len, t->wid, dep);
+    }
 }

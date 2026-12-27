@@ -1,0 +1,37 @@
+block 1280
+u uInvViewProj mat4 0 0 0
+u uTexel vec2 0 64 0
+u uCameraPosition vec3 0 80 0
+u uLightDirection vec3 0 96 0
+u uLightColor vec3 0 112 0
+u uLightIntensity float 0 124 0
+u uAmbientLight vec3 0 128 0
+u uAmbientIntensity float 0 140 0
+u uHasIBL int 0 144 0
+u uIBLIntensity float 0 148 0
+u uFogEnabled int 0 152 0
+u uFogColor vec3 0 160 0
+u uFogStart float 0 172 0
+u uFogEnd float 0 176 0
+u uNumPL int 0 180 0
+u uPLType int 8 192 16
+u uPLPos vec3 8 320 16
+u uPLDir vec3 8 448 16
+u uPLCol vec3 8 576 16
+u uPLInt float 8 704 16
+u uPLRange float 8 832 16
+u uPLCosIn float 8 960 16
+u uPLCosOut float 8 1088 16
+u uTime float 0 1216 0
+u uSunDir vec3 0 1232 0
+u uVer int 0 1244 0
+u uCloudCover float 0 1248 0
+u uCloudSpeed float 0 1252 0
+u uCloudBase float 0 1256 0
+u uCloudThick float 0 1260 0
+u uRTRefl int 0 1264 0
+s uDepth sampler2D 0 0
+s uScene sampler2D 0 1
+s uIrradiance samplerCube 0 2
+s uPrefilter samplerCube 0 3
+a uTLAS 4

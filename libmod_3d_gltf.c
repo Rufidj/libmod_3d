@@ -9,12 +9,16 @@
 
 #define CGLTF_IMPLEMENTATION
 static double g3d_prof_now(void);
-#include "cgltf.h"
+#include "third_party/cgltf.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_mem.h"
+#include "libmod_3d_handle.h"
 
 #include "libmod_3d_gltf.h"
 #include "libmod_3d_anim.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_math.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,56 +73,62 @@ static G3DTexture *load_dds_from_memory(const uint8_t *d, size_t size) {
     if (mips == 0) mips = 1;
     const uint8_t *fc = d + 84;   /* pixel-format FourCC */
 
-    GLenum glfmt; int block; size_t data_off = 128;
-    if      (!memcmp(fc, "DXT1", 4)) { glfmt = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;  block = 8;  }
-    else if (!memcmp(fc, "DXT3", 4)) { glfmt = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT; block = 16; }
-    else if (!memcmp(fc, "DXT5", 4)) { glfmt = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; block = 16; }
-    else if (!memcmp(fc, "ATI2", 4)) { glfmt = GL_COMPRESSED_RG_RGTC2;           block = 16; }
+    rhi_format rfmt; size_t data_off = 128;
+    if      (!memcmp(fc, "DXT1", 4)) { rfmt = RHI_FMT_BC1;  }
+    else if (!memcmp(fc, "DXT3", 4)) { rfmt = RHI_FMT_BC2; }
+    else if (!memcmp(fc, "DXT5", 4)) { rfmt = RHI_FMT_BC3; }
+    else if (!memcmp(fc, "ATI2", 4)) { rfmt = RHI_FMT_BC5; }
     else if (!memcmp(fc, "DX10", 4)) {
         /* DDS_HEADER_DXT10 follows (20 bytes) -> pixel data starts at 148. */
         if (size < 148) return NULL;
         uint32_t dxgi = (uint32_t)d[128] | ((uint32_t)d[129]<<8) | ((uint32_t)d[130]<<16) | ((uint32_t)d[131]<<24);
         data_off = 148;
         switch (dxgi) {
-            case 98: case 99: glfmt = GL_COMPRESSED_RGBA_BPTC_UNORM;   block = 16; break; /* BC7 (/sRGB) */
-            case 71: case 72: glfmt = GL_COMPRESSED_RGB_S3TC_DXT1_EXT; block = 8;  break; /* BC1 */
-            case 74: case 75: glfmt = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;block = 16; break; /* BC2 */
-            case 77: case 78: glfmt = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;block = 16; break; /* BC3 */
-            case 83:          glfmt = GL_COMPRESSED_RG_RGTC2;          block = 16; break; /* BC5 */
+            case 98: case 99: rfmt = RHI_FMT_BC7; break; /* BC7 (/sRGB) */
+            case 71: case 72: rfmt = RHI_FMT_BC1;  break; /* BC1 */
+            case 74: case 75: rfmt = RHI_FMT_BC2; break; /* BC2 */
+            case 77: case 78: rfmt = RHI_FMT_BC3; break; /* BC3 */
+            case 83:          rfmt = RHI_FMT_BC5; break; /* BC5 */
             default: return NULL;
         }
     }
     else return NULL;   /* unsupported DDS variant */
 
-    GLuint handle = 0;
-    glGenTextures(1, &handle);
-    glBindTexture(GL_TEXTURE_2D, handle);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    (mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-
+    /* niveles que caben en el fichero (se cuentan antes para crear la textura con su numero final de niveles) */
+    uint32_t done = 0;
+    {
+        uint32_t w = width, h = height; size_t left = size - data_off;
+        for (uint32_t level = 0; level < mips; level++) {
+            if (w == 0) w = 1;
+            if (h == 0) h = 1;
+            size_t lvl = rhi_format_level_size(rfmt, w, h);
+            if (lvl > left) break;
+            left -= lvl; done++;
+            w /= 2; h /= 2;
+        }
+    }
+    if (done == 0) return NULL;
+    rhi_texture_desc td = { rfmt, width, height, done,
+                            { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, (mips > 1) ? RHI_MIP_LINEAR : RHI_MIP_NONE, RHI_WRAP_REPEAT, RHI_WRAP_REPEAT } };
+    rhi_texture *rt = rhi_texture_create(&td);
+    if (!rt) return NULL;
     const uint8_t *p = d + data_off;
-    size_t left = size - data_off;
-    uint32_t w = width, h = height, level, done = 0;
-    for (level = 0; level < mips; level++) {
+    uint32_t w = width, h = height;
+    for (uint32_t level = 0; level < done; level++) {
         if (w == 0) w = 1;
         if (h == 0) h = 1;
-        size_t lvl = (size_t)((w + 3) / 4) * ((h + 3) / 4) * block;
-        if (lvl > left) break;
-        glCompressedTexImage2D(GL_TEXTURE_2D, level, glfmt, w, h, 0, (GLsizei)lvl, p);
-        p += lvl; left -= lvl; done++;
+        size_t lvl = rhi_format_level_size(rfmt, w, h);
+        rhi_texture_upload_level(rt, level, w, h, p, lvl);
+        p += lvl;
         w /= 2; h /= 2;
     }
-    if (done == 0) { glDeleteTextures(1, &handle); return NULL; }
-    if (done == 1 && mips > 1) glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)done - 1);
+    if (done == 1 && mips > 1) rhi_texture_generate_mips(rt);
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
-    if (!tex) { glDeleteTextures(1, &handle); return NULL; }
+    if (!tex) { rhi_texture_destroy(rt); return NULL; }
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     tex->width = width; tex->height = height; tex->channels = 4;
-    tex->gl_handle = handle; tex->gpu_uploaded = 1;
+    tex->rhi = rt; tex->gl_handle = rhi_gl_texture_id(rt); tex->gpu_uploaded = 1;
     return tex;
 #endif
 }
@@ -143,12 +153,13 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
 
     G3DTexture *tex = (G3DTexture *)calloc(1, sizeof(G3DTexture));
     if (!tex) { SDL_FreeSurface(rgba); return NULL; }
+    g3d_handle_add(G3D_HT_G3DTexture, tex);
     tex->width = rgba->w;
     tex->height = rgba->h;
     tex->channels = 4;
     tex->data_size = (size_t)rgba->w * rgba->h * 4;
     tex->data = (uint8_t *)malloc(tex->data_size);
-    if (!tex->data) { free(tex); SDL_FreeSurface(rgba); return NULL; }
+    if (!tex->data) { g3d_handle_del(tex); free(tex); SDL_FreeSurface(rgba); return NULL; }
     /* Copy row by row (respect pitch) */
     for (int y = 0; y < rgba->h; y++) {
         memcpy(tex->data + (size_t)y * rgba->w * 4,
@@ -156,6 +167,33 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
                (size_t)rgba->w * 4);
     }
     SDL_FreeSurface(rgba);
+#ifdef __vita__
+    /* PS Vita: poca memoria y GPU modesta -> las texturas se reducen a la mitad (filtro de caja) hasta no pasar de
+       VITA_TEX_MAX pixeles de lado (512 por defecto) */
+    {
+        static int lim = 0, total_kb = 0;
+        if (!lim) { const char *e = getenv("VITA_TEX_MAX"); lim = (e && atoi(e) >= 16) ? atoi(e) : 512; }
+        uint32_t w0 = tex->width, h0 = tex->height;
+        while (tex->width > (uint32_t)lim || tex->height > (uint32_t)lim) {
+            uint32_t w = tex->width, h = tex->height, nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+            uint8_t *dst = (uint8_t *)malloc((size_t)nw * nh * 4);
+            if (!dst) break;
+            for (uint32_t y = 0; y < nh; y++) {
+                uint32_t y0 = y * 2, y1 = y0 + 1 < h ? y0 + 1 : h - 1;
+                for (uint32_t x = 0; x < nw; x++) {
+                    uint32_t x0 = x * 2, x1 = x0 + 1 < w ? x0 + 1 : w - 1;
+                    const uint8_t *a = tex->data + ((size_t)y0 * w + x0) * 4, *b = tex->data + ((size_t)y0 * w + x1) * 4;
+                    const uint8_t *c = tex->data + ((size_t)y1 * w + x0) * 4, *d = tex->data + ((size_t)y1 * w + x1) * 4;
+                    uint8_t *o = dst + ((size_t)y * nw + x) * 4;
+                    for (int k = 0; k < 4; k++) o[k] = (uint8_t)((a[k] + b[k] + c[k] + d[k] + 2) / 4);
+                }
+            }
+            free(tex->data); tex->data = dst; tex->width = nw; tex->height = nh; tex->data_size = (size_t)nw * nh * 4;
+        }
+        total_kb += (int)(tex->data_size / 1024);
+        g3d_log(G3D_LOG_DEBUG, "Vita: texture %ux%u -> %ux%u (total %d MB)\n", w0, h0, tex->width, tex->height, total_kb / 1024);
+    }
+#endif
     if (!gltf_tint_is_white(g_gltf_tint)) {
         /* tabla: color sRGB de 8 bits -> sRGB tras multiplicar en lineal por el factor del canal */
         uint8_t lut[3][256];
@@ -231,7 +269,8 @@ static G3DTexture *load_image_texture(cgltf_image *img, const char *gltf_path) {
     char key[1024];
     if (img->buffer_view) {
         cgltf_buffer_view *bv = img->buffer_view;
-        snprintf(key, sizeof(key), "E|%s|%zu|%zu|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", (size_t)bv->offset, (size_t)bv->size,
+        /* sin %zu: el printf de PS Vita no lo entiende (escribia "zu") y todas las imagenes de un .glb daban la misma clave */
+        snprintf(key, sizeof(key), "E|%s|%lu|%lu|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", (unsigned long)bv->offset, (unsigned long)bv->size,
                  g_gltf_tint[0], g_gltf_tint[1], g_gltf_tint[2], g_gltf_tint[3]);
     } else if (img->uri && strncmp(img->uri, "data:", 5) != 0) {
         snprintf(key, sizeof(key), "F|%s|%s|%.3f,%.3f,%.3f,%.3f", gltf_path ? gltf_path : "", img->uri,
@@ -367,8 +406,25 @@ static G3DTexture *gltf_load_base_color(cgltf_material *mat,
     G3DTexture *tex = load_image_texture(t->image, gltf_path);
     g_gltf_tint[0] = g_gltf_tint[1] = g_gltf_tint[2] = g_gltf_tint[3] = 1.0f;
     if (!tex)
-        fprintf(stderr, "G3D: glTF base-colour texture could not be decoded\n");
+        g3d_log(G3D_LOG_WARN, "glTF base-colour texture could not be decoded\n");
     return tex;
+}
+
+/* Luz propia del material: emissiveFactor x KHR_materials_emissive_strength (lineal; la textura de color la modula en el shader) */
+static int gltf_is_water_material(cgltf_material *mat);
+/* Material pulido (rugosidad < 0.35, no agua: esa va aparte): su rugosidad y metal; si no, mate (0) */
+static void gltf_gloss(cgltf_material *mat, float out[2]) {
+    out[0] = out[1] = 0.0f;
+    if (!mat || !mat->has_pbr_metallic_roughness || gltf_is_water_material(mat)) return;
+    float r = mat->pbr_metallic_roughness.roughness_factor;
+    if (r >= 0.35f) return;
+    out[0] = r < 0.02f ? 0.02f : r; out[1] = mat->pbr_metallic_roughness.metallic_factor;
+}
+static void gltf_emissive(const cgltf_material *mat, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (!mat) return;
+    float k = mat->has_emissive_strength ? mat->emissive_strength.emissive_strength : 1.0f;
+    for (int i = 0; i < 3; i++) out[i] = mat->emissive_factor[i] * k;
 }
 
 /* Filtro opcional por material cuando build_submesh se usa con only_node: una pieza animada con varios materiales se parte en una
@@ -448,9 +504,9 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
             if (base + nv > cap_v) {
                 /* grow vertex / skin buffers (no hard cap -> detailed meshes) */
                 while (cap_v < base + nv) cap_v *= 2;
-                verts = (G3DVertex *)realloc(verts, cap_v * sizeof(G3DVertex));
-                sj = (uint16_t *)realloc(sj, (size_t)cap_v * 4 * sizeof(uint16_t));
-                sw = (float *)realloc(sw, (size_t)cap_v * 4 * sizeof(float));
+                verts = (G3DVertex *)G3D_XREALLOC(verts, cap_v * sizeof(G3DVertex));
+                sj = (uint16_t *)G3D_XREALLOC(sj, (size_t)cap_v * 4 * sizeof(uint16_t));
+                sw = (float *)G3D_XREALLOC(sw, (size_t)cap_v * 4 * sizeof(float));
             }
 
             for (uint32_t i = 0; i < nv; i++) {
@@ -494,7 +550,7 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
             uint32_t prim_ic = prim->indices ? (uint32_t)prim->indices->count : nv;
             if (icount + prim_ic > icap) {
                 icap = (icount + prim_ic) * 2;
-                indices = (uint32_t *)realloc(indices, icap * sizeof(uint32_t));
+                indices = (uint32_t *)G3D_XREALLOC(indices, icap * sizeof(uint32_t));
             }
             for (uint32_t i = 0; i < prim_ic; i++) {
                 uint32_t idx = prim->indices
@@ -533,6 +589,10 @@ static G3DMesh *build_submesh(cgltf_data *data, cgltf_material *target,
     free(indices);
     free(sj);
     free(sw);
+    {   /* la submalla se llama como su material del glTF (G3D_MODEL_SET_MATERIAL_MAP lo busca por nombre) */
+        cgltf_material *nm = g_node_mat_filter ? g_node_mat : target;
+        if (mesh && nm && nm->name) { strncpy(mesh->name, nm->name, sizeof(mesh->name) - 1); mesh->name[sizeof(mesh->name) - 1] = 0; }
+    }
     return mesh;
 }
 
@@ -660,13 +720,15 @@ static int split_into_chunks(const G3DMesh *src, void *tex, float cell,
                 ci[ic++] = remap[vi];
             }
         }
-        cv = (G3DVertex *)realloc(cv, (size_t)vc * sizeof(G3DVertex));
+        cv = (G3DVertex *)G3D_XREALLOC(cv, (size_t)vc * sizeof(G3DVertex));
         if (*count >= *cap) {
             *cap = *cap ? *cap * 2 : 64;
-            *list = (G3DMesh *)realloc(*list, (size_t)*cap * sizeof(G3DMesh));
-            *tlist = (void **)realloc(*tlist, (size_t)*cap * sizeof(void *));
+            *list = (G3DMesh *)G3D_XREALLOC(*list, (size_t)*cap * sizeof(G3DMesh));
+            *tlist = (void **)G3D_XREALLOC(*tlist, (size_t)*cap * sizeof(void *));
         }
-        mesh_own_buffers(&(*list)[*count], "chunk", cv, vc, ci, ic);
+        mesh_own_buffers(&(*list)[*count], src->name, cv, vc, ci, ic);   /* conserva el nombre del material */
+        memcpy((*list)[*count].emissive, src->emissive, sizeof(src->emissive));
+        memcpy((*list)[*count].gloss, src->gloss, sizeof(src->gloss));
         (*tlist)[*count] = tex;      /* chunks share the material's texture */
         (*count)++;
         made++;
@@ -706,8 +768,8 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
         } else {
             if (count >= cap) {
                 cap = cap ? cap * 2 : 64;
-                list = (G3DMesh *)realloc(list, (size_t)cap * sizeof(G3DMesh));
-                tlist = (void **)realloc(tlist, (size_t)cap * sizeof(void *));
+                list = (G3DMesh *)G3D_XREALLOC(list, (size_t)cap * sizeof(G3DMesh));
+                tlist = (void **)G3D_XREALLOC(tlist, (size_t)cap * sizeof(void *));
             }
             list[count] = src[s];       /* keep as-is (takes ownership) */
             tlist[count] = stex[s];
@@ -715,7 +777,7 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
         }
         if (origin_cap < count) {
             origin_cap = count * 2 + 16;
-            origin = (int *)realloc(origin, (size_t)origin_cap * sizeof(int));
+            origin = (int *)G3D_XREALLOC(origin, (size_t)origin_cap * sizeof(int));
         }
         for (int q = count_before; q < count; q++) origin[q] = s;
     }
@@ -740,7 +802,7 @@ static void chunk_model(G3DMesh **pmeshes, void ***ptex, int *psub, float cell, 
     *ptex = tlist;
     *psub = count;
     if (split_count)
-        printf("G3D: spatial chunking: %d/%d submeshes split (cell %.1f) -> %d submeshes\n",
+        g3d_log(G3D_LOG_DEBUG, "spatial chunking: %d/%d submeshes split (cell %.1f) -> %d submeshes\n",
                split_count, n, cell, count);
 }
 
@@ -767,7 +829,7 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
     /* Recompute bounds first (vertices may have just been rotated by orient) */
     for (int s = 0; s < sub; s++)
         g3d_mesh_calculate_bounds(&meshes[s]);
-    printf("G3D: TIMING recenter.bounds1=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.bounds1=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     float mn[3], mx[3];
     for (int k = 0; k < 3; k++) { mn[k] = meshes[0].aabb_min[k]; mx[k] = meshes[0].aabb_max[k]; }
     for (int s = 1; s < sub; s++) {
@@ -778,7 +840,7 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
     }
     float off[3] = { -0.5f * (mn[0] + mx[0]), -mn[1], -0.5f * (mn[2] + mx[2]) };
     if (!g_gltf_recenter) { off[0] = off[1] = off[2] = 0.0f; }   /* keep absolute coords (sectors) */
-    printf("G3D: TIMING recenter.bounds_and_range=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.bounds_and_range=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     double pt_add = 0, pt_bnd = 0, pt_up = 0; uint64_t pt_verts = 0;
     for (int s = 0; s < sub; s++) {
         G3DMesh *m = &meshes[s];
@@ -791,6 +853,12 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
         double q1 = g3d_prof_now();
         g3d_mesh_calculate_bounds(m);
         double q2 = g3d_prof_now();
+#ifdef __vita__
+        /* mapa de kilometros: sus trozos se suben por sectores, al acercarse (libmod_3d_mesh.c) */
+        if (!m->gpu_uploaded && !m->skinned && (mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[2] - mn[2]) * (mx[2] - mn[2]) > 1000.0f * 1000.0f) {
+            m->sector = 1;
+        } else
+#endif
         if (m->gpu_uploaded)
             g3d_mesh_update_gpu(m);   /* orient(): re-upload edited vertices */
         else
@@ -798,9 +866,9 @@ static void model_recenter_upload_off(G3DMesh *meshes, int sub, float *out_off) 
         double q3 = g3d_prof_now();
         pt_add += q1 - q0; pt_bnd += q2 - q1; pt_up += q3 - q2; pt_verts += m->vertex_count;
     }
-    printf("G3D: PROF recenter: %d meshes %llu verts: add=%.1fms bounds=%.1fms upload=%.1fms\n",
+    g3d_log(G3D_LOG_DEBUG, "PROF recenter: %d meshes %llu verts: add=%.1fms bounds=%.1fms upload=%.1fms\n",
            sub, (unsigned long long)pt_verts, pt_add, pt_bnd, pt_up);
-    printf("G3D: TIMING recenter.offset_and_upload=%ums\n", (unsigned)(SDL_GetTicks() - r0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING recenter.offset_and_upload=%ums\n", (unsigned)(SDL_GetTicks() - r0));
     if (out_off) { out_off[0] = off[0]; out_off[1] = off[1]; out_off[2] = off[2]; }
 }
 
@@ -848,6 +916,37 @@ static void decompose_matrix(const float *m, Vec3 *t, Quat *r, Vec3 *s) {
     *r = mat4_get_rotation(R);
 }
 
+/* Nodos vacios marcados como fuego (antorchas, hogueras): se guardan sus posiciones de mundo para que
+   G3D_MODEL_SPAWN encienda ahi un fuego con luz. Sin malla: el modelador pone un "empty" donde va la llama. */
+static int gltf_name_is_fire(const char *n) {
+    static const char *k[] = { "fuego", "fire", "flame", "hoguera", "fogata", NULL };
+    if (!n) return 0;
+    char low[128]; size_t i = 0;
+    for (; n[i] && i < sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)n[i]);
+    low[i] = 0;
+    for (int j = 0; k[j]; j++) if (strstr(low, k[j])) return 1;
+    return 0;
+}
+static void gltf_fire_points(cgltf_data *data, G3DModel *model, const float off[3]) {
+    int n = 0;
+    for (cgltf_size i = 0; i < data->nodes_count; i++)
+        if (!data->nodes[i].mesh && gltf_name_is_fire(data->nodes[i].name)) n++;
+    if (!n) return;
+    model->fire_pts = (float *)malloc((size_t)n * 4 * sizeof(float));
+    if (!model->fire_pts) return;
+    for (cgltf_size i = 0; i < data->nodes_count; i++) {
+        cgltf_node *nd = &data->nodes[i];
+        if (nd->mesh || !gltf_name_is_fire(nd->name)) continue;
+        float M[16]; cgltf_node_transform_world(nd, M);
+        float *p = model->fire_pts + model->fire_n * 4;
+        p[0] = M[12] + off[0]; p[1] = M[13] + off[1]; p[2] = M[14] + off[2];
+        float sc = sqrtf(M[0]*M[0] + M[1]*M[1] + M[2]*M[2]);   /* escala del empty = tamano: 1 = antorcha, 3 = hoguera */
+        p[3] = 0.75f * (sc > 0.01f ? sc : 1.0f);
+        model->fire_n++;
+    }
+    g3d_log(G3D_LOG_INFO, "glTF: %d fires marked in the model\n", model->fire_n);
+}
+
 /* Read the node hierarchy, the first skin's joints/inverse-binds and all the
    animations into the model. Must run while cgltf `data` (and its buffers) are
    still alive. Returns 1 if the model is skinned. */
@@ -869,9 +968,11 @@ static int build_skeleton(cgltf_data *data, G3DModel *model) {
     model->node_cur_r = (Quat *)malloc(nc * sizeof(Quat));
     model->node_cur_s = (Vec3 *)malloc(nc * sizeof(Vec3));
     model->node_global = (Mat4 *)malloc(nc * sizeof(Mat4));
+    model->node_name = (char **)calloc((size_t)nc, sizeof(char *));   /* para G3D_MODEL_NODE_FIND (armas en la mano, IK) */
 
     for (int i = 0; i < nc; i++) {
         cgltf_node *nd = &data->nodes[i];
+        if (model->node_name && nd->name) model->node_name[i] = strdup(nd->name);
         model->node_parent[i] = nd->parent ? (int)(nd->parent - data->nodes) : -1;
         Vec3 t, s; Quat r;
         if (nd->has_matrix) {
@@ -976,13 +1077,19 @@ static struct { char path[512]; G3DModel *model; } g_gltf_shared[GLTF_SHARED_MAX
 static int g_gltf_shared_count = 0;
 
 G3DModel *g3d_gltf_load_impl_timed(const char *filepath);
+static void gltf_attach_auto_normals(G3DModel *model);
 G3DModel *g3d_gltf_load(const char *filepath) {
     if (!filepath) return NULL;
     for (int i = 0; i < g_gltf_shared_count; i++)
         if (strcmp(g_gltf_shared[i].path, filepath) == 0) return g_gltf_shared[i].model;
     Uint32 t0 = SDL_GetTicks();
     G3DModel *m = g3d_gltf_load_impl_timed(filepath);
-    printf("G3D: TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
+    g3d_log(G3D_LOG_DEBUG, "TIMING gltf %s total=%ums\n", filepath, (unsigned)(SDL_GetTicks() - t0));
+    /* Luces automaticas solo del escenario: un modelo con esqueleto (personaje, kart) brilla pero no alumbra. Sus LEDs, ojos o
+       pantallas daban una docena de luces fuertes pegadas al suelo que viajaban con el. Los escenarios con animaciones de nodos
+       (molinos, puertas) conservan sus farolas. auto_n = -1 es "ya calculado, ninguna". */
+    if (m && m->joint_count > 0)
+        for (uint32_t i = 0; i < m->mesh_count; i++) { m->meshes[i].auto_n = -1; m->meshes[i].auto_l = NULL; }
     /* Only static props are shared: an animated model keeps per-model playback
        state, so two instances would fight over it. Those load fresh each time. */
     if (m && m->animation_count == 0 && m->joint_count == 0 && g_gltf_shared_count < GLTF_SHARED_MAX) {
@@ -1011,7 +1118,7 @@ static Uint32 g_ph_last = 0;
 static void gltf_ph_reset(void) { g_ph_last = SDL_GetTicks(); }
 static void gltf_ph(const char *name) {
     Uint32 n = SDL_GetTicks();
-    printf("G3D: TIMING gltf.%s=%ums\n", name, (unsigned)(n - g_ph_last));
+    g3d_log(G3D_LOG_DEBUG, "TIMING gltf.%s=%ums\n", name, (unsigned)(n - g_ph_last));
     g_ph_last = n;
 }
 
@@ -1025,12 +1132,12 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
     cgltf_data *data = NULL;
 
     if (cgltf_parse_file(&options, filepath, &data) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF parse failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF parse failed: %s\n", filepath);
         return NULL;
     }
     gltf_ph("parse");
     if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF buffer load failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF buffer load failed: %s\n", filepath);
         cgltf_free(data);
         return NULL;
     }
@@ -1082,6 +1189,8 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         pf_build += g3d_prof_now() - z0;
         if (!sm)
             continue;
+        gltf_emissive(&data->materials[m], sm->emissive);
+        gltf_gloss(&data->materials[m], sm->gloss);
         meshes[sub] = *sm;           /* copy mesh struct into the array */
         free(sm);
         z0 = g3d_prof_now();
@@ -1104,7 +1213,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
     /* Un modelo cuyas UNICAS piezas cuelgan de un nodo animado (una caja que gira, una concha) no tiene mallas fijas: sub == 0 aqui, pero
        las piezas animadas se anaden mas abajo. Solo es un error si tampoco hay piezas animadas. */
     if (sub == 0 && anim_node_meshes == 0) {
-        fprintf(stderr, "G3D: glTF has no triangle geometry: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF has no triangle geometry: %s\n", filepath);
         free(anim_flag); free(meshes); free(textures); cgltf_free(data);
         return NULL;
     }
@@ -1129,7 +1238,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
            pool running dry, leaving thousands of chunks rendering untextured.
            A 32x32 grid over the model is already far finer than culling needs. */
         if (cell > 0.0f && diag > 0.0f && cell < diag / 32.0f) {
-            printf("G3D: chunk cell %.2f too small for a %.1f model: clamped to %.2f\n",
+            g3d_log(G3D_LOG_WARN, "chunk cell %.2f too small for a %.1f model: clamped to %.2f\n",
                    cell, diag, diag / 32.0f);
             cell = diag / 32.0f;
         }
@@ -1144,23 +1253,27 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
                medieval_house) were chunked into 6x6 pieces and each piece was
                uploaded separately, which dominated load time on PS5. */
             cell = (diag > 150.0f) ? (diag / 6.0f) : 0.0f;
+#ifdef __vita__
+            /* un mapa de kilometros (el del modo historia): trozos de 128 m, para que la niebla y la camara descarten */
+            if (diag > 1000.0f) cell = (diag / 32.0f > 128.0f) ? diag / 32.0f : 128.0f;
+#endif
         }
         if (cell > 0.0f) {
             chunk_model(&meshes, &textures, &sub, cell, &outline);
             /* The chunked arrays are sized exactly: make room for the animated
                node submeshes appended after the recenter. */
             if (anim_node_meshes > 0) {
-                meshes = (G3DMesh *)realloc(meshes, (size_t)(sub + anim_node_meshes) * sizeof(G3DMesh));
-                textures = (void **)realloc(textures, (size_t)(sub + anim_node_meshes) * sizeof(void *));
+                meshes = (G3DMesh *)G3D_XREALLOC(meshes, (size_t)(sub + anim_node_meshes) * sizeof(G3DMesh));
+                textures = (void **)G3D_XREALLOC(textures, (size_t)(sub + anim_node_meshes) * sizeof(void *));
                 if (outline) {
-                    outline = (unsigned char *)realloc(outline, (size_t)(sub + anim_node_meshes) + 1);
+                    outline = (unsigned char *)G3D_XREALLOC(outline, (size_t)(sub + anim_node_meshes) + 1);
                     if (outline) memset(outline + sub, 0, (size_t)anim_node_meshes + 1);
                 }
             }
         }
     }
 
-    printf("G3D: PROF gltf %s: build_submesh=%.1fms base_color_textures=%.1fms\n", filepath, pf_build, pf_tex);
+    g3d_log(G3D_LOG_DEBUG, "PROF gltf %s: build_submesh=%.1fms base_color_textures=%.1fms\n", filepath, pf_build, pf_tex);
     gltf_ph("submeshes_and_chunk");
     /* Center on X/Z, rest on Y=0, upload. Capture the offset so skinned models
        (whose bind_pos stays un-offset) can re-apply it after skinning. */
@@ -1192,6 +1305,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
         float M[16];
         cgltf_node_transform_world(node, M);   /* rest world transform */
         float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+        float *pp = (float *)malloc((size_t)sm->vertex_count * 3 * sizeof(float));   /* pose de reposo para la colision */
         for (uint32_t v = 0; v < sm->vertex_count; v++) {
             float *p = sm->vertices[v].position;
             float w[3] = {
@@ -1199,12 +1313,16 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
                 M[1]*p[0] + M[5]*p[1] + M[9]*p[2]  + M[13] + off[1],
                 M[2]*p[0] + M[6]*p[1] + M[10]*p[2] + M[14] + off[2],
             };
+            if (pp) { pp[v*3+0] = w[0]; pp[v*3+1] = w[1]; pp[v*3+2] = w[2]; }
             for (int k = 0; k < 3; k++) {
                 if (w[k] < mn[k]) mn[k] = w[k];
                 if (w[k] > mx[k]) mx[k] = w[k];
             }
         }
         for (int k = 0; k < 3; k++) { sm->aabb_min[k] = mn[k]; sm->aabb_max[k] = mx[k]; }
+        sm->phys_pos = pp;
+        gltf_emissive(mats_n[mi], sm->emissive);
+        gltf_gloss(mats_n[mi], sm->gloss);
         g3d_mesh_upload_gpu(sm);
         meshes[sub] = *sm;
         free(sm);
@@ -1217,6 +1335,7 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(textures); cgltf_free(data); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = textures;
@@ -1236,16 +1355,38 @@ G3DModel *g3d_gltf_load_impl_timed(const char *filepath) {
             g3d_model_rest_pose(model);
     }
 
-    printf("G3D: glTF loaded: %s (%d submeshes, images=%d materials=%d, h=%.2f, anims=%d, joints=%d)\n",
+    g3d_log(G3D_LOG_INFO, "glTF loaded: %s (%d submeshes, images=%d materials=%d, h=%.2f, anims=%d, joints=%d)\n",
            filepath, sub, (int)data->images_count, (int)data->materials_count,
            meshes[0].aabb_max[1] - meshes[0].aabb_min[1],
            model->animation_count, model->joint_count);
 
+    gltf_fire_points(data, model, off);
+
     gltf_ph("skeleton_and_nodes");
+    gltf_attach_auto_normals(model);
     g3d_texture_flush_pending();   /* GL handles for every texture queued above */
     gltf_ph("texture_flush");
     cgltf_free(data);
     return model;
+}
+
+/* Relieve automatico: a cada submalla con textura de color y sin normal map se le da
+   el generado desde esa textura (ver g3d_texture_auto_normal). Las de contorno y las
+   de agua (mesh_outline 1/2) se quedan lisas. Antes del flush: los normal maps se
+   suben en el mismo lote que el resto. */
+static void gltf_attach_auto_normals(G3DModel *model) {
+    if (!model || !model->mesh_textures || g3d_texture_auto_normal_get() <= 0.0f) return;
+    if (!model->mesh_normal) model->mesh_normal = (void **)calloc(model->mesh_count, sizeof(void *));
+    if (!model->mesh_normal) return;
+    int made = 0;
+    double t0 = g3d_prof_now();
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        if (model->mesh_normal[i] || !model->mesh_textures[i]) continue;
+        if (model->mesh_outline && model->mesh_outline[i]) continue;
+        model->mesh_normal[i] = g3d_texture_auto_normal((G3DTexture *)model->mesh_textures[i]);
+        if (model->mesh_normal[i]) made++;
+    }
+    g3d_log(G3D_LOG_DEBUG, "automatic relief: %d of %u submeshes (%.1f ms)\n", made, model->mesh_count, g3d_prof_now() - t0);
 }
 
 /* Fracture loader: one submesh PER NODE (not per material), so a pre-fractured
@@ -1262,11 +1403,11 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     cgltf_data *data = NULL;
 
     if (cgltf_parse_file(&options, filepath, &data) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF parse failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF parse failed: %s\n", filepath);
         return NULL;
     }
     if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
-        fprintf(stderr, "G3D: glTF buffer load failed: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF buffer load failed: %s\n", filepath);
         cgltf_free(data);
         return NULL;
     }
@@ -1305,7 +1446,7 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
     free(mat_tex);
 
     if (sub == 0) {
-        fprintf(stderr, "G3D: glTF (fractured) has no triangle geometry: %s\n", filepath);
+        g3d_log(G3D_LOG_ERROR, "glTF (fractured) has no triangle geometry: %s\n", filepath);
         free(meshes); free(textures); cgltf_free(data);
         return NULL;
     }
@@ -1317,15 +1458,17 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     if (!model) { free(meshes); free(textures); cgltf_free(data); return NULL; }
+    g3d_handle_add(G3D_HT_G3DModel, model);
     model->meshes = meshes;
     model->mesh_count = (uint32_t)sub;
     model->mesh_textures = textures;
     model->albedo_texture = textures[0];
     strncpy(model->filepath, filepath, sizeof(model->filepath) - 1);
 
-    printf("G3D: glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
+    g3d_log(G3D_LOG_INFO, "glTF loaded (fractured): %s (%d chunks, materials=%d)\n",
            filepath, sub, mc);
 
+    gltf_attach_auto_normals(model);
     g3d_texture_flush_pending();   /* GL handles for every texture queued above */
     cgltf_free(data);
     return model;
@@ -1334,9 +1477,49 @@ G3DModel *g3d_gltf_load_fractured(const char *filepath) {
 
 G3DModel *g3d_gltf_load_shared(const char *filepath) { return g3d_gltf_load(filepath); }
 
+/* Libera un modelo ENTERO (mallas y texturas), para las consolas donde los circuitos no caben todos a la vez. Antes hay que
+   haber destruido la escena que lo usa y su colision, y no puede haber otra copia cargada del mismo fichero (comparten
+   texturas). */
+void g3d_gltf_unload(G3DModel *model) {
+    if (!model) return;
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+#endif
+    /* fuera de la cache de modelos compartidos: si no, la siguiente carga devolveria este puntero ya liberado */
+    for (int i = g_gltf_shared_count - 1; i >= 0; i--)
+        if (g_gltf_shared[i].model == model) g_gltf_shared[i] = g_gltf_shared[--g_gltf_shared_count];
+    for (uint32_t i = 0; i < model->mesh_count; i++) g3d_mesh_release(&model->meshes[i]);
+    free(model->meshes); model->meshes = NULL; model->mesh_count = 0;
+    char marca[300];
+    snprintf(marca, sizeof(marca), "|%s|", model->filepath);
+    int n = 0;
+    for (int i = 0; i < g_gltf_tex_cache_count; i++) {
+        if (model->filepath[0] && strstr(g_gltf_tex_cache[i].key, marca)) g3d_texture_free(g_gltf_tex_cache[i].tex);
+        else { if (n != i) g_gltf_tex_cache[n] = g_gltf_tex_cache[i]; n++; }
+    }
+    g3d_log(G3D_LOG_DEBUG, "model freed: %s (%d textures)\n", model->filepath, g_gltf_tex_cache_count - n);
+    g_gltf_tex_cache_count = n;
+    free(model->mesh_textures); free(model->mesh_outline); free(model->mesh_normal); free(model->mesh_height);
+    if (model->mesh_splat) {                         /* los juegos de capas se comparten: liberar cada uno una vez */
+        for (uint32_t i = 0; i < model->mesh_count; i++) {
+            void *sp = model->mesh_splat[i]; if (!sp) continue;
+            for (uint32_t k = i; k < model->mesh_count; k++) if (model->mesh_splat[k] == sp) model->mesh_splat[k] = NULL;
+            free(sp);
+        }
+        free(model->mesh_splat); model->mesh_splat = NULL;
+    } free(model->mesh_parallax);
+    free(model->mesh_metallic); free(model->mesh_roughness); free(model->submesh_water);
+    g3d_gltf_free(model);
+}
+
 void g3d_gltf_free(G3DModel *model) {
     if (!model)
         return;
+    g3d_handle_del(model);
+#ifdef __vita__
+    {   extern void g3d_skin_terminar(void); g3d_skin_terminar(); }
+#endif
+    if (model->spawn_lod) { g3d_mesh_free(model->spawn_lod); model->spawn_lod = NULL; }
     /* Animation channels */
     for (int a = 0; a < model->animation_count; a++) {
         G3DAnimation *A = &model->animations[a];
@@ -1352,6 +1535,7 @@ void g3d_gltf_free(G3DModel *model) {
     free(model->node_base_t); free(model->node_base_r); free(model->node_base_s);
     free(model->node_cur_t); free(model->node_cur_r); free(model->node_cur_s);
     free(model->node_global);
+    if (model->node_name) { for (int i = 0; i < model->node_count; i++) free(model->node_name[i]); free(model->node_name); }
     free(model->joint_node); free(model->inverse_bind); free(model->joint_matrix);
     if (model->meshes)
         g3d_mesh_free(model->meshes);

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /*
  * libmod_3d_glcaps.c - Runtime GL capability detection and quality tiers
  *
@@ -7,8 +8,11 @@
  */
 
 #include "libmod_3d_glcaps.h"
+#include "libmod_3d_log.h"
+#include "libmod_3d_rhi.h"
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 
 #ifdef VITA
 #include "libmod_ray_vita_gl.h"
@@ -152,6 +156,9 @@ static void glcaps_detect(void) {
         g_caps.npot            = (v >= 200);
     }
 
+    /* pruebas: G3D_GL_SIN_COMPUTE=1 deja el GL de escritorio como WebGL2 (sin compute ni teselacion: tier MID) */
+    if (getenv("G3D_GL_SIN_COMPUTE")) { g_caps.compute = 0; g_caps.tessellation = 0; g_caps.geometry_shader = 0; }
+
     /* Compute needs image load/store to write its results anywhere useful. */
     if (g_caps.compute && v < 403 && !g_caps.es && !gl_has_ext("GL_ARB_shader_image_load_store"))
         g_caps.compute = 0;
@@ -189,13 +196,56 @@ static void glcaps_detect(void) {
     g_caps_valid = 1;
 }
 
+/* Backend Vulkan: las capacidades no se leen de GL (no hay contexto). Tier MID mientras compute/teselacion no esten en el
+   backend (el agua y demas usan sus rutas sin compute). */
+void g3d_glcaps_set_vulkan(const char *device_name, int compute, int tessellation) {
+    memset(&g_caps, 0, sizeof(g_caps));
+    g_caps.major = 4; g_caps.minor = 6; g_caps.compute = compute; g_caps.tessellation = tessellation;
+    g_caps.float_textures = g_caps.float_render = g_caps.texture_float_linear = g_caps.instancing = g_caps.depth_texture = g_caps.texture_array = g_caps.npot = 1;
+    g_caps.max_texture_size = 16384; g_caps.max_color_attachments = 8; g_caps.max_compute_work_group_invocations = compute ? 1024 : 0;
+    g_caps.native_tier = g_caps.tier = compute ? G3D_TIER_ULTRA : tessellation ? G3D_TIER_HIGH : G3D_TIER_MID;
+    if (g_max_tier >= 0 && g_caps.tier > g_max_tier) g_caps.tier = g_max_tier;
+    g_caps.vendor = "Vulkan"; g_caps.renderer = device_name; g_caps.version_string = "Vulkan 1.3";
+    g_caps_valid = 1;
+}
+
+/* Con el backend Vulkan (lo elige libbggfx al abrir la pantalla) no hay contexto GL que consultar. */
+static int caps_vulkan(void) {
+    if (rhi_backend_current() != RHI_BACKEND_VULKAN) return 0;
+#ifdef G3D_HAVE_VULKAN
+    if (!g_caps_valid || strcmp(g_caps.vendor ? g_caps.vendor : "", "Vulkan")) g3d_glcaps_set_vulkan(rhi_vk_device_name(), rhi_vk_has_compute(), rhi_vk_has_tessellation());
+#endif
+    return 1;
+}
+
 const G3DGLCaps *g3d_glcaps(void) {
+    if (caps_vulkan()) return &g_caps;
     if (!g_caps_valid) glcaps_detect();
     return &g_caps;
 }
 
+/* 1 = grafica integrada (o por software): la que comparte la memoria con el procesador y rinde una fraccion de una
+   dedicada. Vulkan lo dice; con OpenGL (y WebGL) se deduce del nombre. Sirve para elegir una calidad baja de entrada. */
+int g3d_gpu_is_integrated(void) {
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) {
+        int t = rhi_vk_device_type();
+        if (t >= 0) return t == 1 || t == 4;
+    }
+#endif
+    const G3DGLCaps *c = g3d_glcaps();
+    char n[256] = ""; const char *r = c && c->renderer ? c->renderer : "";
+    size_t i = 0; for (; r[i] && i < sizeof(n) - 1; i++) n[i] = (char)tolower((unsigned char)r[i]); n[i] = 0;
+    static const char *integ[] = { "intel", "llvmpipe", "lavapipe", "softpipe", "swiftshader", "software", "mali", "adreno",
+        "powervr", "videocore", "apple", "radeon(tm) graphics", "radeon graphics", "radeon vega", "vega 3", "vega 6", "vega 8",
+        "vega 10", "vega 11", "radeon 610m", "radeon 660m", "radeon 680m", "radeon 760m", "radeon 780m", "radeon 880m", "radeon 890m", NULL };
+    for (int k = 0; integ[k]; k++) if (strstr(n, integ[k]) && !strstr(n, "arc")) return 1;   /* Intel Arc es dedicada */
+    return 0;
+}
+
 void g3d_glcaps_refresh(void) {
     g_caps_valid = 0;
+    if (caps_vulkan()) return;
     glcaps_detect();
 }
 
@@ -222,9 +272,9 @@ const char *g3d_tier_name(int tier) {
 
 void g3d_glcaps_print(void) {
     const G3DGLCaps *c = g3d_glcaps();
-    printf("G3D: GL %d.%d%s | %s | %s\n", c->major, c->minor,
+    g3d_log(G3D_LOG_INFO, "GL %d.%d%s | %s | %s\n", c->major, c->minor,
            c->es ? " ES" : "", c->renderer, c->vendor);
-    printf("G3D: tier=%s (hardware=%s)%s  compute=%d tess=%d floatRT=%d depthTex=%d\n",
+    g3d_log(G3D_LOG_INFO, "tier=%s (hardware=%s)%s  compute=%d tess=%d floatRT=%d depthTex=%d\n",
            g3d_tier_name(c->tier), g3d_tier_name(c->native_tier),
            (c->tier != c->native_tier) ? " [capped]" : "",
            c->compute, c->tessellation, c->float_render, c->depth_texture);

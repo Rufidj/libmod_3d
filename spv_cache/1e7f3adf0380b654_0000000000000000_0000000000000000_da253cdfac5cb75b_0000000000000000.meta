@@ -1,0 +1,4 @@
+block 16
+u uDirX float 0 0 0
+u uDirY float 0 4 0
+s uTex sampler2D 0 0

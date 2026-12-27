@@ -7,6 +7,7 @@
  */
 
 #include "libmod_3d_occlusion.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_shader.h"
@@ -27,8 +28,12 @@ int g3d_occlusion_enabled(void) { return g_enabled; }
 void g3d_occlusion_set_enabled(int enable) { g_enabled = enable ? 1 : 0; }
 unsigned int g3d_occlusion_culled(void) { return g_culled; }
 
+/* Las consultas de oclusion son de OpenGL: con Vulkan no hay (en Windows el contexto GL de apoyo las contestaria con 0
+   muestras, porque ahi no se dibuja nada, y escondia el suelo y los karts). */
+static int occ_gl(void) { return rhi_backend_current() == RHI_BACKEND_GL; }
+
 int g3d_occlusion_visible(G3DEntity *entity) {
-    if (!g_enabled || !entity)
+    if (!g_enabled || !entity || !occ_gl())
         return 1;
     return entity->occ_visible;
 }
@@ -36,7 +41,7 @@ int g3d_occlusion_visible(G3DEntity *entity) {
 #ifndef VITA
 
 static G3DShaderProgram *g_sh = NULL;
-static unsigned int g_vao = 0, g_vbo = 0, g_ebo = 0;
+static rhi_geometry *g_geo = NULL; static rhi_buffer *g_rvb = NULL, *g_rib = NULL;
 static int g_init = 0;
 
 static const char *VS_BOX =
@@ -66,29 +71,26 @@ static int occ_init(void) {
         return 1;
     g_sh = g3d_shader_create(VS_BOX, FS_BOX);
     if (!g_sh) {
-        fprintf(stderr, "G3D: occlusion shader failed\n");
+        g3d_log(G3D_LOG_ERROR, "occlusion shader failed\n");
         g_enabled = 0;
         return 0;
     }
-    glGenVertexArrays(1, &g_vao);
-    glGenBuffers(1, &g_vbo);
-    glGenBuffers(1, &g_ebo);
-    glBindVertexArray(g_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(CUBE_V), CUBE_V, GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(CUBE_I), CUBE_I, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-    glBindVertexArray(0);
+    {
+        rhi_vertex_layout lay = {0};
+        lay.stride = 3 * sizeof(float); lay.attr_count = 1;
+        lay.attrs[0].location = 0; lay.attrs[0].components = 3; lay.attrs[0].type = RHI_ATTR_FLOAT;
+        g_rvb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, sizeof(CUBE_V), CUBE_V);
+        g_rib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, sizeof(CUBE_I), CUBE_I);
+        g_geo = rhi_geometry_create(&lay, g_rvb, g_rib, RHI_INDEX_U32);
+    }
     g_init = 1;
-    printf("G3D: occlusion culling ready (GL occlusion queries, 1-frame latency)\n");
+    g3d_log(G3D_LOG_INFO, "occlusion culling ready (GL occlusion queries, 1-frame latency)\n");
     return 1;
 }
 
 void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int flip_y) {
     g_culled = 0;
-    if (!g_enabled || !camera || !entities || entity_count <= 0)
+    if (!g_enabled || !camera || !entities || entity_count <= 0 || !occ_gl())
         return;
     if (!occ_init())
         return;
@@ -106,23 +108,47 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
     /* Test against the opaque depth without touching colour or depth. Culling
        off so the box still rasterises when seen from inside. */
     g3d_shader_use(g_sh);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
-    glBindVertexArray(g_vao);
+    rhi_set_depth_test(1);
+    rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+    rhi_set_depth_write(0);
+    rhi_set_color_write(0);
+    rhi_set_cull(RHI_CULL_NONE);
+    rhi_set_blend(RHI_BLEND_NONE);
 
     /* A box closer than this to the camera can be clipped by the near plane,
        which would return zero samples and wrongly hide it. */
     float margin = camera->near_plane * 4.0f + 0.5f;
 
-    for (int i = 0; i < entity_count; i++) {
+#ifdef __EMSCRIPTEN__
+    /* WebGL: cada beginQuery/endQuery/getQueryParameter pasa por JS y por el proceso de la GPU. Se reparte: cada fotograma
+       se lanzan como mucho OCC_WEB_BUDGET consultas, empezando donde lo dejo el anterior; el resto guarda su ultima respuesta. */
+    enum { OCC_WEB_BUDGET = 48 };
+    static int s_start = 0;
+    int budget = OCC_WEB_BUDGET, start = entity_count ? s_start % entity_count : 0, last = start;
+#endif
+    for (int j = 0; j < entity_count; j++) {
+#ifdef __EMSCRIPTEN__
+        int i = (start + j) % entity_count;
+#else
+        int i = j;
+#endif
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
+#ifdef __EMSCRIPTEN__
+        {   /* Lo que se mueve (coches) no se oculta: con el reparto tardaria en volver a consultarse y saldria de golpe de
+               detras de una loma. Son pocos y dibujarlos siempre es barato. Las consultas se reparten solo para lo quieto
+               (consultar siempre todo lo oculto eran 1000-2000 consultas por fotograma: la web iba lentisima). */
+            Mat4 w_ = g3d_entity_impl_get_world_matrix(entities[i]);
+            float dx_ = w_.m[12] - e->occ_lastpos[0], dy_ = w_.m[13] - e->occ_lastpos[1], dz_ = w_.m[14] - e->occ_lastpos[2];
+            e->occ_lastpos[0] = w_.m[12]; e->occ_lastpos[1] = w_.m[13]; e->occ_lastpos[2] = w_.m[14];
+            if (dx_ * dx_ + dy_ * dy_ + dz_ * dz_ > 1e-4f) e->occ_moving = 60;
+            else if (e->occ_moving > 0) e->occ_moving--;
+            if (e->occ_moving > 0) { e->occ_visible = 1; e->occ_pending = 0; continue; }   /* la respuesta en vuelo es de otro sitio */
+        }
+        if (budget <= 0) { if (!e->occ_visible) g_culled++; continue; }
+#endif
 
         /* Collect the previous frame's answer. Never block: if the GPU hasn't
            finished, keep the old state and try again next frame. */
@@ -188,23 +214,27 @@ void g3d_occlusion_pass(G3DCamera *camera, int *entities, int entity_count, int 
         g3d_shader_set_mat4(g_sh, "uMVP", mat4_multiply(viewproj, model));
 
         glBeginQuery(GL_ANY_SAMPLES_PASSED, e->occ_query);
-        glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0);
+        rhi_draw_indexed(g_geo, RHI_TOPO_TRIANGLES, 36, 0);
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         e->occ_pending = 1;
+#ifdef __EMSCRIPTEN__
+        budget--; last = i + 1;
+#endif
     }
+#ifdef __EMSCRIPTEN__
+    s_start = budget <= 0 ? last : 0;
+#endif
 
-    glBindVertexArray(0);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glDepthMask(GL_TRUE);
+    rhi_geometry_unbind();
+    rhi_set_color_write(1);
+    rhi_set_depth_write(1);
 }
 
 void g3d_occlusion_shutdown(void) {
     if (!g_init)
         return;
     if (g_sh) g3d_shader_free(g_sh);
-    glDeleteVertexArrays(1, &g_vao);
-    glDeleteBuffers(1, &g_vbo);
-    glDeleteBuffers(1, &g_ebo);
+    rhi_geometry_destroy(g_geo); rhi_buffer_destroy(g_rvb); rhi_buffer_destroy(g_rib); g_geo = NULL; g_rvb = g_rib = NULL;
     g_sh = NULL;
     g_init = 0;
 }

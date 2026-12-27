@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_instance.h"
+#include "libmod_3d_log.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_mesh.h"
@@ -48,8 +49,10 @@ static const char *inst_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + wp.x * 0.25 + wp.z * 0.25)\n"
-    "               * uWind * max(position.y, 0.0) * 0.04;\n"
+    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
+       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
+    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway;\n"
     "    wp.z += sway * 0.5;\n"
     "    gl_Position = uProjection * uView * wp;\n"
@@ -73,6 +76,7 @@ static const char *inst_frag =
     "uniform mat4 uLightSpace2;\n"
     "uniform int uHasShadow;\n"
     "uniform int uAlphaCut;\n"       /* 1 = alpha-test (foliage); 0 = solid (creatures) */
+    "uniform float uSnow;\n"         /* nieve cuajada (G3D_WEATHER_SNOW), solo en las que no tienen esqueleto */
     "out vec4 FragColor;\n"
     "float pcfA(vec2 uv, float cur, float bias) {\n"
     "    float sh = 0.0;\n"
@@ -94,13 +98,16 @@ static const char *inst_frag =
     "    vec3 f = l2.xyz / l2.w * 0.5 + 0.5;\n"
     "    float ef = max(abs(f.x - 0.5), abs(f.y - 0.5)) * 2.0;\n"
     "    float sF = 0.0;\n"
-    "    if (ef < 0.97 && f.z <= 1.0) sF = pcfA(vec2(2.0/3.0 + f.x / 3.0, f.y * 0.5), f.z, 0.006);\n"
+    "    if (ef < 0.97 && f.z <= 1.0) sF = pcfA(vec2(2.0/3.0 + f.x / 3.0, f.y * 0.5), f.z, 0.0024);\n"
     "    sF *= 1.0 - smoothstep(0.78, 0.96, ef);\n"
     "    return mix(sN, sF, smoothstep(0.80, 0.96, en));\n"
     "}\n"
     "void main() {\n"
     "    vec3 albedo = uHasTex == 1 ? texture(uTex, vUV).rgb : vec3(0.4, 0.6, 0.3);\n"
     "    if (uAlphaCut == 1 && uHasTex == 1 && texture(uTex, vUV).a < 0.5) discard;\n"  /* alpha-cut leaves only */
+    "    if (uSnow > 0.001) { float up = smoothstep(0.25, 0.85, normalize(vN).y);\n"
+    "        float n = fract(sin(dot(floor(vWP.xz * 1.7), vec2(12.9898, 78.233))) * 43758.5453);\n"
+    "        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), up * clamp(uSnow * 1.3 - n * 0.35, 0.0, 1.0)); }\n"
     "    float d = max(dot(normalize(vN), normalize(-uLightDir)), 0.0);\n"
     "    float sh = shadowAt();\n"
     "    vec3 col = albedo * (uAmbient + uLightColor * d * (1.0 - sh * 0.7));\n"
@@ -121,8 +128,10 @@ static const char *inst_depth_vert =
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + wp.x * 0.25 + wp.z * 0.25)\n"
-    "               * uWind * max(position.y, 0.0) * 0.04;\n"
+    /* altura sobre la base de la instancia en metros del mundo (no en unidades del modelo: un arbol modelado a 1000
+       unidades se balanceaba metros) y fase por instancia (por vertice, la copa ondulaba a destiempo) */
+    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
+    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
     "    wp.x += sway; wp.z += sway * 0.5;\n"
     "    gl_Position = uLightSpace * wp;\n"
     "}\n";
@@ -134,7 +143,7 @@ static const char *inst_depth_frag =
    per-instance matrix in 3..6, bone matrices in uBones). Reuses inst_frag. ---- */
 /* PS5's GL caps a vertex shader at 1024 default-uniform components (256 vec4);
    uBones is mat4[N] = 4N vec4, so it must stay well under that there. */
-#ifdef __PROSPERO__
+#if defined(__PROSPERO__) || defined(G3D_PS5_SHADERS)
 #define INST_MAX_BONES 60
 #else
 #define INST_MAX_BONES 100
@@ -201,9 +210,10 @@ typedef struct {
     float *mats;            /* count*16 instance model matrices */
     int count, cap;
     float wind;
+    float lod_dist;           /* G3D_INSTANCES_SET_LOD: malla simplificada desde aqui (0 = la global de G3D_SET_LOD) */
     float max_dist;
-    unsigned int vao, inst_vbo;       /* camera pass: VAO + visible matrices */
-    unsigned int vao_shadow, all_vbo; /* shadow pass: VAO + ALL matrices */
+    rhi_geometry *vao; rhi_buffer *inst_vbo;       /* camera pass: geometria + matrices visibles */
+    rhi_geometry *vao_shadow; rhi_buffer *all_vbo; /* shadow pass: geometria + TODAS las matrices */
     int gpu_cap;            /* allocated visible VBO capacity (matrices) */
     int all_uploaded;       /* matrices currently in all_vbo */
     int dirty;              /* mats changed since last all_vbo upload */
@@ -212,10 +222,10 @@ typedef struct {
     /* GPU skinning */
     int skinned;            /* 1 = skin on the GPU using skin_model's bones */
     G3DModel *skin_model;   /* bone matrix source (whole model, shared submeshes) */
-    unsigned int skin_vbo;  /* bind pose + normal + uv + joints + weights (interleaved) */
+    rhi_buffer *skin_vbo;   /* bind pose + normal + uv + joints + weights (interleaved) */
     /* Automatic LOD: an auto-decimated static mesh drawn for far instances */
     G3DMesh *lod_mesh;
-    unsigned int lod_vao, lod_inst_vbo;
+    rhi_geometry *lod_vao; rhi_buffer *lod_inst_vbo;
     int lod_gpu_cap;
     float *lod_visible;     /* far matrices this frame */
     int vis_count, visf_count;   /* lo que sobrevivio al recorte este frame */
@@ -235,6 +245,15 @@ typedef struct {
        trabajo. Con esto, las piezas 2..N reutilizan lo que calculo la primera.
        -1 = este grupo se recorta a si mismo. */
     int cull_src;
+    /* PASADA DE SOMBRAS recortada: solo las instancias que caen dentro de la
+       cascada, y las lejanas con la malla de bajo poligono. Antes se dibujaban
+       TODAS con la malla completa en cada cascada: 1877 arboles de 125.000
+       triangulos = 470 millones de triangulos por fotograma solo en sombras. */
+    float *sh_near, *sh_far, *sh_ffar; int sh_cap;
+    /* un juego de buferes por cascada: rellenar el mismo dos veces en un fotograma obliga a Vulkan a reservar memoria nueva
+       (la GPU aun lee la copia anterior): ~150 us por dibujado, 5-6 ms en un bosque */
+    rhi_geometry *vao_sh[2], *vao_shf[2], *vao_shff[2]; rhi_buffer *sh_vbo[2], *shf_vbo[2], *shff_vbo[2];
+    G3DMesh *sh_lod;          /* solo para sombras lejanas: mucho mas tosca que lod_mesh (es nuestra: se libera aqui) */
 } Group;
 
 static struct {
@@ -253,63 +272,55 @@ static float g_lod_dist = 0.0f;
 void g3d_instances_set_lod_distance(float d) { g_lod_dist = (d > 0.0f) ? d : 0.0f; }
 float g3d_instances_get_lod_distance(void) { return g_lod_dist; }
 
+/* Vulkan: las instancias visibles se reescriben enteras cada fotograma. Con update, el backend copiaba antes el bufer
+   viejo entero (para conservar lo que no se escribe) leyendo de memoria mapeada de la grafica, lentisima de leer desde
+   el procesador: varios ms en un bosque. Respecify lo cambia por la otra copia sin conservar nada. */
+static int inst_orphan(void) { return rhi_backend_current() == RHI_BACKEND_VULKAN; }
+
 static int inst_init(void) {
     if (g_inst.initialized) return 1;
 #ifndef VITA
     g_inst.shader = g3d_shader_create(inst_vert, inst_frag);
-    if (!g_inst.shader) { fprintf(stderr, "G3D: instance shader failed\n"); return 0; }
+    if (!g_inst.shader) { g3d_log(G3D_LOG_ERROR, "instance shader failed\n"); return 0; }
     g_inst.depth_shader = g3d_shader_create(inst_depth_vert, inst_depth_frag);
-    if (!g_inst.depth_shader) { fprintf(stderr, "G3D: instance depth shader failed\n"); return 0; }
+    if (!g_inst.depth_shader) { g3d_log(G3D_LOG_ERROR, "instance depth shader failed\n"); return 0; }
     g_inst.skin_shader = g3d_shader_create(inst_skin_vert, inst_frag);
-    if (!g_inst.skin_shader) { fprintf(stderr, "G3D: instance skin shader failed\n"); return 0; }
+    if (!g_inst.skin_shader) { g3d_log(G3D_LOG_ERROR, "instance skin shader failed\n"); return 0; }
     g_inst.skin_depth_shader = g3d_shader_create(inst_skin_depth_vert, inst_depth_frag);
-    if (!g_inst.skin_depth_shader) { fprintf(stderr, "G3D: instance skin depth shader failed\n"); return 0; }
+    if (!g_inst.skin_depth_shader) { g3d_log(G3D_LOG_ERROR, "instance skin depth shader failed\n"); return 0; }
 #endif
     g_inst.initialized = 1;
     return 1;
 }
 
 #ifndef VITA
+/* Layouts: malla G3DVertex (attribs 0-2, 32 bytes), matrices por instancia (attribs 3-6, 64 bytes, divisor 1) y la malla de
+   skinning intercalada (pos, normal, uv, joints, weights: attribs 0,1,2,7,8, 64 bytes). */
+static const rhi_vertex_layout LAY_MESH = { 32, 3, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 } }, 0 };
+static const rhi_vertex_layout LAY_MESH_POS = { 32, 1, { { 0, 3, RHI_ATTR_FLOAT, 0, 0 } }, 0 };
+static const rhi_vertex_layout LAY_INST = { 64, 4, {
+    { 3, 4, RHI_ATTR_FLOAT, 0, 0 }, { 4, 4, RHI_ATTR_FLOAT, 0, 16 }, { 5, 4, RHI_ATTR_FLOAT, 0, 32 }, { 6, 4, RHI_ATTR_FLOAT, 0, 48 } }, 1 };
+static const rhi_vertex_layout LAY_SKIN = { 64, 5, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 1, 3, RHI_ATTR_FLOAT, 0, 12 }, { 2, 2, RHI_ATTR_FLOAT, 0, 24 },
+    { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+static const rhi_vertex_layout LAY_SKIN_SHADOW = { 64, 3, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, 0 }, { 7, 4, RHI_ATTR_FLOAT, 0, 32 }, { 8, 4, RHI_ATTR_FLOAT, 0, 48 } }, 0 };
+
+static rhi_geometry *inst_geometry(const rhi_vertex_layout *mesh_layout, rhi_buffer *mesh_vb, rhi_buffer *inst_vb, rhi_buffer *ib) {
+    rhi_vertex_layout l[2] = { *mesh_layout, LAY_INST };
+    rhi_buffer *v[2] = { mesh_vb, inst_vb };
+    return rhi_geometry_create_multi(l, v, 2, ib, RHI_INDEX_U32);
+}
+
 /* Build the group VAO: mesh vertex buffer (attribs 0-2) + per-instance matrix
    buffer (attribs 3-6, divisor 1) + mesh index buffer. */
 static void build_vao(Group *gr) {
-    glGenVertexArrays(1, &gr->vao);
-    glGenBuffers(1, &gr->inst_vbo);
-    glBindVertexArray(gr->vao);
-
-    glBindBuffer(GL_ARRAY_BUFFER, gr->mesh->vbo);   /* G3DVertex: 32-byte stride */
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void *)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void *)12);
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void *)24);
-
-    glBindBuffer(GL_ARRAY_BUFFER, gr->inst_vbo);
-    for (int i = 0; i < 4; i++) {
-        glEnableVertexAttribArray(3 + i);
-        glVertexAttribPointer(3 + i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16));
-        glVertexAttribDivisor(3 + i, 1);
-    }
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gr->mesh->ebo);
-    glBindVertexArray(0);
-
+    gr->inst_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+    gr->vao = inst_geometry(&LAY_MESH, gr->mesh->rhi_vb, gr->inst_vbo, gr->mesh->rhi_ib);
     /* Shadow VAO: same mesh + ALL instance matrices buffer */
-    glGenVertexArrays(1, &gr->vao_shadow);
-    glGenBuffers(1, &gr->all_vbo);
-    glBindVertexArray(gr->vao_shadow);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->mesh->vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void *)0);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->all_vbo);
-    for (int i = 0; i < 4; i++) {
-        glEnableVertexAttribArray(3 + i);
-        glVertexAttribPointer(3 + i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16));
-        glVertexAttribDivisor(3 + i, 1);
-    }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gr->mesh->ebo);
-    glBindVertexArray(0);
+    gr->all_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, 0, NULL);
+    gr->vao_shadow = inst_geometry(&LAY_MESH_POS, gr->mesh->rhi_vb, gr->all_vbo, gr->mesh->rhi_ib);
 }
 
 /* Build a GPU-skinning group VAO: bind pose + normal + uv + joints + weights
@@ -329,38 +340,15 @@ static void build_vao_skinned(Group *gr) {
         o[12]=m->vweights[v*4+0]; o[13]=m->vweights[v*4+1];
         o[14]=m->vweights[v*4+2]; o[15]=m->vweights[v*4+3];
     }
-    glGenBuffers(1, &gr->skin_vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->skin_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (size_t)vc * 16 * sizeof(float), buf, GL_STATIC_DRAW);
+    gr->skin_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)vc * 16 * sizeof(float), buf);
     free(buf);
 
     /* camera VAO */
-    glGenVertexArrays(1, &gr->vao);
-    glGenBuffers(1, &gr->inst_vbo);
-    glBindVertexArray(gr->vao);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->skin_vbo);   /* stride 16 floats = 64 bytes */
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,64,(void*)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,64,(void*)12);
-    glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,64,(void*)24);
-    glEnableVertexAttribArray(7); glVertexAttribPointer(7,4,GL_FLOAT,GL_FALSE,64,(void*)32);
-    glEnableVertexAttribArray(8); glVertexAttribPointer(8,4,GL_FLOAT,GL_FALSE,64,(void*)48);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->inst_vbo);
-    for (int i=0;i<4;i++){ glEnableVertexAttribArray(3+i); glVertexAttribPointer(3+i,4,GL_FLOAT,GL_FALSE,64,(void*)(intptr_t)(i*16)); glVertexAttribDivisor(3+i,1); }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m->ebo);
-    glBindVertexArray(0);
-
+    gr->inst_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+    gr->vao = inst_geometry(&LAY_SKIN, gr->skin_vbo, gr->inst_vbo, m->rhi_ib);
     /* shadow VAO (pos + joints + weights + all-instance matrices) */
-    glGenVertexArrays(1, &gr->vao_shadow);
-    glGenBuffers(1, &gr->all_vbo);
-    glBindVertexArray(gr->vao_shadow);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->skin_vbo);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,64,(void*)0);
-    glEnableVertexAttribArray(7); glVertexAttribPointer(7,4,GL_FLOAT,GL_FALSE,64,(void*)32);
-    glEnableVertexAttribArray(8); glVertexAttribPointer(8,4,GL_FLOAT,GL_FALSE,64,(void*)48);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->all_vbo);
-    for (int i=0;i<4;i++){ glEnableVertexAttribArray(3+i); glVertexAttribPointer(3+i,4,GL_FLOAT,GL_FALSE,64,(void*)(intptr_t)(i*16)); glVertexAttribDivisor(3+i,1); }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m->ebo);
-    glBindVertexArray(0);
+    gr->all_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, 0, NULL);
+    gr->vao_shadow = inst_geometry(&LAY_SKIN_SHADOW, gr->skin_vbo, gr->all_vbo, m->rhi_ib);
 }
 
 /* Auto-generate the group's low-poly LOD: a decimated STATIC copy of the mesh
@@ -370,24 +358,36 @@ static void group_build_lod(Group *gr) {
     gr->lod_mesh = g3d_mesh_simplify(gr->mesh, 12);
     if (!gr->lod_mesh) return;
     gr->lod_visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
-    glGenVertexArrays(1, &gr->lod_vao);
-    glGenBuffers(1, &gr->lod_inst_vbo);
-    glBindVertexArray(gr->lod_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->lod_mesh->vbo);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,32,(void*)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,32,(void*)12);
-    glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,32,(void*)24);
-    glBindBuffer(GL_ARRAY_BUFFER, gr->lod_inst_vbo);
-    for (int i=0;i<4;i++){ glEnableVertexAttribArray(3+i); glVertexAttribPointer(3+i,4,GL_FLOAT,GL_FALSE,64,(void*)(intptr_t)(i*16)); glVertexAttribDivisor(3+i,1); }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gr->lod_mesh->ebo);
-    glBindVertexArray(0);
+    gr->lod_inst_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+    gr->lod_vao = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->lod_inst_vbo, gr->lod_mesh->rhi_ib);
+}
+
+/* Libera todo lo del grupo en la GPU (las mallas, de las que cuelgan las geometrias, no son suyas). */
+static void group_free_gpu(Group *gr) {
+    rhi_geometry_destroy(gr->vao);        gr->vao = NULL;
+    rhi_geometry_destroy(gr->vao_shadow); gr->vao_shadow = NULL;
+    for (int c = 0; c < 2; c++) {
+        rhi_geometry_destroy(gr->vao_sh[c]);   gr->vao_sh[c] = NULL;
+        rhi_geometry_destroy(gr->vao_shf[c]);  gr->vao_shf[c] = NULL;
+        rhi_geometry_destroy(gr->vao_shff[c]); gr->vao_shff[c] = NULL;
+        rhi_buffer_destroy(gr->sh_vbo[c]);     gr->sh_vbo[c] = NULL;
+        rhi_buffer_destroy(gr->shf_vbo[c]);    gr->shf_vbo[c] = NULL;
+        rhi_buffer_destroy(gr->shff_vbo[c]);   gr->shff_vbo[c] = NULL;
+    }
+    rhi_geometry_destroy(gr->lod_vao);    gr->lod_vao = NULL;
+    rhi_buffer_destroy(gr->inst_vbo);     gr->inst_vbo = NULL;
+    rhi_buffer_destroy(gr->all_vbo);      gr->all_vbo = NULL;
+    rhi_buffer_destroy(gr->skin_vbo);     gr->skin_vbo = NULL;
+    rhi_buffer_destroy(gr->lod_inst_vbo); gr->lod_inst_vbo = NULL;
+    if (gr->sh_lod) { g3d_mesh_free(gr->sh_lod); gr->sh_lod = NULL; }
+    free(gr->sh_near); free(gr->sh_far); free(gr->sh_ffar); gr->sh_near = gr->sh_far = gr->sh_ffar = NULL; gr->sh_cap = 0;
+    gr->gpu_cap = gr->lod_gpu_cap = 0; gr->all_uploaded = 0;
 }
 
 /* Upload all instance matrices to all_vbo if they changed. */
 static void ensure_all_uploaded(Group *gr) {
     if (!gr->dirty && gr->all_uploaded == gr->count) return;
-    glBindBuffer(GL_ARRAY_BUFFER, gr->all_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (size_t)gr->count * 64, gr->mats, GL_STATIC_DRAW);
+    rhi_buffer_respecify(gr->all_vbo, (size_t)gr->count * 64, gr->mats);
     gr->all_uploaded = gr->count;
     gr->dirty = 0;
 }
@@ -408,6 +408,7 @@ int g3d_instances_create(void *mesh, void *texture) {
     gr->visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->count = 0;
     gr->wind = 0.0f;
+    gr->lod_dist = 0.0f;
     gr->max_dist = 250.0f;
     gr->cull_src = -1;
     gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
@@ -513,17 +514,28 @@ int g3d_instances_add(int group, float x, float y, float z,
     if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return -1;
     Group *gr = &g_inst.g[group];
     if (gr->count >= gr->cap) {
-        gr->cap *= 2;
-        gr->mats = (float *)realloc(gr->mats, (size_t)gr->cap * 16 * sizeof(float));
-        gr->visible = (float *)realloc(gr->visible, (size_t)gr->cap * 16 * sizeof(float));
+        /* Se crece con temporales y la capacidad solo sube si crecen todos: sin memoria, la copia no se
+           anade (-1) y el grupo sigue como estaba (antes: punteros a NULL y fuga). Un buffer que ya ha
+           crecido y otro que no es valido: los dos tienen al menos la capacidad vieja. */
+        int ncap = gr->cap * 2;
+        size_t nbytes = (size_t)ncap * 16 * sizeof(float);
+        float *nm = (float *)realloc(gr->mats, nbytes);
+        if (!nm) return -1;
+        gr->mats = nm;
+        float *nv = (float *)realloc(gr->visible, nbytes);
+        if (!nv) return -1;
+        gr->visible = nv;
         /* El buffer del LOD crece con los otros dos. Se quedaba en la capacidad
            inicial (256) mientras el grupo seguia creciendo, y al dibujar se
            escribia fuera: con mas de 256 copias y el LOD encendido, el juego se
            cerraba. Estuvo latente porque el LOD venia apagado de fabrica y nada
            lo encendia. */
-        if (gr->lod_visible)
-            gr->lod_visible = (float *)realloc(gr->lod_visible,
-                                               (size_t)gr->cap * 16 * sizeof(float));
+        if (gr->lod_visible) {
+            float *nl = (float *)realloc(gr->lod_visible, nbytes);
+            if (!nl) return -1;
+            gr->lod_visible = nl;
+        }
+        gr->cap = ncap;
     }
     Mat4 m = mat4_trs(vec3_make(x, y, z),
                       quat_from_euler(0.0f, yaw_deg * 3.14159265f / 180.0f, 0.0f),
@@ -550,6 +562,9 @@ void g3d_instances_set(int group, int index, float x, float y, float z,
     for (int k = 0; k < 16; k++)
         gr->mats[index * 16 + k] = m.m[k];
     gr->dirty = 1;
+    /* La rejilla del descarte guarda en que celda cae cada copia: si se mueve y no se rehace, la copia se sigue
+       descartando con la caja de su celda vieja (algo que cambia de sitio desaparece al salir de ella). */
+    gr->grid_dirty = 1;
 }
 
 void g3d_instances_set_wind(int group, float strength) {
@@ -573,6 +588,12 @@ void g3d_instances_set_distance(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].max_dist = (dist > 1.0f) ? dist : 1.0f;
 }
+/* Distancia a partir de la que este grupo se dibuja con su malla simplificada, sin tocar la global (G3D_SET_LOD tambien
+   simplifica los modelos enteros de la escena). 0 = volver a la global. */
+void g3d_instances_set_lod(int group, float dist) {
+    if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
+        g_inst.g[group].lod_dist = (dist > 0.0f) ? dist : 0.0f;
+}
 void g3d_instances_clear(int group) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].count = 0;
@@ -589,8 +610,7 @@ void g3d_instances_destroy(int group) {
     Group *gr = &g_inst.g[group];
     if (!gr->active) return;
 #ifndef VITA
-    if (gr->inst_vbo) { glDeleteBuffers(1, &gr->inst_vbo); gr->inst_vbo = 0; }
-    if (gr->vao) { glDeleteVertexArrays(1, &gr->vao); gr->vao = 0; }
+    group_free_gpu(gr);
 #endif
     free(gr->mats);   gr->mats = NULL;
     free(gr->visible); gr->visible = NULL;
@@ -675,16 +695,95 @@ void g3d_instances_render_depth(Mat4 light_space) {
     for (int i = 0; i < MAX_GROUPS; i++) if (g_inst.g[i].active && g_inst.g[i].count) any = 1;
     if (!any) return;
 
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     g3d_shader_use(g_inst.depth_shader);
     g3d_shader_set_mat4(g_inst.depth_shader, "uLightSpace", light_space);
     g3d_shader_set_float(g_inst.depth_shader, "uTime", now);
     g3d_shader_use(g_inst.skin_depth_shader);
     g3d_shader_set_mat4(g_inst.skin_depth_shader, "uLightSpace", light_space);
 
+    /* Camara (para elegir malla completa o de bajo poligono) y escala del ortografico de la luz. */
+    G3DCamera *cam = g3d_renderer_get_camera();
+    Vec3 cp = cam ? cam->position : vec3_make(0.0f, 0.0f, 0.0f);
+    /* En la sombra el detalle lejano no se aprecia: sin LOD fijado por el juego, malla simple a partir de 60 m. */
+    /* Por grupo (abajo): esa distancia o la del grupo si es menor; y mas alla de 2,5 veces, una malla aun mas tosca (en la
+       cascada lejana los texels miden ~30 cm). */
+    float shlod = g_lod_dist > 0.0f ? g_lod_dist : 60.0f;
+    const float *L = light_space.m;
+    float lsx = sqrtf(L[0]*L[0] + L[4]*L[4] + L[8]*L[8]);
+    float lsy = sqrtf(L[1]*L[1] + L[5]*L[5] + L[9]*L[9]);
+    float lsxy = lsx > lsy ? lsx : lsy;
+    /* que cascada es: cada una tiene su tamano fijo; la primera que llega (la cercana, todos los fotogramas) usa el juego 0 */
+    static float esc0 = 0.0f;
+    if (esc0 <= 0.0f) esc0 = lsxy;
+    int c = fabsf(lsxy - esc0) <= esc0 * 0.01f ? 0 : 1;
+
     for (int i = 0; i < MAX_GROUPS; i++) {
         Group *gr = &g_inst.g[i];
         if (!gr->active || gr->count == 0) continue;
+        if (!gr->skinned) {
+            if (gr->sh_cap < gr->count) {
+                /* igual que al anadir: sh_cap solo sube si crecen los tres; si no, este grupo no da sombra este
+                   fotograma (y se reintenta el siguiente) */
+                size_t nb = (size_t)gr->cap * 64;
+                float *a = (float *)realloc(gr->sh_near, nb); if (a) gr->sh_near = a;
+                float *b = a ? (float *)realloc(gr->sh_far, nb) : NULL; if (b) gr->sh_far = b;
+                float *d = b ? (float *)realloc(gr->sh_ffar, nb) : NULL; if (d) gr->sh_ffar = d;
+                if (!d) continue;
+                gr->sh_cap = gr->cap;
+            }
+            if (!gr->vao_sh[c]) {
+                gr->sh_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                gr->vao_sh[c] = inst_geometry(&LAY_MESH_POS, gr->mesh->rhi_vb, gr->sh_vbo[c], gr->mesh->rhi_ib);
+                if (gr->lod_mesh) {
+                    gr->shf_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                    gr->vao_shf[c] = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->shf_vbo[c], gr->lod_mesh->rhi_ib);
+                    if (!gr->sh_lod) gr->sh_lod = g3d_mesh_simplify(gr->mesh, 5);
+                    if (gr->sh_lod && gr->sh_lod->index_count < gr->lod_mesh->index_count) {
+                        gr->shff_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                        gr->vao_shff[c] = inst_geometry(&LAY_MESH, gr->sh_lod->rhi_vb, gr->shff_vbo[c], gr->sh_lod->rhi_ib);
+                    }
+                }
+            }
+            /* radio de la malla (en su espacio) */
+            float ex = gr->mesh->aabb_max[0] - gr->mesh->aabb_min[0];
+            float ey = gr->mesh->aabb_max[1] - gr->mesh->aabb_min[1];
+            float ez = gr->mesh->aabb_max[2] - gr->mesh->aabb_min[2];
+            float rad = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
+            float cyo = 0.5f * (gr->mesh->aabb_max[1] + gr->mesh->aabb_min[1]);
+            float gl = (gr->lod_dist > 0.0f && gr->lod_dist < shlod) ? gr->lod_dist : shlod;
+            float glod2 = gl * gl, glod3 = glod2 * 6.25f;
+            int nn = 0, nf = 0, nff = 0, use_lod = (gr->vao_shf[c] != NULL), use_ff = (gr->vao_shff[c] != NULL);
+            for (int n = 0; n < gr->count; n++) {
+                const float *m = &gr->mats[n * 16];
+                float s = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
+                float wx = m[12], wy = m[13] + cyo * s, wz = m[14];
+                float cx = L[0]*wx + L[4]*wy + L[8]*wz + L[12];
+                float cy = L[1]*wx + L[5]*wy + L[9]*wz + L[13];
+                float r = rad * s * lsxy;
+                if (cx < -1.0f - r || cx > 1.0f + r || cy < -1.0f - r || cy > 1.0f + r) continue;
+                float dx = m[12] - cp.x, dy = m[13] - cp.y, dz = m[14] - cp.z;
+                float d2 = dx*dx + dy*dy + dz*dz;
+                if (use_ff && d2 >= glod3) memcpy(&gr->sh_ffar[nff++ * 16], m, 64);
+                else if (use_lod && d2 >= glod2) memcpy(&gr->sh_far[nf++ * 16], m, 64);
+                else memcpy(&gr->sh_near[nn++ * 16], m, 64);
+            }
+            g3d_shader_use(g_inst.depth_shader);
+            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
+            if (nn > 0) {
+                rhi_buffer_respecify(gr->sh_vbo[c], (size_t)nn * 64, gr->sh_near);
+                rhi_draw_indexed_instanced(gr->vao_sh[c], RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)nn);
+            }
+            if (nf > 0) {
+                rhi_buffer_respecify(gr->shf_vbo[c], (size_t)nf * 64, gr->sh_far);
+                rhi_draw_indexed_instanced(gr->vao_shf[c], RHI_TOPO_TRIANGLES, gr->lod_mesh->index_count, 0, (uint32_t)nf);
+            }
+            if (nff > 0) {
+                rhi_buffer_respecify(gr->shff_vbo[c], (size_t)nff * 64, gr->sh_ffar);
+                rhi_draw_indexed_instanced(gr->vao_shff[c], RHI_TOPO_TRIANGLES, gr->sh_lod->index_count, 0, (uint32_t)nff);
+            }
+            continue;
+        }
         ensure_all_uploaded(gr);
         if (gr->skinned && gr->skin_model) {
             g3d_shader_use(g_inst.skin_depth_shader);
@@ -695,11 +794,9 @@ void g3d_instances_render_depth(Mat4 light_space) {
             g3d_shader_use(g_inst.depth_shader);
             g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
         }
-        glBindVertexArray(gr->vao_shadow);
-        glDrawElementsInstanced(GL_TRIANGLES, gr->mesh->index_count,
-                                GL_UNSIGNED_INT, 0, gr->count);
+        rhi_draw_indexed_instanced(gr->vao_shadow, RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)gr->count);
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 #endif
 }
 
@@ -735,9 +832,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     }
 
     /* Set the common uniforms on BOTH the static and the skinned shader. */
-    float now = (float)SDL_GetTicks() / 1000.0f;
+    float now = (float)g3d_ticks() / 1000.0f;
     int shadows = g3d_renderer_shadows_on();
-    if (shadows) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g3d_renderer_shadow_texture()); glActiveTexture(GL_TEXTURE0); }
+    if (shadows) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
     Mat4 lspace = g3d_renderer_light_space();
     G3DShaderProgram *shaders2[2] = { g_inst.shader, g_inst.skin_shader };
     for (int s = 0; s < 2; s++) {
@@ -746,6 +843,8 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         g3d_shader_set_mat4(sp, "uView", view);
         g3d_shader_set_mat4(sp, "uProjection", proj);
         g3d_shader_set_float(sp, "uTime", now);
+        {   extern float g3d_weather_get_snow(void);
+            g3d_shader_set_float(sp, "uSnow", s == 0 ? g3d_weather_get_snow() : 0.0f); }
         g3d_shader_set_vec3(sp, "uLightDir", ldir);
         g3d_shader_set_vec3(sp, "uLightColor", lcol);
         /* La ambiental sale del CIELO, no de un valor fijo. Estaba clavada en
@@ -766,11 +865,11 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         }
     }
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    rhi_set_depth_test(1);
+    rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+    rhi_set_depth_write(1);
+    rhi_set_blend(RHI_BLEND_NONE);
+    rhi_set_cull(RHI_CULL_NONE);
     glActiveTexture(GL_TEXTURE0);
 
     for (int i = 0; i < MAX_GROUPS; i++) {
@@ -791,8 +890,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             amx = vec3_make(cx+hx, cy+hy, cz+hz);
         }
         /* Bin visible instances into NEAR (full/LOD0) and FAR (auto low-poly). */
-        int use_lod = (g_lod_dist > 0.0f && gr->lod_mesh && gr->lod_visible);
-        float lod2 = g_lod_dist * g_lod_dist;
+        float gld = gr->lod_dist > 0.0f ? gr->lod_dist : g_lod_dist;
+        int use_lod = (gld > 0.0f && gr->lod_mesh && gr->lod_visible);
+        float lod2 = gld * gld;
         int vis = 0, visf = 0;
         /* Piezas hermanas: se copia el recorte ya hecho por la primera. */
         /* Solo se comparte si esta pieza puede dibujar EXACTAMENTE lo mismo que
@@ -866,41 +966,37 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
 subir_al_gpu:
         /* NEAR batch: full mesh (skinned if the group is skinned). */
         if (vis > 0) {
-            glBindVertexArray(gr->vao);
-            glBindBuffer(GL_ARRAY_BUFFER, gr->inst_vbo);
-            if (vis > gr->gpu_cap) { gr->gpu_cap = vis; glBufferData(GL_ARRAY_BUFFER, (size_t)gr->gpu_cap * 64, gr->visible, GL_DYNAMIC_DRAW); }
-            else glBufferSubData(GL_ARRAY_BUFFER, 0, (size_t)vis * 64, gr->visible);
+            if (vis > gr->gpu_cap || inst_orphan()) { if (vis > gr->gpu_cap) gr->gpu_cap = vis; rhi_buffer_respecify(gr->inst_vbo, (size_t)vis * 64, gr->visible); }
+            else rhi_buffer_update(gr->inst_vbo, 0, (size_t)vis * 64, gr->visible);
             G3DShaderProgram *sp = gr->skinned ? g_inst.skin_shader : g_inst.shader;
             g3d_shader_use(sp);
             g3d_shader_set_int(sp, "uAlphaCut", gr->alpha_cut);
-            if (gr->tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, gr->tex); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
+            if (gr->tex) { rhi_texture_bind_gl(gr->tex, 0); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
             else g3d_shader_set_int(sp, "uHasTex", 0);
             if (gr->skinned && gr->skin_model) {
                 g3d_shader_set_mat4_array(sp, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
                 g3d_shader_set_vec3(sp, "uSkinOffset", vec3_make(gr->skin_model->skin_offset[0], gr->skin_model->skin_offset[1], gr->skin_model->skin_offset[2]));
                 g3d_shader_set_int(sp, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
             } else g3d_shader_set_float(sp, "uWind", gr->wind);
-            glDrawElementsInstanced(GL_TRIANGLES, gr->mesh->index_count, GL_UNSIGNED_INT, 0, vis);
+            rhi_draw_indexed_instanced(gr->vao, RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)vis);
             g3d_renderer_add_stats(1, (gr->mesh->index_count / 3) * (uint32_t)vis);
         }
 
         /* FAR batch: auto-decimated STATIC mesh (never skinned -> cheap). */
         if (visf > 0) {
-            glBindVertexArray(gr->lod_vao);
-            glBindBuffer(GL_ARRAY_BUFFER, gr->lod_inst_vbo);
-            if (visf > gr->lod_gpu_cap) { gr->lod_gpu_cap = visf; glBufferData(GL_ARRAY_BUFFER, (size_t)gr->lod_gpu_cap * 64, gr->lod_visible, GL_DYNAMIC_DRAW); }
-            else glBufferSubData(GL_ARRAY_BUFFER, 0, (size_t)visf * 64, gr->lod_visible);
+            if (visf > gr->lod_gpu_cap || inst_orphan()) { if (visf > gr->lod_gpu_cap) gr->lod_gpu_cap = visf; rhi_buffer_respecify(gr->lod_inst_vbo, (size_t)visf * 64, gr->lod_visible); }
+            else rhi_buffer_update(gr->lod_inst_vbo, 0, (size_t)visf * 64, gr->lod_visible);
             G3DShaderProgram *sp = g_inst.shader;
             g3d_shader_use(sp);
             g3d_shader_set_int(sp, "uAlphaCut", gr->alpha_cut);
-            if (gr->tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, gr->tex); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
+            if (gr->tex) { rhi_texture_bind_gl(gr->tex, 0); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
             else g3d_shader_set_int(sp, "uHasTex", 0);
             g3d_shader_set_float(sp, "uWind", 0.0f);
-            glDrawElementsInstanced(GL_TRIANGLES, gr->lod_mesh->index_count, GL_UNSIGNED_INT, 0, visf);
+            rhi_draw_indexed_instanced(gr->lod_vao, RHI_TOPO_TRIANGLES, gr->lod_mesh->index_count, 0, (uint32_t)visf);
             g3d_renderer_add_stats(1, (gr->lod_mesh->index_count / 3) * (uint32_t)visf);
         }
     }
-    glBindVertexArray(0);
+    rhi_geometry_unbind();
 #endif
 }
 
@@ -909,8 +1005,7 @@ void g3d_instances_shutdown(void) {
     for (int i = 0; i < MAX_GROUPS; i++) {
         Group *gr = &g_inst.g[i];
         if (!gr->active) continue;
-        if (gr->inst_vbo) glDeleteBuffers(1, &gr->inst_vbo);
-        if (gr->vao) glDeleteVertexArrays(1, &gr->vao);
+        group_free_gpu(gr);
         free(gr->mats); free(gr->visible);
         gr->active = 0;
     }

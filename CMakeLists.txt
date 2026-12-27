@@ -58,6 +58,16 @@ elseif(IS_PROSPERO)
     find_package(SDL2_image REQUIRED)
 endif()
 
+# Backend Vulkan: el RHI y su backend Vulkan viven en la capa grafica libbggpu (g_rhi.c, vulkan/), que dibuja tambien el 2D. Aqui solo
+# se define G3D_HAVE_VULKAN (con la misma opcion) para el codigo que tiene casos propios de Vulkan (fsr, ibl).
+option(G3D_VULKAN "Backend Vulkan del RHI" OFF)
+option(G3D_VK_PS5 "Backend Vulkan para PS5" OFF)
+if(G3D_VK_PS5 AND IS_PROSPERO)
+    add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
+elseif(G3D_VULKAN AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT APPLE)
+    add_definitions(-DG3D_HAVE_VULKAN)
+endif()
+
 # ============================================================================
 # Include directories
 # ============================================================================
@@ -68,6 +78,7 @@ if(IS_VITA)
         ../../core/include
         ../../core/bgdrtm
         ../../modules/libbggfx
+        ../../modules/libbggpu
         ../../modules/libsdlhandler
         ../../vendor/sdl-gpu/include
         ${INCLUDE_DIRECTORIES}
@@ -81,6 +92,7 @@ else()
         ../../core/include
         ../../core/bgdrtm
         ../../modules/libbggfx
+        ../../modules/libbggpu
         ../../modules/libsdlhandler
         ../../vendor/sdl-gpu/include
         ${INCLUDE_DIRECTORIES}
@@ -94,67 +106,7 @@ endif()
 # Source files
 # ============================================================================
 
-set(SOURCES_LIBMOD_3D
-    libmod_3d.c
-    libmod_3d_math.c
-    libmod_3d_glcaps.c
-    libmod_3d_shader.c
-    libmod_3d_texture.c
-    libmod_3d_mesh.c
-    libmod_3d_gltf.c
-    libmod_3d_trlevel.c
-    libmod_3d_obj.c
-    libmod_3d_fbx.c
-    ufbx.c
-    libmod_3d_camera.c
-    libmod_3d_renderer.c
-    libmod_3d_scene.c
-    libmod_3d_entity.c
-    libmod_3d_material.c
-    libmod_3d_light.c
-    libmod_3d_primitives.c
-    libmod_3d_terrain.c
-    libmod_3d_zone.c
-    libmod_3d_lvl.c
-    libmod_3d_paint.c
-    libmod_3d_water.c
-    libmod_3d_flow.c
-    libmod_3d_particles.c
-    libmod_3d_fire.c
-    libmod_3d_fx.c
-    libmod_3d_weather.c
-    libmod_3d_sprite.c
-    libmod_3d_sky.c
-    libmod_3d_ibl.c
-    libmod_3d_occlusion.c
-    libmod_3d_smaa.c
-    libmod_3d_fsr.c
-    libmod_3d_anim.c
-    libmod_3d_collide.c
-    libmod_3d_physics.c
-    libmod_3d_road.c
-    libmod_3d_mirror.c
-    libmod_3d_instance.c
-    libmod_3d_stream.c
-    libmod_3d_worldgen.c
-    libmod_3d_prefab.c
-    libmod_3d_scenefile.c
-    libmod_3d_pick.c
-    libmod_3d_cloth.c
-    libmod_3d_rope.c
-    libmod_3d_chunkterrain.c
-    libmod_3d_fluidfill.c
-    libmod_3d_watersim.c
-    libmod_3d_water_field.c
-    libmod_3d_water_render.c
-    libmod_3d_water_spectrum.c
-    libmod_3d_water_falls.c
-    libmod_3d_water_splash.c
-    libmod_3d_erosion.c
-    libmod_3d_scatter.c
-    libmod_3d_cave.c
-    libmod_3d_voxterrain.c
-)
+include(${CMAKE_CURRENT_LIST_DIR}/libmod_3d_sources.cmake)
 
 # Platform-specific sources (will add renderers later)
 if(IS_VITA)
@@ -165,7 +117,7 @@ endif()
 
 # ============================================================================
 # Jolt Physics backend for rigid bodies. ON by default and self-contained:
-# Jolt's source is vendored in jolt/ (MIT, see jolt/LICENSE), so a plain clone
+# Jolt's source is vendored in third_party/jolt/ (MIT, see third_party/jolt/LICENSE), so a plain clone
 # of this repo builds it with no submodule, no external checkout and no network.
 # Nothing outside this module is needed.
 #
@@ -173,17 +125,11 @@ endif()
 # VITA always uses the fallback (Jolt is excluded there).
 # ============================================================================
 option(USE_JOLT "Use Jolt Physics for rigid bodies" ON)
-if(IS_PROSPERO)
-    # TODO(ps5): cross-compiling Jolt (C++17, exceptions/RTTI assumptions) through
-    # the prospero-clang18 wrapper is its own piece of work - deferred, fall back
-    # to the built-in rigid bodies for now so the rest of the module builds.
+if(USE_JOLT AND NOT IS_VITA AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/jolt/Build/CMakeLists.txt")
+    message(WARNING "USE_JOLT is ON but third_party/jolt/ is missing - falling back to the built-in rigid bodies")
     set(USE_JOLT OFF)
 endif()
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/jolt/Build/CMakeLists.txt")
-    message(WARNING "USE_JOLT is ON but jolt/ is missing - falling back to the built-in rigid bodies")
-    set(USE_JOLT OFF)
-endif()
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO)
+if(USE_JOLT AND NOT IS_VITA)
     list(APPEND SOURCES_LIBMOD_3D libmod_3d_jolt.cpp)
 endif()
 
@@ -193,23 +139,33 @@ endif()
 # too - none of that is valid C, so all four need the C++ front end
 # regardless of their .c extension. Harmless everywhere: CMake passes -x c++
 # for them and otherwise compiles identically.
-set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c ufbx.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(libmod_3d_shader.c libmod_3d_fsr.c libmod_3d_smaa.c third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 
 add_library(mod_3d ${LIBRARY_BUILD_TYPE} ${SOURCES_LIBMOD_3D})
+include(${CMAKE_CURRENT_LIST_DIR}/dlss/dlss.cmake)   # DLSS opcional (complemento aparte, solo con el SDK de NVIDIA)
+if(TARGET g3d_dlss)
+    add_dependencies(mod_3d g3d_dlss)
+endif()
 
-if(USE_JOLT AND NOT IS_VITA AND NOT IS_PROSPERO)
+if(USE_JOLT AND NOT IS_VITA)
     set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
     set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
     set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
     set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
     set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
     set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+    if(IS_PROSPERO)
+        # el perfilador de Jolt usa un thread_local con wrapper de init (_ZTH...), que el enlazador de PS5 no resuelve
+        set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+        set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+    endif()
     set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)   # Windows: el compute de DX12 de Jolt pide dxcapi.h (no se usa)
     # Jolt is a static lib linked into our .so -> must be position-independent.
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
-    add_subdirectory(jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
-    set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF)
+    add_subdirectory(third_party/jolt/Build ${CMAKE_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
+    set_target_properties(Jolt PROPERTIES POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/jolt)   # cada plataforma en su carpeta: antes todas escribian en build/bin/libJolt.a y se pisaban
     target_compile_definitions(mod_3d PRIVATE USE_JOLT)
     target_link_libraries(mod_3d Jolt)
     set_target_properties(mod_3d PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -218,6 +174,66 @@ endif()
 # ============================================================================
 # Linking
 # ============================================================================
+
+# ----------------------------------------------------------------------------
+# g3d: el motor SIN el modulo de BennuGD (todo menos libmod_3d.c), para usarlo
+# desde C directamente (y, mas adelante, desde la interfaz en C de BennuGD3).
+# Opcional: no se compila por omision. 'make g3d_cubos' compila la demo en C.
+# ----------------------------------------------------------------------------
+if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
+    set(SOURCES_G3D ${SOURCES_LIBMOD_3D})
+    list(REMOVE_ITEM SOURCES_G3D libmod_3d.c)
+    add_library(g3d STATIC EXCLUDE_FROM_ALL ${SOURCES_G3D})
+    target_include_directories(g3d PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(g3d PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+        ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/g3d)
+    if(USE_JOLT)
+        target_compile_definitions(g3d PUBLIC USE_JOLT)
+        target_link_libraries(g3d PUBLIC Jolt)
+    endif()
+    target_link_libraries(g3d PUBLIC bggpu ${SDL2_LIBRARY} ${SDL2_LIBRARIES} ${SDL2_IMAGE_LIBRARY} ${SDL2_image_LIBRARIES}
+        ${SDL_GPU_LIBRARY} ${OPENGL_LIBRARIES} -lm)
+    if(WIN32)
+        target_link_libraries(g3d PUBLIC GLEW::GLEW)
+        target_compile_options(g3d PRIVATE -include GL/glew.h)
+    endif()
+    add_executable(g3d_cubos EXCLUDE_FROM_ALL tools/g3d_demo/cubos.c)
+    target_link_libraries(g3d_cubos g3d)
+
+    # ------------------------------------------------------------------------
+    # Tests (ctest). Off by default:
+    #   cmake -DG3D_TESTS=ON <build dir> && cmake --build <build dir> --target g3d_tests
+    #   ctest --test-dir <build dir>/modules/libmod_3d -L cpu      (no window needed)
+    #   ctest --test-dir <build dir>/modules/libmod_3d -L gpu      (open a window: needs a display)
+    # ------------------------------------------------------------------------
+    # tests/test_rhi_*.c, test_vk_scene.c and test_gpu2d.c have their own scripts (tests/run_*.sh).
+    option(G3D_TESTS "libmod_3d: build the tests in tests/ and register them in ctest" OFF)
+    if(G3D_TESTS)
+        enable_testing()
+        set(G3D_TESTS_CPU
+            test_math test_erosion test_water_field test_water_manual test_water_no_flood
+            test_water_obstacle test_water_placed_persists)
+        set(G3D_TESTS_GPU
+            test_scatter test_water_beach test_water_caustics test_water_falls_mesh
+            test_water_falls_scale test_water_fft test_water_foam_excess
+            test_water_foam_persist test_water_gl test_water_legacy_off test_water_no_wall
+            test_water_plain_foam test_water_shore_visible test_water_splash test_water_underwater
+            test_water_wave_dir test_water_falls_rock test_water_falls_spray)
+        add_custom_target(g3d_tests)
+        foreach(t ${G3D_TESTS_CPU} ${G3D_TESTS_GPU})
+            add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)
+            target_link_libraries(${t} g3d)
+            set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests)
+            add_dependencies(g3d_tests ${t})
+            add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests)
+        endforeach()
+        # counts the drops by intercepting the particle system (see the test)
+        target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
+        target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
+        set_tests_properties(${G3D_TESTS_CPU} PROPERTIES LABELS cpu TIMEOUT 120)
+        set_tests_properties(${G3D_TESTS_GPU} PROPERTIES LABELS gpu TIMEOUT 300)
+    endif()
+endif()
 
 if(IS_VITA)
     target_link_libraries(mod_3d
@@ -232,6 +248,7 @@ if(IS_VITA)
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
         -lm
@@ -248,6 +265,7 @@ elseif(IS_PROSPERO)
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
     )
@@ -262,6 +280,7 @@ else()
         -L../../bin
         bgdrtm
         bggfx
+        bggpu
         sdlhandler
         ${STDLIBSFLAGS}
         -lm

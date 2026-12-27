@@ -3,6 +3,7 @@
  */
 
 #include "libmod_3d_prefab.h"
+#include "libmod_3d_mem.h"
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_entity.h"
 #include "libmod_3d_material.h"
@@ -86,7 +87,7 @@ int g3d_prefab_add_box(int prefab, float px, float py, float pz,
     if (!p) return -1;
     if (p->count >= p->cap) {
         p->cap *= 2;
-        p->pieces = (Piece *)realloc(p->pieces, p->cap * sizeof(Piece));
+        p->pieces = (Piece *)G3D_XREALLOC(p->pieces, p->cap * sizeof(Piece));
     }
     Piece *pc = &p->pieces[p->count];
     memset(pc, 0, sizeof(*pc));
