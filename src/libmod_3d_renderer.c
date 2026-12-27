@@ -3367,7 +3367,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             const G3DFrameLight *l = g3d_frame_light(pick[i]);
             if (!l) continue;
 
-            pl_lightid[npl] = l->lid;   /* remember which light is in this slot (-1 = automatica, sin sombra) */
+            pl_lightid[npl] = l->lid;   /* remember which light is in this slot (-1 = automatic, no shadow) */
 
             char name[32];
             snprintf(name, sizeof(name), "uPLType[%d]", npl);
