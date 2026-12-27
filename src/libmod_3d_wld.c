@@ -356,9 +356,13 @@ static void bucket_tri(WBucket *b, const float *A, const float *B, const float *
 }
 
 /* one piece of wall between heights y0 < y1 (map units) over the half-edge p->q, facing the side given by n2 */
-static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p, const WPt *q, const double n2[2],
-                       double y0, double y1, double vtop, int tex_x, int tex_y) {
+static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p0, const WPt *q0, const double n2[2],
+                       double y0, double y1, double vtop, int tex_x, int tex_y, double inset) {
     if (!code || y1 <= y0) return;
+    /* inset: moved this many map units towards its own side. The engine draws both faces of every triangle, so two
+       walls back to back in the same plane (one for each region) would fight for the same pixels and flicker. */
+    WPt pp = { p0->x + n2[0] * inset, p0->y + n2[1] * inset }, qq = { q0->x + n2[0] * inset, q0->y + n2[1] * inset };
+    const WPt *p = &pp, *q = &qq;
     WBucket *b = bucket_for(o, code);
     float s = m->scale;
     double len = hypot(q->x - p->x, q->y - p->y);
@@ -374,10 +378,12 @@ static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p, const WPt
     bucket_tri(b, A, C, D, n);
 }
 
+#define WLD_BACK_TO_BACK 0.5   /* map units (about 1 cm) between two walls back to back */
+
 static int pick(int a, int b, int c) { return a ? a : (b ? b : c); }
 
 /* the walls seen from the region of half-edge h (x) towards the other side (y, -1 = void) */
-static void wall_side(WOut *o, const WMap *m, int h, int x, int y) {
+static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset) {
     if (x < 0 || x == y) return;
     const WEdge *e = &m->edge[h >> 1];
     const WRegion *rx = &m->reg[x];
@@ -387,17 +393,17 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y) {
     if (l <= 0) return;
     double n2[2] = { -dy / l * m->face_side, dx / l * m->face_side };  /* towards the face of h */
     if (y < 0) {
-        wall_piece(o, m, pick(e->mid, e->bot, e->top), p, q, n2, rx->floor_h, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y);
+        wall_piece(o, m, pick(e->mid, e->bot, e->top), p, q, n2, rx->floor_h, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y, inset);
         return;
     }
     const WRegion *ry = &m->reg[y];
     if (ry->floor_h > rx->floor_h) {                            /* a step up (or the side of a block) */
         double top = ry->floor_h < rx->ceil_h ? ry->floor_h : rx->ceil_h;
-        wall_piece(o, m, pick(e->bot, e->mid, e->top), p, q, n2, rx->floor_h, top, top, e->tex_x, e->tex_y);
+        wall_piece(o, m, pick(e->bot, e->mid, e->top), p, q, n2, rx->floor_h, top, top, e->tex_x, e->tex_y, inset);
     }
     if (ry->ceil_h < rx->ceil_h && !(rx->ceil_tex == 0 && ry->ceil_tex == 0)) {   /* a lower ceiling; open sky on both sides: none */
         double bot = ry->ceil_h > rx->floor_h ? ry->ceil_h : rx->floor_h;
-        wall_piece(o, m, pick(e->top, e->mid, e->bot), p, q, n2, bot, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y);
+        wall_piece(o, m, pick(e->top, e->mid, e->bot), p, q, n2, bot, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y, inset);
     }
 }
 
@@ -692,12 +698,13 @@ G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, vo
         if (m.edge[e].nreg == 1) {
             /* DIV keeps it as a solid wall (no region behind) even when another region lies on the other side:
                a full wall, seen from both sides */
-            wall_side(&o, &m, 2 * e, l, -1);
-            wall_side(&o, &m, 2 * e + 1, r, -1);
+            double inset = (l >= 0 && r >= 0) ? WLD_BACK_TO_BACK : 0.0;   /* a face on each side, back to back */
+            wall_side(&o, &m, 2 * e, l, -1, inset);
+            wall_side(&o, &m, 2 * e + 1, r, -1, inset);
             continue;
         }
-        wall_side(&o, &m, 2 * e, l, r);
-        wall_side(&o, &m, 2 * e + 1, r, l);
+        wall_side(&o, &m, 2 * e, l, r, 0.0);
+        wall_side(&o, &m, 2 * e + 1, r, l, 0.0);
     }
 
     int valid = 0;
