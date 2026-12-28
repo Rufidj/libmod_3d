@@ -3567,6 +3567,23 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 #endif
     }
 
+#ifndef G3D_SPOT_ARRAY
+    /* Every element of uSpotShadowMap[] needs a 2D map, also the ones the shader will not read: an unset sampler
+       points to unit 0, which may hold a cube map, and Vulkan rejects that when drawing. */
+    {
+        int used = (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) ? g_renderer.num_shadow_casters : 0;
+        if (used < G3D_MAX_SC && g_renderer.spot_rt[0]) {
+            rhi_texture_bind(rhi_target_color(g_renderer.spot_rt[0]), 4);
+            for (int k = used; k < G3D_MAX_SC; k++) {
+                char name[40];
+                snprintf(name, sizeof(name), "uSpotShadowMap[%d]", k);
+                g3d_shader_set_sampler2d(shader, name, 4);
+            }
+            glActiveTexture(GL_TEXTURE0);
+        }
+    }
+#endif
+
     /* Clip plane (used by the reflection pass to drop geometry behind a mirror) */
     g3d_shader_set_int(shader, "uClipEnable", g_renderer.clip_enabled);
     g3d_shader_set_vec4(shader, "uClipPlane",
