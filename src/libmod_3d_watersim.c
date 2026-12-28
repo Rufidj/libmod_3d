@@ -38,7 +38,8 @@ int g3d_watersim_add_source(float x, float z, float rate) {
        always happened, and in a game with only springs the call failed
        silently and the river never appeared. */
     if (!g3d_waterfield_active() && !g3d_water_ensure_field()) return -1;
-    return g3d_waterfield_add_spring(x, z, rate);
+    int spring = g3d_waterfield_add_spring(x, z, rate);
+    return spring >= 0 ? spring + 1 : -1;   /* ids start at 1 */
 }
 
 void g3d_watersim_clear_sources(void) { g3d_waterfield_clear_springs(); }

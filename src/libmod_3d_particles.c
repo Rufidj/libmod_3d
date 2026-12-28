@@ -165,43 +165,49 @@ int g3d_particles_create(float x, float y, float z, float ex, float ey,
     e->geo = pt_geo((size_t)count * 4 * sizeof(float), &e->rvb);
 
     e->active = 1;
-    return g_part.count++;
+    return ++g_part.count;   /* ids start at 1 */
 #else
     return -1;
 #endif
 }
 
 void g3d_particles_set_color(int id, float r, float g, float b) {
-    if (id < 0 || id >= g_part.count)
+    if (id < 1 || id > g_part.count)
         return;
+    id--;
     g_part.emitters[id].color[0] = r;
     g_part.emitters[id].color[1] = g;
     g_part.emitters[id].color[2] = b;
 }
 
 void g3d_particles_set_floor(int id, float y) {
-    if (id < 0 || id >= g_part.count)
+    if (id < 1 || id > g_part.count)
         return;
+    id--;
     g_part.emitters[id].floor_y = y;
 }
 
 void g3d_particles_set_origin(int id, float x, float y, float z) {
-    if (id < 0 || id >= g_part.count) return;
+    if (id < 1 || id > g_part.count) return;
+    id--;
     g_part.emitters[id].ox = x; g_part.emitters[id].oy = y; g_part.emitters[id].oz = z;
 }
 
 void g3d_particles_set_velocity(int id, float vx, float vy, float vz) {
-    if (id < 0 || id >= g_part.count) return;
+    if (id < 1 || id > g_part.count) return;
+    id--;
     g_part.emitters[id].vx = vx; g_part.emitters[id].vy = vy; g_part.emitters[id].vz = vz;
 }
 
 void g3d_particles_set_rate(int id, float rate) {
-    if (id < 0 || id >= g_part.count) return;
+    if (id < 1 || id > g_part.count) return;
+    id--;
     g_part.emitters[id].rate = rate < 0.0f ? 0.0f : (rate > 1.0f ? 1.0f : rate);
 }
 
 void g3d_particles_set_style(int id, float growth, float alpha) {
-    if (id < 0 || id >= g_part.count) return;
+    if (id < 1 || id > g_part.count) return;
+    id--;
     g_part.emitters[id].growth = growth < 0.0f ? 0.0f : growth;
     g_part.emitters[id].alpha = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
 }

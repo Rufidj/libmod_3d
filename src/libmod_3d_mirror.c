@@ -106,7 +106,7 @@ int g3d_mirror_create(float px, float py, float pz,
     if (!mirror_init())
         return -1;
     int idx = -1;
-    for (int i = 0; i < MAX_MIRRORS; i++)
+    for (int i = 1; i < MAX_MIRRORS; i++)
         if (!g_mir.m[i].active) { idx = i; break; }
     if (idx < 0)
         return -1;

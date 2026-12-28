@@ -214,6 +214,9 @@ static void g3d_ensure_init(void) {
 
 #define G3D_RF(x) ({ float _v = (x); (int64_t) * (int32_t *)&_v; })
 
+/* ALL_* (id 0): above the size of every pool; the destroy functions ignore ids that are not in use */
+#define G3D_ID_LIMIT 65536
+
 int64_t g3d_scene_create_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
@@ -222,6 +225,8 @@ int64_t g3d_scene_create_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_scene_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_scene_destroy(id); return 1; }   /* ALL_* */
+   
     int64_t __r = g3d_scene_destroy((int)params[0]);
     return __r;
 }
@@ -234,6 +239,8 @@ int64_t g3d_entity_spawn_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_entity_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_entity_destroy(id); return 1; }   /* ALL_* */
+   
     int64_t __r = g3d_entity_destroy((int)params[0]);
     return __r;
 }
@@ -316,7 +323,17 @@ int64_t g3d_camera_look_at_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_camera_look_at(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6]);
     return __r;
 }
-int64_t g3d_camera_free_bgd(INSTANCE *my, int64_t *params) { return 1; }
+int64_t g3d_light_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_light_destroy(id); return 1; }   /* ALL_LIGHT */
+    return g3d_light_destroy((int)params[0]);
+}
+int64_t g3d_material_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_material_destroy(id); return 1; }   /* ALL_MATERIAL */
+    return g3d_material_destroy((int)params[0]);
+}
+int64_t g3d_camera_free_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_camera_release(id); return 1; }   /* ALL_* */
+    return g3d_camera_release(params[0]); }
 int64_t g3d_camera_update_bgd(INSTANCE *my, int64_t *params) {
     G3DCamera *cam = g3d_bgd_camera_get((int)params[0]);
     if (!cam)
@@ -352,6 +369,7 @@ int64_t g3d_error_bgd(INSTANCE *my, int64_t *params) {
     return str;
 }
 int64_t g3d_set_strict_bgd(INSTANCE *my, int64_t *params) { g3d_set_strict((int)params[0]); return 1; }
+int64_t g3d_set_check_bgd(INSTANCE *my, int64_t *params) { g3d_set_check((int)params[0]); return 1; }
 int64_t g3d_set_log_level_bgd(INSTANCE *my, int64_t *params) { return g3d_set_log_level((int)params[0]); }
 int64_t g3d_lvl_free_bgd(INSTANCE *my, int64_t *params) { g3d_lvl_free(G3D_AS(G3DLvl, params[0])); return 1; }
 int64_t g3d_lvl_planes_bgd(INSTANCE *my, int64_t *params) {
@@ -1259,7 +1277,9 @@ int64_t g3d_nav_point_x_bgd(INSTANCE *my, int64_t *params) { float v = 0.0f; g3d
 int64_t g3d_nav_point_y_bgd(INSTANCE *my, int64_t *params) { float v = 0.0f; g3d_nav_point(0, &v, 0); float __r = v; return (int64_t)*(int32_t *)&__r; }
 int64_t g3d_nav_point_z_bgd(INSTANCE *my, int64_t *params) { float v = 0.0f; g3d_nav_point(0, 0, &v); float __r = v; return (int64_t)*(int32_t *)&__r; }
 int64_t g3d_nav_agent_add_bgd(INSTANCE *my, int64_t *params) { return g3d_nav_agent_add(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]); }
-int64_t g3d_nav_agent_remove_bgd(INSTANCE *my, int64_t *params) { g3d_nav_agent_remove((int)params[0]); return 1; }
+int64_t g3d_nav_agent_remove_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_nav_agent_remove(id); return 1; }   /* ALL_* */
+    g3d_nav_agent_remove((int)params[0]); return 1; }
 int64_t g3d_nav_agent_target_bgd(INSTANCE *my, int64_t *params) { return g3d_nav_agent_target((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
 int64_t g3d_nav_agent_stop_bgd(INSTANCE *my, int64_t *params) { g3d_nav_agent_stop((int)params[0]); return 1; }
 int64_t g3d_nav_agent_teleport_bgd(INSTANCE *my, int64_t *params) { g3d_nav_agent_teleport((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); return 1; }
@@ -1303,6 +1323,8 @@ int64_t g3d_collider_set_box_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_collider_remove_box_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_collider_remove_box(id); return 1; }   /* ALL_* */
+   
     g3d_collider_remove_box((int)params[0]);
     return 1;
 }
@@ -1312,6 +1334,8 @@ int64_t g3d_sprite_create_bgd(INSTANCE *my, int64_t *params) {
                              *(float *)&params[2], *(float *)&params[3]);
 }
 int64_t g3d_sprite_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_sprite_destroy(id); return 1; }   /* ALL_* */
+   
     g3d_sprite_destroy((int)params[0]);
     return 1;
 }
@@ -1905,6 +1929,8 @@ int64_t g3d_rope_set_wind_bgd(INSTANCE *my, int64_t *params) {
     return 1;
 }
 int64_t g3d_rope_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_rope_destroy(id); return 1; }   /* ALL_* */
+   
     g3d_rope_destroy((int)params[0]); return 1;
 }
 int64_t g3d_cloth_pin_move_bgd(INSTANCE *my, int64_t *params) {
@@ -1953,7 +1979,9 @@ int64_t g3d_cascade_set_color_bgd(INSTANCE *my, int64_t *params) {
     g3d_cascade_set_color((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return 1;
 }
-int64_t g3d_cascade_remove_bgd(INSTANCE *my, int64_t *params) { g3d_cascade_remove((int)params[0]); return 1; }
+int64_t g3d_cascade_remove_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_cascade_remove(id); return 1; }   /* ALL_* */
+    g3d_cascade_remove((int)params[0]); return 1; }
 int64_t g3d_cascade_clear_bgd(INSTANCE *my, int64_t *params) { g3d_cascade_clear(); return 1; }
 int64_t g3d_flow_add_bgd(INSTANCE *my, int64_t *params) {
     float tx = *(float *)&params[0];
@@ -2128,7 +2156,9 @@ int64_t g3d_char_create_bgd(INSTANCE *my, int64_t *params) {
     return g3d_char_create(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
                            *(float *)&params[3], *(float *)&params[4]);
 }
-int64_t g3d_char_destroy_bgd(INSTANCE *my, int64_t *params) { g3d_char_destroy((int)params[0]); return 1; }
+int64_t g3d_char_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_char_destroy(id); return 1; }   /* ALL_* */
+    g3d_char_destroy((int)params[0]); return 1; }
 int64_t g3d_char_move_bgd(INSTANCE *my, int64_t *params) {
     g3d_char_move((int)params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
 }
@@ -2205,7 +2235,9 @@ int64_t g3d_vehicle_create_bgd(INSTANCE *my, int64_t *params) {
     return g3d_vehicle_create(*(float *)&params[0], *(float *)&params[1],
                               *(float *)&params[2], G3D_MD2RAD(*(float *)&params[3]));
 }
-int64_t g3d_vehicle_destroy_bgd(INSTANCE *my, int64_t *params) { g3d_vehicle_destroy((int)params[0]); return 1; }
+int64_t g3d_vehicle_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_vehicle_destroy(id); return 1; }   /* ALL_* */
+    g3d_vehicle_destroy((int)params[0]); return 1; }
 int64_t g3d_vehicle_update_bgd(INSTANCE *my, int64_t *params) {
     g3d_vehicle_update((int)params[0], *(float *)&params[1], *(float *)&params[2],
                        *(float *)&params[3], *(float *)&params[4]);
@@ -2257,7 +2289,9 @@ int64_t g3d_collider_add_mesh_bgd(INSTANCE *my, int64_t *params) {
                                  *(float *)&params[2], *(float *)&params[3],
                                  *(float *)&params[4], *(float *)&params[5]);
 }
-int64_t g3d_rigidbody_destroy_bgd(INSTANCE *my, int64_t *params) { g3d_rigidbody_destroy((int)params[0]); return 1; }
+int64_t g3d_rigidbody_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_rigidbody_destroy(id); return 1; }   /* ALL_* */
+    g3d_rigidbody_destroy((int)params[0]); return 1; }
 int64_t g3d_rigidbody_clear_bgd(INSTANCE *my, int64_t *params) { g3d_rigidbody_clear(); return 1; }
 int64_t g3d_rigidbody_step_bgd(INSTANCE *my, int64_t *params) { g3d_rigidbody_step(*(float *)&params[0]); return 1; }
 int64_t g3d_rigidbody_apply_impulse_bgd(INSTANCE *my, int64_t *params) {
@@ -2304,7 +2338,9 @@ int64_t g3d_rigidbody_render_x_bgd(INSTANCE *my, int64_t *params) { float v = g3
 int64_t g3d_rigidbody_render_y_bgd(INSTANCE *my, int64_t *params) { float v = g3d_rigidbody_render_y((int)params[0]); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_rigidbody_render_z_bgd(INSTANCE *my, int64_t *params) { float v = g3d_rigidbody_render_z((int)params[0]); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_road_create_bgd(INSTANCE *my, int64_t *params)  { return g3d_road_create((int)params[0]); }
-int64_t g3d_road_destroy_bgd(INSTANCE *my, int64_t *params) { g3d_road_destroy((int)params[0]); return 1; }
+int64_t g3d_road_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_road_destroy(id); return 1; }   /* ALL_* */
+    g3d_road_destroy((int)params[0]); return 1; }
 int64_t g3d_road_clear_bgd(INSTANCE *my, int64_t *params)   { g3d_road_clear(); return 1; }
 int64_t g3d_road_add_node_bgd(INSTANCE *my, int64_t *params) {
     return g3d_road_add_node((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
@@ -2450,7 +2486,7 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
     float rz = G3D_MD2RAD( LOCDOUBLE( libmod_3d, i, LOC3D_ANGLE_Z ) );
 
     /* Scale — same priority logic as 2D: scale_x/y/z > size_x/size_y > size */
-    double size = LOCDOUBLE( libmod_3d, i, LOC3D_SIZE );  /* "size"   */
+    double size = LOCDOUBLE( libmod_3d, i, LOC3D_SIZE );
     double sx = LOCDOUBLE( libmod_3d, i, LOC3D_SIZE_X );
     double sy = LOCDOUBLE( libmod_3d, i, LOC3D_SIZE_Y );
     double sz = LOCDOUBLE( libmod_3d, i, LOC3D_SIZE_Z );
@@ -2657,9 +2693,19 @@ static void g3d_process_instance_hook( INSTANCE * i ) {
             G3DCamera *cam = g3d_bgd_camera_get( entity_id );
             if ( cam ) {
                 g3d_camera_set_position_impl( cam, vec3_make( px, py, pz ) );
-                g3d_camera_look_at_impl( cam, vec3_make( tx, ty, tz ), vec3_make( 0.0f, 1.0f, 0.0f ) );
+
+                /* Only call look_at when target is different from position to avoid
+                   a zero-length direction vector which produces a degenerate view matrix */
+                float ddx = tx - px;
+                float ddy = ty - py;
+                float ddz = tz - pz;
+                float dist2 = ddx*ddx + ddy*ddy + ddz*ddz;
+                if ( dist2 > 1e-10f ) {
+                    g3d_camera_look_at_impl( cam, vec3_make( tx, ty, tz ), vec3_make( 0.0f, 1.0f, 0.0f ) );
+                }
 
                 float fov = (float) LOCDOUBLE( libmod_3d, i, LOC3D_FOV );
+                if (fov <= 0.0f) fov = 60.0f;
                 g3d_camera_set_perspective( cam, fov, 16.0f / 9.0f, cam->near_plane, cam->far_plane );
             }
             break;
@@ -2741,6 +2787,8 @@ int64_t g3d_animator_create_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)g3d_animator_create(G3D_AS(G3DModel, params[0]));
 }
 int64_t g3d_animator_destroy_bgd(INSTANCE *my, int64_t *params) {
+    if (!params[0]) { for (int id = 1; id <= G3D_ID_LIMIT; id++) g3d_animator_destroy(id); return 1; }   /* ALL_* */
+   
     return (int64_t)(g3d_animator_destroy((int)params[0]), 0);
 }
 int64_t g3d_animator_set_entity_bgd(INSTANCE *my, int64_t *params) {

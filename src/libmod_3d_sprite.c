@@ -146,7 +146,7 @@ static Sprite *get(int id) {
 }
 
 int g3d_sprite_create(int scene_id, float x, float y, float z) {
-    for (int i = 0; i < SPRITE_MAX; i++) {
+    for (int i = 1; i < SPRITE_MAX; i++) {
         if (g_spr[i].used) continue;
         Sprite *s = &g_spr[i];
         memset(s, 0, sizeof(*s));

@@ -133,7 +133,7 @@ static void jolt_add_terrain() {
     g_ps->OptimizeBroadPhase();
 }
 
-static int jrb_slot() { for (int i = 0; i < JRB_MAX; i++) if (!g_rb[i].active) return i; return -1; }
+static int jrb_slot() { for (int i = 1; i < JRB_MAX; i++) if (!g_rb[i].active) return i; return -1; }
 static inline bool jrb_ok(int id) { return id >= 0 && id < JRB_MAX && g_rb[id].active; }
 
 /* ============================ C API ==================================== */

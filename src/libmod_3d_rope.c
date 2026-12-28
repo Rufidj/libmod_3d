@@ -48,7 +48,7 @@ int g3d_rope_create(float ax, float ay, float az,
                     float bx, float by, float bz,
                     int segmentos, float grosor, float holgura) {
     int id = -1;
-    for (int i = 0; i < MAX_ROPES; i++) if (!g_ropes[i].active) { id = i; break; }
+    for (int i = 1; i < MAX_ROPES; i++) if (!g_ropes[i].active) { id = i; break; }
     if (id < 0) return -1;
     if (segmentos < 2) segmentos = 2;
     if (segmentos > 400) segmentos = 400;
