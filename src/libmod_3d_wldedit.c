@@ -686,7 +686,7 @@ int g3d_wldedit_lift(G3DWldMap *map, int layer, int top, double x0, double z0, d
         /* the landing door */
         G3DWldSector door; memset(&door, 0, sizeof(door));
         door.floor_h = room.floor_h; door.ceil_h = room.floor_h + WLD_LIFT_DOOR_H; door.floor_tex = room.floor_tex ? room.floor_tex : t_floor;
-        door.ceil_tex = t_door; door.slab = room.slab; door.slab_tex = room.slab_tex; door.tag = tag; door.move = G3D_WLD_MOVE_DOOR;
+        door.ceil_tex = t_door; door.slab = room.slab; door.slab_tex = room.slab_tex; door.tag = tag; door.move = G3D_WLD_MOVE_SLIDE;   /* two leaves from the middle, as in a real lift */
         double *b = ring[side];
         if (side <= 1) rect_xz(xz, d0, b[1], d1, b[3]); else rect_xz(xz, b[0], d0, b[2], d1);
         double dcx = side <= 1 ? mid : (b[0] + b[2]) / 2, dcz = side <= 1 ? (b[1] + b[3]) / 2 : mid;

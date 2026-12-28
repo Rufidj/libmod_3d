@@ -208,8 +208,8 @@ int main(void) {
         int cab = at(m, 0, 5, 5), d0 = at(m, 0, 5, 3.9), h2 = at(m, 2, 5, 5), d2 = at(m, 2, 5, 3.9), wl0 = at(m, 0, 4.2, 3.9);
         CHECK(cab >= 0 && (m->layer[0].sector[cab].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_CABIN && m->layer[0].sector[cab].tag == 3);
         CHECK(cab >= 0 && fabsf(m->layer[0].sector[cab].move_to - 6.4f) < 1e-4f);
-        CHECK(d0 >= 0 && (m->layer[0].sector[d0].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR);
-        CHECK(d2 >= 0 && (m->layer[2].sector[d2].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR && m->layer[2].sector[d2].tag == 3);
+        CHECK(d0 >= 0 && (m->layer[0].sector[d0].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_SLIDE);
+        CHECK(d2 >= 0 && (m->layer[2].sector[d2].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_SLIDE && m->layer[2].sector[d2].tag == 3);
         CHECK(h2 >= 0 && m->layer[2].sector[h2].floor_tex == 0);
         CHECK(wl0 >= 0 && m->layer[0].sector[wl0].ceil_h <= m->layer[0].sector[wl0].floor_h);   /* wall beside the door */
         G3DWldPart *parts;

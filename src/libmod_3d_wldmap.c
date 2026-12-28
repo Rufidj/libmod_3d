@@ -210,7 +210,7 @@ static void rec_sect(void *ctx, const unsigned char *r) {
     if (!isfinite(s.move_to) || fabsf(s.move_to) > 1.0e6f) s.move_to = s.floor_h;
     if (!isfinite(s.move_speed) || s.move_speed < 0 || s.move_speed > 1000) s.move_speed = 0;
     if (!isfinite(s.move_wait) || s.move_wait < 0 || s.move_wait > 1.0e6f) s.move_wait = 0;
-    if ((s.move & G3D_WLD_MOVE_KIND) > G3D_WLD_MOVE_CABIN) s.move = 0;
+    if ((s.move & G3D_WLD_MOVE_KIND) > G3D_WLD_MOVE_SLIDE) s.move = 0;
     g3d_wldmap_add_sector((G3DWldLayer *)ctx, &s);
 }
 static void rec_wall(void *ctx, const unsigned char *r) {

@@ -46,8 +46,12 @@ typedef struct {
 #define G3D_WLD_MOVE_LIFT  2
 #define G3D_WLD_MOVE_CABIN 3    /* a closed lift: floor and ceiling go together (and its walls with them), stopping at the
                                    floor of every layer up to move_to; its landing doors are the doors with its tag */
+#define G3D_WLD_MOVE_SLIDE 4    /* a sliding door: its leaf (a little thinner than the wall) slides along the doorway into
+                                   the wall beside it; two leaves from the middle, or one to a side (the flags below) */
 #define G3D_WLD_MOVE_KIND  0xff
 #define G3D_WLD_MOVE_AUTO  0x100
+#define G3D_WLD_MOVE_SLIDE_NEG 0x200   /* a sliding door with one leaf, going to the lower x (or z) end of its doorway */
+#define G3D_WLD_MOVE_SLIDE_POS 0x400   /* ... to the higher end. Neither (or both): two leaves, from the middle */
 
 typedef struct {
     int   v0, v1;               /* vertices of its layer */

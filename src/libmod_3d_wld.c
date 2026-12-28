@@ -483,7 +483,10 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset)
     if (ry->ceil_h < rx->ceil_h && !(rx->ceil_tex == 0 && ry->ceil_tex == 0)) {   /* a lower ceiling; open sky on both sides: none */
         double bot = ry->ceil_h > rx->floor_h ? ry->ceil_h : rx->floor_h;
         int code = (e->flags & G3D_WLD_WALL_PANE) ? pick(e->top, e->bot, e->mid) : pick(e->top, e->mid, e->bot);
-        wall_piece(o, m, code, p, q, n2, bot, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y, inset);
+        /* the face of a door (it comes down from the lintel): its texture goes with its lower edge, so it slides up and
+           down with it, as in Doom (shut it looks as it did); any other: hung from the ceiling */
+        double vtop = (ry->move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR ? bot + (rx->ceil_h - ry->floor_h) : rx->ceil_h;
+        wall_piece(o, m, code, p, q, n2, bot, rx->ceil_h, vtop, e->tex_x, e->tex_y, inset);
     }
 }
 
@@ -531,6 +534,10 @@ static void wld_region_move(WRegion *r, const G3DWldSector *s) {
     if (kind == G3D_WLD_MOVE_DOOR) {
         if (r->ceil_h <= r->floor_h + 0.05) return;            /* nothing to open */
         r->move_a = r->floor_h + WLD_DOOR_SHUT; r->move_b = r->ceil_h;
+    } else if (kind == G3D_WLD_MOVE_SLIDE) {                   /* how far its leaves go: known with its shape */
+        if (r->ceil_h <= r->floor_h + 0.05) return;
+        r->move_a = 0.0; r->move_b = 1.0;
+        if (!(isfinite(s->move_speed) && s->move_speed > 0.01)) sp = 1.0;   /* slower than a Doom door */
     } else if (kind == G3D_WLD_MOVE_CABIN) {
         double to = isfinite(s->move_to) ? s->move_to : r->floor_h;
         if (r->ceil_h < r->floor_h + 1.0 || to < r->floor_h + 0.5) return;   /* no room inside, or nowhere to go */
@@ -809,6 +816,7 @@ static int wld_face_parts(const WRegion *r, int moving) {
     if (kind == G3D_WLD_MOVE_DOOR) return moving ? WLD_F_CEIL : (WLD_F_FLOOR | WLD_F_SLAB);
     if (kind == G3D_WLD_MOVE_LIFT) return moving ? WLD_F_FLOOR : (WLD_F_CEIL | WLD_F_SLAB);
     if (kind == G3D_WLD_MOVE_CABIN) return moving ? (WLD_F_FLOOR | WLD_F_CEIL) : 0;
+    if (kind == G3D_WLD_MOVE_SLIDE) return moving ? 0 : WLD_F_ALL;   /* a passage; only its leaves move */
     return moving ? 0 : WLD_F_ALL;
 }
 
@@ -884,6 +892,8 @@ typedef struct {
     WMovTex *tx; int ntx;          /* its textures and, once built, the submesh of the model for each */
     double x0, z0, x1, z1;         /* its plan, as a box */
     double top;                    /* door: the top of its box (the highest ceiling beside it) */
+    /* a sliding door: its doorway as a box along (ux, uz) from its centre, and its leaves */
+    double scx, scz, sux, suz, slen, swid; int sdir, scode;
     int box;                       /* collision box for the characters */
     /* a cabin */
     double hgt;                    /* from its floor to its ceiling */
@@ -911,7 +921,8 @@ static void movers_free(void) {
 static int wld_edge_moving(const WMap *m, int x, int y) {
     if (x < 0 || y < 0 || x == y) return -1;
     const WRegion *rx = &m->reg[x], *ry = &m->reg[y];
-    int mx = rx->move ? rx->mover : -1, my = ry->move ? ry->mover : -1;
+    int mx = (rx->move & G3D_WLD_MOVE_KIND) && (rx->move & G3D_WLD_MOVE_KIND) != G3D_WLD_MOVE_SLIDE ? rx->mover : -1;
+    int my = (ry->move & G3D_WLD_MOVE_KIND) && (ry->move & G3D_WLD_MOVE_KIND) != G3D_WLD_MOVE_SLIDE ? ry->mover : -1;
     if (mx < 0 && my < 0) return -1;
     if (mx >= 0 && my < 0 && ry->ceil_h <= ry->floor_h) return -1;
     if (my >= 0 && mx < 0 && rx->ceil_h <= rx->floor_h) return -1;
@@ -988,7 +999,10 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
             memset(mv, 0, sizeof(*mv));
             mv->layer = li; mv->region = r; mv->kind = rg->move & G3D_WLD_MOVE_KIND; mv->autom = (rg->move & G3D_WLD_MOVE_AUTO) != 0;
             mv->tag = rg->tag; mv->a = rg->move_a; mv->b = rg->move_b; mv->speed = rg->move_speed; mv->wait = rg->move_wait;
-            if (mv->autom && mv->kind == G3D_WLD_MOVE_DOOR && mv->wait <= 0) mv->wait = 3.0;   /* an automatic door closes */
+            if (mv->autom && (mv->kind == G3D_WLD_MOVE_DOOR || mv->kind == G3D_WLD_MOVE_SLIDE) && mv->wait <= 0) mv->wait = 3.0;   /* an automatic door closes */
+            if (mv->kind == G3D_WLD_MOVE_SLIDE)
+                mv->sdir = (rg->move & G3D_WLD_MOVE_SLIDE_NEG) && !(rg->move & G3D_WLD_MOVE_SLIDE_POS) ? -1 :
+                           (rg->move & G3D_WLD_MOVE_SLIDE_POS) && !(rg->move & G3D_WLD_MOVE_SLIDE_NEG) ? 1 : 0;
             mv->v = mv->a; mv->armed = 1; mv->box = -1; mv->cbox = -1; mv->cabin = -1; mv->target = -1; mv->calls = 0; mv->dir = 1;
             if (mv->kind == G3D_WLD_MOVE_CABIN) mv->hgt = rg->ceil_h - rg->floor_h;
             rg->mover = g_nmov++;
@@ -1018,7 +1032,7 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
         if (!c->tag) continue;
         for (int j = 0; j < g_nmov; j++) {
             WMover *d = &g_mov[j];
-            if (d->kind != G3D_WLD_MOVE_DOOR || d->tag != c->tag) continue;
+            if ((d->kind != G3D_WLD_MOVE_DOOR && d->kind != G3D_WLD_MOVE_SLIDE) || d->tag != c->tag) continue;
             d->cabin = k; d->autom = 0;
             if (d->wait <= 0) d->wait = 4.0;
         }
@@ -1036,6 +1050,7 @@ static void wld_stats(const WBuilt *B, int *npt, int *nreg, int *nedge, int *nfa
 /* ---- the moving parts ---- */
 static void mover_set(WMap *m, WMover *mv, double v) {
     mv->v = v;
+    if (mv->kind == G3D_WLD_MOVE_SLIDE) return;                 /* nothing of the sector changes */
     if (mv->kind == G3D_WLD_MOVE_DOOR) m->reg[mv->region].ceil_h = v;
     else if (mv->kind == G3D_WLD_MOVE_CABIN) { m->reg[mv->region].floor_h = v; m->reg[mv->region].ceil_h = v + mv->hgt; }
     else m->reg[mv->region].floor_h = v;
@@ -1076,7 +1091,7 @@ static void cabin_walls(WOut *o, const WMap *m, const WMover *mv) {
         double from = rx->floor_h;
         if (y >= 0 && m->reg[y].ceil_h > m->reg[y].floor_h) {   /* its doorway */
             double open = m->reg[y].ceil_h - m->reg[y].floor_h;
-            if (m->reg[y].move & G3D_WLD_MOVE_KIND) open = (m->reg[y].mover >= 0 ? g_mov[m->reg[y].mover].b : m->reg[y].ceil_h) - m->reg[y].floor_h;
+            if ((m->reg[y].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR) open = (m->reg[y].mover >= 0 ? g_mov[m->reg[y].mover].b : m->reg[y].ceil_h) - m->reg[y].floor_h;
             from = rx->floor_h + open;
             wall_piece(o, m, pick(e->top, e->mid, e->bot), p, q, n2, from, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y, WLD_CABIN_INSET);
             continue;
@@ -1085,7 +1100,36 @@ static void cabin_walls(WOut *o, const WMap *m, const WMover *mv) {
     }
 }
 
+/* the leaves of a sliding door now: their ends along its axis, from its centre; how many */
+#define WLD_LEAF_GAP 0.005    /* metres: the leaf a little shorter than the doorway, so its ends do not fight with the jambs */
+static int slide_leaves(const WMover *mv, double s[2][2]) {
+    double h = mv->slen * 0.5, v = mv->v;
+    if (mv->sdir) { s[0][0] = -h + WLD_LEAF_GAP + mv->sdir * v; s[0][1] = h - WLD_LEAF_GAP + mv->sdir * v; return 1; }
+    s[0][0] = -h + WLD_LEAF_GAP - v; s[0][1] = -WLD_LEAF_GAP * 0.5 - v;
+    s[1][0] = WLD_LEAF_GAP * 0.5 + v; s[1][1] = h - WLD_LEAF_GAP + v;
+    return 2;
+}
+static WPt slide_pt(const WMover *mv, double s, double t) {
+    WPt p = { mv->scx + mv->sux * s - mv->suz * t, mv->scz + mv->suz * s + mv->sux * t };
+    return p;
+}
+/* a leaf: a box from the floor to the ceiling of its doorway, its four sides (its top and bottom are never seen) */
+static void slide_emit(WOut *o, const WMap *m, const WMover *mv) {
+    const WRegion *r = &m->reg[mv->region];
+    double s[2][2], t = mv->swid * 0.5;
+    int n = slide_leaves(mv, s);
+    for (int k = 0; k < n; k++) {
+        WPt a = slide_pt(mv, s[k][0], -t), b = slide_pt(mv, s[k][1], -t), c = slide_pt(mv, s[k][1], t), d = slide_pt(mv, s[k][0], t);
+        double nf[2] = { -mv->suz, mv->sux }, nb[2] = { mv->suz, -mv->sux }, ne[2] = { mv->sux, mv->suz }, ns[2] = { -mv->sux, -mv->suz };
+        wall_piece(o, m, mv->scode, &c, &d, nf, r->floor_h, r->ceil_h, r->ceil_h, 0, 0, 0.0);
+        wall_piece(o, m, mv->scode, &a, &b, nb, r->floor_h, r->ceil_h, r->ceil_h, 0, 0, 0.0);
+        wall_piece(o, m, mv->scode, &b, &c, ne, r->floor_h, r->ceil_h, r->ceil_h, 0, 0, 0.0);
+        wall_piece(o, m, mv->scode, &d, &a, ns, r->floor_h, r->ceil_h, r->ceil_h, 0, 0, 0.0);
+    }
+}
+
 static void mover_emit(WOut *o, WMap *m, const WMover *mv) {
+    if (mv->kind == G3D_WLD_MOVE_SLIDE) { slide_emit(o, m, mv); return; }
     for (int fi = 0; fi < m->nface; fi++)
         if (m->face[fi].region == mv->region) wld_face_mesh(o, m, &m->face[fi], wld_face_parts(&m->reg[mv->region], 1));
     if (mv->kind == G3D_WLD_MOVE_CABIN) { cabin_walls(o, m, mv); return; }
@@ -1133,6 +1177,23 @@ static void mover_fill(G3DVertex *dst, int cap, const WBucket *b, const float bm
 static void mover_box(const WMover *mv) {
     if (mv->box < 0 || mv->layer >= g_last.nlayer) return;
     double e = g_last.layer[mv->layer].elev, y0, y1;
+    if (mv->kind == G3D_WLD_MOVE_SLIDE) {                       /* a box round each leaf */
+        const WRegion *r = &g_last.layer[mv->layer].reg[mv->region];
+        double s[2][2], t = mv->swid * 0.5;
+        int n = slide_leaves(mv, s);
+        g3d_collider_set_box(mv->box, 0, -1.0e5f, 0, 0, -1.0e5f + 0.01f, 0);
+        for (int k = 0; k < mv->nwbox; k++) {
+            if (k >= n) { g3d_collider_set_box(mv->wbox[k], 0, -1.0e5f, 0, 0, -1.0e5f + 0.01f, 0); continue; }
+            WPt p[4] = { slide_pt(mv, s[k][0], -t), slide_pt(mv, s[k][1], -t), slide_pt(mv, s[k][1], t), slide_pt(mv, s[k][0], t) };
+            double x0 = p[0].x, x1 = p[0].x, z0 = p[0].y, z1 = p[0].y;
+            for (int i = 1; i < 4; i++) {
+                if (p[i].x < x0) x0 = p[i].x; if (p[i].x > x1) x1 = p[i].x;
+                if (p[i].y < z0) z0 = p[i].y; if (p[i].y > z1) z1 = p[i].y;
+            }
+            g3d_collider_set_box(mv->wbox[k], (float)x0, (float)(r->floor_h + e), (float)z0, (float)x1, (float)(r->ceil_h + e), (float)z1);
+        }
+        return;
+    }
     if (mv->kind == G3D_WLD_MOVE_CABIN) {                       /* its floor (a column), its ceiling, its walls */
         const WMap *m = &g_last.layer[mv->layer];
         float f = (float)(mv->v + e), c = (float)(mv->v + mv->hgt + e);
@@ -1156,6 +1217,56 @@ static void mover_box(const WMover *mv) {
     g3d_collider_set_box(mv->box, (float)mv->x0, (float)(y0 + e), (float)mv->z0, (float)mv->x1, (float)(y1 + e), (float)mv->z1);
 }
 
+/* the doorway of a sliding door: its axis is its longest side; its leaf, the graphic of a wall between it and an open
+   sector beside it (the central one, which an open wall does not draw), a little thinner than the doorway */
+#define WLD_LEAF_INSET 0.03   /* metres of each face of the wall the leaf keeps inside, so that it hides in it */
+static void slide_shape(const WMap *m, WMover *mv) {
+    double best = -1, ux = 1, uz = 0;
+    for (int fi = 0; fi < m->nface; fi++) {
+        const WFace *f = &m->face[fi];
+        if (f->region != mv->region) continue;
+        const WLoop *l = &m->loop[f->outer];
+        for (int j = 0; j < l->count; j++) {
+            const WPt *p = &m->pt[he_org(m, m->loop_he[l->first + j])], *q = &m->pt[he_dst(m, m->loop_he[l->first + j])];
+            double dx = q->x - p->x, dz = q->y - p->y, len = hypot(dx, dz);
+            if (len > best + 1e-9) { best = len; ux = dx / len; uz = dz / len; }
+        }
+    }
+    if (ux < -1e-9 || (fabs(ux) <= 1e-9 && uz < 0)) { ux = -ux; uz = -uz; }   /* towards +x (or +z): so NEG and POS mean x and z */
+    double s0 = 1e30, s1 = -1e30, t0 = 1e30, t1 = -1e30;
+    for (int fi = 0; fi < m->nface; fi++) {
+        const WFace *f = &m->face[fi];
+        if (f->region != mv->region) continue;
+        const WLoop *l = &m->loop[f->outer];
+        for (int j = 0; j < l->count; j++) {
+            const WPt *p = &m->pt[he_org(m, m->loop_he[l->first + j])];
+            double s = p->x * ux + p->y * uz, t = -p->x * uz + p->y * ux;
+            if (s < s0) s0 = s; if (s > s1) s1 = s; if (t < t0) t0 = t; if (t > t1) t1 = t;
+        }
+    }
+    if (s1 < s0) { s0 = s1 = t0 = t1 = 0; }
+    double cs = (s0 + s1) * 0.5, ct = (t0 + t1) * 0.5;
+    mv->sux = ux; mv->suz = uz; mv->scx = ux * cs - uz * ct; mv->scz = uz * cs + ux * ct;
+    mv->slen = s1 - s0;
+    mv->swid = (t1 - t0) - 2 * WLD_LEAF_INSET;
+    if (mv->swid < 0.02) mv->swid = (t1 - t0) * 0.5;
+    mv->b = mv->sdir ? mv->slen : mv->slen * 0.5;               /* how far its leaves go */
+    mv->scode = 0;
+    for (int pass = 0; pass < 3; pass++)        /* first the side of a room: with a floor, not a lift cabin nor its shaft */
+        for (int e = 0; e < m->nedge && !mv->scode; e++) {
+            int l = he_region(m, 2 * e), r = he_region(m, 2 * e + 1);
+            int o = l == mv->region ? r : (r == mv->region ? l : -2);
+            if (o == -2 || o < 0 || m->reg[o].ceil_h <= m->reg[o].floor_h) continue;
+            if (pass < 2 && (m->reg[o].move & G3D_WLD_MOVE_KIND)) continue;
+            if (pass == 0 && !m->reg[o].floor_tex) continue;
+            mv->scode = pick(m->edge[e].mid, m->edge[e].top, 0);
+        }
+    for (int e = 0; e < m->nedge && !mv->scode; e++) {
+        int l = he_region(m, 2 * e), r = he_region(m, 2 * e + 1);
+        if (l == mv->region || r == mv->region) mv->scode = pick(m->edge[e].mid, m->edge[e].top, m->edge[e].bot);
+    }
+}
+
 /* after the static geometry: for each door and lift, the textures and room its moving parts need (tried at every
    height where something changes) and its parts at rest, appended to out */
 static int movers_prepare(WBuilt *B, const WOut *base, g3d_wld_texture_fn tex, void *user, const G3DWldMap *map,
@@ -1163,6 +1274,7 @@ static int movers_prepare(WBuilt *B, const WOut *base, g3d_wld_texture_fn tex, v
     for (int k = 0; k < g_nmov; k++) {
         WMover *mv = &g_mov[k];
         WMap *m = &B->layer[mv->layer];
+        if (mv->kind == G3D_WLD_MOVE_SLIDE) slide_shape(m, mv);
         double lo = mv->a < mv->b ? mv->a : mv->b, hi = mv->a < mv->b ? mv->b : mv->a;
         /* the heights to try: the ends, the middle, and around every floor and ceiling beside it */
         int ns = 0, caps = 8 + mv->nhe * 6 + 16;
@@ -1251,6 +1363,11 @@ int g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G
     for (int k = 0; k < g_nmov; k++) {                          /* their boxes, now that the map is the last one */
         WMover *mv = &g_mov[k];
         mv->box = g3d_collider_add_box(0, 0, 0, 0, 0, 0);
+        if (mv->kind == G3D_WLD_MOVE_SLIDE) {
+            mv->wbox[0] = g3d_collider_add_box(0, 0, 0, 0, 0, 0);
+            mv->wbox[1] = g3d_collider_add_box(0, 0, 0, 0, 0, 0);
+            mv->nwbox = 2;
+        }
         if (mv->kind == G3D_WLD_MOVE_CABIN) {
             mv->cbox = g3d_collider_add_box(0, 0, 0, 0, 0, 0);
             const WMap *m = &g_last.layer[mv->layer];
@@ -1684,7 +1801,7 @@ static void mover_span(const WMover *mv, double *y0, double *y1) {
     double e = mv->layer < g_last.nlayer ? g_last.layer[mv->layer].elev : 0.0;
     const WRegion *r = mv->layer < g_last.nlayer ? &g_last.layer[mv->layer].reg[mv->region] : NULL;
     double lo = mv->a < mv->b ? mv->a : mv->b, hi = mv->a < mv->b ? mv->b : mv->a;
-    if (mv->kind == G3D_WLD_MOVE_DOOR && r) { lo = r->floor_h; hi = r->floor_h; }
+    if ((mv->kind == G3D_WLD_MOVE_DOOR || mv->kind == G3D_WLD_MOVE_SLIDE) && r) { lo = r->floor_h; hi = r->floor_h; }
     *y0 = lo + e - 1.0; *y1 = hi + e + 0.6;
 }
 /* a cabin asked to go to a stop (it goes when its doors are closed; on its way, it remembers one more) */
@@ -1758,7 +1875,8 @@ int g3d_wld_usable(float x, float y, float z, float reach) {
     if (k < 0) return 0;
     if (g_mov[k].cabin >= 0) return G3D_WLD_USABLE_CALL;
     switch (g_mov[k].kind) {
-        case G3D_WLD_MOVE_DOOR:  return g_mov[k].state == 1 || g_mov[k].state == 2 ? G3D_WLD_USABLE_CLOSE : G3D_WLD_USABLE_OPEN;
+        case G3D_WLD_MOVE_DOOR: case G3D_WLD_MOVE_SLIDE:
+                                 return g_mov[k].state == 1 || g_mov[k].state == 2 ? G3D_WLD_USABLE_CLOSE : G3D_WLD_USABLE_OPEN;
         case G3D_WLD_MOVE_LIFT:  return G3D_WLD_USABLE_LIFT;
         default:                 return G3D_WLD_USABLE_CABIN;
     }
@@ -1908,7 +2026,7 @@ void g3d_wld_frame_movers(double seconds) {
         /* automatic: a door opens to whoever comes up to it; a lift goes when someone steps on it */
         if (mv->autom) {
             double y0, y1; mover_span(mv, &y0, &y1);
-            if (mv->kind == G3D_WLD_MOVE_DOOR) {
+            if (mv->kind == G3D_WLD_MOVE_DOOR || mv->kind == G3D_WLD_MOVE_SLIDE) {
                 int near = mover_char_in(mv, 1.2, y0, y1, 0);
                 if (near && (mv->state == 0 || mv->state == 3)) mv->state = 1;
                 if (near && mv->state == 2) mv->timer = mv->wait;
@@ -1927,6 +2045,10 @@ void g3d_wld_frame_movers(double seconds) {
         double nv = v < target ? (v + step > target ? target : v + step) : (v - step < target ? target : v - step);
         /* a door does not come down on anybody: it goes back up */
         if (mv->kind == G3D_WLD_MOVE_DOOR && nv < v && mover_char_in(mv, 0.0, nv + e, mv->top + e, 0)) { mv->state = 1; continue; }
+        if (mv->kind == G3D_WLD_MOVE_SLIDE && nv < v) {         /* nor does a sliding one shut on anybody */
+            const WRegion *r = &m->reg[mv->region];
+            if (mover_char_in(mv, 0.0, r->floor_h + e, r->ceil_h + e, 0)) { mv->state = 1; continue; }
+        }
         if (nv != v) {
             mover_set(m, mv, nv);
             mover_rebuild(mv);

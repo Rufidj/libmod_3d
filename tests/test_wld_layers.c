@@ -320,6 +320,35 @@ int main(void) {
         CHECK(g3d_wld_mover_count() == 2);
         g3d_wldmap_free(d);
     }
+    /* sliding doors in the same thick wall: one leaf going to -z, and two leaves from the middle; the doorway is a
+       passage (its ceiling never moves), the leaves are moving parts with the wall's graphic, 1 m of travel at 1 m/s */
+    for (int two = 0; two < 2; two++) {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        g3d_wldmap_add_layer(d, "Planta 0", 0.0f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        G3DWldSector room = { 0.0f, H, 70, 71, 0, 0.0f, 0 }, block = { H, H, 72, 0, 0, H, 72 };
+        G3DWldSector door = { 0.0f, 2.1f, 70, 71, 4, 0.0f, 0, G3D_WLD_MOVE_SLIDE | (two ? 0 : G3D_WLD_MOVE_SLIDE_NEG), 0, 0, 0 };
+        double r0[8] = { 0, 0, 8, 0, 8, 4, 0, 4 }, rb[8] = { 4, 0, 4.2, 0, 4.2, 4, 4, 4 }, rd[8] = { 4, 1, 4.2, 1, 4.2, 2, 4, 2 };
+        CHECK(g3d_wldedit_draw_sector(d, 0, r0, 4, &room, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rb, 4, &block, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rd, 4, &door, &wl) >= 0);
+        np = g3d_wld_geometry(d, fake_fn, NULL, &parts);
+        int leaf = 0, bad_n = 0;
+        for (int i = 0; i < np; i++) if (parts[i].mover) { if (parts[i].code == 72) leaf++; if (parts[i].n % 3 || parts[i].n < 6) bad_n++; }
+        g3d_wld_geometry_free(parts, np);
+        CHECK(g3d_wld_mover_count() == 1 && leaf == 1 && bad_n == 0);
+        CHECK(NEAR(g3d_wld_ceil_at(4.1f, 0.0f, 1.5f), 2.1f));                  /* a passage: its ceiling stays */
+        CHECK(NEAR(g3d_wld_mover_value(0), 0.0f));                             /* shut */
+        CHECK(g3d_wld_usable(3.5f, 0.0f, 1.5f, 1.0f) == G3D_WLD_USABLE_OPEN);
+        CHECK(g3d_wld_use(3.5f, 0.0f, 1.5f, 1.0f) == 1);
+        double t = 50.0;
+        g3d_wld_frame_movers(t);
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_mover_value(0), two ? 0.5f : 1.0f));               /* open: the whole doorway clear */
+        CHECK(g3d_wld_usable(3.5f, 0.0f, 1.5f, 1.0f) == G3D_WLD_USABLE_CLOSE);
+        g3d_wldmap_free(d);
+    }
+
     /* a closed lift: a shaft 6..8 x 0..4 behind a thick wall (x 5.8..6) on two floors (0 and 3.2), with a landing door
        (5.8..6 x 1..2) on each; the cabin (2.5 m high) and the doors share tag 5 */
     {
