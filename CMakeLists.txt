@@ -217,7 +217,8 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
             test_water_falls_scale test_water_fft test_water_foam_excess
             test_water_foam_persist test_water_gl test_water_legacy_off test_water_no_wall
             test_water_plain_foam test_water_shore_visible test_water_splash test_water_underwater
-            test_water_wave_dir test_water_falls_rock test_water_falls_spray test_rhi_texture)
+            test_water_wave_dir test_water_falls_rock test_water_falls_spray test_rhi_texture
+            test_flat_uv)
         add_custom_target(g3d_tests)
         foreach(t ${G3D_TESTS_CPU} ${G3D_TESTS_GPU})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)

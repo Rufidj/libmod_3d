@@ -1412,6 +1412,11 @@ int64_t g3d_water_wake_foam_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_water_wake_set_style_bgd(INSTANCE *my, int64_t *params) {
     g3d_water_wake_set_style(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
 }
+int64_t g3d_water_hull_bgd(INSTANCE *my, int64_t *params) {
+    g3d_water_render_set_hull((int)params[0], *(float *)&params[1], *(float *)&params[2],
+                              *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+    return 1;
+}
 int64_t g3d_water_surf_height_bgd(INSTANCE *my, int64_t *params) {
     float v = g3d_water_surf_height(*(float *)&params[0], *(float *)&params[1]);
     return (int64_t) * (int32_t *)&v;

@@ -777,6 +777,8 @@ void g3d_water_set_waves(float amplitude, float wavelength, float speed) {
     g_water.wave_amp = amplitude;
     g_water.wave_len = (wavelength > 0.1f) ? wavelength : 0.1f;
     g_water.wave_speed = speed;
+    /* The sea over a terrain is drawn by the unified field: tell it too. */
+    g3d_water_render_set_waves(amplitude, g_water.wave_len, speed, 1.0f);
 }
 
 void g3d_water_set_color(float dr, float dg, float db, float sr, float sg,
@@ -1519,6 +1521,7 @@ void g3d_water_destroy(void) {
     g3d_water_shutdown();
     g3d_waterfield_shutdown();
     g_field_is_open_sea = 0;
+    for (int i = 0; i < 4; i++) g3d_water_render_set_hull(i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);   /* the boats go with their sea */
 }
 
 /* ===================================================================================================================
