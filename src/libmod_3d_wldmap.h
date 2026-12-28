@@ -70,6 +70,34 @@ typedef struct {
     int    number;              /* the number the map gives it (DIV's flags) */
 } G3DWldFlag;
 
+/* An object the map places: a model, a light, a fire, smoke, a zone. Every field at 0 means its usual value. */
+#define G3D_WLD_OBJ_MODEL 1     /* path: a .glb/.gltf/.obj/.fbx, relative to the map; sx,sy,sz its scale (only sx:
+                                   the three); r,g,b its tint (0 = none) */
+#define G3D_WLD_OBJ_LIGHT 2     /* r,g,b colour (0 = warm white); p0 intensity (0 = 1); p1 range in metres (0 = 8) */
+#define G3D_WLD_OBJ_FIRE  3     /* p0 size (0 = 1): flames, their light, smoke and embers */
+#define G3D_WLD_OBJ_SMOKE 4     /* p0 size (0 = 1), p1 how much: 0..1 (0 = 1); r,g,b: light = white, dark = soot
+                                   (0 = grey) */
+#define G3D_WLD_OBJ_ZONE  5     /* an invisible box: sx wide, sy tall, sz deep (0 = 2 m), turned yaw; the game asks
+                                   G3D_WLD_ZONE_AT where the player is */
+#define G3D_WLD_OBJ_KINDS 5
+/* flags of an object */
+#define G3D_WLD_OBJ_SOLID  1    /* a model: nothing goes through it (a box around it) */
+#define G3D_WLD_OBJ_SHADOW 2    /* a light: it casts shadows */
+#define G3D_WLD_OBJ_SPOT   4    /* a light: a cone towards yaw, pitch (p1 range; the cone 45 degrees) */
+typedef struct {
+    int    kind;                /* G3D_WLD_OBJ_* */
+    double x, z;                /* metres */
+    float  y;                   /* over the floor under it */
+    float  yaw, pitch, roll;    /* degrees */
+    float  sx, sy, sz;
+    float  r, g, b;             /* 0..1 */
+    float  p0, p1;              /* what they mean depends on the kind */
+    int    tag;                 /* for the game */
+    int    flags;               /* G3D_WLD_OBJ_SOLID ... */
+    char   name[32];            /* for the game: G3D_WLD_OBJECT_FIND */
+    char   path[128];
+} G3DWldObject;
+
 typedef struct {
     char   name[32];
     float  elevation;           /* metres: the base of its sector heights */
@@ -77,6 +105,7 @@ typedef struct {
     G3DWldWall   *wall;   int nwall,   capwall;
     G3DWldSector *sector; int nsector, capsector;
     G3DWldFlag   *flag;   int nflag,   capflag;
+    G3DWldObject *obj;    int nobj,    capobj;
 } G3DWldLayer;
 
 /* A texture of the map: what a graphic code means when it is not simply that graphic of the FPG. Codes the map
@@ -112,6 +141,8 @@ int g3d_wldmap_add_vertex(G3DWldLayer *l, double x, double z);
 int g3d_wldmap_add_sector(G3DWldLayer *l, const G3DWldSector *s);
 int g3d_wldmap_add_wall(G3DWldLayer *l, const G3DWldWall *w);
 int g3d_wldmap_add_flag(G3DWldLayer *l, double x, double z, int number);
+int g3d_wldmap_add_object(G3DWldLayer *l, const G3DWldObject *o);
+int g3d_wldmap_remove_object(G3DWldLayer *l, int index);   /* 1 = removed */
 
 /* the textures of the map: set adds or replaces the one with that code; NULL / 0 when there is none */
 int              g3d_wldmap_set_tex(G3DWldMap *map, const G3DWldTex *t);

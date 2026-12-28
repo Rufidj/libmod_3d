@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "libmod_3d_wldmap.h"
+#include "libmod_3d_wldedit.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -28,6 +29,10 @@ static G3DWldMap *two_floors(void) {
             g3d_wldmap_add_wall(l, &w);
         }
         g3d_wldmap_add_flag(l, 1.0 + f, 2.0, f + 1);
+        G3DWldObject ob = { G3D_WLD_OBJ_MODEL + f, 1.25 + f, -3.5, 0.75f, 90.0f, -10.0f, 5.0f, 1.5f, 2.0f, 0.5f,
+                            0.25f, 0.5f, 1.0f, 3.0f, 7.5f, 40 + f, G3D_WLD_OBJ_SOLID, "silla", "modelos/silla.glb" };
+        g3d_wldmap_add_object(l, &ob);
+        if (f) { ob.kind = G3D_WLD_OBJ_ZONE; ob.name[0] = 0; ob.path[0] = 0; g3d_wldmap_add_object(l, &ob); }
     }
     G3DWldTex glass = { 1000, G3D_WLD_TEX_GRAPH, 31, 0, 0.0f, 0.35f, "" }, water = { 1001, G3D_WLD_TEX_ANIM, 84, 10, 8.0f, 0, "" };
     G3DWldTex png = { 1002, G3D_WLD_TEX_PNG, 0, 0, 0.0f, 0, "texturas/moqueta.png" };
@@ -52,6 +57,14 @@ static int same_map(const G3DWldMap *a, const G3DWldMap *b) {
         if (memcmp(x->wall, y->wall, (size_t)x->nwall * sizeof(*x->wall))) return 0;
         for (int k = 0; k < x->nflag; k++)
             if (x->flag[k].x != y->flag[k].x || x->flag[k].z != y->flag[k].z || x->flag[k].number != y->flag[k].number) return 0;
+        if (x->nobj != y->nobj) return 0;
+        for (int k = 0; k < x->nobj; k++) {
+            const G3DWldObject *p = &x->obj[k], *q = &y->obj[k];
+            if (p->kind != q->kind || p->x != q->x || p->z != q->z || p->y != q->y || p->yaw != q->yaw || p->pitch != q->pitch ||
+                p->roll != q->roll || p->sx != q->sx || p->sy != q->sy || p->sz != q->sz || p->r != q->r || p->g != q->g ||
+                p->b != q->b || p->p0 != q->p0 || p->p1 != q->p1 || p->tag != q->tag || p->flags != q->flags ||
+                strcmp(p->name, q->name) || strcmp(p->path, q->path)) return 0;
+        }
     }
     return 1;
 }
@@ -73,7 +86,15 @@ int main(void) {
     G3DWldMap *r = g3d_wldmap_read(a, na, 0);
     CHECK(r && same_map(m, r));
     CHECK(r && g3d_wldmap_write(r, &b, &nb) && nb == na && !memcmp(a, b, (size_t)na));
+    CHECK(m->layer[1].nobj == 2 && r && r->layer[1].nobj == 2 && !strcmp(r->layer[0].obj[0].path, "modelos/silla.glb"));
     if (r) { free(b); g3d_wldmap_free(r); }
+    {   /* a copied layer keeps its objects; removing one */
+        G3DWldMap *c = g3d_wldmap_copy(m);
+        CHECK(c && g3d_wldedit_copy_layer(c, 1, "copia", 9.0f) == 2 && c->layer[2].nobj == 2 && c->layer[2].obj[1].kind == G3D_WLD_OBJ_ZONE);
+        CHECK(c && g3d_wldmap_remove_object(&c->layer[2], 0) && c->layer[2].nobj == 1 && c->layer[2].obj[0].kind == G3D_WLD_OBJ_ZONE);
+        CHECK(c && !g3d_wldmap_remove_object(&c->layer[2], 1));
+        g3d_wldmap_free(c);
+    }
     CHECK(g3d_wldmap_find_tex(m, 1001) && g3d_wldmap_find_tex(m, 1001)->count == 10 && !g3d_wldmap_find_tex(m, 31));
     {   /* set replaces the one with the same code; remove takes it away */
         G3DWldTex t = *g3d_wldmap_find_tex(m, 1000); t.alpha = 0.5f;

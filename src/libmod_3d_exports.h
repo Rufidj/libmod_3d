@@ -77,6 +77,11 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"G3D_WLD_USABLE_LIFT",     TYPE_INT,   3},   /* a platform */
     {"G3D_WLD_USABLE_CALL",     TYPE_INT,   4},   /* a landing door: calls the lift */
     {"G3D_WLD_USABLE_CABIN",    TYPE_INT,   5},   /* inside a lift */
+    {"G3D_WLD_OBJ_MODEL",       TYPE_INT,   1},   /* G3D_WLD_OBJECT_KIND: a model */
+    {"G3D_WLD_OBJ_LIGHT",       TYPE_INT,   2},   /* a light */
+    {"G3D_WLD_OBJ_FIRE",        TYPE_INT,   3},   /* a fire */
+    {"G3D_WLD_OBJ_SMOKE",       TYPE_INT,   4},   /* a column of smoke */
+    {"G3D_WLD_OBJ_ZONE",        TYPE_INT,   5},   /* a zone (G3D_WLD_ZONE_AT) */
     {NULL, 0, 0}
 };
 
@@ -195,6 +200,18 @@ int64_t g3d_wld_ceil_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_sky_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_lights_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_light_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_objects_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_objects_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_find_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_kind_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_tag_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_handle_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_zone_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_mesh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_texture_bgd(INSTANCE *my, int64_t *params);
@@ -815,6 +832,18 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WLD_SKY_TEXTURE", "I", TYPE_INT, g3d_wld_sky_texture_bgd),
     FUNC("G3D_WLD_LIGHTS", "FFFF", TYPE_INT, g3d_wld_lights_bgd),
     FUNC("G3D_WLD_LIGHT_COUNT", "", TYPE_INT, g3d_wld_light_count_bgd),
+    FUNC("G3D_WLD_OBJECTS", "I", TYPE_INT, g3d_wld_objects_bgd),
+    FUNC("G3D_WLD_OBJECTS_CLEAR", "", TYPE_INT, g3d_wld_objects_clear_bgd),
+    FUNC("G3D_WLD_OBJECT_COUNT", "", TYPE_INT, g3d_wld_object_count_bgd),
+    FUNC("G3D_WLD_OBJECT_FIND", "S", TYPE_INT, g3d_wld_object_find_bgd),
+    FUNC("G3D_WLD_OBJECT_KIND", "I", TYPE_INT, g3d_wld_object_kind_bgd),
+    FUNC("G3D_WLD_OBJECT_TAG", "I", TYPE_INT, g3d_wld_object_tag_bgd),
+    FUNC("G3D_WLD_OBJECT_HANDLE", "I", TYPE_INT, g3d_wld_object_handle_bgd),
+    FUNC("G3D_WLD_OBJECT_NAME", "I", TYPE_STRING, g3d_wld_object_name_bgd),
+    FUNC("G3D_WLD_OBJECT_X", "I", TYPE_FLOAT, g3d_wld_object_x_bgd),
+    FUNC("G3D_WLD_OBJECT_Y", "I", TYPE_FLOAT, g3d_wld_object_y_bgd),
+    FUNC("G3D_WLD_OBJECT_Z", "I", TYPE_FLOAT, g3d_wld_object_z_bgd),
+    FUNC("G3D_WLD_ZONE_AT", "FFF", TYPE_INT, g3d_wld_zone_at_bgd),
     FUNC("G3D_LOAD_FBX", "S", TYPE_INT, g3d_model_load_fbx_bgd),
     FUNC("G3D_MODEL_MESH", "I", TYPE_INT, g3d_model_mesh_bgd),
     FUNC("G3D_MODEL_TEXTURE", "I", TYPE_INT, g3d_model_texture_bgd),

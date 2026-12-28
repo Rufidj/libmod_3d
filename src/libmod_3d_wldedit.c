@@ -512,13 +512,14 @@ int g3d_wldedit_copy_layer(G3DWldMap *map, int from, const char *name, float ele
     dst->wall = (G3DWldWall *)dup_array(src->wall, src->nwall, sizeof(G3DWldWall));     dst->nwall = dst->capwall = dst->wall ? src->nwall : 0;
     dst->sector = (G3DWldSector *)dup_array(src->sector, src->nsector, sizeof(G3DWldSector)); dst->nsector = dst->capsector = dst->sector ? src->nsector : 0;
     dst->flag = (G3DWldFlag *)dup_array(src->flag, src->nflag, sizeof(G3DWldFlag));     dst->nflag = dst->capflag = dst->flag ? src->nflag : 0;
+    dst->obj = (G3DWldObject *)dup_array(src->obj, src->nobj, sizeof(G3DWldObject));   dst->nobj = dst->capobj = dst->obj ? src->nobj : 0;
     return idx;
 }
 
 int g3d_wldedit_remove_layer(G3DWldMap *map, int layer) {
     if (!map || layer < 0 || layer >= map->nlayer) return G3D_WLDEDIT_BAD_ARGS;
     G3DWldLayer *l = &map->layer[layer];
-    free(l->vert); free(l->wall); free(l->sector); free(l->flag);
+    free(l->vert); free(l->wall); free(l->sector); free(l->flag); free(l->obj);
     memmove(&map->layer[layer], &map->layer[layer + 1], (size_t)(map->nlayer - layer - 1) * sizeof(G3DWldLayer));
     map->nlayer--;
     return 0;

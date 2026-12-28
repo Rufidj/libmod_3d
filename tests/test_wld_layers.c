@@ -47,6 +47,13 @@ static G3DWldMap *house(float up) {
     wall(u, a[3], a[4], h, -1); wall(u, a[4], a[5], t, -1); wall(u, a[5], a[0], t, -1);
     wall(u, a[1], a[4], t, h);
     g3d_wldmap_add_flag(u, 2, 2, 8);        /* flag 8 at (2, 2) */
+    G3DWldObject zone = { G3D_WLD_OBJ_ZONE, 2, 2, 0.0f, 45.0f };   /* a zone of 2 x 2 x 2 m turned 45 degrees */
+    snprintf(zone.name, sizeof(zone.name), "arriba"); zone.tag = 33;
+    g3d_wldmap_add_object(u, &zone);
+    G3DWldObject lamp = { G3D_WLD_OBJ_LIGHT, 1, 1, 2.0f };          /* a light 2 m over the floor below */
+    g3d_wldmap_add_object(g, &lamp);
+    G3DWldObject bad = { 99, 1, 1 };                                   /* a kind not known: left out */
+    g3d_wldmap_add_object(g, &bad);
     return m;
 }
 
@@ -111,6 +118,21 @@ int main(void) {
     CHECK(g3d_wld_flag(8, &fx, &fy, &fz) && NEAR(fx, 2) && NEAR(fy, up) && NEAR(fz, 2));   /* on the upper floor */
     CHECK(g3d_wld_flag(7, &fx, &fy, &fz) && NEAR(fy, 0.0f));
     CHECK(!g3d_wld_flag(1, &fx, &fy, &fz));
+    /* objects: in layer order, on the floor under them */
+    CHECK(g3d_wld_object_count() == 2);
+    float op[3];
+    const G3DWldObject *ob = g3d_wld_object(0, op);
+    CHECK(ob && ob->kind == G3D_WLD_OBJ_LIGHT && NEAR(op[0], 1) && NEAR(op[1], 2.0f) && NEAR(op[2], 1));
+    ob = g3d_wld_object(1, op);
+    CHECK(ob && ob->kind == G3D_WLD_OBJ_ZONE && ob->tag == 33 && NEAR(op[1], up));
+    CHECK(!g3d_wld_object(2, op) && !g3d_wld_object(-1, NULL));
+    CHECK(g3d_wld_object_find("arriba") == 1 && g3d_wld_object_find("nada") == -1 && g3d_wld_object_find("") == -1);
+    CHECK(g3d_wld_zone_at(2, up + 0.5f, 2, 0) == 1);           /* in it */
+    CHECK(g3d_wld_zone_at(2, 0.0f, 2, 0) == -1);               /* the floor below */
+    CHECK(g3d_wld_zone_at(2, up + 2.5f, 2, 0) == -1);          /* over it */
+    CHECK(g3d_wld_zone_at(2.9f, up, 2.9f, 0) == -1);           /* a corner of the square it would be unturned */
+    CHECK(g3d_wld_zone_at(2.0f, up, 3.3f, 0) == 1);            /* turned: its corner reaches 1.41 m */
+    CHECK(g3d_wld_zone_at(2, up + 0.5f, 2, 2) == -1);          /* from past it */
 
     /* checks: a well fitted house has nothing to say */
     G3DWldIssue *is;

@@ -138,6 +138,7 @@ typedef struct {
     /* 1 = its vertices change at run time (a door or a lift of a .wld map): not in the static collision nor in the
        ray tracing structures */
     int wld_dynamic;
+    int rt_dirty;                 /* its vertices were changed on the CPU (a .wld door or lift): the ray tracing BLAS is refitted */
     /* Automatic lights (libmod_3d_light.c): one point light per compact glowing piece (street lamp bulb...);
        auto_l = auto_n * 7 floats (local x, y, z, r, g, b, strength); auto_n 0 and auto_l NULL = not computed; -1 = no lights */
     int auto_n;

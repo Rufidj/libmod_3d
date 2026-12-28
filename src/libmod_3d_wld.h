@@ -120,6 +120,21 @@ int   g3d_wld_flag_count(void);
 /* Position of flag `number` (the number given in the DIV editor), on the floor of its region.
    0 if there is no such flag. */
 int   g3d_wld_flag(int number, float *x, float *y, float *z);
+/* Its objects (G3DWldObject, in layer order): pos gets where it stands in the world (y over the floor under it).
+   NULL past the end. find: the first one with that name, -1 if none. dir: the folder of the map ("" = current). */
+int   g3d_wld_object_count(void);
+const G3DWldObject *g3d_wld_object(int index, float pos[3]);
+int   g3d_wld_object_find(const char *name);
+const char *g3d_wld_dir(void);
+/* The first zone from index `from` on that holds the point (feet of a character), -1 if none */
+int   g3d_wld_zone_at(float x, float y, float z, int from);
+/* (libmod_3d_wldobj.c) Put the objects of the last map into a scene: models, lights, fires, smoke (zones are only
+   asked). It first takes away what it put before. Returns how many it put. handle: what object `index` became (the
+   root entity of a model, the light, the entity that carries a fire or smoke), -1 if nothing. */
+int   g3d_wld_objects_spawn(int scene);
+void  g3d_wld_objects_clear(void);
+int   g3d_wld_object_handle(int index);
+void  g3d_wld_frame_objects(double seconds);     /* each frame: their smoke */
 /* Floor and ceiling height (world units) at world (x, z) in the first layer; 0 if outside the map. */
 int   g3d_wld_heights(float x, float z, float *floor_y, float *ceil_y);
 /* With a height, for maps with several floors over the same point (world x, y, z):

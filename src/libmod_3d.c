@@ -711,6 +711,40 @@ int64_t g3d_wld_lights_bgd(INSTANCE *my, int64_t *params) {
     return g3d_wld_light_count();
 }
 int64_t g3d_wld_light_count_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_light_count(); }
+/* G3D_WLD_OBJECTS(scene): the objects of the last .wld (models, lights, fires, smoke) into the scene; how many. It first
+   takes away what it put before; G3D_WLD_OBJECTS_CLEAR takes them away */
+int64_t g3d_wld_objects_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_objects_spawn((int)params[0]); }
+int64_t g3d_wld_objects_clear_bgd(INSTANCE *my, int64_t *params) { g3d_wld_objects_clear(); return 1; }
+/* G3D_WLD_OBJECT_COUNT(); G3D_WLD_OBJECT_FIND(name): the index of the first with that name, -1; and of object i:
+   KIND (G3D_WLD_OBJ_*), TAG, NAME, X/Y/Z (where it stands), HANDLE (what G3D_WLD_OBJECTS made of it: the root entity
+   of a model, the light, the entity of a fire or smoke; -1) */
+int64_t g3d_wld_object_count_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_object_count(); }
+int64_t g3d_wld_object_find_bgd(INSTANCE *my, int64_t *params) {
+    int r = g3d_wld_object_find((const char *)string_get(params[0]));
+    string_discard(params[0]);
+    return r;
+}
+int64_t g3d_wld_object_kind_bgd(INSTANCE *my, int64_t *params) { const G3DWldObject *o = g3d_wld_object((int)params[0], NULL); return o ? o->kind : 0; }
+int64_t g3d_wld_object_tag_bgd(INSTANCE *my, int64_t *params) { const G3DWldObject *o = g3d_wld_object((int)params[0], NULL); return o ? o->tag : 0; }
+int64_t g3d_wld_object_handle_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_object_handle((int)params[0]); }
+int64_t g3d_wld_object_name_bgd(INSTANCE *my, int64_t *params) {
+    const G3DWldObject *o = g3d_wld_object((int)params[0], NULL);
+    int64_t str = string_new(o ? o->name : "");
+    string_use(str);
+    return str;
+}
+static int64_t g3d_wld_object_axis(int i, int axis) {
+    float p[3] = { 0, 0, 0 };
+    g3d_wld_object(i, p);
+    return (int64_t) * (int32_t *)&p[axis];
+}
+int64_t g3d_wld_object_x_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_object_axis((int)params[0], 0); }
+int64_t g3d_wld_object_y_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_object_axis((int)params[0], 1); }
+int64_t g3d_wld_object_z_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_object_axis((int)params[0], 2); }
+/* G3D_WLD_ZONE_AT(x, y, z): the zone the point is in (feet of a character): its object index, -1 if none */
+int64_t g3d_wld_zone_at_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_zone_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], 0);
+}
 int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);

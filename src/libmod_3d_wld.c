@@ -50,10 +50,13 @@ typedef struct {
 
 /* the last built map, for the queries */
 typedef struct { double x, z; int number, layer; } WFlag;
+typedef struct { G3DWldObject o; int layer; } WObj;
 typedef struct {
     WMap *layer; int nlayer;
     WFlag *flag; int nflag;
+    WObj *obj; int nobj;
     int sky;
+    char dir[256];                   /* the folder of the map: the paths of its objects */
 } WBuilt;
 static WBuilt g_last;
 
@@ -66,7 +69,7 @@ static void wmap_free(WMap *m) {
 
 static void wbuilt_free(WBuilt *b) {
     for (int i = 0; i < b->nlayer; i++) wmap_free(&b->layer[i]);
-    free(b->layer); free(b->flag);
+    free(b->layer); free(b->flag); free(b->obj);
     memset(b, 0, sizeof(*b));
 }
 
@@ -985,6 +988,7 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
     B->nlayer = map->nlayer;
     B->layer = (WMap *)calloc((size_t)(B->nlayer ? B->nlayer : 1), sizeof(WMap));
     B->sky = map->sky;
+    memcpy(B->dir, map->dir, sizeof(B->dir)); B->dir[sizeof(B->dir) - 1] = 0;
     double texel = map->texel > 0 && isfinite(map->texel) ? map->texel : 1.0 / 40.0;
     for (int li = 0; li < map->nlayer; li++) {
         const G3DWldLayer *L = &map->layer[li];
@@ -1012,6 +1016,13 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
             B->flag = G3D_XREALLOC(B->flag, (size_t)(B->nflag + 1) * sizeof(WFlag));
             WFlag *f = &B->flag[B->nflag++];
             f->x = L->flag[k].x; f->z = L->flag[k].z; f->number = L->flag[k].number; f->layer = li;
+        }
+        for (int k = 0; k < L->nobj; k++) {
+            const G3DWldObject *ob = &L->obj[k];
+            if (ob->kind < 1 || ob->kind > G3D_WLD_OBJ_KINDS || fabs(ob->x) > WLD_MAX_COORD || fabs(ob->z) > WLD_MAX_COORD) continue;
+            B->obj = G3D_XREALLOC(B->obj, (size_t)(B->nobj + 1) * sizeof(WObj));
+            WObj *w = &B->obj[B->nobj++];
+            w->o = *ob; w->layer = li;
         }
     }
     /* cabins: a stop at the floor of every layer between where they are and where they go; their landing doors */
@@ -1756,6 +1767,45 @@ int g3d_wld_flag(int number, float *x, float *y, float *z) {
     return 0;
 }
 
+/* ---- the objects of the map ---- */
+int g3d_wld_object_count(void) { return g_last.nobj; }
+const char *g3d_wld_dir(void) { return g_last.dir; }
+
+const G3DWldObject *g3d_wld_object(int i, float pos[3]) {
+    if (i < 0 || i >= g_last.nobj) return NULL;
+    const WObj *w = &g_last.obj[i];
+    if (pos) {
+        float fy = (float)g_last.layer[w->layer].elev;
+        layer_heights(&g_last.layer[w->layer], w->o.x, w->o.z, &fy, NULL);   /* on the floor under it */
+        pos[0] = (float)w->o.x; pos[1] = fy + w->o.y; pos[2] = (float)w->o.z;
+    }
+    return &w->o;
+}
+
+int g3d_wld_object_find(const char *name) {
+    if (!name || !*name) return -1;
+    for (int i = 0; i < g_last.nobj; i++) if (!strcmp(g_last.obj[i].o.name, name)) return i;
+    return -1;
+}
+
+/* the size of a zone, 0 = 2 m */
+static double zone_size(float v) { return v > 0 ? v : 2.0; }
+
+int g3d_wld_zone_at(float x, float y, float z, int from) {
+    for (int i = from < 0 ? 0 : from; i < g_last.nobj; i++) {
+        if (g_last.obj[i].o.kind != G3D_WLD_OBJ_ZONE) continue;
+        float p[3];
+        const G3DWldObject *o = g3d_wld_object(i, p);
+        double a = o->yaw * (3.14159265358979323846 / 180.0), c = cos(a), sn = sin(a);
+        double dx = x - p[0], dz = z - p[2];
+        double lx = dx * c - dz * sn, lz = dx * sn + dz * c;     /* into the zone, turned back */
+        if (fabs(lx) > zone_size(o->sx) * 0.5 || fabs(lz) > zone_size(o->sz) * 0.5) continue;
+        if (y < p[1] - 0.05 || y > p[1] + zone_size(o->sy)) continue;
+        return i;
+    }
+    return -1;
+}
+
 /* ---- lights of the covered rooms, added to the frame's lights (clustered grid) ---- */
 static float g_wld_light_k = 0.0f;
 static float g_wld_light_rgb[3] = { 1.0f, 0.90f, 0.75f };
@@ -1967,6 +2017,7 @@ static void mover_rebuild(WMover *mv) {
         memcpy(bmin, mesh->aabb_min, sizeof(bmin)); memcpy(bmax, mesh->aabb_max, sizeof(bmax));
         mover_fill(mesh->vertices, x->cap, b, bmin, bmax);
         g3d_mesh_update_gpu(mesh);
+        mesh->rt_dirty = 1;
     }
     wout_free(&t);
 }

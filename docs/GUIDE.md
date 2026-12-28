@@ -471,6 +471,14 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WLD_LIFT_CALLS` | `I`→I | The floors it has been called to, bit `n` = floor `n` (the lit buttons). It serves them as a real lift: the ones on its way first, then it turns round. |
 | `G3D_WLD_LIFT_AT` | `FFF`→I | The tag of the lift cabin the point `(x, y, z)` is in (a character's feet), -1 if none: when to show its panel of buttons. |
 | `G3D_WLD_USABLE` | `FFFF`→I | What `G3D_WLD_USE` would do there, without doing it, for a hint on the screen: `G3D_WLD_USABLE_OPEN` / `_CLOSE` (a door), `_LIFT` (a platform), `_CALL` (a landing door: it calls the lift), `_CABIN` (inside a lift); 0 nothing. |
+| `G3D_WLD_OBJECTS` | `I`→I | Puts the objects of the last `.wld` into a scene: its models (`.glb`/`.gltf`/`.obj`/`.fbx` next to the map, each file loaded once; a *solid* one gets a box nothing goes through), lights (point or spot, with shadows if the map says so), fires (`G3D_FIRE_ADD`'s flames, light, smoke and embers) and columns of smoke. Fires and smoke go away with the scene. Calling it again first takes away what it put before. Returns how many it put. |
+| `G3D_WLD_OBJECTS_CLEAR` | →I | Takes away what `G3D_WLD_OBJECTS` put. |
+| `G3D_WLD_OBJECT_COUNT` | →I | How many objects the last `.wld` has (zones included), in layer order: indices 0 .. count-1. |
+| `G3D_WLD_OBJECT_FIND` | `S`→I | The index of the first object with that name, -1 if none. |
+| `G3D_WLD_OBJECT_KIND` / `_TAG` / `_NAME` | `I`→I/I/S | Of object `i`: its kind (`G3D_WLD_OBJ_MODEL`, `_LIGHT`, `_FIRE`, `_SMOKE`, `_ZONE`; 0 if there is none), its tag and its name (both for the game). |
+| `G3D_WLD_OBJECT_X` / `_Y` / `_Z` | `I`→F | Where object `i` stands (`Y`: its height over the floor under it, on that floor). |
+| `G3D_WLD_OBJECT_HANDLE` | `I`→I | What `G3D_WLD_OBJECTS` made of object `i`: the root entity of a model (to move, hide or animate it), the light, the entity that carries a fire or smoke; -1 if nothing. |
+| `G3D_WLD_ZONE_AT` | `FFF`→I | The zone (an invisible box of the map, turned with its yaw) the point `(x, y, z)` is in (a character's feet): its object index, -1 if none. Its name and tag say which: a trigger, a room name on the screen. |
 | `G3D_LOAD_FBX` | `S`→I | Loads FBX (static/skinned/animated, via ufbx). |
 | `G3D_LOAD_MD3` | `S`→I | Loads MD3 models (Quake III). |
 | `G3D_LOAD_TR` | `S`→I | Loads a native Tomb Raider level (TR1–TR5); returns the level model. |

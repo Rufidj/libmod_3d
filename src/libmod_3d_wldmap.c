@@ -44,7 +44,7 @@ void g3d_wldmap_free(G3DWldMap *m) {
     if (!m) return;
     for (int i = 0; i < m->nlayer; i++) {
         G3DWldLayer *l = &m->layer[i];
-        free(l->vert); free(l->wall); free(l->sector); free(l->flag);
+        free(l->vert); free(l->wall); free(l->sector); free(l->flag); free(l->obj);
     }
     free(m->layer);
     free(m->tex);
@@ -79,6 +79,19 @@ int g3d_wldmap_add_flag(G3DWldLayer *l, double x, double z, int number) {
     GROW(l->flag, l->nflag, l->capflag, 16);
     l->flag[l->nflag].x = x; l->flag[l->nflag].z = z; l->flag[l->nflag].number = number;
     return l->nflag++;
+}
+
+int g3d_wldmap_add_object(G3DWldLayer *l, const G3DWldObject *o) {
+    GROW(l->obj, l->nobj, l->capobj, 8);
+    l->obj[l->nobj] = *o;
+    l->obj[l->nobj].name[sizeof(o->name) - 1] = 0; l->obj[l->nobj].path[sizeof(o->path) - 1] = 0;
+    return l->nobj++;
+}
+int g3d_wldmap_remove_object(G3DWldLayer *l, int i) {
+    if (!l || i < 0 || i >= l->nobj) return 0;
+    memmove(&l->obj[i], &l->obj[i + 1], (size_t)(l->nobj - i - 1) * sizeof(G3DWldObject));
+    l->nobj--;
+    return 1;
 }
 
 /* ---- DIV Games Studio 2 -------------------------------------------------- */
@@ -144,6 +157,8 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *               float move_to, move_speed, move_wait
  *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags
  *         FLAG  list: double x, z, int32 number
+ *         OBJS  list: int32 kind, double x, z, float y, yaw, pitch, roll, sx, sy, sz, r, g, b, p0, p1, int32 tag, flags,
+ *               char name[32], char path[128] (the objects: G3DWldObject)
  *   TEXS  list: int32 code, kind, first, count, float fps, alpha, char path[128] (the textures of the map)
  */
 #define WLD2_MAGIC "wld\x1a\x0d\x0a\x02\x00"
@@ -154,6 +169,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_WALL 44
 #define REC_TEXS 152
 #define REC_FLAG 20
+#define REC_OBJS 236
 #define WLD_MAX_COUNT (1 << 24)
 
 static uint32_t ru32(const unsigned char *b) { return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24); }
@@ -178,7 +194,7 @@ static int rd_list(const Rd *body, int known, void (*fn)(void *ctx, const unsign
     if (body->n < 8) return 0;
     uint32_t count = ru32(body->b), rsize = ru32(body->b + 4);
     if (count > WLD_MAX_COUNT || (count && rsize == 0) || (uint64_t)count * rsize > (uint64_t)(body->n - 8)) return 0;
-    unsigned char rec[256];                                  /* the longest record known */
+    unsigned char rec[512];                                  /* longer than any record known */
     for (uint32_t i = 0; i < count; i++) {
         memset(rec, 0, sizeof(rec));
         memcpy(rec, body->b + 8 + (size_t)i * rsize, (size_t)(rsize < (uint32_t)known ? rsize : (uint32_t)known));
@@ -231,6 +247,15 @@ static void rec_texs(void *ctx, const unsigned char *r) {
     g3d_wldmap_set_tex((G3DWldMap *)ctx, &t);
 }
 static void rec_flag(void *ctx, const unsigned char *r) { g3d_wldmap_add_flag((G3DWldLayer *)ctx, rf64(r), rf64(r + 8), (int)ru32(r + 16)); }
+static void rec_objs(void *ctx, const unsigned char *r) {
+    G3DWldObject o; memset(&o, 0, sizeof(o));
+    o.kind = (int)ru32(r); o.x = rf64(r + 4); o.z = rf64(r + 12);
+    float *f[13] = { &o.y, &o.yaw, &o.pitch, &o.roll, &o.sx, &o.sy, &o.sz, &o.r, &o.g, &o.b, &o.p0, &o.p1, NULL };
+    for (int k = 0; f[k]; k++) *f[k] = rf32(r + 20 + 4 * k);
+    o.tag = (int)ru32(r + 68); o.flags = (int)ru32(r + 72);
+    memcpy(o.name, r + 76, 32); memcpy(o.path, r + 108, 128);
+    g3d_wldmap_add_object((G3DWldLayer *)ctx, &o);
+}
 
 static int read_layer(G3DWldMap *m, Rd *body) {
     G3DWldLayer *l = g3d_wldmap_add_layer(m, NULL, 0.0f);
@@ -242,6 +267,7 @@ static int read_layer(G3DWldMap *m, Rd *body) {
         else if (!strcmp(tag, "SECT")) ok = rd_list(&b, REC_SECT, rec_sect, l);
         else if (!strcmp(tag, "WALL")) ok = rd_list(&b, REC_WALL, rec_wall, l);
         else if (!strcmp(tag, "FLAG")) ok = rd_list(&b, REC_FLAG, rec_flag, l);
+        else if (!strcmp(tag, "OBJS")) ok = rd_list(&b, REC_OBJS, rec_objs, l);
         if (!ok) g3d_log(G3D_LOG_ERROR, "wld: block %s of a layer is broken\n", tag);
     }
     if (!ok) return 0;
@@ -252,6 +278,12 @@ static int read_layer(G3DWldMap *m, Rd *body) {
         if (!isfinite(l->sector[i].floor_h) || !isfinite(l->sector[i].ceil_h) || !isfinite(l->sector[i].slab)) ok = 0;
     for (int i = 0; i < l->nflag; i++)
         if (!isfinite(l->flag[i].x) || !isfinite(l->flag[i].z)) ok = 0;
+    for (int i = 0; i < l->nobj; i++) {
+        const G3DWldObject *o = &l->obj[i];
+        const float f[12] = { o->y, o->yaw, o->pitch, o->roll, o->sx, o->sy, o->sz, o->r, o->g, o->b, o->p0, o->p1 };
+        if (!isfinite(o->x) || !isfinite(o->z)) ok = 0;
+        for (int k = 0; k < 12; k++) if (!isfinite(f[k])) ok = 0;
+    }
     if (!isfinite(l->elevation)) ok = 0;
     if (!ok) { g3d_log(G3D_LOG_ERROR, "wld: a layer holds a value that is not a number\n"); return 0; }
     /* a side that names no sector of the layer is the void */
@@ -332,6 +364,17 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
         at = w_list(&w, "FLAG", l->nflag, REC_FLAG);
         for (int i = 0; i < l->nflag; i++) { w_f64(&w, l->flag[i].x); w_f64(&w, l->flag[i].z); w_i32(&w, l->flag[i].number); }
         w_end(&w, at);
+        if (l->nobj) {
+            at = w_list(&w, "OBJS", l->nobj, REC_OBJS);
+            for (int i = 0; i < l->nobj; i++) {
+                const G3DWldObject *o = &l->obj[i];
+                w_i32(&w, o->kind); w_f64(&w, o->x); w_f64(&w, o->z);
+                const float f[12] = { o->y, o->yaw, o->pitch, o->roll, o->sx, o->sy, o->sz, o->r, o->g, o->b, o->p0, o->p1 };
+                for (int k = 0; k < 12; k++) w_f32(&w, f[k]);
+                w_i32(&w, o->tag); w_i32(&w, o->flags); w_str(&w, o->name, 32); w_str(&w, o->path, 128);
+            }
+            w_end(&w, at);
+        }
         w_end(&w, capa);
     }
     if (m->ntex) {
