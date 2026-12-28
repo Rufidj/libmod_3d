@@ -1521,6 +1521,7 @@ void g3d_water_destroy(void) {
     g3d_water_shutdown();
     g3d_waterfield_shutdown();
     g_field_is_open_sea = 0;
+    for (int i = 0; i < 4; i++) g3d_water_render_set_hull(i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);   /* the boats go with their sea */
 }
 
 /* ===================================================================================================================

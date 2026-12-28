@@ -813,6 +813,9 @@ static const char *g3d_water_glsl_tes =
    --------------------------------------------------------------------------- */
 static const char *g3d_water_glsl_frag =
     "in vec3  vWorldPos;\n"
+    "uniform int  uHullN;\n"         /* boats: no sea inside their hulls */
+    "uniform vec4 uHull[4];\n"       /* centre x, z and unit heading      */
+    "uniform vec4 uHullSize[4];\n"   /* half length, half beam            */
     "in vec3  vNormal;\n"
     "in vec4  vClip;\n"
     "in float vDepth;\n"
@@ -1099,6 +1102,12 @@ static const char *g3d_water_glsl_frag =
     "    float cellSlope = waterLevelSlope(vWorldPos.xz, fcell.x).z;\n"
     "    if (abs(vBaseY - fcell.x) > 1.5 + cellSlope * max(uFieldCell, 0.05) * 1.5)\n"
     "        discard;\n"
+    /* Inside a boat's hull there is no sea: an ellipse with blunt ends. */
+    "    for (int i = 0; i < uHullN; i++) {\n"
+    "        vec2 d = vWorldPos.xz - uHull[i].xy;\n"
+    "        vec2 q = abs(vec2(dot(d, uHull[i].zw), dot(d, vec2(uHull[i].w, -uHull[i].z)))) / uHullSize[i].xy;\n"
+    "        if (q.x * q.x * q.x + q.y * q.y * q.y < 1.0) discard;\n"
+    "    }\n"
     "    if (uDepthOnly > 0.5) { FragColor = vec4(0.0); return; }\n"
     "\n"
     "    vec3 V = normalize(uCameraPos - vWorldPos);\n"
