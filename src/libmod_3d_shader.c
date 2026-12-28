@@ -547,7 +547,11 @@ void main() {
     vec2 uvp = fs_in.texcoord;
     float pomShadow = 1.0;
     vec3 pomN = vec3(0.0);   // tangent-space normal derived from the height map (if there is no normal map)
-    if (uHasHeightMap == 1 && uParallax > 0.0) {
+    // A face that samples a single point of its texture (palette atlases) has no tangent frame: building one from
+    // zero derivatives gives NaN, or rounding noise. No relief there.
+    vec2 uvStep = fwidth(fs_in.texcoord);
+    bool uvVaries = dot(uvStep, uvStep) > 1e-12;
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries) {
         vec3 gN = normalize(fs_in.normal);
         bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
         if (!ff) gN = -gN;
@@ -718,7 +722,7 @@ void main() {
 
     // Tangent-space normal map WITHOUT precomputed tangents: build the TBN from the
     // screen-space derivatives of position and UV (Schuler's cotangent frame).
-    if (uHasNormalMap == 1) {
+    if (uHasNormalMap == 1 && uvVaries) {
         vec3 nT = texture(uNormalMap, uvp).xyz * 2.0 - 1.0;
         vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
         vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
