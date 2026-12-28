@@ -124,7 +124,7 @@ void g3d_rt_frame(void) {
         G3DEntity *e = g3d_entity_impl_get(ents[i]);
         if (!e || !e->active || !e->mesh) continue;
         if (e->opacity < 0.8f) continue;                 /* translucent things (decals, smoke, glass) cast no shadow */
-        if (e->mesh && ((G3DMesh *)e->mesh)->blend_alpha > 0.0f) continue;
+        if (e->mesh && (((G3DMesh *)e->mesh)->blend_alpha > 0.0f || ((G3DMesh *)e->mesh)->wld_dynamic)) continue;
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 w = g3d_entity_impl_get_world_matrix(ents[i]);
         if (m->anim_node >= 0 && e->anim_model) {        /* part with node animation: as in the main pass */

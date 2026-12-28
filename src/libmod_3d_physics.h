@@ -23,6 +23,8 @@ extern "C" {
    Returns a handle >= 0, or -1 if full. */
 int  g3d_char_create(float x, float y, float z, float radius, float height);
 void g3d_char_destroy(int id);
+int  g3d_char_max(void);
+int  g3d_char_info(int id, float *x, float *y, float *z, float *radius, float *height);
 void g3d_char_clear_all(void);
 
 /* Desired horizontal velocity this frame (world units/sec). Call every frame

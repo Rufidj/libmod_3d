@@ -306,6 +306,7 @@ void g3d_frame_lights_build(Vec3 cam) {
     g3d_fx_frame_lights(cam);     /* explosion flashes */
     g3d_wld_frame_lights(cam);    /* the covered rooms of a DIV2 .wld map */
     g3d_wld_frame_anim(SDL_GetTicks() / 1000.0);   /* and its animated textures */
+    g3d_wld_frame_movers(SDL_GetTicks() / 1000.0); /* its doors and lifts */
     static float env_k = 1.0f;
     if (g_auto_on < 0) { const char *e = getenv("G3D_AUTO_LIGHTS"); g_auto_on = e ? atof(e) > 0.0 : 1; if (e && atof(e) > 0.0) env_k = (float)atof(e); }   /* G3D_AUTO_LIGHTS=0 removes them; =2 doubles their strength (testing) */
     if (!g_auto_on || g_auto_k <= 0.001f) return;

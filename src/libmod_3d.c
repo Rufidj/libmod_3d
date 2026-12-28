@@ -650,6 +650,32 @@ int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params) {
     return g3d_wld_tag_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
 }
+/* G3D_WLD_USE(x, y, z, reach): use the nearest door or lift (feet of a character at x, y, z); 1 if there was one.
+   G3D_WLD_MOVER_START(tag): use every door and lift with that tag; how many */
+int64_t g3d_wld_use_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_use(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+}
+int64_t g3d_wld_mover_start_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_mover_start((int)params[0]);
+}
+/* G3D_WLD_LIFT_CALL(tag, stop): send the closed lift with that tag to a floor (0 = the lowest); 1 if it exists.
+   G3D_WLD_LIFT_STOP(tag): the floor it stands at, -1 while it moves */
+int64_t g3d_wld_lift_call_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_call((int)params[0], (int)params[1]); }
+int64_t g3d_wld_lift_stop_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_stop((int)params[0]); }
+/* for a panel of buttons: G3D_WLD_LIFT_STOPS(tag) how many floors; G3D_WLD_LIFT_FLOOR(tag) the floor to show;
+   G3D_WLD_LIFT_DIR(tag) 1 up, -1 down, 0 still; G3D_WLD_LIFT_CALLS(tag) the lit buttons (bit n = floor n);
+   G3D_WLD_LIFT_AT(x, y, z) the tag of the cabin the point is in, -1 if none */
+int64_t g3d_wld_lift_stops_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_stops((int)params[0]); }
+int64_t g3d_wld_lift_floor_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_floor((int)params[0]); }
+int64_t g3d_wld_lift_dir_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_dir((int)params[0]); }
+int64_t g3d_wld_lift_calls_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_lift_calls((int)params[0]); }
+/* G3D_WLD_USABLE(x, y, z, reach): what G3D_WLD_USE would do there (G3D_WLD_USABLE_*), 0 nothing: for a hint */
+int64_t g3d_wld_usable_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_usable(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+}
+int64_t g3d_wld_lift_at_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_lift_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+}
 /* G3D_WLD_CHECK(file, scale): the problems of a map, one line each in the log; returns how many are errors (-1 if it
    does not load) */
 int64_t g3d_wld_check_bgd(INSTANCE *my, int64_t *params) {

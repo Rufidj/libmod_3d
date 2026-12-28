@@ -461,6 +461,16 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WLD_SKY_TEXTURE` | `I`→I | The background graphic of the last `.wld` from that FPG, as a texture for `G3D_SKY_SET_TEXTURE` (0 if none). |
 | `G3D_WLD_LIGHTS` | `FFFF`→I | Automatic lights in the covered rooms of the last `.wld`: `(strength, r, g, b)`; 0 = off, r,g,b 0 = warm white. Returns how many. |
 | `G3D_WLD_LIGHT_COUNT` | →I | How many of those lights there are. |
+| `G3D_WLD_USE` | `FFFF`→I | Uses what moves nearest to `(x, y, z)` within `reach` metres in the last `.wld` (the "use" key): a door opens or closes, a platform goes up or comes back; next to a landing door it calls the lift cabin, and inside a cabin it goes to the next floor. Returns 1 if something was used. |
+| `G3D_WLD_MOVER_START` | `I`→I | Starts everything that moves with that tag, as `G3D_WLD_USE` would (a switch, a trigger made in the game); the landing doors of a lift are left to their cabin. Returns how many. |
+| `G3D_WLD_LIFT_CALL` | `II`→I | Sends the cabin with tag `tag` to floor `n` (0 = its lowest stop): a panel of buttons made in the game. Returns 1 if that floor exists. |
+| `G3D_WLD_LIFT_STOP` | `I`→I | The floor (stop) where the cabin with that tag stands; -1 while it is moving or if there is none. |
+| `G3D_WLD_LIFT_STOPS` | `I`→I | How many floors the cabin with that tag stops at (0 if there is none). |
+| `G3D_WLD_LIFT_FLOOR` | `I`→I | The floor to show on its display: the stop nearest to where the cabin is, also on its way. |
+| `G3D_WLD_LIFT_DIR` | `I`→I | Where it is going: 1 up, -1 down, 0 still. |
+| `G3D_WLD_LIFT_CALLS` | `I`→I | The floors it has been called to, bit `n` = floor `n` (the lit buttons). It serves them as a real lift: the ones on its way first, then it turns round. |
+| `G3D_WLD_LIFT_AT` | `FFF`→I | The tag of the lift cabin the point `(x, y, z)` is in (a character's feet), -1 if none: when to show its panel of buttons. |
+| `G3D_WLD_USABLE` | `FFFF`→I | What `G3D_WLD_USE` would do there, without doing it, for a hint on the screen: `G3D_WLD_USABLE_OPEN` / `_CLOSE` (a door), `_LIFT` (a platform), `_CALL` (a landing door: it calls the lift), `_CABIN` (inside a lift); 0 nothing. |
 | `G3D_LOAD_FBX` | `S`→I | Loads FBX (static/skinned/animated, via ufbx). |
 | `G3D_LOAD_MD3` | `S`→I | Loads MD3 models (Quake III). |
 | `G3D_LOAD_TR` | `S`→I | Loads a native Tomb Raider level (TR1–TR5); returns the level model. |

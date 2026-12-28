@@ -72,6 +72,11 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"G3D_SPRITE_UPRIGHT",      TYPE_QWORD, 0},   /* upright (characters) */
     {"G3D_SPRITE_FACING",       TYPE_QWORD, 1},   /* fully facing (items, effects) */
 
+    {"G3D_WLD_USABLE_OPEN",     TYPE_INT,   1},   /* G3D_WLD_USABLE: a door that opens */
+    {"G3D_WLD_USABLE_CLOSE",    TYPE_INT,   2},   /* a door that shuts */
+    {"G3D_WLD_USABLE_LIFT",     TYPE_INT,   3},   /* a platform */
+    {"G3D_WLD_USABLE_CALL",     TYPE_INT,   4},   /* a landing door: calls the lift */
+    {"G3D_WLD_USABLE_CABIN",    TYPE_INT,   5},   /* inside a lift */
     {NULL, 0, 0}
 };
 
@@ -171,6 +176,16 @@ int64_t g3d_wld_convert_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_use_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_mover_start_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_call_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_stop_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_stops_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_floor_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_dir_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_calls_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_usable_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_check_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_x_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_y_bgd(INSTANCE *my, int64_t *params);
@@ -786,6 +801,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WLD_FLOOR_AT", "FFF", TYPE_FLOAT, g3d_wld_floor_at_bgd),
     FUNC("G3D_WLD_CEIL_AT", "FFF", TYPE_FLOAT, g3d_wld_ceil_at_bgd),
     FUNC("G3D_WLD_TAG_AT", "FFF", TYPE_INT, g3d_wld_tag_at_bgd),
+    FUNC("G3D_WLD_USE", "FFFF", TYPE_INT, g3d_wld_use_bgd),
+    FUNC("G3D_WLD_MOVER_START", "I", TYPE_INT, g3d_wld_mover_start_bgd),
+    FUNC("G3D_WLD_LIFT_CALL", "II", TYPE_INT, g3d_wld_lift_call_bgd),
+    FUNC("G3D_WLD_LIFT_STOP", "I", TYPE_INT, g3d_wld_lift_stop_bgd),
+    FUNC("G3D_WLD_LIFT_STOPS", "I", TYPE_INT, g3d_wld_lift_stops_bgd),
+    FUNC("G3D_WLD_LIFT_FLOOR", "I", TYPE_INT, g3d_wld_lift_floor_bgd),
+    FUNC("G3D_WLD_LIFT_DIR", "I", TYPE_INT, g3d_wld_lift_dir_bgd),
+    FUNC("G3D_WLD_LIFT_CALLS", "I", TYPE_INT, g3d_wld_lift_calls_bgd),
+    FUNC("G3D_WLD_LIFT_AT", "FFF", TYPE_INT, g3d_wld_lift_at_bgd),
+    FUNC("G3D_WLD_USABLE", "FFFF", TYPE_INT, g3d_wld_usable_bgd),
     FUNC("G3D_WLD_CHECK", "SF", TYPE_INT, g3d_wld_check_bgd),
     FUNC("G3D_WLD_SKY_TEXTURE", "I", TYPE_INT, g3d_wld_sky_texture_bgd),
     FUNC("G3D_WLD_LIGHTS", "FFFF", TYPE_INT, g3d_wld_lights_bgd),

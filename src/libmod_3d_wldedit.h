@@ -79,6 +79,12 @@ enum { G3D_WLDEDIT_UP_PZ = 0, G3D_WLDEDIT_UP_NZ, G3D_WLDEDIT_UP_PX, G3D_WLDEDIT_
    sector there, without floor). Returns the number of steps, or an error. */
 int g3d_wldedit_stair(G3DWldMap *map, int layer, double x0, double z0, double x1, double z1, int dir,
                       const G3DWldSector *like, const G3DWldWall *wall_like);
+/* A closed lift: a shaft (x0, z0)-(x1, z1) from layer `layer` up to layer `top` (-1: the highest), walled on every layer
+   (20 cm) with a landing door of 1 m on side `side` (0: -z, 1: +z, 2: -x, 3: +x), the cabin (2.5 m high) at the bottom and
+   a hole above it on the other layers; all with tag `tag`, which joins the cabin to its doors. tex: graphics of the cabin
+   floor, its ceiling, its walls and of the landing doors (0: the wall's). 0 or an error. */
+int g3d_wldedit_lift(G3DWldMap *map, int layer, int top, double x0, double z0, double x1, double z1, int side, int tag,
+                     const int tex[4], const G3DWldWall *wall_like);
 /* A hole through the floor of layer `layer`: there the sector becomes floorless, and in the layer just below the
    ceiling opens (if there is one). 0 or an error. */
 int g3d_wldedit_hole(G3DWldMap *map, int layer, const double *xz, int n, const G3DWldWall *wall_like);

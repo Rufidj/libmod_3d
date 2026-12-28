@@ -494,6 +494,7 @@ void g3d_model_free(G3DModel *model) {
     if (!model)
         return;
     {   extern void g3d_animator_destroy_model(G3DModel *m); g3d_animator_destroy_model(model); }
+    {   extern void g3d_wld_model_freed(void *m); g3d_wld_model_freed(model); }   /* the doors of a .wld */
 
     g3d_handle_del(model);
     g3d_handle_del_meshes(model);

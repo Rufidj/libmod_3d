@@ -140,7 +140,8 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *   CAPA  a layer, itself made of blocks:
  *         HEAD  list of 1: char name[32], float elevation
  *         VERT  list: double x, z
- *         SECT  list: float floor_h, ceil_h, int32 floor_tex, ceil_tex, tag, float slab, int32 slab_tex
+ *         SECT  list: float floor_h, ceil_h, int32 floor_tex, ceil_tex, tag, float slab, int32 slab_tex, move,
+ *               float move_to, move_speed, move_wait
  *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags
  *         FLAG  list: double x, z, int32 number
  *   TEXS  list: int32 code, kind, first, count, float fps, alpha, char path[128] (the textures of the map)
@@ -149,7 +150,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_INFO 168
 #define REC_HEAD 36
 #define REC_VERT 16
-#define REC_SECT 28
+#define REC_SECT 44
 #define REC_WALL 44
 #define REC_TEXS 152
 #define REC_FLAG 20
@@ -201,10 +202,15 @@ static void rec_head(void *ctx, const unsigned char *r) {
 }
 static void rec_vert(void *ctx, const unsigned char *r) { g3d_wldmap_add_vertex((G3DWldLayer *)ctx, rf64(r), rf64(r + 8)); }
 static void rec_sect(void *ctx, const unsigned char *r) {
-    G3DWldSector s;
+    G3DWldSector s; memset(&s, 0, sizeof(s));
     s.floor_h = rf32(r); s.ceil_h = rf32(r + 4);
     s.floor_tex = (int)ru32(r + 8); s.ceil_tex = (int)ru32(r + 12); s.tag = (int)ru32(r + 16);
     s.slab = rf32(r + 20); s.slab_tex = (int)ru32(r + 24);
+    s.move = (int)ru32(r + 28); s.move_to = rf32(r + 32); s.move_speed = rf32(r + 36); s.move_wait = rf32(r + 40);
+    if (!isfinite(s.move_to) || fabsf(s.move_to) > 1.0e6f) s.move_to = s.floor_h;
+    if (!isfinite(s.move_speed) || s.move_speed < 0 || s.move_speed > 1000) s.move_speed = 0;
+    if (!isfinite(s.move_wait) || s.move_wait < 0 || s.move_wait > 1.0e6f) s.move_wait = 0;
+    if ((s.move & G3D_WLD_MOVE_KIND) > G3D_WLD_MOVE_CABIN) s.move = 0;
     g3d_wldmap_add_sector((G3DWldLayer *)ctx, &s);
 }
 static void rec_wall(void *ctx, const unsigned char *r) {
@@ -312,6 +318,7 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             const G3DWldSector *s = &l->sector[i];
             w_f32(&w, s->floor_h); w_f32(&w, s->ceil_h); w_i32(&w, s->floor_tex); w_i32(&w, s->ceil_tex); w_i32(&w, s->tag);
             w_f32(&w, s->slab); w_i32(&w, s->slab_tex);
+            w_i32(&w, s->move); w_f32(&w, s->move_to); w_f32(&w, s->move_speed); w_f32(&w, s->move_wait);
         }
         w_end(&w, at);
         at = w_list(&w, "WALL", l->nwall, REC_WALL);

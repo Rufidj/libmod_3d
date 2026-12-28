@@ -614,6 +614,112 @@ int g3d_wldedit_stair(G3DWldMap *map, int layer, double x0, double z0, double x1
     return steps;
 }
 
+/* the walls of sector `sec` of layer l: those whose other side is not `except` (-2: all) get graphic code */
+static void paint_sector_walls(G3DWldLayer *l, int sec, int except_solid, int code) {
+    if (sec < 0 || !code) return;
+    for (int i = 0; i < l->nwall; i++) {
+        G3DWldWall *w = &l->wall[i];
+        if (w->front != sec && w->back != sec) continue;
+        int other = w->front == sec ? w->back : w->front;
+        if (except_solid && other >= 0 && other < l->nsector && l->sector[other].ceil_h <= l->sector[other].floor_h) continue;
+        w->top = w->mid = w->bot = code;
+    }
+}
+
+#define WLD_LIFT_WALL 0.2      /* thickness of the walls of the shaft */
+#define WLD_LIFT_DOOR_W 1.0    /* width of the landing doors */
+#define WLD_LIFT_DOOR_H 2.1
+#define WLD_LIFT_CABIN_H 2.5
+
+int g3d_wldedit_lift(G3DWldMap *map, int layer, int top, double x0, double z0, double x1, double z1, int side, int tag,
+                     const int tex[4], const G3DWldWall *wall_like) {
+    if (!map || layer < 0 || layer >= map->nlayer || side < 0 || side > 3 || !wall_like) return G3D_WLDEDIT_BAD_ARGS;
+    if (!isfinite(x0) || !isfinite(z0) || !isfinite(x1) || !isfinite(z1)) return G3D_WLDEDIT_BAD_ARGS;
+    if (x0 > x1) { double t = x0; x0 = x1; x1 = t; }
+    if (z0 > z1) { double t = z0; z0 = z1; z1 = t; }
+    double along = side <= 1 ? x1 - x0 : z1 - z0;
+    if (x1 - x0 < 1.0 || z1 - z0 < 1.0 || along < WLD_LIFT_DOOR_W + 0.1) return G3D_WLDEDIT_TOO_SMALL;
+    float e0 = map->layer[layer].elevation;
+    if (top < 0) {                                              /* up to the highest layer */
+        top = layer;
+        for (int i = 0; i < map->nlayer; i++) if (map->layer[i].elevation > map->layer[top].elevation) top = i;
+    }
+    if (top >= map->nlayer || map->layer[top].elevation < e0 + 1.5f) return G3D_WLDEDIT_NO_LAYER;
+    float e1 = map->layer[top].elevation;
+    int wall = wall_like->mid ? wall_like->mid : (wall_like->bot ? wall_like->bot : wall_like->top);
+    int t_floor = tex && tex[0] ? tex[0] : wall, t_ceil = tex && tex[1] ? tex[1] : wall;
+    int t_wall = tex && tex[2] ? tex[2] : wall, t_door = tex && tex[3] ? tex[3] : wall;
+    G3DWldMap *c = g3d_wldmap_copy(map);
+    if (!c) return G3D_WLDEDIT_BAD_ARGS;
+    double T = WLD_LIFT_WALL, W = WLD_LIFT_DOOR_W, xz[8];
+    double mid = side <= 1 ? (x0 + x1) / 2 : (z0 + z1) / 2, d0 = mid - W / 2, d1 = mid + W / 2;
+    /* the ring of walls and the doorway, in the side of the door */
+    double ring[4][4] = { { x0 - T, z0 - T, x1 + T, z0 }, { x0 - T, z1, x1 + T, z1 + T }, { x0 - T, z0, x0, z1 }, { x1, z0, x1 + T, z1 } };
+    for (int li = 0; li < c->nlayer; li++) {
+        float e = c->layer[li].elevation;
+        if (e < e0 - 1e-4f || e > e1 + 1e-4f) continue;
+        int bottom = li == layer;
+        /* what the room has there: its ceiling and its slab */
+        int sr = sector_at(c, li, side == 0 ? mid : (side == 1 ? mid : (side == 2 ? x0 - T - 0.3 : x1 + T + 0.3)),
+                           side <= 1 ? (side == 0 ? z0 - T - 0.3 : z1 + T + 0.3) : mid);
+        G3DWldSector room;
+        if (sr >= 0) room = c->layer[li].sector[sr];
+        else { memset(&room, 0, sizeof(room)); room.ceil_h = 3.0f; room.floor_tex = t_floor; room.ceil_tex = t_ceil; }
+        float hgt = room.ceil_h > room.floor_h + 2.2f ? room.ceil_h : 3.0f;
+        G3DWldSector block; memset(&block, 0, sizeof(block));
+        block.floor_h = block.ceil_h = hgt; block.floor_tex = wall; block.slab = hgt + (room.slab > 0 ? room.slab : 0); block.slab_tex = wall;
+        for (int k = 0; k < 4; k++) {
+            double *b = ring[k];
+            if (k == side) {                                    /* two pieces, the doorway between */
+                if (side <= 1) {
+                    rect_xz(xz, b[0], b[1], d0, b[3]); int r = g3d_wldedit_draw_sector(c, li, xz, 4, &block, wall_like); if (r < 0) goto fail;
+                    rect_xz(xz, d1, b[1], b[2], b[3]); r = g3d_wldedit_draw_sector(c, li, xz, 4, &block, wall_like); if (r < 0) goto fail;
+                } else {
+                    rect_xz(xz, b[0], b[1], b[2], d0); int r = g3d_wldedit_draw_sector(c, li, xz, 4, &block, wall_like); if (r < 0) goto fail;
+                    rect_xz(xz, b[0], d1, b[2], b[3]); r = g3d_wldedit_draw_sector(c, li, xz, 4, &block, wall_like); if (r < 0) goto fail;
+                }
+            } else {
+                rect_xz(xz, b[0], b[1], b[2], b[3]);
+                int r = g3d_wldedit_draw_sector(c, li, xz, 4, &block, wall_like); if (r < 0) goto fail;
+            }
+        }
+        /* the landing door */
+        G3DWldSector door; memset(&door, 0, sizeof(door));
+        door.floor_h = room.floor_h; door.ceil_h = room.floor_h + WLD_LIFT_DOOR_H; door.floor_tex = room.floor_tex ? room.floor_tex : t_floor;
+        door.ceil_tex = t_door; door.slab = room.slab; door.slab_tex = room.slab_tex; door.tag = tag; door.move = G3D_WLD_MOVE_DOOR;
+        double *b = ring[side];
+        if (side <= 1) rect_xz(xz, d0, b[1], d1, b[3]); else rect_xz(xz, b[0], d0, b[2], d1);
+        double dcx = side <= 1 ? mid : (b[0] + b[2]) / 2, dcz = side <= 1 ? (b[1] + b[3]) / 2 : mid;
+        if (g3d_wldedit_draw_sector(c, li, xz, 4, &door, wall_like) < 0) goto fail;
+        /* the shaft: the cabin at the bottom, a hole above */
+        G3DWldSector sh; memset(&sh, 0, sizeof(sh));
+        if (bottom) {
+            sh.floor_h = room.floor_h; sh.ceil_h = room.floor_h + WLD_LIFT_CABIN_H; sh.floor_tex = t_floor; sh.ceil_tex = t_ceil;
+            sh.tag = tag; sh.move = G3D_WLD_MOVE_CABIN; sh.move_to = e1 - e0 + room.floor_h;
+        } else { sh.floor_h = 0; sh.ceil_h = hgt; }
+        rect_xz(xz, x0, z0, x1, z1);
+        if (g3d_wldedit_draw_sector(c, li, xz, 4, &sh, wall_like) < 0) goto fail;
+        /* graphics: the cabin inside, the landing door on the side of the room */
+        G3DWldLayer *L = &c->layer[li];
+        if (bottom) paint_sector_walls(L, sector_at(c, li, (x0 + x1) / 2, (z0 + z1) / 2), 0, t_wall);
+        int sd = sector_at(c, li, dcx, dcz);
+        int ss = sector_at(c, li, (x0 + x1) / 2, (z0 + z1) / 2);
+        if (sd >= 0)
+            for (int i = 0; i < L->nwall; i++) {
+                G3DWldWall *w = &L->wall[i];
+                if (w->front != sd && w->back != sd) continue;
+                int other = w->front == sd ? w->back : w->front;
+                if (other == ss || (other >= 0 && other < L->nsector && L->sector[other].ceil_h <= L->sector[other].floor_h)) continue;
+                w->top = w->mid = w->bot = t_door;              /* its face, seen from the room */
+            }
+    }
+    commit(map, c);
+    return 0;
+fail:
+    g3d_wldmap_free(c);
+    return G3D_WLDEDIT_CROSSES;
+}
+
 int g3d_wldedit_hole(G3DWldMap *map, int layer, const double *xz, int n, const G3DWldWall *wall_like) {
     if (!map || layer < 0 || layer >= map->nlayer || !xz || n < 3) return G3D_WLDEDIT_BAD_ARGS;
     double cx = 0, cz = 0;

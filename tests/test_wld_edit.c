@@ -192,6 +192,53 @@ int main(void) {
     CHECK(clean(m, 0) && clean(m, 1));
     g3d_wldmap_free(m);
 
+    /* a closed lift through three floors: shaft 4..6 x 4..6, its door on -z; the cabin goes to the top floor and stops on
+       each; its walls and doors on every floor; refused without a layer above */
+    m = g3d_wldmap_new(0.025f);
+    g3d_wldmap_add_layer(m, "Planta 0", 0.0f);
+    CHECK(rect(m, 0, 0, 0, 10, 10, 0.0f) >= 0);
+    {
+        G3DWldWall wl = { 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0 };
+        int tex[4] = { 19, 19, 19, 19 };
+        CHECK(g3d_wldedit_lift(m, 0, -1, 4, 4, 6, 6, 0, 3, tex, &wl) == G3D_WLDEDIT_NO_LAYER);
+        CHECK(g3d_wldedit_copy_layer(m, 0, "Planta 1", 3.2f) == 1);
+        CHECK(g3d_wldedit_copy_layer(m, 0, "Planta 2", 6.4f) == 2);
+        m->layer[1].sector[0].slab = m->layer[2].sector[0].slab = 0.2f;
+        CHECK(g3d_wldedit_lift(m, 0, -1, 4, 4, 6, 6, 0, 3, tex, &wl) == 0);
+        int cab = at(m, 0, 5, 5), d0 = at(m, 0, 5, 3.9), h2 = at(m, 2, 5, 5), d2 = at(m, 2, 5, 3.9), wl0 = at(m, 0, 4.2, 3.9);
+        CHECK(cab >= 0 && (m->layer[0].sector[cab].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_CABIN && m->layer[0].sector[cab].tag == 3);
+        CHECK(cab >= 0 && fabsf(m->layer[0].sector[cab].move_to - 6.4f) < 1e-4f);
+        CHECK(d0 >= 0 && (m->layer[0].sector[d0].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR);
+        CHECK(d2 >= 0 && (m->layer[2].sector[d2].move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR && m->layer[2].sector[d2].tag == 3);
+        CHECK(h2 >= 0 && m->layer[2].sector[h2].floor_tex == 0);
+        CHECK(wl0 >= 0 && m->layer[0].sector[wl0].ceil_h <= m->layer[0].sector[wl0].floor_h);   /* wall beside the door */
+        G3DWldPart *parts;
+        int np = g3d_wld_geometry(m, NULL, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        CHECK(g3d_wld_lift_stops(3) == 3);
+        CHECK(g3d_wld_mover_count() == 4);
+        /* its buttons: 2 pressed, then 1 on its way up: it stops at 1 first, as a real lift; then 0 and 1 from the top */
+        CHECK(g3d_wld_lift_at(5, 0, 5) == 3 && g3d_wld_lift_at(5, 3.2f, 5) == -1 && g3d_wld_lift_at(8, 0, 8) == -1);
+        double t = 200.0;
+        g3d_wld_frame_movers(t);
+        CHECK(g3d_wld_lift_call(3, 2) == 1 && g3d_wld_lift_calls(3) == 4);
+        for (int i = 0; i < 10; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_lift_dir(3) == 1 && g3d_wld_lift_floor(3) == 0 && g3d_wld_lift_stop(3) == -1);
+        g3d_wld_lift_call(3, 1);
+        int i = 0;
+        while (g3d_wld_lift_stop(3) < 0 && i++ < 400) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_lift_stop(3) == 1 && g3d_wld_lift_calls(3) == 4);
+        for (i = 0; i < 300 && g3d_wld_lift_stop(3) != 2; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_lift_stop(3) == 2 && g3d_wld_lift_calls(3) == 0 && g3d_wld_lift_at(5, 6.4f, 5) == 3);
+        g3d_wld_lift_call(3, 0); g3d_wld_lift_call(3, 1);
+        for (i = 0; i < 300 && g3d_wld_lift_stop(3) != 1; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_lift_stop(3) == 1 && g3d_wld_lift_calls(3) == 1);
+        for (i = 0; i < 300 && g3d_wld_lift_stop(3) != 0; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_lift_stop(3) == 0 && g3d_wld_lift_calls(3) == 0 && g3d_wld_lift_dir(3) == 0);
+    }
+    CHECK(clean(m, 0) && clean(m, 1) && clean(m, 2));
+    g3d_wldmap_free(m);
+
     /* random rooms, on a coarse grid (so edges overlap and corners land on walls often) and off it */
     srand(1234);
     for (int round = 0; round < 2; round++) {

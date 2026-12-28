@@ -33,6 +33,37 @@ void g3d_wld_set_file_loader(g3d_wld_file_fn fn);
 /* Each frame: shows the frame of the moment of the animated textures of the maps built (seconds: any clock) */
 void g3d_wld_frame_anim(double seconds);
 
+/* Doors and lifts of the last map built (sectors with move, see libmod_3d_wldmap.h). Each frame (seconds: any clock)
+   they move, their geometry and their collision boxes for the characters follow. */
+void  g3d_wld_frame_movers(double seconds);
+/* use the nearest door or lift that a character at (x, y, z) (feet, world) reaches: within reach metres in plan and
+   at its height; 1 if there was one */
+int   g3d_wld_use(float x, float y, float z, float reach);
+/* use every door and lift with this tag; how many */
+int   g3d_wld_mover_start(int tag);
+/* closed lifts (cabins): send the one with that tag to stop `stop` (0 = the lowest; one per layer it reaches), 1 if it
+   exists; the stop it stands at (-1 moving or none); how many stops it has */
+int   g3d_wld_lift_call(int tag, int stop);
+int   g3d_wld_lift_stop(int tag);
+int   g3d_wld_lift_stops(int tag);
+/* for a panel of buttons: the floor to show (also on its way), its direction (1 up, -1 down, 0 still), the stops it
+   has been called to (bit n = stop n; it serves them as a real lift: on its way, then turning round), and the tag of
+   the cabin a point is in (-1 if none) */
+int   g3d_wld_lift_floor(int tag);
+int   g3d_wld_lift_dir(int tag);
+int   g3d_wld_lift_calls(int tag);
+int   g3d_wld_lift_at(float x, float y, float z);
+/* what G3D_WLD_USE would do there, without doing it (for a hint on screen): 0 nothing */
+#define G3D_WLD_USABLE_OPEN  1     /* a door that is shut or shutting: it opens */
+#define G3D_WLD_USABLE_CLOSE 2     /* a door that is open or opening: it shuts */
+#define G3D_WLD_USABLE_LIFT  3     /* a platform */
+#define G3D_WLD_USABLE_CALL  4     /* a landing door: it calls the lift */
+#define G3D_WLD_USABLE_CABIN 5     /* inside a lift: it goes to the next floor */
+int   g3d_wld_usable(float x, float y, float z, float reach);
+int   g3d_wld_mover_count(void);
+float g3d_wld_mover_value(int i);          /* the height (world) of its moving surface now */
+void  g3d_wld_model_freed(void *model);    /* g3d_model_free tells: its moving submeshes are gone */
+
 /* Load a .wld into a static model (one submesh per texture). NULL on failure. The map is remembered
    as "the last .wld" for the queries below. */
 G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, void *user);
@@ -43,7 +74,9 @@ G3DModel *g3d_wld_build(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user
 
 /* The geometry of a map without the GPU: for each graphic, its triangles (n vertices, three per triangle). It also
    becomes "the last .wld" for the queries below. Returns how many parts (-1 if map is NULL). */
-typedef struct { int code; void *tex; G3DVertex *v; int n; float alpha; } G3DWldPart;   /* alpha: 0 = opaque, else glass */
+/* alpha: 0 = opaque, else glass. mover: 0 = static; k + 1 = moving part of door or lift k: its vertices change at run
+   time, n is the room it has (the triangles of now, then unused ones) */
+typedef struct { int code; void *tex; G3DVertex *v; int n; float alpha; int mover; } G3DWldPart;
 int  g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G3DWldPart **parts);
 void g3d_wld_geometry_free(G3DWldPart *parts, int n);
 

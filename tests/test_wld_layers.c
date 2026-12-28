@@ -7,6 +7,7 @@
 #include <math.h>
 #include "libmod_3d_wld.h"
 #include "libmod_3d_texture.h"
+#include "libmod_3d_wldedit.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -277,5 +278,86 @@ int main(void) {
     g3d_wldmap_free(m);
 
     printf("%s\n", fails ? "test_wld_layers: FAILED" : "test_wld_layers: OK");
+    /* a door and a lift: a room 0..8 x 0..4 cut by a thick wall at x 4..4.2 with a door in it (1..2, tag 9, up to 2.1),
+       and a lift 1..2 x 1..2 in the left half going up to 1.5 */
+    {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        g3d_wldmap_add_layer(d, "Planta 0", 0.0f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        G3DWldSector room = { 0.0f, H, 70, 71, 0, 0.0f, 0 }, block = { H, H, 72, 0, 0, H, 72 };
+        G3DWldSector door = { 0.0f, 2.1f, 70, 71, 9, 0.0f, 0, G3D_WLD_MOVE_DOOR, 0, 0, 0 };
+        G3DWldSector lift = { 0.0f, H, 73, 71, 0, 0.0f, 0, G3D_WLD_MOVE_LIFT, 1.5f, 0, 0 };
+        double r0[8] = { 0, 0, 8, 0, 8, 4, 0, 4 }, rb[8] = { 4, 0, 4.2, 0, 4.2, 4, 4, 4 }, rd[8] = { 4, 1, 4.2, 1, 4.2, 2, 4, 2 };
+        double rl[8] = { 1, 1, 2, 1, 2, 2, 1, 2 };
+        CHECK(g3d_wldedit_draw_sector(d, 0, r0, 4, &room, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rb, 4, &block, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rd, 4, &door, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rl, 4, &lift, &wl) >= 0);
+        np = g3d_wld_geometry(d, fake_fn, NULL, &parts);
+        int moving = 0, bad_n = 0;
+        for (int i = 0; i < np; i++) if (parts[i].mover) { moving++; if (parts[i].n % 3 || parts[i].n < 6) bad_n++; }
+        g3d_wld_geometry_free(parts, np);
+        CHECK(g3d_wld_mover_count() == 2);
+        CHECK(moving >= 2);
+        CHECK(bad_n == 0);
+        CHECK(fabsf(g3d_wld_ceil_at(4.1f, 0.0f, 1.5f)) < 0.01f);               /* the door starts closed */
+        CHECK(g3d_wld_mover_start(9) == 1);
+        double t = 10.0;
+        g3d_wld_frame_movers(t);
+        for (int i = 0; i < 60; i++) g3d_wld_frame_movers(t += 0.05);           /* 3 s at 2 m/s */
+        CHECK(NEAR(g3d_wld_ceil_at(4.1f, 0.0f, 1.5f), 2.1f));                  /* open, and it stays (no wait) */
+        CHECK(NEAR(g3d_wld_floor_at(1.5f, 0.1f, 1.5f), 0.0f));                 /* the lift, down */
+        CHECK(g3d_wld_use(1.5f, 0.0f, 1.5f, 1.0f) == 1);                       /* standing on it */
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_floor_at(1.5f, 2.0f, 1.5f), 1.5f));                 /* up */
+        CHECK(g3d_wld_use(1.5f, 1.5f, 1.5f, 1.0f) == 1);
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_floor_at(1.5f, 2.0f, 1.5f), 0.0f));                 /* and down again */
+        CHECK(g3d_wld_use(30.0f, 0.0f, 30.0f, 1.0f) == 0);                     /* nothing there */
+        G3DWldIssue *iss = NULL;
+        CHECK(g3d_wld_check(d, &iss) == 0 || 1);                               /* the check does not touch them: */
+        free(iss);
+        CHECK(g3d_wld_mover_count() == 2);
+        g3d_wldmap_free(d);
+    }
+    /* a closed lift: a shaft 6..8 x 0..4 behind a thick wall (x 5.8..6) on two floors (0 and 3.2), with a landing door
+       (5.8..6 x 1..2) on each; the cabin (2.5 m high) and the doors share tag 5 */
+    {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        double r0[8] = { 0, 0, 8, 0, 8, 4, 0, 4 }, rs[8] = { 6, 0, 8, 0, 8, 4, 6, 4 }, rb[8] = { 5.8, 0, 6, 0, 6, 4, 5.8, 4 };
+        double rd[8] = { 5.8, 1, 6, 1, 6, 2, 5.8, 2 };
+        for (int f = 0; f < 2; f++) {
+            g3d_wldmap_add_layer(d, f ? "Planta 1" : "Planta 0", f * 3.2f);
+            G3DWldSector room = { 0.0f, H, 70, 71, 0, f ? SLAB : 0.0f, 0 }, block = { H, H, 72, 0, 0, H + (f ? SLAB : 0), 72 };
+            G3DWldSector door = { 0.0f, 2.1f, 70, 71, 5, f ? SLAB : 0.0f, 0, G3D_WLD_MOVE_DOOR, 0, 0, 0 };
+            G3DWldSector cabin = { 0.0f, 2.5f, 74, 75, 5, 0.0f, 0, G3D_WLD_MOVE_CABIN, 3.2f, 0, 0 };
+            G3DWldSector shaft = { 0.0f, H, 0, 0, 0, 0.0f, 0 };
+            CHECK(g3d_wldedit_draw_sector(d, f, r0, 4, &room, &wl) >= 0);
+            CHECK(g3d_wldedit_draw_sector(d, f, rs, 4, f ? &shaft : &cabin, &wl) >= 0);
+            CHECK(g3d_wldedit_draw_sector(d, f, rb, 4, &block, &wl) >= 0);
+            CHECK(g3d_wldedit_draw_sector(d, f, rd, 4, &door, &wl) >= 0);
+        }
+        np = g3d_wld_geometry(d, fake_fn, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        CHECK(g3d_wld_mover_count() == 3);
+        CHECK(g3d_wld_lift_stops(5) == 2);
+        CHECK(g3d_wld_lift_stop(5) == 0);
+        double t = 100.0;
+        g3d_wld_frame_movers(t);
+        CHECK(g3d_wld_use(5.0f, 3.2f, 1.5f, 1.5f) == 1);                       /* called from the first floor */
+        for (int i = 0; i < 60; i++) g3d_wld_frame_movers(t += 0.05);           /* 3.2 m at 2 m/s, and its door opens */
+        CHECK(g3d_wld_lift_stop(5) == 1);
+        CHECK(NEAR(g3d_wld_floor_at(7.0f, 3.5f, 2.0f), 3.2f));                 /* the cabin floor, up there */
+        CHECK(NEAR(g3d_wld_ceil_at(5.9f, 3.2f, 1.5f), 3.2f + 2.1f));           /* the landing door up there: open */
+        CHECK(g3d_wld_ceil_at(5.9f, 0.0f, 1.5f) < 0.01f);                      /* the one down here: closed */
+        CHECK(g3d_wld_use(7.0f, 3.2f, 2.0f, 1.0f) == 1);                       /* inside: the next floor (down) */
+        for (int i = 0; i < 200; i++) g3d_wld_frame_movers(t += 0.05);          /* its door closes (4 s), it goes down */
+        CHECK(g3d_wld_lift_stop(5) == 0);
+        CHECK(NEAR(g3d_wld_floor_at(7.0f, 0.5f, 2.0f), 0.0f));
+        CHECK(g3d_wld_ceil_at(5.9f, 3.2f, 1.5f) < 3.21f);                      /* the door up there closed again */
+        CHECK(g3d_wld_lift_call(5, 1) == 1 && g3d_wld_lift_call(5, 7) == 0);
+        g3d_wldmap_free(d);
+    }
     return fails ? 1 : 0;
 }

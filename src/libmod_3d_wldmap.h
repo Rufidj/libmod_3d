@@ -33,7 +33,21 @@ typedef struct {
     int   tag;                  /* for the scripts (DIV's tag) */
     float slab;                 /* metres: thickness of the floor as a solid slab (underside and edges drawn), 0 = none */
     int   slab_tex;             /* graphic of the underside of the slab; 0 = the floor's */
+    int   move;                 /* G3D_WLD_MOVE_*: 0 = it stays still */
+    float move_to;              /* lift: the height its floor goes to (over the elevation); a door opens up to ceil_h */
+    float move_speed;           /* metres per second, 0 = the default (2) */
+    float move_wait;            /* seconds open (door) or up (lift) before going back by itself; 0 = until used again */
 } G3DWldSector;
+
+/* sectors that move (the move field): a door is its ceiling, coming down to the floor (closed) and back up to ceil_h; a
+   lift is its floor, going between floor_h and move_to; a cabin is a whole closed lift (see G3D_WLD_MOVE_CABIN). They are triggered by use (G3D_WLD_USE), by tag
+   (G3D_WLD_MOVER_START) or, with G3D_WLD_MOVE_AUTO, by a character walking up to (door) or onto (lift) them. */
+#define G3D_WLD_MOVE_DOOR  1
+#define G3D_WLD_MOVE_LIFT  2
+#define G3D_WLD_MOVE_CABIN 3    /* a closed lift: floor and ceiling go together (and its walls with them), stopping at the
+                                   floor of every layer up to move_to; its landing doors are the doors with its tag */
+#define G3D_WLD_MOVE_KIND  0xff
+#define G3D_WLD_MOVE_AUTO  0x100
 
 typedef struct {
     int   v0, v1;               /* vertices of its layer */
