@@ -167,6 +167,11 @@ int64_t g3d_gltf_set_chunking_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_gltf_fractured_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_obj_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_check_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_x_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_y_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_z_bgd(INSTANCE *my, int64_t *params);
@@ -772,11 +777,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_LOAD_GLTF_FRACTURED", "S", TYPE_INT, g3d_model_load_gltf_fractured_bgd),
     FUNC("G3D_LOAD_OBJ", "S", TYPE_INT, g3d_model_load_obj_bgd),
     FUNC("G3D_LOAD_WLD", "SIF", TYPE_INT, g3d_load_wld_bgd),
+    FUNC("G3D_WLD_CONVERT", "SSF", TYPE_INT, g3d_wld_convert_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),
     FUNC("G3D_WLD_FLOOR", "FF", TYPE_FLOAT, g3d_wld_floor_bgd),
     FUNC("G3D_WLD_CEIL", "FF", TYPE_FLOAT, g3d_wld_ceil_bgd),
+    FUNC("G3D_WLD_FLOOR_AT", "FFF", TYPE_FLOAT, g3d_wld_floor_at_bgd),
+    FUNC("G3D_WLD_CEIL_AT", "FFF", TYPE_FLOAT, g3d_wld_ceil_at_bgd),
+    FUNC("G3D_WLD_TAG_AT", "FFF", TYPE_INT, g3d_wld_tag_at_bgd),
+    FUNC("G3D_WLD_CHECK", "SF", TYPE_INT, g3d_wld_check_bgd),
     FUNC("G3D_WLD_SKY_TEXTURE", "I", TYPE_INT, g3d_wld_sky_texture_bgd),
     FUNC("G3D_WLD_LIGHTS", "FFFF", TYPE_INT, g3d_wld_lights_bgd),
     FUNC("G3D_WLD_LIGHT_COUNT", "", TYPE_INT, g3d_wld_light_count_bgd),

@@ -599,6 +599,16 @@ int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[0]);
     return m ? (int64_t)(intptr_t)m : -1;
 }
+/* G3D_WLD_CONVERT(source, destination, scale): any .wld (a DIV one too) saved in the format with layers; 1 = done */
+int64_t g3d_wld_convert_bgd(INSTANCE *my, int64_t *params) {
+    const char *src = (const char *)string_get(params[0]), *dst = (const char *)string_get(params[1]);
+    G3DWldMap *map = g3d_wldmap_load(src, *(float *)&params[2]);
+    int ok = map && g3d_wldmap_save(map, dst);
+    if (!map) g3d_load_failed(__func__, src);
+    g3d_wldmap_free(map);
+    string_discard(params[0]); string_discard(params[1]);
+    return ok;
+}
 static int64_t g3d_wld_flag_axis(int number, int axis) {
     float v[3] = { 0, 0, 0 };
     g3d_wld_flag(number, &v[0], &v[1], &v[2]);
@@ -616,6 +626,38 @@ int64_t g3d_wld_ceil_bgd(INSTANCE *my, int64_t *params) {
     float f = 0, c = 0;
     g3d_wld_heights(*(float *)&params[0], *(float *)&params[1], &f, &c);
     return (int64_t) * (int32_t *)&c;
+}
+/* G3D_WLD_FLOOR_AT / CEIL_AT (x, y, z): with a height, for maps with several floors; G3D_WLD_TAG_AT: tag of the sector */
+int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params) {
+    float f = g3d_wld_floor_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return (int64_t) * (int32_t *)&f;
+}
+int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params) {
+    float c = g3d_wld_ceil_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return (int64_t) * (int32_t *)&c;
+}
+int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_tag_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+}
+/* G3D_WLD_CHECK(file, scale): the problems of a map, one line each in the log; returns how many are errors (-1 if it
+   does not load) */
+int64_t g3d_wld_check_bgd(INSTANCE *my, int64_t *params) {
+    const char *path = (const char *)string_get(params[0]);
+    G3DWldMap *map = g3d_wldmap_load(path, *(float *)&params[1]);
+    int errors = -1;
+    if (map) {
+        G3DWldIssue *is;
+        int n = g3d_wld_check(map, &is);
+        errors = 0;
+        for (int i = 0; i < n; i++) {
+            if (is[i].level == G3D_LOG_ERROR) errors++;
+            g3d_log(is[i].level, "%s: %s (at %.2f, %.2f)\n", path, is[i].text, is[i].x, is[i].z);
+        }
+        free(is);
+        g3d_wldmap_free(map);
+    } else g3d_load_failed(__func__, path);
+    string_discard(params[0]);
+    return errors;
 }
 /* G3D_WLD_SKY_TEXTURE(fpg): the background graphic of the last .wld as a texture (for G3D_SKY_SET_TEXTURE); 0 if none */
 int64_t g3d_wld_sky_texture_bgd(INSTANCE *my, int64_t *params) {

@@ -1,27 +1,15 @@
 /*
- * libmod_3d_wld.c - DIV Games Studio 2 "mode 8" maps (.wld) as a 3D level. See libmod_3d_wld.h.
+ * libmod_3d_wld.c - .wld maps as a 3D level: DIV Games Studio 2 "mode 8" maps and their successor with layers.
+ * See libmod_3d_wld.h. The map in memory and the readers of the files are in libmod_3d_wldmap.c.
  *
- * File layout (little endian):
- *   "wld\x1a\x0d\x0a\x01\x00", int32 size of the EDITOR block, editor block (the editor's own copy of
- *   the map; it can be left half processed after a save, so it is not used), then the COMPILED block the
- *   DIV runtime renders, with natural C alignment:
- *     header  "DAT\0", int16 points, regions, walls, flags
- *     point   uint32 type, int32 x, y, int16 path, link                                   (16 bytes)
- *     region  uint32 type, int16 floor, ceil, below, above, int32 floor_tex, ceil_tex,
- *             char eff[9], int16 fade, tag                                                (36 bytes)
- *     wall    uint32 type, int16 p1, p2, front, back, int32 top_tex, mid_tex, bot_tex,
- *             char eff[9], int16 fade, tex_x, tex_y, mass, tag                            (44 bytes)
- *     flag    int32 x, y, number                                                         (12 bytes)
- *     general char title[24], palette[9], int32 scr_tex, back_tex, char back_eff[9], ... (68 bytes)
- *   The compiled block stores y flipped (FIN_GRID - y); flags are stored as in the editor.
- *
- * How the level is rebuilt: the walls form a planar graph. Each face of that graph is a piece of floor
- * that belongs to one region (the region every wall around it names as its front or back), with holes
- * where other regions sit inside it (pillars, pits, platforms). Floors and ceilings are the faces,
- * triangulated with ear clipping; on each wall the heights of the two sides give the wall pieces (a solid
- * wall against the void, the step between two floors, the lintel between two ceilings).
+ * Each layer is built on its own, at its elevation. Its walls form a planar graph. Each face of that graph is a piece
+ * of floor that belongs to one sector (the sector every wall around it names as its front or back), with holes where
+ * other sectors sit inside it (pillars, pits, platforms). Floors and ceilings are the faces, triangulated with ear
+ * clipping; on each wall the heights of the two sides give the wall pieces (a solid wall against the void, the step
+ * between two floors, the lintel between two ceilings). Everything is in metres.
  */
 #include "libmod_3d_wld.h"
+#include "libmod_3d_wldmap.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_mem.h"
 #include "libmod_3d_handle.h"
@@ -32,17 +20,10 @@
 #include <string.h>
 #include <math.h>
 
-#define WLD_FIN_GRID (32768 - 2560)
-
-/* ---- little readers ------------------------------------------------------ */
-static int rd16(const unsigned char *b) { return (int16_t)(b[0] | (b[1] << 8)); }
-static int rd32(const unsigned char *b) { return (int32_t)((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24)); }
-
-/* ---- the map ------------------------------------------------------------- */
-typedef struct { double x, y; } WPt;
-typedef struct { int floor_h, ceil_h, floor_tex, ceil_tex; } WRegion;
-typedef struct { int a, b; int reg[4]; int nreg; int top, mid, bot; int tex_x, tex_y; } WEdge;
-typedef struct { int x, y, number; } WFlag;
+/* ---- one layer, ready to build -------------------------------------------- */
+typedef struct { double x, y; } WPt;                      /* a point of the plan: y is the world z */
+typedef struct { double floor_h, ceil_h; int floor_tex, ceil_tex, tag; double slab; int slab_tex; } WRegion;
+typedef struct { int a, b; int reg[4]; int nreg; int top, mid, bot; double tex_x, tex_y; } WEdge;
 
 /* a face: one outer loop and its holes, as lists of half-edges */
 typedef struct { int first, count; double area; int comp; int face; int hole_of; } WLoop;
@@ -52,24 +33,36 @@ typedef struct {
     WPt *pt; int npt;
     WRegion *reg; int nreg;
     WEdge *edge; int nedge;
-    WFlag *flag; int nflag;
     int *loop_he; int nloop_he;      /* half-edges of all loops, loop after loop */
     WLoop *loop; int nloop;
     WFace *face; int nface;
     int *he_face;                    /* face on the side of each half-edge (-1 = void) */
-    int face_side;                   /* +1: the face of a half-edge lies to its left (in map x,y); -1: to its right */
-    int sky;
-    float scale;
-    float *light; int nlight, caplight;  /* lights of the covered regions: x, y, z, range (world units) */
+    int face_side;                   /* +1: the face of a half-edge lies to its left (in plan x,y); -1: to its right */
+    double elev;                     /* elevation of the layer (metres) */
+    double texel;                    /* metres per texel */
+    float *light; int nlight, caplight;  /* lights of the covered sectors: x, y, z, range (metres) */
 } WMap;
 
-static WMap g_last;                  /* the last loaded map, for the queries */
+/* the last built map, for the queries */
+typedef struct { double x, z; int number, layer; } WFlag;
+typedef struct {
+    WMap *layer; int nlayer;
+    WFlag *flag; int nflag;
+    int sky;
+} WBuilt;
+static WBuilt g_last;
 
 static void wmap_free(WMap *m) {
-    free(m->pt); free(m->reg); free(m->edge); free(m->flag); free(m->loop_he); free(m->loop);
+    free(m->pt); free(m->reg); free(m->edge); free(m->loop_he); free(m->loop);
     for (int i = 0; i < m->nface; i++) free(m->face[i].holes);
     free(m->face); free(m->he_face); free(m->light);
     memset(m, 0, sizeof(*m));
+}
+
+static void wbuilt_free(WBuilt *b) {
+    for (int i = 0; i < b->nlayer; i++) wmap_free(&b->layer[i]);
+    free(b->layer); free(b->flag);
+    memset(b, 0, sizeof(*b));
 }
 
 /* half-edge h: edge h>>1, (h&1)==0 goes a->b, 1 goes b->a */
@@ -355,39 +348,40 @@ static void bucket_tri(WBucket *b, const float *A, const float *B, const float *
     bucket_vert(b, Q[0], Q[1], Q[2], n, Q[3], Q[4]);
 }
 
-/* one piece of wall between heights y0 < y1 (map units) over the half-edge p->q, facing the side given by n2 */
+/* one piece of wall between heights y0 < y1 (over the layer) on the half-edge p->q, facing the side given by n2.
+   vtop: the height where the texture starts; tex_x, tex_y: offset in texels */
 static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p0, const WPt *q0, const double n2[2],
-                       double y0, double y1, double vtop, int tex_x, int tex_y, double inset) {
+                       double y0, double y1, double vtop, double tex_x, double tex_y, double inset) {
     if (!code || y1 <= y0) return;
-    /* inset: moved this many map units towards its own side. The engine draws both faces of every triangle, so two
-       walls back to back in the same plane (one for each region) would fight for the same pixels and flicker. */
+    /* inset: moved this far (metres) towards its own side. The engine draws both faces of every triangle, so two
+       walls back to back in the same plane (one for each sector) would fight for the same pixels and flicker. */
     WPt pp = { p0->x + n2[0] * inset, p0->y + n2[1] * inset }, qq = { q0->x + n2[0] * inset, q0->y + n2[1] * inset };
     const WPt *p = &pp, *q = &qq;
     WBucket *b = bucket_for(o, code);
-    float s = m->scale;
-    double len = hypot(q->x - p->x, q->y - p->y);
+    double tx = m->texel, e = m->elev;
+    double len = hypot(q->x - p->x, q->y - p->y) / tx;          /* texels */
     /* seen from the face side, p is on the right: u runs from q to p so the texture is not mirrored */
     float u0 = (float)((tex_x + len) / b->tw), u1 = (float)(tex_x / b->tw);
-    float vt = (float)((tex_y + vtop - y1) / b->th), vb = (float)((tex_y + vtop - y0) / b->th);
+    float vt = (float)((tex_y + (vtop - y1) / tx) / b->th), vb = (float)((tex_y + (vtop - y0) / tx) / b->th);
     float n[3] = { (float)n2[0], 0.0f, (float)n2[1] };
-    float A[5] = { (float)(p->x * s), (float)(y0 * s), (float)(p->y * s), u0, vb };
-    float B[5] = { (float)(q->x * s), (float)(y0 * s), (float)(q->y * s), u1, vb };
-    float C[5] = { (float)(q->x * s), (float)(y1 * s), (float)(q->y * s), u1, vt };
-    float D[5] = { (float)(p->x * s), (float)(y1 * s), (float)(p->y * s), u0, vt };
+    float A[5] = { (float)p->x, (float)(y0 + e), (float)p->y, u0, vb };
+    float B[5] = { (float)q->x, (float)(y0 + e), (float)q->y, u1, vb };
+    float C[5] = { (float)q->x, (float)(y1 + e), (float)q->y, u1, vt };
+    float D[5] = { (float)p->x, (float)(y1 + e), (float)p->y, u0, vt };
     bucket_tri(b, A, B, C, n);
     bucket_tri(b, A, C, D, n);
 }
 
-#define WLD_BACK_TO_BACK 0.5   /* map units (about 1 cm) between two walls back to back */
+#define WLD_BACK_TO_BACK 0.0125   /* metres between two walls back to back */
 
 static int pick(int a, int b, int c) { return a ? a : (b ? b : c); }
 
-/* the walls seen from the region of half-edge h (x) towards the other side (y, -1 = void) */
+/* the walls seen from the sector of half-edge h (x) towards the other side (y, -1 = void) */
 static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset) {
     if (x < 0 || x == y) return;
     const WEdge *e = &m->edge[h >> 1];
     const WRegion *rx = &m->reg[x];
-    if (rx->ceil_h <= rx->floor_h) return;                      /* a solid region: nothing is seen from it */
+    if (rx->ceil_h <= rx->floor_h) return;                      /* a solid sector: nothing is seen from it */
     const WPt *p = &m->pt[he_org(m, h)], *q = &m->pt[he_dst(m, h)];
     double dx = q->x - p->x, dy = q->y - p->y, l = hypot(dx, dy);
     if (l <= 0) return;
@@ -407,65 +401,91 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset)
     }
 }
 
+/* A slab: the floor of a sector as a solid block `slab` metres thick. Its underside is lifted this much so that a ceiling
+   of the layer below at the same height (the usual case) covers it instead of flickering against it. */
+#define WLD_SLAB_LIFT 0.01
+
+/* the edge of the slab of sector x seen from the other side of half-edge h: towards the void (the facade between two
+   floors, with the graphic of the wall) or towards a hole (a sector with no floor: with the graphic of the slab) */
+static void slab_side(WOut *o, const WMap *m, int h, int x, int y) {
+    if (x < 0 || x == y) return;
+    const WRegion *rx = &m->reg[x];
+    if (rx->slab <= 0) return;
+    const WEdge *e = &m->edge[h >> 1];
+    int code;
+    if (y < 0) code = pick(e->mid, e->bot, e->top);
+    else {
+        if (!rx->floor_tex || m->reg[y].floor_tex) return;
+        code = rx->slab_tex ? rx->slab_tex : rx->floor_tex;
+    }
+    const WPt *p = &m->pt[he_org(m, h)], *q = &m->pt[he_dst(m, h)];
+    double dx = q->x - p->x, dy = q->y - p->y, l = hypot(dx, dy);
+    if (l <= 0) return;
+    double out[2] = { dy / l * m->face_side, -dx / l * m->face_side };   /* away from the face of h */
+    /* seen from outside the twin half-edge runs q -> p */
+    wall_piece(o, m, code, q, p, out, rx->floor_h - rx->slab, rx->floor_h, rx->floor_h, e->tex_x, e->tex_y, 0.0);
+}
+
 /* ============================================================================
-   Parse + planar graph
+   A layer of the map -> its planar graph
    ============================================================================ */
 static int find_root(int *uf, int i) { while (uf[i] != i) { uf[i] = uf[uf[i]]; i = uf[i]; } return i; }
 
-static int wld_parse(WMap *m, const unsigned char *b, long size) {
-    if (size < 12 || memcmp(b, "wld\x1a\x0d\x0a\x01", 7)) { g3d_log(G3D_LOG_ERROR, "wld: not a DIV2 .wld file\n"); return 0; }
-    long p = 12 + (long)rd32(b + 8);
-    if (p < 12 || p + 12 > size || memcmp(b + p, "DAT", 3)) { g3d_log(G3D_LOG_ERROR, "wld: compiled block not found\n"); return 0; }
-    int np = rd16(b + p + 4), nr = rd16(b + p + 6), nw = rd16(b + p + 8), nf = rd16(b + p + 10);
-    p += 12;
-    if (np < 0 || nr < 0 || nw < 0 || nf < 0 || p + (long)np * 16 + (long)nr * 36 + (long)nw * 44 + (long)nf * 12 + 68 > size) {
-        g3d_log(G3D_LOG_ERROR, "wld: truncated file\n"); return 0;
-    }
-    /* points, merging the ones at the same place */
+#define WLD_MAX_COORD 1.0e6   /* metres: anything further is a broken map */
+
+/* the layer as the builder wants it: repeated points merged, the walls on the same pair of points made one edge
+   that knows every sector around it */
+static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
+    memset(m, 0, sizeof(*m));
+    m->elev = L->elevation;
+    m->texel = texel;
+    int np = L->nvert, nr = L->nsector, nw = L->nwall;
     int *remap = (int *)malloc((size_t)(np ? np : 1) * sizeof(int));
     m->pt = (WPt *)malloc((size_t)(np ? np : 1) * sizeof(WPt));
-    for (int i = 0; i < np; i++, p += 16) {
-        double x = rd32(b + p + 4), y = WLD_FIN_GRID - rd32(b + p + 8);
+    for (int i = 0; i < np; i++) {
+        double x = L->vert[i].x, y = L->vert[i].z;
+        if (!isfinite(x) || !isfinite(y) || fabs(x) > WLD_MAX_COORD || fabs(y) > WLD_MAX_COORD) { remap[i] = -1; continue; }
         int k = -1;
         for (int j = 0; j < m->npt; j++) if (m->pt[j].x == x && m->pt[j].y == y) { k = j; break; }
         if (k < 0) { k = m->npt++; m->pt[k].x = x; m->pt[k].y = y; }
         remap[i] = k;
     }
     m->reg = (WRegion *)calloc((size_t)(nr ? nr : 1), sizeof(WRegion)); m->nreg = nr;
-    for (int i = 0; i < nr; i++, p += 36) {
-        m->reg[i].floor_h = rd16(b + p + 4); m->reg[i].ceil_h = rd16(b + p + 6);
-        m->reg[i].floor_tex = rd32(b + p + 12); m->reg[i].ceil_tex = rd32(b + p + 16);
+    for (int i = 0; i < nr; i++) {
+        const G3DWldSector *s = &L->sector[i];
+        m->reg[i].floor_h = s->floor_h; m->reg[i].ceil_h = s->ceil_h;
+        if (!isfinite(s->floor_h) || !isfinite(s->ceil_h) || fabsf(s->floor_h) > WLD_MAX_COORD || fabsf(s->ceil_h) > WLD_MAX_COORD)
+            m->reg[i].floor_h = m->reg[i].ceil_h = 0.0;          /* a height out of the world: solid, nothing drawn */
+        m->reg[i].floor_tex = s->floor_tex; m->reg[i].ceil_tex = s->ceil_tex; m->reg[i].tag = s->tag;
+        m->reg[i].slab = (isfinite(s->slab) && s->slab > 0 && s->slab < WLD_MAX_COORD) ? s->slab : 0.0;
+        m->reg[i].slab_tex = s->slab_tex;
     }
-    /* walls -> unique edges (two walls on the same pair of points are one edge with both regions) */
     m->edge = (WEdge *)calloc((size_t)(nw ? nw : 1), sizeof(WEdge));
-    for (int i = 0; i < nw; i++, p += 44) {
-        int a = rd16(b + p + 4), c = rd16(b + p + 6), fr = rd16(b + p + 8), bk = rd16(b + p + 10);
+    for (int i = 0; i < nw; i++) {
+        const G3DWldWall *w = &L->wall[i];
+        int a = w->v0, c = w->v1;
         if (a < 0 || a >= np || c < 0 || c >= np) continue;
         a = remap[a]; c = remap[c];
-        if (a == c) continue;
+        if (a < 0 || c < 0 || a == c) continue;                 /* a vertex out of the world: no wall */
         int k = -1;
         for (int j = 0; j < m->nedge; j++)
             if ((m->edge[j].a == a && m->edge[j].b == c) || (m->edge[j].a == c && m->edge[j].b == a)) { k = j; break; }
         WEdge *e;
         if (k < 0) { e = &m->edge[m->nedge++]; e->a = a; e->b = c; e->nreg = 0;
-                     e->top = rd32(b + p + 12); e->mid = rd32(b + p + 16); e->bot = rd32(b + p + 20);
-                     e->tex_x = rd16(b + p + 36); e->tex_y = rd16(b + p + 38); }
+                     e->top = w->top; e->mid = w->mid; e->bot = w->bot;
+                     e->tex_x = w->tex_x; e->tex_y = w->tex_y; }
         else { e = &m->edge[k];
-               if (!e->top) e->top = rd32(b + p + 12);
-               if (!e->mid) e->mid = rd32(b + p + 16);
-               if (!e->bot) e->bot = rd32(b + p + 20); }
-        int rr[2] = { fr, bk };
+               if (!e->top) e->top = w->top;
+               if (!e->mid) e->mid = w->mid;
+               if (!e->bot) e->bot = w->bot; }
+        int rr[2] = { w->front, w->back };
         for (int t = 0; t < 2; t++) {
             if (rr[t] < 0 || rr[t] >= nr) continue;
             int dup = 0; for (int u = 0; u < e->nreg; u++) if (e->reg[u] == rr[t]) dup = 1;
             if (!dup && e->nreg < 4) e->reg[e->nreg++] = rr[t];
         }
     }
-    m->flag = (WFlag *)calloc((size_t)(nf ? nf : 1), sizeof(WFlag)); m->nflag = nf;
-    for (int i = 0; i < nf; i++, p += 12) { m->flag[i].x = rd32(b + p); m->flag[i].y = rd32(b + p + 4); m->flag[i].number = rd32(b + p + 8); }
-    m->sky = rd32(b + p + 40);
     free(remap);
-    return 1;
 }
 
 typedef struct { int h; double ang; } WOut_he;
@@ -526,7 +546,7 @@ static void wld_graph(WMap *m) {
     m->face = (WFace *)calloc((size_t)(m->nloop ? m->nloop : 1), sizeof(WFace));
     for (int i = 0; i < m->nloop; i++) {
         WLoop *l = &m->loop[i];
-        if (l->area * outer_sign >= 0 || fabs(l->area) < 1e-9) continue;   /* outside loops, and spikes */
+        if (l->area * outer_sign >= 0 || fabs(l->area) < 1e-9 * m->texel * m->texel) continue;   /* outside loops, and spikes */
         WFace *f = &m->face[m->nface]; f->outer = i; f->region = -1;
         l->face = m->nface++;
     }
@@ -548,22 +568,27 @@ static void wld_graph(WMap *m) {
         f->holes[f->nholes++] = i;
         l->hole_of = best;
     }
-    /* the region of a face: the one every wall around it names (a vote, in case the map is not clean) */
+    /* the region of a face: the one every wall around it names (a vote, in case the map is not clean). The walls of
+       its outer loop vote first: the loops of its holes are shared with the sectors inside them (a house in a yard
+       has more walls than the yard), so they only count when the outer loop names no sector */
     int *votes = (int *)calloc((size_t)(m->nreg ? m->nreg : 1), sizeof(int));
     for (int fi = 0; fi < m->nface; fi++) {
         WFace *f = &m->face[fi];
         int best = -1;
-        for (int pass = 0; pass < 2; pass++)
-            for (int k = -1; k < f->nholes; k++) {
-                const WLoop *l = &m->loop[k < 0 ? f->outer : f->holes[k]];
-                for (int j = 0; j < l->count; j++) {
-                    const WEdge *e = &m->edge[m->loop_he[l->first + j] >> 1];
-                    for (int r = 0; r < e->nreg; r++) {
-                        if (pass == 0) { votes[e->reg[r]]++; if (best < 0 || votes[e->reg[r]] > votes[best]) best = e->reg[r]; }
-                        else votes[e->reg[r]] = 0;
+        for (int round = 0; round < 2 && best < 0; round++) {
+            int k0 = round == 0 ? -1 : 0, k1 = round == 0 ? 0 : f->nholes;
+            for (int pass = 0; pass < 2; pass++)
+                for (int k = k0; k < k1; k++) {
+                    const WLoop *l = &m->loop[k < 0 ? f->outer : f->holes[k]];
+                    for (int j = 0; j < l->count; j++) {
+                        const WEdge *e = &m->edge[m->loop_he[l->first + j] >> 1];
+                        for (int r = 0; r < e->nreg; r++) {
+                            if (pass == 0) { votes[e->reg[r]]++; if (best < 0 || votes[e->reg[r]] > votes[best]) best = e->reg[r]; }
+                            else votes[e->reg[r]] = 0;
+                        }
                     }
                 }
-            }
+        }
         f->region = best;
     }
     free(votes);
@@ -600,8 +625,8 @@ static void add_light(WMap *m, double x, double y, double z, double range) {
 static void wld_face_lights(WMap *m, const WFace *f, const ECut *c) {
     const WRegion *r = &m->reg[f->region];
     if (!r->ceil_tex) return;                                   /* open to the sky */
-    double s = m->scale, hgt = (r->ceil_h - r->floor_h) * s;
-    double y = r->ceil_h * s - (hgt * 0.2 < 0.4 ? hgt * 0.2 : 0.4);
+    double hgt = r->ceil_h - r->floor_h;
+    double y = r->ceil_h + m->elev - (hgt * 0.2 < 0.4 ? hgt * 0.2 : 0.4);
     double area = 0, best = -1, bx = 0, bz = 0;
     for (int t = 0; t + 2 < c->ntri; t += 3) {
         const WPt *a = &m->pt[c->tri[t]], *b = &m->pt[c->tri[t + 1]], *d = &m->pt[c->tri[t + 2]];
@@ -610,7 +635,7 @@ static void wld_face_lights(WMap *m, const WFace *f, const ECut *c) {
         if (ar > best) { best = ar; bx = (a->x + b->x + d->x) / 3; bz = (a->y + b->y + d->y) / 3; }
     }
     if (best <= 0) return;
-    double step = WLD_LIGHT_STEP / s;                           /* in map units */
+    double step = WLD_LIGHT_STEP;
     int added = 0;
     if (area > step * step * 1.5) {
         const WLoop *o = &m->loop[f->outer];
@@ -619,20 +644,28 @@ static void wld_face_lights(WMap *m, const WFace *f, const ECut *c) {
             const WPt *p = &m->pt[he_org(m, m->loop_he[o->first + j])];
             if (p->x < x0) x0 = p->x; if (p->x > x1) x1 = p->x; if (p->y < y0) y0 = p->y; if (p->y > y1) y1 = p->y;
         }
-        for (double gy = y0 + step * 0.5; gy < y1; gy += step)
-            for (double gx = x0 + step * 0.5; gx < x1; gx += step)
-                if (point_in_face(m, f, gx, gy)) { add_light(m, gx * s, y, gy * s, WLD_LIGHT_STEP * 1.25 + hgt * 0.5); added++; }
+        /* counted with integers: a room absurdly big (a broken map) must not loop for ever */
+        double nx = ceil((x1 - x0) / step - 0.5), ny = ceil((y1 - y0) / step - 0.5);
+        if (nx * ny <= WLD_MAX_LIGHTS)
+            for (int j = 0; j < (int)ny; j++)
+                for (int i = 0; i < (int)nx; i++) {
+                    double gx = x0 + step * (i + 0.5), gy = y0 + step * (j + 0.5);
+                    if (point_in_face(m, f, gx, gy)) { add_light(m, gx, y, gy, WLD_LIGHT_STEP * 1.25 + hgt * 0.5); added++; }
+                }
     }
     if (!added) {
-        double rng = sqrt(area) * s * 0.9 + hgt * 0.5;
-        add_light(m, bx * s, y, bz * s, rng < 4.0 ? 4.0 : (rng > 20.0 ? 20.0 : rng));
+        double rng = sqrt(area) * 0.9 + hgt * 0.5;
+        add_light(m, bx, y, bz, rng < 4.0 ? 4.0 : (rng > 20.0 ? 20.0 : rng));
     }
 }
 
 static void wld_face_mesh(WOut *o, WMap *m, const WFace *f) {
     if (f->region < 0) return;
     const WRegion *r = &m->reg[f->region];
-    if (r->ceil_h <= r->floor_h) return;
+    /* no room between floor and ceiling: a solid sector. DIV draws nothing of it (its neighbours give its sides);
+       with a slab it is a block (a thick wall, a parapet): its top and its underside are drawn */
+    int solid = r->ceil_h <= r->floor_h;
+    if (solid && r->slab <= 0) return;
     if (!r->floor_tex && !r->ceil_tex) return;
     int nr = 1 + f->nholes;
     double **xy = (double **)malloc((size_t)nr * sizeof(double *));
@@ -649,83 +682,146 @@ static void wld_face_mesh(WOut *o, WMap *m, const WFace *f) {
     }
     ECut c; memset(&c, 0, sizeof(c));
     e_cut(&c, xy, ids, n, nr);
-    float s = m->scale;
+    double tx = m->texel;
     for (int pass = 0; pass < 2; pass++) {
         int code = pass == 0 ? r->floor_tex : r->ceil_tex;
-        if (!code) continue;
+        if (!code || (solid && pass == 1)) continue;
         WBucket *b = bucket_for(o, code);
-        double h = pass == 0 ? r->floor_h : r->ceil_h;
+        double h = (pass == 0 ? r->floor_h : r->ceil_h) + m->elev;
         float nn[3] = { 0.0f, pass == 0 ? 1.0f : -1.0f, 0.0f };
         for (int t = 0; t + 2 < c.ntri; t += 3) {
             float V[3][5];
             for (int k = 0; k < 3; k++) {
                 const WPt *p = &m->pt[c.tri[t + k]];
-                V[k][0] = (float)(p->x * s); V[k][1] = (float)(h * s); V[k][2] = (float)(p->y * s);
-                V[k][3] = (float)(p->x / b->tw); V[k][4] = (float)(p->y / b->th);
+                V[k][0] = (float)p->x; V[k][1] = (float)h; V[k][2] = (float)p->y;
+                V[k][3] = (float)(p->x / tx / b->tw); V[k][4] = (float)(p->y / tx / b->th);
             }
             bucket_tri(b, V[0], V[1], V[2], nn);
         }
     }
-    wld_face_lights(m, f, &c);
+    if (r->slab > 0 && r->floor_tex) {                          /* the underside of the slab */
+        WBucket *b = bucket_for(o, r->slab_tex ? r->slab_tex : r->floor_tex);
+        double h = r->floor_h - r->slab + WLD_SLAB_LIFT + m->elev;
+        float nn[3] = { 0.0f, -1.0f, 0.0f };
+        for (int t = 0; t + 2 < c.ntri; t += 3) {
+            float V[3][5];
+            for (int k = 0; k < 3; k++) {
+                const WPt *p = &m->pt[c.tri[t + k]];
+                V[k][0] = (float)p->x; V[k][1] = (float)h; V[k][2] = (float)p->y;
+                V[k][3] = (float)(p->x / tx / b->tw); V[k][4] = (float)(p->y / tx / b->th);
+            }
+            bucket_tri(b, V[0], V[1], V[2], nn);
+        }
+    }
+    if (!solid) wld_face_lights(m, f, &c);
     free(c.tri);
     for (int k = 0; k < nr; k++) { free(xy[k]); free(ids[k]); }
     free(xy); free(ids); free(n);
 }
 
+/* the geometry of one layer */
+static void wld_layer_mesh(WOut *o, WMap *m) {
+    wld_graph(m);
+    for (int fi = 0; fi < m->nface; fi++) wld_face_mesh(o, m, &m->face[fi]);
+    for (int e = 0; e < m->nedge; e++) {
+        int l = he_region(m, 2 * e), r = he_region(m, 2 * e + 1);
+        if (m->edge[e].nreg == 1) {
+            /* DIV keeps it as a solid wall (no sector behind) even when another sector lies on the other side:
+               a full wall, seen from both sides */
+            double inset = (l >= 0 && r >= 0) ? WLD_BACK_TO_BACK : 0.0;   /* a face on each side, back to back */
+            wall_side(o, m, 2 * e, l, -1, inset);
+            wall_side(o, m, 2 * e + 1, r, -1, inset);
+            continue;
+        }
+        wall_side(o, m, 2 * e, l, r, 0.0);
+        wall_side(o, m, 2 * e + 1, r, l, 0.0);
+    }
+    for (int e = 0; e < m->nedge; e++) {
+        int l = he_region(m, 2 * e), r = he_region(m, 2 * e + 1);
+        slab_side(o, m, 2 * e, l, r);
+        slab_side(o, m, 2 * e + 1, r, l);
+    }
+}
+
 /* ============================================================================
    Public
    ============================================================================ */
-G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, void *user) {
-    if (!path) return NULL;
-    if (scale <= 0) scale = 1.0f / 40.0f;   /* DIV characters were 64 units tall: 1.6 m */
-    FILE *fp = fopen(path, "rb");
-    if (!fp) { g3d_log(G3D_LOG_ERROR, "wld open failed: %s\n", path); return NULL; }
-    fseek(fp, 0, SEEK_END); long size = ftell(fp); fseek(fp, 0, SEEK_SET);
-    unsigned char *buf = (unsigned char *)malloc((size_t)(size > 0 ? size : 1));
-    if (size <= 0 || fread(buf, 1, (size_t)size, fp) != (size_t)size) { fclose(fp); free(buf); g3d_log(G3D_LOG_ERROR, "wld read failed: %s\n", path); return NULL; }
-    fclose(fp);
-
-    WMap m; memset(&m, 0, sizeof(m));
-    m.scale = scale;
-    if (!wld_parse(&m, buf, size)) { free(buf); wmap_free(&m); return NULL; }
-    free(buf);
-    wld_graph(&m);
-
-    WOut o; memset(&o, 0, sizeof(o)); o.fn = tex; o.user = user;
-    for (int fi = 0; fi < m.nface; fi++) wld_face_mesh(&o, &m, &m.face[fi]);
-    for (int e = 0; e < m.nedge; e++) {
-        int l = he_region(&m, 2 * e), r = he_region(&m, 2 * e + 1);
-        if (m.edge[e].nreg == 1) {
-            /* DIV keeps it as a solid wall (no region behind) even when another region lies on the other side:
-               a full wall, seen from both sides */
-            double inset = (l >= 0 && r >= 0) ? WLD_BACK_TO_BACK : 0.0;   /* a face on each side, back to back */
-            wall_side(&o, &m, 2 * e, l, -1, inset);
-            wall_side(&o, &m, 2 * e + 1, r, -1, inset);
-            continue;
+/* every layer: its graph, its geometry (into o) and its lights. The result becomes "the last map". */
+static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
+    memset(B, 0, sizeof(*B));
+    B->nlayer = map->nlayer;
+    B->layer = (WMap *)calloc((size_t)(B->nlayer ? B->nlayer : 1), sizeof(WMap));
+    B->sky = map->sky;
+    double texel = map->texel > 0 && isfinite(map->texel) ? map->texel : 1.0 / 40.0;
+    for (int li = 0; li < map->nlayer; li++) {
+        const G3DWldLayer *L = &map->layer[li];
+        WMap *m = &B->layer[li];
+        wld_from_layer(m, L, texel);
+        if (!isfinite(m->elev) || fabs(m->elev) > WLD_MAX_COORD) m->elev = 0.0;
+        wld_layer_mesh(o, m);
+        for (int k = 0; k < L->nflag; k++) {
+            B->flag = G3D_XREALLOC(B->flag, (size_t)(B->nflag + 1) * sizeof(WFlag));
+            WFlag *f = &B->flag[B->nflag++];
+            f->x = L->flag[k].x; f->z = L->flag[k].z; f->number = L->flag[k].number; f->layer = li;
         }
-        wall_side(&o, &m, 2 * e, l, r, 0.0);
-        wall_side(&o, &m, 2 * e + 1, r, l, 0.0);
     }
+}
 
-    int valid = 0;
-    for (int i = 0; i < o.n; i++) if (o.b[i].n >= 3) valid++;
-    if (!valid) {
-        for (int i = 0; i < o.n; i++) free(o.b[i].v);
-        free(o.b); wmap_free(&m);
-        g3d_log(G3D_LOG_ERROR, "wld has no geometry: %s\n", path);
-        return NULL;
+static void wld_stats(const WBuilt *B, int *npt, int *nreg, int *nedge, int *nface, int *nlight) {
+    *npt = *nreg = *nedge = *nface = *nlight = 0;
+    for (int i = 0; i < B->nlayer; i++) {
+        *npt += B->layer[i].npt; *nreg += B->layer[i].nreg; *nedge += B->layer[i].nedge;
+        *nface += B->layer[i].nface; *nlight += B->layer[i].nlight;
     }
-    G3DMesh *meshes = (G3DMesh *)calloc((size_t)valid, sizeof(G3DMesh));
-    void **textures = (void **)calloc((size_t)valid, sizeof(void *));
-    int nout = 0, ntris = 0;
+}
+
+int g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G3DWldPart **parts) {
+    if (parts) *parts = NULL;
+    if (!map) return -1;
+    WOut o; memset(&o, 0, sizeof(o)); o.fn = tex; o.user = user;
+    WBuilt B;
+    wld_build_all(map, &o, &B);
+    int n = 0;
+    G3DWldPart *out = (G3DWldPart *)calloc((size_t)(o.n ? o.n : 1), sizeof(G3DWldPart));
     for (int i = 0; i < o.n; i++) {
         WBucket *b = &o.b[i];
         if (b->n < 3) { free(b->v); continue; }
+        out[n].code = b->code; out[n].tex = b->tex; out[n].v = b->v; out[n].n = b->n;
+        n++;
+    }
+    free(o.b);
+    wbuilt_free(&g_last);
+    g_last = B;
+    if (parts) *parts = out; else g3d_wld_geometry_free(out, n);
+    return n;
+}
+
+void g3d_wld_geometry_free(G3DWldPart *parts, int n) {
+    if (!parts) return;
+    for (int i = 0; i < n; i++) free(parts[i].v);
+    free(parts);
+}
+
+G3DModel *g3d_wld_build(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, const char *name) {
+    if (!map) return NULL;
+    if (!name) name = map->title;
+    G3DWldPart *parts;
+    int np = g3d_wld_geometry(map, tex, user, &parts);
+    if (np <= 0) {
+        g3d_wld_geometry_free(parts, np);
+        g3d_log(G3D_LOG_ERROR, "wld has no geometry: %s\n", name);
+        return NULL;
+    }
+    G3DMesh *meshes = (G3DMesh *)calloc((size_t)np, sizeof(G3DMesh));
+    void **textures = (void **)calloc((size_t)np, sizeof(void *));
+    int nout = 0, ntris = 0;
+    for (int i = 0; i < np; i++) {
+        G3DWldPart *b = &parts[i];
         uint32_t *idx = (uint32_t *)malloc((size_t)b->n * sizeof(uint32_t));
         for (int k = 0; k < b->n; k++) idx[k] = (uint32_t)k;
-        char name[32]; snprintf(name, sizeof(name), "wld_%d", b->code);
-        G3DMesh *mesh = g3d_mesh_create(name, b->v, (uint32_t)b->n, idx, (uint32_t)b->n);
-        free(idx); free(b->v);
+        char mname[32]; snprintf(mname, sizeof(mname), "wld_%d", b->code);
+        G3DMesh *mesh = g3d_mesh_create(mname, b->v, (uint32_t)b->n, idx, (uint32_t)b->n);
+        free(idx);
         if (!mesh) continue;
         meshes[nout] = *mesh; g3d_handle_del(mesh); free(mesh);
         g3d_mesh_calculate_bounds(&meshes[nout]);
@@ -734,7 +830,7 @@ G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, vo
         ntris += b->n / 3;
         nout++;
     }
-    free(o.b);
+    g3d_wld_geometry_free(parts, np);
 
     G3DModel *model = (G3DModel *)calloc(1, sizeof(G3DModel));
     g3d_handle_add(G3D_HT_G3DModel, model);
@@ -742,20 +838,28 @@ G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, vo
     model->mesh_count = (uint32_t)nout;
     model->mesh_textures = textures;
     model->albedo_texture = textures[0];
-    strncpy(model->filepath, path, sizeof(model->filepath) - 1);
+    strncpy(model->filepath, name, sizeof(model->filepath) - 1);
     g3d_model_calculate_bounds(model);
 
-    g3d_log(G3D_LOG_INFO, "WLD loaded: %s (%d points, %d regions, %d walls, %d faces, %d textures, %d triangles, %d lights)\n",
-            path, m.npt, m.nreg, m.nedge, m.nface, nout, ntris, m.nlight);
-    wmap_free(&g_last);
-    g_last = m;
+    int npt, nreg, nedge, nface, nlight;
+    wld_stats(&g_last, &npt, &nreg, &nedge, &nface, &nlight);
+    g3d_log(G3D_LOG_INFO, "WLD loaded: %s (%d layers, %d points, %d regions, %d walls, %d faces, %d textures, %d triangles, %d lights)\n",
+            name, g_last.nlayer, npt, nreg, nedge, nface, nout, ntris, nlight);
+    return model;
+}
+
+G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, void *user) {
+    G3DWldMap *map = g3d_wldmap_load(path, scale);
+    if (!map) return NULL;
+    G3DModel *model = g3d_wld_build(map, tex, user, path);
+    g3d_wldmap_free(map);
     return model;
 }
 
 int g3d_wld_flag_count(void) { return g_last.nflag; }
 int g3d_wld_sky_code(void) { return g_last.sky; }
 
-/* the face under map point (x, y): the smallest one that contains it and not in one of its holes */
+/* the face under plan point (x, y): the smallest one that contains it and not in one of its holes */
 static int wld_face_at(const WMap *m, double x, double y) {
     int best = -1; double ba = 0;
     for (int fi = 0; fi < m->nface; fi++) {
@@ -771,21 +875,243 @@ static int wld_face_at(const WMap *m, double x, double y) {
     return best;
 }
 
-int g3d_wld_heights(float x, float z, float *floor_y, float *ceil_y) {
-    if (!g_last.nface || g_last.scale <= 0) return 0;
-    int f = wld_face_at(&g_last, x / g_last.scale, z / g_last.scale);
+static int layer_heights(const WMap *m, double x, double z, float *floor_y, float *ceil_y) {
+    if (!m->nface) return 0;
+    int f = wld_face_at(m, x, z);
     if (f < 0) return 0;
-    const WRegion *r = &g_last.reg[g_last.face[f].region];
-    if (floor_y) *floor_y = r->floor_h * g_last.scale;
-    if (ceil_y) *ceil_y = r->ceil_h * g_last.scale;
+    const WRegion *r = &m->reg[m->face[f].region];
+    if (floor_y) *floor_y = (float)(r->floor_h + m->elev);
+    if (ceil_y) *ceil_y = (float)(r->ceil_h + m->elev);
     return 1;
+}
+
+int g3d_wld_heights(float x, float z, float *floor_y, float *ceil_y) {
+    if (!g_last.nlayer) return 0;
+    return layer_heights(&g_last.layer[0], x, z, floor_y, ceil_y);
+}
+
+/* ---- queries with a height: the map can have several floors over the same point ---- */
+#define WLD_FEET 0.05      /* a point this far under a floor still stands on it */
+
+/* the sector a point stands in: the highest floor at (x, z) that is not above y */
+static int wld_locate(const WBuilt *B, double x, double y, double z, int *layer, int *region, double *floor_y) {
+    int found = 0; double best = -HUGE_VAL;
+    for (int li = 0; li < B->nlayer; li++) {
+        const WMap *m = &B->layer[li];
+        if (!m->nface) continue;
+        int f = wld_face_at(m, x, z);
+        if (f < 0) continue;
+        const WRegion *r = &m->reg[m->face[f].region];
+        if (!r->floor_tex || r->ceil_h <= r->floor_h) continue;
+        double fy = r->floor_h + m->elev;
+        if (fy <= y + WLD_FEET && fy > best) { best = fy; found = 1; if (layer) *layer = li; if (region) *region = m->face[f].region; }
+    }
+    if (found && floor_y) *floor_y = best;
+    return found;
+}
+
+float g3d_wld_floor_at(float x, float y, float z) {
+    double f;
+    return wld_locate(&g_last, x, y, z, NULL, NULL, &f) ? (float)f : -G3D_WLD_NONE;
+}
+
+float g3d_wld_ceil_at(float x, float y, float z) {
+    double best = HUGE_VAL;
+    for (int li = 0; li < g_last.nlayer; li++) {
+        const WMap *m = &g_last.layer[li];
+        if (!m->nface) continue;
+        int f = wld_face_at(m, x, z);
+        if (f < 0) continue;
+        const WRegion *r = &m->reg[m->face[f].region];
+        if (r->ceil_h <= r->floor_h) continue;
+        double c = r->ceil_h + m->elev;
+        if (r->ceil_tex && c >= y - WLD_FEET && c < best) best = c;
+        if (r->floor_tex) {                                     /* a floor of a layer above: its underside */
+            double under = r->floor_h - (r->slab > 0 ? r->slab : 0.0) + m->elev;
+            if (r->floor_h + m->elev > y + WLD_FEET && under < best) best = under;
+        }
+    }
+    return best == HUGE_VAL ? G3D_WLD_NONE : (float)best;
+}
+
+int g3d_wld_tag_at(float x, float y, float z) {
+    int li, r;
+    if (!wld_locate(&g_last, x, y, z, &li, &r, NULL)) return -1;
+    return g_last.layer[li].reg[r].tag;
+}
+
+/* ---- checks ------------------------------------------------------------------ */
+typedef struct { G3DWldIssue *v; int n, cap; } WIssues;
+
+static void issue_add(WIssues *is, int kind, int level, int layer, int sector, int other_layer, int other_sector,
+                      double x, double z, const char *text) {
+    /* one report per pair of sectors and kind */
+    for (int i = 0; i < is->n; i++) {
+        const G3DWldIssue *o = &is->v[i];
+        if (o->kind == kind && o->layer == layer && o->sector == sector && o->other_layer == other_layer &&
+            o->other_sector == other_sector && sector >= 0) return;
+    }
+    if (is->n >= is->cap) { is->cap = is->cap ? is->cap * 2 : 32; is->v = G3D_XREALLOC(is->v, (size_t)is->cap * sizeof(G3DWldIssue)); }
+    G3DWldIssue *o = &is->v[is->n++];
+    o->kind = kind; o->level = level; o->layer = layer; o->sector = sector;
+    o->other_layer = other_layer; o->other_sector = other_sector; o->x = x; o->z = z;
+    snprintf(o->text, sizeof(o->text), "%s", text);
+}
+
+static double orient(const WPt *a, const WPt *b, const WPt *c) { return (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x); }
+static int on_segment(const WPt *a, const WPt *b, const WPt *p) {
+    return fmin(a->x, b->x) <= p->x && p->x <= fmax(a->x, b->x) && fmin(a->y, b->y) <= p->y && p->y <= fmax(a->y, b->y);
+}
+
+/* two walls of a layer that cross or overlap (sharing an end is fine) */
+static void check_crossings(WIssues *is, const WMap *m, int li) {
+    for (int i = 0; i < m->nedge; i++) {
+        const WEdge *e = &m->edge[i];
+        const WPt *a = &m->pt[e->a], *b = &m->pt[e->b];
+        double x0 = fmin(a->x, b->x), x1 = fmax(a->x, b->x), y0 = fmin(a->y, b->y), y1 = fmax(a->y, b->y);
+        for (int j = i + 1; j < m->nedge; j++) {
+            const WEdge *g = &m->edge[j];
+            const WPt *c = &m->pt[g->a], *d = &m->pt[g->b];
+            if (fmax(c->x, d->x) < x0 || fmin(c->x, d->x) > x1 || fmax(c->y, d->y) < y0 || fmin(c->y, d->y) > y1) continue;
+            int shared = (e->a == g->a) + (e->a == g->b) + (e->b == g->a) + (e->b == g->b);
+            double o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+            int bad = 0;
+            if (shared == 0) {
+                if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) bad = 1;
+                else if ((o1 == 0 && on_segment(a, b, c)) || (o2 == 0 && on_segment(a, b, d)) ||
+                         (o3 == 0 && on_segment(c, d, a)) || (o4 == 0 && on_segment(c, d, b))) bad = 1;   /* touches */
+            } else if (shared == 1 && o1 == 0 && o2 == 0) {
+                /* in line with a common end: they overlap if the other ends lie on the same side of it */
+                int s = (e->a == g->a || e->a == g->b) ? e->a : e->b;
+                const WPt *p = &m->pt[s], *u = &m->pt[e->a == s ? e->b : e->a], *v = &m->pt[g->a == s ? g->b : g->a];
+                if ((u->x - p->x) * (v->x - p->x) + (u->y - p->y) * (v->y - p->y) > 0) bad = 1;
+            }
+            if (bad) {
+                char t[160];
+                snprintf(t, sizeof t, "walls cross or overlap in layer %d", li);
+                issue_add(is, G3D_WLD_ISSUE_CROSSING, G3D_LOG_ERROR, li, -1, li, -1, (a->x + b->x) * 0.5, (a->y + b->y) * 0.5, t);
+            }
+        }
+    }
+}
+
+/* points inside a face: the centres of its triangles */
+static int face_samples(const WMap *m, const WFace *f, double *xy, int max) {
+    int nr = 1 + f->nholes, n = 0;
+    double **pts = (double **)malloc((size_t)nr * sizeof(double *));
+    int **ids = (int **)malloc((size_t)nr * sizeof(int *)), *cnt = (int *)malloc((size_t)nr * sizeof(int));
+    for (int k = 0; k < nr; k++) {
+        const WLoop *l = &m->loop[k == 0 ? f->outer : f->holes[k - 1]];
+        pts[k] = (double *)malloc((size_t)l->count * 2 * sizeof(double));
+        ids[k] = (int *)malloc((size_t)l->count * sizeof(int));
+        cnt[k] = l->count;
+        for (int j = 0; j < l->count; j++) {
+            int v = he_org(m, m->loop_he[l->first + j]);
+            pts[k][2 * j] = m->pt[v].x; pts[k][2 * j + 1] = m->pt[v].y; ids[k][j] = v;
+        }
+    }
+    ECut c; memset(&c, 0, sizeof(c));
+    e_cut(&c, pts, ids, cnt, nr);
+    for (int t = 0; t + 2 < c.ntri && n < max; t += 3) {
+        const WPt *a = &m->pt[c.tri[t]], *b = &m->pt[c.tri[t + 1]], *d = &m->pt[c.tri[t + 2]];
+        xy[2 * n] = (a->x + b->x + d->x) / 3; xy[2 * n + 1] = (a->y + b->y + d->y) / 3; n++;
+    }
+    free(c.tri);
+    for (int k = 0; k < nr; k++) { free(pts[k]); free(ids[k]); }
+    free(pts); free(ids); free(cnt);
+    return n;
+}
+
+#define WLD_CHECK_EPS 0.005   /* metres: closer than this is the same height */
+
+/* sector u of layer lu over sector d of layer ld, met at plan point (x, z) */
+static void check_pair(WIssues *is, const WBuilt *B, int lu, int u, int ld, int d, double x, double z) {
+    const WMap *mu = &B->layer[lu], *md = &B->layer[ld];
+    const WRegion *ru = &mu->reg[u], *rd = &md->reg[d];
+    if (ru->ceil_h <= ru->floor_h || rd->ceil_h <= rd->floor_h) return;
+    double up_floor = ru->floor_h + mu->elev, under = up_floor - ru->slab;
+    double dn_floor = rd->floor_h + md->elev, dn_ceil = rd->ceil_h + md->elev;
+    char t[160];
+    if (dn_floor > under + WLD_CHECK_EPS) {
+        snprintf(t, sizeof t, "layer %d sector %d is under layer %d sector %d, but higher", ld, d, lu, u);
+        issue_add(is, G3D_WLD_ISSUE_LAYERS_CROSS, G3D_LOG_ERROR, ld, d, lu, u, x, z, t);
+    } else if (ru->floor_tex && dn_ceil > under + WLD_CHECK_EPS) {
+        snprintf(t, sizeof t, "the ceiling of layer %d sector %d goes into the slab of layer %d sector %d", ld, d, lu, u);
+        issue_add(is, G3D_WLD_ISSUE_CEIL_IN_SLAB, G3D_LOG_ERROR, ld, d, lu, u, x, z, t);
+    } else if (ru->floor_tex && rd->ceil_tex && dn_ceil < under - WLD_CHECK_EPS) {
+        snprintf(t, sizeof t, "a gap of %.2f m between the ceiling of layer %d sector %d and the slab of layer %d sector %d",
+                 under - dn_ceil, ld, d, lu, u);
+        issue_add(is, G3D_WLD_ISSUE_GAP_UNDER_SLAB, G3D_LOG_WARN, ld, d, lu, u, x, z, t);
+    }
+}
+
+int g3d_wld_check(const G3DWldMap *map, G3DWldIssue **out) {
+    if (out) *out = NULL;
+    if (!map) return 0;
+    WIssues is; memset(&is, 0, sizeof(is));
+    char t[160];
+    /* what the file says */
+    for (int li = 0; li < map->nlayer; li++) {
+        const G3DWldLayer *L = &map->layer[li];
+        for (int i = 0; i < L->nwall; i++) {
+            const G3DWldWall *w = &L->wall[i];
+            if (w->v0 < 0 || w->v0 >= L->nvert || w->v1 < 0 || w->v1 >= L->nvert) {
+                snprintf(t, sizeof t, "wall %d of layer %d names a vertex that does not exist", i, li);
+                issue_add(&is, G3D_WLD_ISSUE_BAD_VERTEX, G3D_LOG_ERROR, li, -1, li, i, 0, 0, t);
+            } else if (L->vert[w->v0].x == L->vert[w->v1].x && L->vert[w->v0].z == L->vert[w->v1].z) {
+                snprintf(t, sizeof t, "wall %d of layer %d has no length", i, li);
+                issue_add(&is, G3D_WLD_ISSUE_ZERO_WALL, G3D_LOG_WARN, li, -1, li, i, L->vert[w->v0].x, L->vert[w->v0].z, t);
+            }
+        }
+    }
+    /* what the builder sees */
+    WOut o; memset(&o, 0, sizeof(o));
+    WBuilt B;
+    WBuilt keep = g_last; memset(&g_last, 0, sizeof(g_last));      /* the queries keep the map they had */
+    wld_build_all(map, &o, &B);
+    g_last = keep;
+    for (int i = 0; i < o.n; i++) free(o.b[i].v);
+    free(o.b);
+    for (int li = 0; li < B.nlayer; li++) check_crossings(&is, &B.layer[li], li);
+    /* layers over layers: sample each face of one and look what the other has there */
+    double xy[2 * 64];
+    for (int la = 0; la < B.nlayer; la++) {
+        const WMap *ma = &B.layer[la];
+        for (int fi = 0; fi < ma->nface; fi++) {
+            const WFace *f = &ma->face[fi];
+            if (f->region < 0) continue;
+            int ns = face_samples(ma, f, xy, 64);
+            for (int k = 0; k < ns; k++)
+                for (int lb = 0; lb < B.nlayer; lb++) {
+                    if (lb == la) continue;
+                    const WMap *mb = &B.layer[lb];
+                    int g = wld_face_at(mb, xy[2 * k], xy[2 * k + 1]);
+                    if (g < 0 || mb->face[g].region < 0) continue;
+                    /* the higher layer of the two is the one on top */
+                    if (la > lb) check_pair(&is, &B, la, f->region, lb, mb->face[g].region, xy[2 * k], xy[2 * k + 1]);
+                    else         check_pair(&is, &B, lb, mb->face[g].region, la, f->region, xy[2 * k], xy[2 * k + 1]);
+                }
+        }
+    }
+    for (int i = 0; i < B.nflag; i++) {
+        const WFlag *fl = &B.flag[i];
+        const WMap *m = &B.layer[fl->layer];
+        if (!m->nface || wld_face_at(m, fl->x, fl->z) < 0) {
+            snprintf(t, sizeof t, "flag %d of layer %d is outside every sector", fl->number, fl->layer);
+            issue_add(&is, G3D_WLD_ISSUE_FLAG_OUTSIDE, G3D_LOG_WARN, fl->layer, -1, fl->layer, fl->number, fl->x, fl->z, t);
+        }
+    }
+    wbuilt_free(&B);
+    if (out) *out = is.v; else free(is.v);
+    return is.n;
 }
 
 int g3d_wld_flag(int number, float *x, float *y, float *z) {
     for (int i = 0; i < g_last.nflag; i++) {
-        if (g_last.flag[i].number != number) continue;
-        float fx = g_last.flag[i].x * g_last.scale, fz = g_last.flag[i].y * g_last.scale, fy = 0;
-        g3d_wld_heights(fx, fz, &fy, NULL);
+        const WFlag *fl = &g_last.flag[i];
+        if (fl->number != number) continue;
+        float fx = (float)fl->x, fz = (float)fl->z, fy = (float)g_last.layer[fl->layer].elev;
+        layer_heights(&g_last.layer[fl->layer], fx, fz, &fy, NULL);
         if (x) *x = fx;
         if (y) *y = fy;
         if (z) *z = fz;
@@ -803,19 +1129,26 @@ void g3d_wld_set_lights(float strength, float r, float g, float b) {
     g_wld_light_k = strength < 0 ? 0 : strength;
     if (r > 0 || g > 0 || b > 0) { g_wld_light_rgb[0] = r; g_wld_light_rgb[1] = g; g_wld_light_rgb[2] = b; }
 }
-int g3d_wld_light_count(void) { return g_last.nlight; }
+int g3d_wld_light_count(void) {
+    int n = 0;
+    for (int i = 0; i < g_last.nlayer; i++) n += g_last.layer[i].nlight;
+    return n;
+}
 
 void g3d_wld_frame_lights(Vec3 cam) {
     if (g_wld_light_k <= 0.0f) return;
-    for (int i = 0; i < g_last.nlight; i++) {
-        const float *L = g_last.light + i * 4;
-        float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
-        if (dx * dx + dy * dy + dz * dz > (WLD_LIGHT_VIEW + L[3]) * (WLD_LIGHT_VIEW + L[3])) continue;
-        G3DFrameLight *f = g3d_frame_light_add();
-        if (!f) return;
-        f->type = G3D_LIGHT_TYPE_POINT; f->lid = -1;
-        f->pos = vec3_make(L[0], L[1], L[2]); f->dir = vec3_make(0, -1, 0);
-        f->col[0] = g_wld_light_rgb[0]; f->col[1] = g_wld_light_rgb[1]; f->col[2] = g_wld_light_rgb[2];
-        f->intensity = g_wld_light_k; f->range = L[3]; f->cone = 0.0f;
+    for (int li = 0; li < g_last.nlayer; li++) {
+        const WMap *m = &g_last.layer[li];
+        for (int i = 0; i < m->nlight; i++) {
+            const float *L = m->light + i * 4;
+            float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
+            if (dx * dx + dy * dy + dz * dz > (WLD_LIGHT_VIEW + L[3]) * (WLD_LIGHT_VIEW + L[3])) continue;
+            G3DFrameLight *f = g3d_frame_light_add();
+            if (!f) return;
+            f->type = G3D_LIGHT_TYPE_POINT; f->lid = -1;
+            f->pos = vec3_make(L[0], L[1], L[2]); f->dir = vec3_make(0, -1, 0);
+            f->col[0] = g_wld_light_rgb[0]; f->col[1] = g_wld_light_rgb[1]; f->col[2] = g_wld_light_rgb[2];
+            f->intensity = g_wld_light_k; f->range = L[3]; f->cone = 0.0f;
+        }
     }
 }

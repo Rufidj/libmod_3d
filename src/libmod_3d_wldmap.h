@@ -1,0 +1,91 @@
+/*
+ * libmod_3d_wldmap.h - A .wld map in memory, as the file has it: the data the editor changes and the loader builds.
+ *
+ * A map is a list of LAYERS (the floors of a building: Planta 0, Planta 1...). Each layer is a flat drawing, as a
+ * whole DIV Games Studio 2 map is: vertices, walls between them and sectors (DIV's regions) on each side of the
+ * walls, with a floor and a ceiling height. Inside a layer the walls do not cross; layers can lie over each other
+ * freely. A DIV .wld is a map with one layer.
+ *
+ * Floors and holes: a sector with no floor graphic has no floor (a hole down to the layer below: a stairwell, a
+ * shaft); with no ceiling graphic it is open upwards (the sky in DIV maps; the layer above in a building). Each
+ * layer keeps to its own band of heights: the ceilings of a layer reach at most the underside of the slabs of the
+ * layer above (g3d_wld_check tells when they do not). A stair climbs inside the lower layer, under an open ceiling,
+ * and its last step is the edge of the slab above.
+ *
+ * Units: metres of the engine. x, z on the plan (z grows towards the bottom of the DIV editor), heights on y.
+ * Sector heights are relative to the elevation of their layer. Textures are graphic codes (of a BennuGD FPG): one
+ * texel of a graphic measures `texel` metres on the surfaces.
+ *
+ * Nothing here talks to the GPU or the interpreter: the editor links it as it is.
+ */
+#ifndef __LIBMOD_3D_WLDMAP_H
+#define __LIBMOD_3D_WLDMAP_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct { double x, z; } G3DWldVertex;
+
+typedef struct {
+    float floor_h, ceil_h;      /* metres, over the elevation of the layer */
+    int   floor_tex, ceil_tex;  /* graphic codes; 0 = none (no ceiling graphic = open to the sky) */
+    int   tag;                  /* for the scripts (DIV's tag) */
+    float slab;                 /* metres: thickness of the floor as a solid slab (underside and edges drawn), 0 = none */
+    int   slab_tex;             /* graphic of the underside of the slab; 0 = the floor's */
+} G3DWldSector;
+
+typedef struct {
+    int   v0, v1;               /* vertices of its layer */
+    int   front, back;          /* sectors on each side, -1 = none */
+    int   top, mid, bot;        /* graphic codes: over a lower ceiling, the wall itself / a window, under a step */
+    float tex_x, tex_y;         /* texture offset, in texels */
+    int   tag;
+} G3DWldWall;
+
+typedef struct {
+    double x, z;                /* metres */
+    int    number;              /* the number the map gives it (DIV's flags) */
+} G3DWldFlag;
+
+typedef struct {
+    char   name[32];
+    float  elevation;           /* metres: the base of its sector heights */
+    G3DWldVertex *vert;   int nvert,   capvert;
+    G3DWldWall   *wall;   int nwall,   capwall;
+    G3DWldSector *sector; int nsector, capsector;
+    G3DWldFlag   *flag;   int nflag,   capflag;
+} G3DWldLayer;
+
+typedef struct {
+    G3DWldLayer *layer; int nlayer, caplayer;
+    float texel;                /* metres per texel of the graphics */
+    int   sky;                  /* graphic code of the sky, 0 = none */
+    char  title[32];
+} G3DWldMap;
+
+G3DWldMap   *g3d_wldmap_new(float texel);
+void         g3d_wldmap_free(G3DWldMap *map);
+G3DWldLayer *g3d_wldmap_add_layer(G3DWldMap *map, const char *name, float elevation);
+
+/* each returns the index of what it added */
+int g3d_wldmap_add_vertex(G3DWldLayer *l, double x, double z);
+int g3d_wldmap_add_sector(G3DWldLayer *l, const G3DWldSector *s);
+int g3d_wldmap_add_wall(G3DWldLayer *l, const G3DWldWall *w);
+int g3d_wldmap_add_flag(G3DWldLayer *l, double x, double z, int number);
+
+/* Read a .wld from memory or from a file. scale: metres per DIV map unit (0 = 1/40: the 64 units of a DIV character
+   are 1.6 m); it only applies to DIV maps. NULL on failure (the reason goes to the log). */
+G3DWldMap *g3d_wldmap_read(const unsigned char *buf, long size, float scale);
+G3DWldMap *g3d_wldmap_load(const char *path, float scale);
+
+/* Write the map in the format with layers. g3d_wldmap_write gives a buffer to free(); g3d_wldmap_save writes a file
+   (through a temporary one, so a failure never leaves it half written). 1 = done. */
+int g3d_wldmap_write(const G3DWldMap *map, unsigned char **buf, long *size);
+int g3d_wldmap_save(const G3DWldMap *map, const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

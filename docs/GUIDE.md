@@ -451,9 +451,13 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 |---|---|---|
 | `G3D_LOAD_GLTF` | `S`→I | Loads `.gltf`/`.glb` (mesh+PBR+skeleton+animations). The recommended path for characters. |
 | `G3D_LOAD_OBJ` | `S`→I | Loads Wavefront `.obj` (static). |
-| `G3D_LOAD_WLD` | `SIF`→I | Loads a DIV Games Studio 2 mode 8 map (`.wld`) as a static model: `(file, fpg, scale)`. The textures are the graphics of a BennuGD FPG (loaded with `fpg_load`) by code; `scale` = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m). Walls are raised on both sides, floors and ceilings from the wall graph. |
+| `G3D_LOAD_WLD` | `SIF`→I | Loads a DIV Games Studio 2 mode 8 map (`.wld`) as a static model: `(file, fpg, scale)`. The textures are the graphics of a BennuGD FPG (loaded with `fpg_load`) by code; `scale` = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m). Walls are raised on both sides, floors and ceilings from the wall graph. It also loads the new `.wld` with layers (several floors); `scale` only applies to DIV maps, the new ones are in metres. |
+| `G3D_WLD_CONVERT` | `SSF`→I | Saves any `.wld` in the new format with layers: `(source, destination, scale)`, `scale` as in `G3D_LOAD_WLD`. A DIV map becomes one layer and builds exactly the same; DIV can no longer open the result. Returns 1 if done. |
 | `G3D_WLD_FLAG_X` / `_Y` / `_Z` | `I`→F | Position of flag `n` of the last `.wld` (where the map's author placed things). |
-| `G3D_WLD_FLOOR` / `G3D_WLD_CEIL` | `FF`→F | Floor / ceiling height of the last `.wld` at `(x, z)`. |
+| `G3D_WLD_FLOOR` / `G3D_WLD_CEIL` | `FF`→F | Floor / ceiling height of the last `.wld` at `(x, z)`, in its first layer. |
+| `G3D_WLD_FLOOR_AT` / `G3D_WLD_CEIL_AT` | `FFF`→F | For maps with several floors: at `(x, y, z)`, the floor the point stands on (the highest one not above it; -1000000 if none) and the ceiling over it (a ceiling, or the underside of a floor above; 1000000 if open). |
+| `G3D_WLD_TAG_AT` | `FFF`→I | Tag of the sector the point `(x, y, z)` stands in (-1 if none). |
+| `G3D_WLD_CHECK` | `SF`→I | Checks a `.wld`: `(file, scale)`. Each problem goes to the log (walls that cross, a ceiling that goes into the slab of the floor above, gaps between floors, flags out of the rooms...). Returns how many are errors, -1 if it does not load. |
 | `G3D_WLD_SKY_TEXTURE` | `I`→I | The background graphic of the last `.wld` from that FPG, as a texture for `G3D_SKY_SET_TEXTURE` (0 if none). |
 | `G3D_WLD_LIGHTS` | `FFFF`→I | Automatic lights in the covered rooms of the last `.wld`: `(strength, r, g, b)`; 0 = off, r,g,b 0 = warm white. Returns how many. |
 | `G3D_WLD_LIGHT_COUNT` | →I | How many of those lights there are. |
