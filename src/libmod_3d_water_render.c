@@ -130,6 +130,7 @@ static struct {
     float foam_decay;
     float foam_max_cover;    /* cap: the water tint is never fully hidden */
     float inland_waves;      /* waves of lakes/pools/rivers relative to the sea's (0..1) */
+    float hull[4][6];        /* boats: x, z, heading x, z, half length, half beam (length 0 = none) */
 } R = {
     .want_spectrum = 1, .spectrum_scale = 1.0f, .caustics = 1.0f,
     .under_visibility = 28.0f, .under_shafts = 1.0f,
@@ -1115,6 +1116,19 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     g3d_shader_set_float(sh, "uWaveSpeed", R.speed);
     g3d_shader_set_float(sh, "uChoppy", R.choppy);
     g3d_shader_set_float(sh, "uInlandWaves", R.inland_waves);
+    {   int n = 0;
+        for (int i = 0; i < 4; i++) {
+            const float *h = R.hull[i];
+            char nm[24];
+            if (h[4] <= 0.0f || h[5] <= 0.0f) continue;
+            snprintf(nm, sizeof nm, "uHull[%d]", n);
+            g3d_shader_set_vec4(sh, nm, vec4_make(h[0], h[1], h[2], h[3]));
+            snprintf(nm, sizeof nm, "uHullSize[%d]", n);
+            g3d_shader_set_vec4(sh, nm, vec4_make(h[4], h[5], 0.0f, 0.0f));
+            n++;
+        }
+        g3d_shader_set_int(sh, "uHullN", n);
+    }
     {   static int dbg = -1;
         if (dbg < 0) { const char *e = getenv("G3D_WATER_DEBUG"); dbg = e ? atoi(e) : 0; }
         g3d_shader_set_int(sh, "uDebug", dbg);
@@ -1401,6 +1415,15 @@ void g3d_water_render_set_surf(float amount, float wavelength, float speed,
     R.surf_runup = runup < 0.0f ? 0.0f : runup;
 }
 
+void g3d_water_render_set_hull(int index, float x, float z, float yaw_mdeg,
+                               float half_length, float half_beam) {
+    if (index < 0 || index > 3) return;
+    float a = yaw_mdeg * (float)(3.14159265358979 / 180000.0);
+    float *h = R.hull[index];
+    h[0] = x; h[1] = z; h[2] = sinf(a); h[3] = cosf(a);
+    h[4] = half_length; h[5] = half_beam;
+}
+
 void g3d_water_render_set_surf_wave(float height, float direction_deg) {
     R.surf_height = height < 0.0f ? 0.0f : height;
     /* Stored as a unit vector: the shader dots it with a world position every
@@ -1469,6 +1492,7 @@ void g3d_water_render_shutdown(void) {
 
 void g3d_water_render(G3DCamera *camera, int flip_y) { (void)camera; (void)flip_y; }
 void g3d_water_render_set_waves(float a, float w, float s, float c) { (void)a; (void)w; (void)s; (void)c; }
+void g3d_water_render_set_hull(int i, float x, float z, float y, float l, float b) { (void)i; (void)x; (void)z; (void)y; (void)l; (void)b; }
 void g3d_water_render_set_optics(float ar, float ag, float ab, float sr, float sg,
                                  float sb, float r, float o) {
     (void)ar; (void)ag; (void)ab; (void)sr; (void)sg; (void)sb; (void)r; (void)o;

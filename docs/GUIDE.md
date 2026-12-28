@@ -589,7 +589,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 |---|---|---|
 | `G3D_WATER_CREATE` | `FFI`→I | Creates a water surface `(level, size, resolution)`. |
 | `G3D_WATER_DESTROY` | (—)→I | Removes all the water, the field built over the terrain included. Afterwards `G3D_WATER_CREATE` creates it from scratch over the current terrain. |
-| `G3D_WATER_SET_WAVES` | `FFF`→I | Wave parameters `(amplitude, frequency, speed)`. |
+| `G3D_WATER_SET_WAVES` | `FFF`→I | Wave parameters `(amplitude, wavelength, speed)`, also for the sea over a terrain. |
 | `G3D_WATER_SET_COLOR` | `FFFFFF`→I | Water color (shallow/deep). |
 | `G3D_WATER_SET_ENABLED` | `I`→I | Enables/disables the water. |
 | `G3D_WATER_SET_TEXTURE` | `I`→I | Water texture. |
@@ -597,6 +597,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_WATER_SET_REFLECTION_FLIP` | `I`→I | Flips the reflection. |
 | `G3D_WATER_SET_CURL` | `F`→I | Breaking waves that curl over and drop a mass of water where they fall (`amount` > 0 turns it on, 0 off). Needs the beach surf on (`G3D_WATER_SET_SURF` and `G3D_WATER_SET_SURF_WAVE`). |
 | `G3D_WATER_SURF_HEIGHT` | `FF`→F | Height of the beach surf above sea level at `(x, z)` right now (the same wave that is drawn, without the lip). |
+| `G3D_WATER_HULL` | `IFFFFF`→I | Keeps the sea out of a boat: `(index, x, z, heading, half_length, half_beam)`, index 0…3, heading in millidegrees. The water is not drawn inside that outline (an ellipse with blunt ends); call it again as the boat moves. A half length of 0 removes it. |
 | `G3D_WATER_SET_SSR` | `IF`→I | Screen space reflections `(on, intensity)`. |
 | `G3D_WATER_SET_OCEAN` | `FFF`→I | Ocean mode `(dir_x, dir_z, swell_amplitude)` — swell + breakers (0 = off). |
 | `G3D_WATER_SET_TESSELLATION` | `I`→I | Tessellation of the water mesh. |

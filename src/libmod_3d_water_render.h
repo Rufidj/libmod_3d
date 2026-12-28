@@ -71,6 +71,11 @@ void g3d_water_render_set_surf(float amount, float wavelength, float speed,
    waves feel the bottom they refract and turn to face the shore anyway, which is
    what real ones do. */
 void g3d_water_render_set_surf_wave(float height, float direction_deg);
+
+/* A boat's hull (index 0..3): the sea is not drawn inside an ellipse with blunt
+   ends, centred at x, z and heading yaw_mdeg. Half length 0 removes it. */
+void g3d_water_render_set_hull(int index, float x, float z, float yaw_mdeg,
+                               float half_length, float half_beam);
 float g3d_water_surf_height(float x, float z);
 void g3d_water_set_curl(float amount);
 
