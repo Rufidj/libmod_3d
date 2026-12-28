@@ -6,6 +6,7 @@
 #include <string.h>
 #include <math.h>
 #include "libmod_3d_wld.h"
+#include "libmod_3d_texture.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -46,6 +47,17 @@ static G3DWldMap *house(float up) {
     wall(u, a[1], a[4], t, h);
     g3d_wldmap_add_flag(u, 2, 2, 8);        /* flag 8 at (2, 2) */
     return m;
+}
+
+/* graphics 70.. as textures told apart by their GL handle (100 + code) */
+static G3DTexture fake_tex[8];
+static void *fake_fn(void *user, int code, int *w, int *h) {
+    (void)user;
+    if (code < 70 || code >= 78) return NULL;
+    G3DTexture *t = &fake_tex[code - 70];
+    t->gl_handle = 100u + (uint32_t)code; t->width = t->height = 64;
+    *w = *h = 64;
+    return t;
 }
 
 static int count_kind(const G3DWldIssue *is, int n, int kind) {
@@ -159,6 +171,96 @@ int main(void) {
     CHECK(n == 0);
     for (int i = 0; i < n; i++) printf("  %s\n", is[i].text);
     free(is);
+    g3d_wldmap_free(m);
+
+    /* a low block (a railing, a counter) in a room with a ceiling: its sides (41) go up to its top and no further.
+       A solid sector of DIV (no slab) is a column up to the ceiling; a block is a box, with the room above it. */
+    m = g3d_wldmap_new(0.025f);
+    {
+        G3DWldLayer *g = g3d_wldmap_add_layer(m, "Planta 0", 0.0f);
+        int vr[4], vb[4];
+        box(g, 0, 0, 4, 4, vr);
+        box(g, 1.5, 1.5, 2.5, 2.5, vb);
+        G3DWldSector room = { 0.0f, 3.0f, 1, 2, 0, 0.0f, 0 }, low = { 1.0f, 1.0f, 40, 0, 0, 1.0f, 41 };
+        int r = g3d_wldmap_add_sector(g, &room), b = g3d_wldmap_add_sector(g, &low);
+        for (int i = 0; i < 4; i++) {
+            G3DWldWall w = { vr[i], vr[(i + 1) % 4], r, -1, 42, 42, 42, 0, 0, 0 };
+            g3d_wldmap_add_wall(g, &w);
+            G3DWldWall s = { vb[i], vb[(i + 1) % 4], b, r, 41, 41, 41, 0, 0, 0 };
+            g3d_wldmap_add_wall(g, &s);
+        }
+    }
+    np = g3d_wld_geometry(m, NULL, NULL, &parts);
+    int low_sides = 0, above = 0;
+    for (int i = 0; i < np; i++)
+        for (int k = 0; k < parts[i].n; k++) {
+            const G3DVertex *v = &parts[i].v[k];
+            if (parts[i].code != 41 || fabsf(v->normal[1]) > 0.1f) continue;
+            low_sides++;
+            if (v->position[1] > 1.0f + 1e-3f) above++;
+        }
+    CHECK(low_sides >= 16);                                         /* its four sides */
+    CHECK(above == 0);
+    g3d_wld_geometry_free(parts, np);
+    g3d_wldmap_free(m);
+
+    /* glass: a room in two halves with a pane between them. The pane (its middle graphic, 50) goes from the higher
+       floor to the lower ceiling, once; graphic 50 is glass in the textures of the map, so its part says alpha */
+    m = g3d_wldmap_new(0.025f);
+    {
+        G3DWldLayer *g = g3d_wldmap_add_layer(m, "Planta 0", 0.0f);
+        int a[4], b[4];
+        box(g, 0, 0, 2, 2, a);
+        b[0] = a[1]; b[3] = a[2];
+        b[1] = g3d_wldmap_add_vertex(g, 4, 0); b[2] = g3d_wldmap_add_vertex(g, 4, 2);
+        G3DWldSector s0 = { 0.0f, 3.0f, 1, 2, 0, 0.0f, 0 }, s1 = { 0.5f, 2.5f, 1, 2, 0, 0.0f, 0 };
+        int r0 = g3d_wldmap_add_sector(g, &s0), r1 = g3d_wldmap_add_sector(g, &s1);
+        G3DWldWall pane = { a[1], a[2], r0, r1, 42, 50, 42, 0, 0, 0, G3D_WLD_WALL_PANE };   /* frame: 42 */
+        g3d_wldmap_add_wall(g, &pane);
+        int outer0[3][2] = { { a[2], a[3] }, { a[3], a[0] }, { a[0], a[1] } }, outer1[3][2] = { { b[0], b[1] }, { b[1], b[2] }, { b[2], b[3] } };
+        for (int i = 0; i < 3; i++) {
+            G3DWldWall w0 = { outer0[i][0], outer0[i][1], r0, -1, 42, 42, 42, 0, 0, 0, 0 };
+            G3DWldWall w1 = { outer1[i][0], outer1[i][1], r1, -1, 42, 42, 42, 0, 0, 0, 0 };
+            g3d_wldmap_add_wall(g, &w0); g3d_wldmap_add_wall(g, &w1);
+        }
+        G3DWldTex glass = { 50, G3D_WLD_TEX_GRAPH, 0, 0, 0.0f, 0.3f, "" };
+        g3d_wldmap_set_tex(m, &glass);
+    }
+    np = g3d_wld_geometry(m, NULL, NULL, &parts);
+    int pane_v = 0, pane_bad = 0;
+    for (int i = 0; i < np; i++) {
+        if (parts[i].code != 50) { CHECK(parts[i].alpha == 0.0f); continue; }
+        CHECK(NEAR(parts[i].alpha, 0.3f));
+        for (int k = 0; k < parts[i].n; k++) {
+            const G3DVertex *v = &parts[i].v[k];
+            pane_v++;
+            if (!NEAR(v->position[0], 2.0f) || v->position[1] < 0.5f - 1e-3f || v->position[1] > 2.5f + 1e-3f) pane_bad++;
+        }
+    }
+    CHECK(pane_v == 6);                                             /* one quad: drawn once, not from both sides */
+    CHECK(pane_bad == 0);
+    g3d_wld_geometry_free(parts, np);
+    /* an animated texture: the floor of the left half shows graphics 70, 71, 72 at 4 per second; built twice (as the
+       editor does), the same texture is reused */
+    {
+        G3DWldTex water = { 60, G3D_WLD_TEX_ANIM, 70, 3, 4.0f, 0.0f, "" };
+        g3d_wldmap_set_tex(m, &water);
+        m->layer[0].sector[0].floor_tex = 60;
+        void *shown[2] = { NULL, NULL };
+        for (int pass = 0; pass < 2; pass++) {
+            np = g3d_wld_geometry(m, fake_fn, NULL, &parts);
+            for (int i = 0; i < np; i++) if (parts[i].code == 60) shown[pass] = parts[i].tex;
+            g3d_wld_geometry_free(parts, np);
+        }
+        CHECK(shown[0] != NULL && shown[0] == shown[1]);
+        if (shown[0]) {
+            G3DTexture *t = (G3DTexture *)shown[0];
+            g3d_wld_frame_anim(0.1);  CHECK(t->gl_handle == 170);
+            g3d_wld_frame_anim(0.3);  CHECK(t->gl_handle == 171);
+            g3d_wld_frame_anim(0.6);  CHECK(t->gl_handle == 172);
+            g3d_wld_frame_anim(0.8);  CHECK(t->gl_handle == 170);   /* and round again */
+        }
+    }
     g3d_wldmap_free(m);
 
     m = house(up);                                                  /* a wall across the room, and a broken one */

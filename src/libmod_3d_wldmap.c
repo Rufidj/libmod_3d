@@ -47,6 +47,7 @@ void g3d_wldmap_free(G3DWldMap *m) {
         free(l->vert); free(l->wall); free(l->sector); free(l->flag);
     }
     free(m->layer);
+    free(m->tex);
     free(m);
 }
 
@@ -106,6 +107,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
     }
     for (int i = 0; i < nw; i++, p += 44) {
         G3DWldWall w;
+        memset(&w, 0, sizeof(w));
         w.v0 = rd16(b + p + 4); w.v1 = rd16(b + p + 6);
         w.front = rd16(b + p + 8); w.back = rd16(b + p + 10);
         if (w.front >= nr) w.front = -1;
@@ -133,20 +135,23 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *   the start of each record and skips the rest; the fields a short record lacks are 0. So a field is only ever
  *   added at the end of a record, and 0 must mean "as before".
  *
- *   INFO  list of 1: float texel (metres per texel), int32 sky, char title[32]
+ *   INFO  list of 1: float texel (metres per texel), int32 sky, char title[32], char fpg[128] (the graphics: a file
+ *         next to the map, for the editor; empty = whatever the game gives)
  *   CAPA  a layer, itself made of blocks:
  *         HEAD  list of 1: char name[32], float elevation
  *         VERT  list: double x, z
  *         SECT  list: float floor_h, ceil_h, int32 floor_tex, ceil_tex, tag, float slab, int32 slab_tex
- *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag
+ *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags
  *         FLAG  list: double x, z, int32 number
+ *   TEXS  list: int32 code, kind, first, count, float fps, alpha, char path[128] (the textures of the map)
  */
 #define WLD2_MAGIC "wld\x1a\x0d\x0a\x02\x00"
-#define REC_INFO 40
+#define REC_INFO 168
 #define REC_HEAD 36
 #define REC_VERT 16
 #define REC_SECT 28
-#define REC_WALL 40
+#define REC_WALL 44
+#define REC_TEXS 152
 #define REC_FLAG 20
 #define WLD_MAX_COUNT (1 << 24)
 
@@ -172,7 +177,7 @@ static int rd_list(const Rd *body, int known, void (*fn)(void *ctx, const unsign
     if (body->n < 8) return 0;
     uint32_t count = ru32(body->b), rsize = ru32(body->b + 4);
     if (count > WLD_MAX_COUNT || (count && rsize == 0) || (uint64_t)count * rsize > (uint64_t)(body->n - 8)) return 0;
-    unsigned char rec[64];
+    unsigned char rec[256];                                  /* the longest record known */
     for (uint32_t i = 0; i < count; i++) {
         memset(rec, 0, sizeof(rec));
         memcpy(rec, body->b + 8 + (size_t)i * rsize, (size_t)(rsize < (uint32_t)known ? rsize : (uint32_t)known));
@@ -187,6 +192,7 @@ static void rec_info(void *ctx, const unsigned char *r) {
     if (t > 0 && isfinite(t)) m->texel = t;
     m->sky = (int)ru32(r + 4);
     memcpy(m->title, r + 8, 32); m->title[sizeof(m->title) - 1] = 0;
+    memcpy(m->fpg, r + 40, 128); m->fpg[sizeof(m->fpg) - 1] = 0;
 }
 static void rec_head(void *ctx, const unsigned char *r) {
     G3DWldLayer *l = (G3DWldLayer *)ctx;
@@ -205,8 +211,18 @@ static void rec_wall(void *ctx, const unsigned char *r) {
     G3DWldWall w;
     w.v0 = (int)ru32(r); w.v1 = (int)ru32(r + 4); w.front = (int)ru32(r + 8); w.back = (int)ru32(r + 12);
     w.top = (int)ru32(r + 16); w.mid = (int)ru32(r + 20); w.bot = (int)ru32(r + 24);
-    w.tex_x = rf32(r + 28); w.tex_y = rf32(r + 32); w.tag = (int)ru32(r + 36);
+    w.tex_x = rf32(r + 28); w.tex_y = rf32(r + 32); w.tag = (int)ru32(r + 36); w.flags = (int)ru32(r + 40);
     g3d_wldmap_add_wall((G3DWldLayer *)ctx, &w);
+}
+static void rec_texs(void *ctx, const unsigned char *r) {
+    G3DWldTex t;
+    t.code = (int)ru32(r); t.kind = (int)ru32(r + 4); t.first = (int)ru32(r + 8); t.count = (int)ru32(r + 12);
+    t.fps = rf32(r + 16); t.alpha = rf32(r + 20);
+    memcpy(t.path, r + 24, 128); t.path[sizeof(t.path) - 1] = 0;
+    if (!isfinite(t.fps) || t.fps < 0) t.fps = 0;
+    if (!isfinite(t.alpha) || t.alpha < 0 || t.alpha > 1) t.alpha = 0;
+    if (t.count < 0 || t.count > 1024) t.count = 0;
+    g3d_wldmap_set_tex((G3DWldMap *)ctx, &t);
 }
 static void rec_flag(void *ctx, const unsigned char *r) { g3d_wldmap_add_flag((G3DWldLayer *)ctx, rf64(r), rf64(r + 8), (int)ru32(r + 16)); }
 
@@ -250,6 +266,7 @@ static G3DWldMap *read_v2(const unsigned char *buf, long size) {
         if (k < 0) { ok = 0; break; }
         if      (!strcmp(tag, "INFO")) { ok = rd_list(&b, REC_INFO, rec_info, m); if (!ok) g3d_log(G3D_LOG_ERROR, "wld: block INFO is broken\n"); }
         else if (!strcmp(tag, "CAPA")) ok = read_layer(m, &b);
+        else if (!strcmp(tag, "TEXS")) { ok = rd_list(&b, REC_TEXS, rec_texs, m); if (!ok) g3d_log(G3D_LOG_ERROR, "wld: block TEXS is broken\n"); }
     }
     if (!ok) { g3d_wldmap_free(m); return NULL; }
     return m;
@@ -266,7 +283,7 @@ static void w_u32(Wr *w, uint32_t u) { unsigned char c[4] = { (unsigned char)u, 
 static void w_i32(Wr *w, int v) { w_u32(w, (uint32_t)v); }
 static void w_f32(Wr *w, float f) { uint32_t u; memcpy(&u, &f, 4); w_u32(w, u); }
 static void w_f64(Wr *w, double d) { uint64_t u; memcpy(&u, &d, 8); w_u32(w, (uint32_t)u); w_u32(w, (uint32_t)(u >> 32)); }
-static void w_str(Wr *w, const char *s, int n) { char t[64]; memset(t, 0, sizeof(t)); if (s) strncpy(t, s, (size_t)n - 1); w_bytes(w, t, n); }
+static void w_str(Wr *w, const char *s, int n) { char t[256]; memset(t, 0, sizeof(t)); if (s && n > 0 && n <= (int)sizeof(t)) strncpy(t, s, (size_t)n - 1); w_bytes(w, t, n); }
 
 /* a block: begin returns where its size goes, end writes it */
 static long w_begin(Wr *w, const char *tag) { w_bytes(w, tag, 4); long at = w->n; w_u32(w, 0); return at; }
@@ -281,7 +298,7 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
     Wr w; memset(&w, 0, sizeof(w));
     w_bytes(&w, WLD2_MAGIC, 8);
     long at = w_list(&w, "INFO", 1, REC_INFO);
-    w_f32(&w, m->texel); w_i32(&w, m->sky); w_str(&w, m->title, 32);
+    w_f32(&w, m->texel); w_i32(&w, m->sky); w_str(&w, m->title, 32); w_str(&w, m->fpg, 128);
     w_end(&w, at);
     for (int li = 0; li < m->nlayer; li++) {
         const G3DWldLayer *l = &m->layer[li];
@@ -302,12 +319,22 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             const G3DWldWall *x = &l->wall[i];
             w_i32(&w, x->v0); w_i32(&w, x->v1); w_i32(&w, x->front); w_i32(&w, x->back);
             w_i32(&w, x->top); w_i32(&w, x->mid); w_i32(&w, x->bot); w_f32(&w, x->tex_x); w_f32(&w, x->tex_y); w_i32(&w, x->tag);
+            w_i32(&w, x->flags);
         }
         w_end(&w, at);
         at = w_list(&w, "FLAG", l->nflag, REC_FLAG);
         for (int i = 0; i < l->nflag; i++) { w_f64(&w, l->flag[i].x); w_f64(&w, l->flag[i].z); w_i32(&w, l->flag[i].number); }
         w_end(&w, at);
         w_end(&w, capa);
+    }
+    if (m->ntex) {
+        at = w_list(&w, "TEXS", m->ntex, REC_TEXS);
+        for (int i = 0; i < m->ntex; i++) {
+            const G3DWldTex *t = &m->tex[i];
+            w_i32(&w, t->code); w_i32(&w, t->kind); w_i32(&w, t->first); w_i32(&w, t->count);
+            w_f32(&w, t->fps); w_f32(&w, t->alpha); w_str(&w, t->path, 128);
+        }
+        w_end(&w, at);
     }
     *out = w.b; *out_size = w.n;
     return 1;
@@ -356,5 +383,33 @@ G3DWldMap *g3d_wldmap_load(const char *path, float scale) {
     fclose(fp);
     G3DWldMap *m = g3d_wldmap_read(buf, size, scale);
     free(buf);
+    if (m) {                                                    /* the folder of the file: the textures are relative to it */
+        const char *a = strrchr(path, '/'), *b = strrchr(path, '\\');
+        if (b > a) a = b;
+        size_t n = a ? (size_t)(a - path + 1) : 0;
+        if (n < sizeof(m->dir)) { memcpy(m->dir, path, n); m->dir[n] = 0; }
+    }
     return m;
+}
+
+/* ---- the textures of the map ---- */
+const G3DWldTex *g3d_wldmap_find_tex(const G3DWldMap *m, int code) {
+    if (!m) return NULL;
+    for (int i = 0; i < m->ntex; i++) if (m->tex[i].code == code) return &m->tex[i];
+    return NULL;
+}
+
+int g3d_wldmap_set_tex(G3DWldMap *m, const G3DWldTex *t) {
+    if (!m || !t) return 0;
+    for (int i = 0; i < m->ntex; i++) if (m->tex[i].code == t->code) { m->tex[i] = *t; return 1; }
+    GROW(m->tex, m->ntex, m->captex, 8);
+    m->tex[m->ntex++] = *t;
+    return 1;
+}
+
+int g3d_wldmap_remove_tex(G3DWldMap *m, int code) {
+    if (!m) return 0;
+    for (int i = 0; i < m->ntex; i++)
+        if (m->tex[i].code == code) { memmove(&m->tex[i], &m->tex[i + 1], (size_t)(m->ntex - i - 1) * sizeof(G3DWldTex)); m->ntex--; return 1; }
+    return 0;
 }

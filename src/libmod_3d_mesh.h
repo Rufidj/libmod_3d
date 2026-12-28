@@ -132,6 +132,9 @@ typedef struct {
     /* Polished glTF material (ice, glass, steel): gloss[0] = roughness, gloss[1] = metalness; gloss[0] = 0 = matte
        (map geometry is drawn matte except for this: with ray tracing it reflects the scene) */
     float gloss[2];
+    /* 0 = opaque. Otherwise the mesh is drawn blended with this opacity, in the transparent pass, and casts no
+       shadow: the glass of a .wld map (its entity's own opacity still multiplies it) */
+    float blend_alpha;
     /* Automatic lights (libmod_3d_light.c): one point light per compact glowing piece (street lamp bulb...);
        auto_l = auto_n * 7 floats (local x, y, z, r, g, b, strength); auto_n 0 and auto_l NULL = not computed; -1 = no lights */
     int auto_n;

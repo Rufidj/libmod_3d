@@ -25,6 +25,14 @@ extern "C" {
    once per code. */
 typedef void *(*g3d_wld_texture_fn)(void *user, int code, int *width, int *height);
 
+/* The image files of a map (its textures of kind G3D_WLD_TEX_PNG): the module sets a loader that gives a texture
+   (G3DTexture*) and its size; with none those textures are missing. */
+typedef void *(*g3d_wld_file_fn)(const char *path, int *width, int *height);
+void g3d_wld_set_file_loader(g3d_wld_file_fn fn);
+
+/* Each frame: shows the frame of the moment of the animated textures of the maps built (seconds: any clock) */
+void g3d_wld_frame_anim(double seconds);
+
 /* Load a .wld into a static model (one submesh per texture). NULL on failure. The map is remembered
    as "the last .wld" for the queries below. */
 G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, void *user);
@@ -35,7 +43,7 @@ G3DModel *g3d_wld_build(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user
 
 /* The geometry of a map without the GPU: for each graphic, its triangles (n vertices, three per triangle). It also
    becomes "the last .wld" for the queries below. Returns how many parts (-1 if map is NULL). */
-typedef struct { int code; void *tex; G3DVertex *v; int n; } G3DWldPart;
+typedef struct { int code; void *tex; G3DVertex *v; int n; float alpha; } G3DWldPart;   /* alpha: 0 = opaque, else glass */
 int  g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G3DWldPart **parts);
 void g3d_wld_geometry_free(G3DWldPart *parts, int n);
 
@@ -59,6 +67,20 @@ typedef struct {
     char   text[160];               /* in English, for the log */
 } G3DWldIssue;
 int g3d_wld_check(const G3DWldMap *map, G3DWldIssue **issues);
+
+/* One layer as the builder sees it, for the editor: which sector is at a point of the plan (the same answer the
+   built map gives) and the floor of every sector as triangles, to fill them in a plan view. It is a copy: the map can
+   change afterwards (build a new one). */
+typedef struct G3DWldPlan G3DWldPlan;
+G3DWldPlan *g3d_wld_plan(const G3DWldMap *map, int layer);       /* NULL if there is no such layer */
+void        g3d_wld_plan_free(G3DWldPlan *plan);
+int         g3d_wld_plan_sector_at(const G3DWldPlan *plan, double x, double z);   /* -1 = none */
+/* the sectors on the two sides of the wall from (ax, az) to (bx, bz) (its ends exactly as in the layer), as the builder
+   sees them: no sampling, so a sliver between two walls cannot fool it. 0 if there is no such wall. */
+int         g3d_wld_plan_wall_sides(const G3DWldPlan *plan, double ax, double az, double bx, double bz, int *s1, int *s2);
+/* triangles of the faces: *xz holds x, z of the three corners (6 doubles a triangle), *sector the sector of each one.
+   Returns how many triangles. Both arrays belong to the plan. */
+int         g3d_wld_plan_triangles(const G3DWldPlan *plan, const double **xz, const int **sector);
 
 /* Of the last loaded .wld: */
 int   g3d_wld_flag_count(void);

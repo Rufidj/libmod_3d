@@ -884,6 +884,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
+        if (((G3DMesh *)e->mesh)->blend_alpha > 0.0f) continue;      /* glass casts no shadow */
 #ifdef __vita__
         if (solo_marcadas && !e->sombra_marcada) {
             G3DEntity *padre = e->parent_id >= 0 ? g3d_entity_impl_get(e->parent_id) : NULL;
@@ -2421,9 +2422,10 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
 
         /* Route to the matching pass and carry the opacity/tint to the shader.
            Special blend modes (add/multiply/subtract) always need the blend pass. */
-        int is_transparent = (entity->opacity < 0.996f) || blend_is_special(entity->blend_mode);
+        float mesh_alpha = (entity->mesh && ((G3DMesh *)entity->mesh)->blend_alpha > 0.0f) ? ((G3DMesh *)entity->mesh)->blend_alpha : 1.0f;
+        int is_transparent = (entity->opacity * mesh_alpha < 0.996f) || blend_is_special(entity->blend_mode);
         if (is_transparent != want_transparent) continue;
-        g_draw_opacity = entity->opacity;
+        g_draw_opacity = entity->opacity * mesh_alpha;
         g_draw_snow = entity->snow_set ? entity->snow_mul : 1.0f;
         g_draw_tint[0] = entity->tint[0];
         g_draw_tint[1] = entity->tint[1];

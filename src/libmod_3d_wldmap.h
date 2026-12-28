@@ -41,7 +41,11 @@ typedef struct {
     int   top, mid, bot;        /* graphic codes: over a lower ceiling, the wall itself / a window, under a step */
     float tex_x, tex_y;         /* texture offset, in texels */
     int   tag;
+    int   flags;                /* G3D_WLD_WALL_*; 0 = as in DIV */
 } G3DWldWall;
+
+/* flags of a wall */
+#define G3D_WLD_WALL_PANE 1     /* between two sectors: its middle graphic fills the opening (glass, a grille) */
 
 typedef struct {
     double x, z;                /* metres */
@@ -57,11 +61,28 @@ typedef struct {
     G3DWldFlag   *flag;   int nflag,   capflag;
 } G3DWldLayer;
 
+/* A texture of the map: what a graphic code means when it is not simply that graphic of the FPG. Codes the map
+   does not list are the graphics of the FPG, as always. */
+#define G3D_WLD_TEX_GRAPH 0     /* a graphic of the FPG (first; 0 = the same code), with the properties below */
+#define G3D_WLD_TEX_PNG   1     /* an image file: path, relative to the map */
+#define G3D_WLD_TEX_ANIM  2     /* graphics first .. first + count - 1 of the FPG, fps frames per second */
+typedef struct {
+    int   code;                 /* the code sectors and walls use */
+    int   kind;                 /* G3D_WLD_TEX_* */
+    int   first, count;
+    float fps;
+    float alpha;                /* 0 (or 1) = opaque; between 0 and 1: glass, drawn blended with this opacity */
+    char  path[128];
+} G3DWldTex;
+
 typedef struct {
     G3DWldLayer *layer; int nlayer, caplayer;
+    G3DWldTex   *tex;   int ntex,   captex;
     float texel;                /* metres per texel of the graphics */
     int   sky;                  /* graphic code of the sky, 0 = none */
     char  title[32];
+    char  fpg[128];             /* the graphics the editor shows: a file next to the map ("" = none given) */
+    char  dir[256];             /* not saved: the folder of the file, for the paths of the textures ("" = current) */
 } G3DWldMap;
 
 G3DWldMap   *g3d_wldmap_new(float texel);
@@ -73,6 +94,11 @@ int g3d_wldmap_add_vertex(G3DWldLayer *l, double x, double z);
 int g3d_wldmap_add_sector(G3DWldLayer *l, const G3DWldSector *s);
 int g3d_wldmap_add_wall(G3DWldLayer *l, const G3DWldWall *w);
 int g3d_wldmap_add_flag(G3DWldLayer *l, double x, double z, int number);
+
+/* the textures of the map: set adds or replaces the one with that code; NULL / 0 when there is none */
+int              g3d_wldmap_set_tex(G3DWldMap *map, const G3DWldTex *t);
+const G3DWldTex *g3d_wldmap_find_tex(const G3DWldMap *map, int code);
+int              g3d_wldmap_remove_tex(G3DWldMap *map, int code);
 
 /* Read a .wld from memory or from a file. scale: metres per DIV map unit (0 = 1/40: the 64 units of a DIV character
    are 1.6 m); it only applies to DIV maps. NULL on failure (the reason goes to the log). */

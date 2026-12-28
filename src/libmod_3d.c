@@ -564,6 +564,8 @@ static void *g3d_wld_texture_from_fpg(void *user, int code, int *w, int *h) {
     int locked = 0;
 #ifdef __BGD3__
     if (!s) { s = (SDL_Surface *)bgc_gfx_bitmap_lock(gr); locked = s != NULL; }   /* the graphic only lives on the GPU */
+#else
+    if (!s) { bitmap_update_surface(gr); s = (SDL_Surface *)gr->surface; }        /* sdl-gpu: read it back from the GPU */
 #endif
     if (!s) return NULL;
     SDL_Surface *c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0);    /* R,G,B,A bytes */
@@ -589,11 +591,20 @@ static void *g3d_wld_texture_from_fpg(void *user, int code, int *w, int *h) {
     *w = cw; *h = ch;
     return t;
 }
+/* the image files of a .wld with layers (its PNG textures) */
+static void *g3d_wld_texture_from_file(const char *path, int *w, int *h) {
+    G3DTexture *t = g3d_texture_load_impl(path);
+    if (!t) return NULL;
+    g3d_texture_upload_gpu(t);
+    *w = (int)t->width; *h = (int)t->height;
+    return t;
+}
 /* G3D_LOAD_WLD(file, fpg, scale): a DIV2 .wld as a static model; scale = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m) */
 int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t fpg = params[1];
+    g3d_wld_set_file_loader(g3d_wld_texture_from_file);
     G3DModel *m = g3d_wld_load(__S0, *(float *)&params[2], g3d_wld_texture_from_fpg, &fpg);
     if (!m) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);

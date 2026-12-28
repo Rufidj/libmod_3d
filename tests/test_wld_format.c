@@ -14,6 +14,7 @@ static G3DWldMap *two_floors(void) {
     G3DWldMap *m = g3d_wldmap_new(0.025f);
     m->sky = 47;
     strcpy(m->title, "casa");
+    strcpy(m->fpg, "graficos/casa.fpg");
     for (int f = 0; f < 2; f++) {
         G3DWldLayer *l = g3d_wldmap_add_layer(m, f ? "Planta 1" : "Planta 0", f * 3.25f);
         double s = f ? 4.0 : 6.0;
@@ -22,16 +23,25 @@ static G3DWldMap *two_floors(void) {
         G3DWldSector sec = { 0.0f, 3.0f, 10 + f, 20 + f, 7 * f };
         int r = g3d_wldmap_add_sector(l, &sec);
         for (int i = 0; i < 4; i++) {
-            G3DWldWall w = { v[i], v[(i + 1) % 4], r, -1, 0, 30 + i, 0, 1.5f * i, -2.0f, i };
+            G3DWldWall w = { v[i], v[(i + 1) % 4], r, -1, 0, 30 + i, 0, 1.5f * i, -2.0f, i, i == 2 ? G3D_WLD_WALL_PANE : 0 };
             g3d_wldmap_add_wall(l, &w);
         }
         g3d_wldmap_add_flag(l, 1.0 + f, 2.0, f + 1);
     }
+    G3DWldTex glass = { 1000, G3D_WLD_TEX_GRAPH, 31, 0, 0.0f, 0.35f, "" }, water = { 1001, G3D_WLD_TEX_ANIM, 84, 10, 8.0f, 0, "" };
+    G3DWldTex png = { 1002, G3D_WLD_TEX_PNG, 0, 0, 0.0f, 0, "texturas/moqueta.png" };
+    g3d_wldmap_set_tex(m, &glass); g3d_wldmap_set_tex(m, &water); g3d_wldmap_set_tex(m, &png);
     return m;
 }
 
 static int same_map(const G3DWldMap *a, const G3DWldMap *b) {
-    if (a->nlayer != b->nlayer || a->texel != b->texel || a->sky != b->sky || strcmp(a->title, b->title)) return 0;
+    if (a->nlayer != b->nlayer || a->texel != b->texel || a->sky != b->sky || strcmp(a->title, b->title) || strcmp(a->fpg, b->fpg)) return 0;
+    if (a->ntex != b->ntex) return 0;
+    for (int i = 0; i < a->ntex; i++) {
+        const G3DWldTex *x = &a->tex[i], *y = &b->tex[i];
+        if (x->code != y->code || x->kind != y->kind || x->first != y->first || x->count != y->count || x->fps != y->fps ||
+            x->alpha != y->alpha || strcmp(x->path, y->path)) return 0;
+    }
     for (int i = 0; i < a->nlayer; i++) {
         const G3DWldLayer *x = &a->layer[i], *y = &b->layer[i];
         if (strcmp(x->name, y->name) || x->elevation != y->elevation) return 0;
@@ -63,6 +73,15 @@ int main(void) {
     CHECK(r && same_map(m, r));
     CHECK(r && g3d_wldmap_write(r, &b, &nb) && nb == na && !memcmp(a, b, (size_t)na));
     if (r) { free(b); g3d_wldmap_free(r); }
+    CHECK(g3d_wldmap_find_tex(m, 1001) && g3d_wldmap_find_tex(m, 1001)->count == 10 && !g3d_wldmap_find_tex(m, 31));
+    {   /* set replaces the one with the same code; remove takes it away */
+        G3DWldTex t = *g3d_wldmap_find_tex(m, 1000); t.alpha = 0.5f;
+        g3d_wldmap_set_tex(m, &t);
+        CHECK(m->ntex == 3 && g3d_wldmap_find_tex(m, 1000)->alpha == 0.5f);
+        G3DWldMap *c = g3d_wldmap_new(0.025f); g3d_wldmap_set_tex(c, &t);
+        CHECK(g3d_wldmap_remove_tex(c, 1000) && c->ntex == 0 && !g3d_wldmap_remove_tex(c, 1000));
+        g3d_wldmap_free(c);
+    }
     CHECK(g3d_wldmap_save(m, "test_wld_format.wld"));
     G3DWldMap *f = g3d_wldmap_load("test_wld_format.wld", 0);
     CHECK(f && same_map(m, f));
@@ -89,6 +108,8 @@ int main(void) {
     Buf w; memset(&w, 0, sizeof(w));
     put(&w, "wld\x1a\x0d\x0a\x02\x00", 8);
     long at = begin(&w, "XTRA"); u32(&w, 123); end(&w, at);
+    at = begin(&w, "INFO"); u32(&w, 1); u32(&w, 40);                  /* the INFO of the first version: no fpg */
+    f32(&w, 0.05f); u32(&w, 9); { char t[32] = "viejo"; put(&w, t, 32); } end(&w, at);
     long capa = begin(&w, "CAPA");
     at = begin(&w, "HEAD"); u32(&w, 1); u32(&w, 36 + 4);
     { char name[32] = "Sotano"; put(&w, name, 32); } f32(&w, -3.0f); u32(&w, 0xDEADBEEF); end(&w, at);
@@ -108,7 +129,7 @@ int main(void) {
         CHECK(l->nsector == 1 && l->sector[0].floor_h == 0.5f && l->sector[0].ceil_h == 2.5f);
         CHECK(l->sector[0].floor_tex == 0 && l->sector[0].ceil_tex == 0 && l->sector[0].tag == 0);
         CHECK(l->nwall == 1 && l->wall[0].v1 == 1 && l->wall[0].front == 0 && l->wall[0].back == -1 && l->wall[0].mid == 0);
-        CHECK(o->texel > 0);                              /* no INFO: a sensible texel */
+        CHECK(o->texel == 0.05f && o->sky == 9 && !strcmp(o->title, "viejo") && o->fpg[0] == 0);
     }
     g3d_wldmap_free(o);
 
