@@ -128,6 +128,12 @@ int   g3d_wld_object_find(const char *name);
 const char *g3d_wld_dir(void);
 /* The first zone from index `from` on that holds the point (feet of a character), -1 if none */
 int   g3d_wld_zone_at(float x, float y, float z, int from);
+/* Doors made of a model (G3D_WLD_OBJ_DOOR): set_box gives the box of its model, scaled (whoever spawns it; until
+   then a leaf of 0.9 x 2.05 m); door_pose, where its entity goes and its yaw (degrees) now: 0 if it is no door. They
+   turn each frame in g3d_wld_frame_movers, with the zones' actions. */
+void  g3d_wld_object_set_box(int index, const float mn[3], const float mx[3]);
+int   g3d_wld_door_pose(int index, float pos[3], float *yaw);
+float g3d_wld_door_angle(int index);
 /* (libmod_3d_wldobj.c) Put the objects of the last map into a scene: models, lights, fires, smoke (zones are only
    asked). It first takes away what it put before. Returns how many it put. handle: what object `index` became (the
    root entity of a model, the light, the entity that carries a fire or smoke), -1 if nothing. */

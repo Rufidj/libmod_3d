@@ -85,6 +85,7 @@ int g3d_wldmap_add_object(G3DWldLayer *l, const G3DWldObject *o) {
     GROW(l->obj, l->nobj, l->capobj, 8);
     l->obj[l->nobj] = *o;
     l->obj[l->nobj].name[sizeof(o->name) - 1] = 0; l->obj[l->nobj].path[sizeof(o->path) - 1] = 0;
+    l->obj[l->nobj].text[sizeof(o->text) - 1] = 0;
     return l->nobj++;
 }
 int g3d_wldmap_remove_object(G3DWldLayer *l, int i) {
@@ -158,7 +159,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags
  *         FLAG  list: double x, z, int32 number
  *         OBJS  list: int32 kind, double x, z, float y, yaw, pitch, roll, sx, sy, sz, r, g, b, p0, p1, int32 tag, flags,
- *               char name[32], char path[128] (the objects: G3DWldObject)
+ *               char name[32], char path[128], int32 action, target, char text[64] (the objects: G3DWldObject)
  *   TEXS  list: int32 code, kind, first, count, float fps, alpha, char path[128] (the textures of the map)
  */
 #define WLD2_MAGIC "wld\x1a\x0d\x0a\x02\x00"
@@ -169,7 +170,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_WALL 44
 #define REC_TEXS 152
 #define REC_FLAG 20
-#define REC_OBJS 236
+#define REC_OBJS 308
 #define WLD_MAX_COUNT (1 << 24)
 
 static uint32_t ru32(const unsigned char *b) { return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24); }
@@ -254,6 +255,7 @@ static void rec_objs(void *ctx, const unsigned char *r) {
     for (int k = 0; f[k]; k++) *f[k] = rf32(r + 20 + 4 * k);
     o.tag = (int)ru32(r + 68); o.flags = (int)ru32(r + 72);
     memcpy(o.name, r + 76, 32); memcpy(o.path, r + 108, 128);
+    o.action = (int)ru32(r + 236); o.target = (int)ru32(r + 240); memcpy(o.text, r + 244, 64);
     g3d_wldmap_add_object((G3DWldLayer *)ctx, &o);
 }
 
@@ -372,6 +374,7 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
                 const float f[12] = { o->y, o->yaw, o->pitch, o->roll, o->sx, o->sy, o->sz, o->r, o->g, o->b, o->p0, o->p1 };
                 for (int k = 0; k < 12; k++) w_f32(&w, f[k]);
                 w_i32(&w, o->tag); w_i32(&w, o->flags); w_str(&w, o->name, 32); w_str(&w, o->path, 128);
+                w_i32(&w, o->action); w_i32(&w, o->target); w_str(&w, o->text, 64);
             }
             w_end(&w, at);
         }

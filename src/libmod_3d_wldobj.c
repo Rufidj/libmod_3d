@@ -7,7 +7,8 @@
  *   LIGHT  a point light, or a spot (G3D_WLD_OBJ_SPOT) towards its yaw and pitch.
  *   FIRE   the engine's fire (flames, their light, smoke and embers).
  *   SMOKE  a column of the lit smoke of G3D_FX, emitted every frame.
- *   ZONE   nothing to see: the game asks g3d_wld_zone_at.
+ *   ZONE   nothing to see: the game asks g3d_wld_zone_at (their actions are in the core, libmod_3d_wld.c).
+ *   DOOR   a model with a box, turned each frame as the core says (g3d_wld_door_pose).
  * Fires and smoke hang from an empty entity of the scene, so destroying the scene takes them away. g3d_wld_objects_spawn
  * first takes away what it put before.
  */
@@ -38,6 +39,8 @@ typedef struct {
     float pos[3];
     float size, amount, acc;
     int pal;
+    G3DModel *model;     /* a door: its model, scale and the yaw it was last put at */
+    float sc[3], last_yaw;
 } WSpawn;
 static WSpawn *g_sp; static int g_nsp;
 
@@ -79,7 +82,7 @@ void g3d_wld_objects_clear(void) {
     for (int i = 0; i < g_nsp; i++) {
         WSpawn *s = &g_sp[i];
         if (entity_ours(s)) {
-            if (s->kind == G3D_WLD_OBJ_MODEL) g3d_model_despawn(s->entity);
+            if (s->kind == G3D_WLD_OBJ_MODEL || s->kind == G3D_WLD_OBJ_DOOR) g3d_model_despawn(s->entity);
             else g3d_entity_impl_destroy(s->entity);
         }
         if (s->light >= 0) {
@@ -93,10 +96,11 @@ void g3d_wld_objects_clear(void) {
 
 static float or1(float v) { return v > 0 ? v : 1.0f; }
 
-/* a box around the model, turned yaw: what nothing goes through */
-static int model_box(const G3DModel *m, const float p[3], float sx, float sy, float sz, float yaw) {
+/* a box around the model, turned yaw: what nothing goes through (0 if it has no size) */
+static int model_box_of(const G3DModel *m, const float p[3], float sx, float sy, float sz, float yaw, float mn[3], float mx[3]) {
     float c = cosf(yaw), sn = sinf(yaw);
-    float mn[3] = { 1e30f, p[1] + m->aabb_min[1] * sy, 1e30f }, mx[3] = { -1e30f, p[1] + m->aabb_max[1] * sy, -1e30f };
+    mn[0] = 1e30f; mn[1] = p[1] + m->aabb_min[1] * sy; mn[2] = 1e30f;
+    mx[0] = -1e30f; mx[1] = p[1] + m->aabb_max[1] * sy; mx[2] = -1e30f;
     for (int k = 0; k < 4; k++) {
         float lx = ((k & 1) ? m->aabb_max[0] : m->aabb_min[0]) * sx, lz = ((k & 2) ? m->aabb_max[2] : m->aabb_min[2]) * sz;
         float wx = p[0] + lx * c + lz * sn, wz = p[2] - lx * sn + lz * c;
@@ -105,8 +109,27 @@ static int model_box(const G3DModel *m, const float p[3], float sx, float sy, fl
         if (wz < mn[2]) mn[2] = wz;
         if (wz > mx[2]) mx[2] = wz;
     }
-    if (!(mx[0] > mn[0]) || !(mx[1] > mn[1]) || !(mx[2] > mn[2])) return -1;
+    return mx[0] > mn[0] && mx[1] > mn[1] && mx[2] > mn[2];
+}
+static int model_box(const G3DModel *m, const float p[3], float sx, float sy, float sz, float yaw) {
+    float mn[3], mx[3];
+    if (!model_box_of(m, p, sx, sy, sz, yaw, mn, mx)) return -1;
     return g3d_collider_add_box(mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+}
+/* a door: its entity and its box where the map says it is now */
+static void door_place(WSpawn *s) {
+    float p[3], yaw;
+    if (!s->model || !g3d_wld_door_pose(s->index, p, &yaw)) return;
+    s->last_yaw = yaw;
+    const G3DWldObject *o = g3d_wld_object(s->index, NULL);
+    float a = (float)(yaw * DEG);
+    g3d_entity_impl_set_position(s->entity, p[0], p[1], p[2]);
+    g3d_entity_impl_set_rotation(s->entity, (float)(o->pitch * DEG), a, (float)(o->roll * DEG));
+    float mn[3], mx[3];
+    if (s->box >= 0) {
+        if (model_box_of(s->model, p, s->sc[0], s->sc[1], s->sc[2], a, mn, mx))
+            g3d_collider_set_box(s->box, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+    }
 }
 
 int g3d_wld_objects_spawn(int scene) {
@@ -124,7 +147,8 @@ int g3d_wld_objects_spawn(int scene) {
         memcpy(s.pos, p, sizeof(s.pos));
         float yaw = (float)(o->yaw * DEG), pitch = (float)(o->pitch * DEG), roll = (float)(o->roll * DEG);
         switch (o->kind) {
-            case G3D_WLD_OBJ_MODEL: {
+            case G3D_WLD_OBJ_MODEL:
+            case G3D_WLD_OBJ_DOOR: {
                 if (!o->path[0]) break;
                 char path[512];
                 int abs = o->path[0] == '/' || o->path[0] == '\\' || o->path[1] == ':';
@@ -137,7 +161,14 @@ int g3d_wld_objects_spawn(int scene) {
                 g3d_entity_impl_set_rotation(s.entity, pitch, yaw, roll);
                 if (sx != 1.0f || sy != 1.0f || sz != 1.0f) g3d_entity_impl_set_scale(s.entity, sx, sy, sz);
                 if (o->r > 0 || o->g > 0 || o->b > 0) g3d_entity_impl_set_color(s.entity, o->r, o->g, o->b);
-                if (o->flags & G3D_WLD_OBJ_SOLID) s.box = model_box(m, p, sx, sy, sz, yaw);
+                if (o->kind == G3D_WLD_OBJ_DOOR) {        /* a door: the core turns it; its box, always */
+                    float mn[3] = { m->aabb_min[0] * sx, m->aabb_min[1] * sy, m->aabb_min[2] * sz };
+                    float mx[3] = { m->aabb_max[0] * sx, m->aabb_max[1] * sy, m->aabb_max[2] * sz };
+                    g3d_wld_object_set_box(i, mn, mx);
+                    s.model = m; s.sc[0] = sx; s.sc[1] = sy; s.sc[2] = sz;
+                    s.box = model_box(m, p, sx, sy, sz, yaw);
+                    door_place(&s);
+                } else if (o->flags & G3D_WLD_OBJ_SOLID) s.box = model_box(m, p, sx, sy, sz, yaw);
                 break;
             }
             case G3D_WLD_OBJ_LIGHT: {
@@ -193,6 +224,12 @@ void g3d_wld_frame_objects(double seconds) {
     static double last = -1;
     float dt = last < 0 ? 0.0f : (float)(seconds - last);
     last = seconds;
+    for (int i = 0; i < g_nsp; i++) {                      /* doors that turned */
+        WSpawn *s = &g_sp[i];
+        if (s->kind != G3D_WLD_OBJ_DOOR || !entity_ours(s)) continue;
+        float yaw;
+        if (g3d_wld_door_pose(s->index, NULL, &yaw) && yaw != s->last_yaw) door_place(s);
+    }
     if (dt <= 0 || dt > 0.25f) return;
     int active = g3d_scene_impl_get_active();
     for (int i = 0; i < g_nsp; i++) {

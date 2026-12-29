@@ -8,6 +8,7 @@
 #include "libmod_3d_wld.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_wldedit.h"
+#include "libmod_3d_physics.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -410,5 +411,68 @@ int main(void) {
         CHECK(g3d_wld_lift_call(5, 1) == 1 && g3d_wld_lift_call(5, 7) == 0);
         g3d_wldmap_free(d);
     }
+    /* a door made of a model and zones with actions: a room 0..8 x 0..4, flag 3 at (7, 3); the door at (2, 2) with its
+       hinge on the left (x 1.55), tag 11; a zone at (5, 1) that sends to flag 3; one at (6.5, 1) that starts tag 11, once */
+    {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        G3DWldLayer *l = g3d_wldmap_add_layer(d, "Planta 0", 0.0f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        G3DWldSector room = { 0.0f, H, 70, 71, 0, 0.0f, 0 };
+        double r0[8] = { 0, 0, 8, 0, 8, 4, 0, 4 };
+        CHECK(g3d_wldedit_draw_sector(d, 0, r0, 4, &room, &wl) >= 0);
+        l = &d->layer[0];
+        g3d_wldmap_add_flag(l, 7, 3, 3);
+        G3DWldObject door = { G3D_WLD_OBJ_DOOR, 2, 2 }; door.tag = 11;
+        G3DWldObject tp = { G3D_WLD_OBJ_ZONE, 5, 1, 0, 0, 0, 0, 1, 2, 1 }; tp.action = G3D_WLD_ZONE_TELEPORT; tp.target = 3;
+        G3DWldObject st = { G3D_WLD_OBJ_ZONE, 6.5, 1, 0, 0, 0, 0, 1, 2, 1 }; st.action = G3D_WLD_ZONE_START; st.target = 11;
+        st.flags = G3D_WLD_OBJ_ONCE;
+        g3d_wldmap_add_object(l, &door); g3d_wldmap_add_object(l, &tp); g3d_wldmap_add_object(l, &st);
+        /* through the file: the new fields are kept */
+        unsigned char *buf; long nb;
+        CHECK(g3d_wldmap_write(d, &buf, &nb));
+        G3DWldMap *e = g3d_wldmap_read(buf, nb, 0);
+        free(buf);
+        CHECK(e && e->layer[0].nobj == 3 && e->layer[0].obj[1].action == G3D_WLD_ZONE_TELEPORT && e->layer[0].obj[1].target == 3);
+        np = g3d_wld_geometry(e ? e : d, fake_fn, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        float p[3], yaw;
+        CHECK(g3d_wld_door_pose(0, p, &yaw) && NEAR(p[0], 2) && NEAR(p[2], 2) && NEAR(yaw, 0));
+        CHECK(!g3d_wld_door_pose(1, p, &yaw));                                  /* a zone is no door */
+        double t = 1000.0;
+        g3d_wld_frame_movers(t);
+        CHECK(g3d_wld_usable(2.0f, 0.0f, 2.5f, 1.5f) == G3D_WLD_USABLE_OPEN);
+        CHECK(g3d_wld_use(2.0f, 0.0f, 2.5f, 1.5f) == 1);
+        for (int i = 0; i < 20; i++) g3d_wld_frame_movers(t += 0.05);           /* 90 degrees at 120 a second */
+        CHECK(NEAR(g3d_wld_door_angle(0), 90.0f));
+        CHECK(g3d_wld_door_pose(0, p, &yaw) && NEAR(p[0], 1.55f) && NEAR(p[2], 1.55f) && NEAR(yaw, 90.0f));   /* on its hinge */
+        CHECK(g3d_wld_usable(1.8f, 0.0f, 1.5f, 1.0f) == G3D_WLD_USABLE_CLOSE);
+        /* somebody in the doorway: it does not shut on them */
+        int c = g3d_char_create(2.1f, 0.0f, 1.95f, 0.3f, 1.75f);
+        CHECK(c >= 0);
+        CHECK(g3d_wld_use(1.8f, 0.0f, 1.5f, 1.0f) == 1);
+        for (int i = 0; i < 20; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_door_angle(0) > 45.0f);
+        /* the zones: in the first, to flag 3 */
+        g3d_char_set_position(c, 5.0f, 0.0f, 1.0f);
+        g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_char_x(c), 7.0f) && NEAR(g3d_char_z(c), 3.0f));
+        CHECK(g3d_wld_use(1.8f, 0.0f, 1.5f, 1.0f) == 1);                       /* nobody in the way: it shuts */
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_door_angle(0), 0.0f));
+        /* the second starts tag 11 (the door opens), but only once */
+        g3d_char_set_position(c, 6.5f, 0.0f, 1.0f);
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_door_angle(0), 90.0f));
+        CHECK(g3d_wld_mover_start(11) == 1);                                    /* shut it again */
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        g3d_char_set_position(c, 6.5f, 0.0f, 3.5f);                             /* out, and in again */
+        g3d_wld_frame_movers(t += 0.05);
+        g3d_char_set_position(c, 6.5f, 0.0f, 1.0f);
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_door_angle(0), 0.0f));
+        g3d_char_destroy(c);
+        g3d_wldmap_free(e); g3d_wldmap_free(d);
+    }
+    printf("%s\n", fails ? "test_wld_layers (doors, zones): FAILED" : "test_wld_layers (doors, zones): OK");
     return fails ? 1 : 0;
 }

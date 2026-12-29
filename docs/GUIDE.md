@@ -461,8 +461,8 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WLD_SKY_TEXTURE` | `I`→I | The background graphic of the last `.wld` from that FPG, as a texture for `G3D_SKY_SET_TEXTURE` (0 if none). |
 | `G3D_WLD_LIGHTS` | `FFFF`→I | Automatic lights in the covered rooms of the last `.wld`: `(strength, r, g, b)`; 0 = off, r,g,b 0 = warm white. Returns how many. |
 | `G3D_WLD_LIGHT_COUNT` | →I | How many of those lights there are. |
-| `G3D_WLD_USE` | `FFFF`→I | Uses what moves nearest to `(x, y, z)` within `reach` metres in the last `.wld` (the "use" key): a door opens or closes, a platform goes up or comes back; next to a landing door it calls the lift cabin, and inside a cabin it goes to the next floor. Returns 1 if something was used. |
-| `G3D_WLD_MOVER_START` | `I`→I | Starts everything that moves with that tag, as `G3D_WLD_USE` would (a switch, a trigger made in the game); the landing doors of a lift are left to their cabin. Returns how many. |
+| `G3D_WLD_USE` | `FFFF`→I | Uses what moves nearest to `(x, y, z)` within `reach` metres in the last `.wld` (the "use" key): a door opens or closes (a hinged one of the objects too), a platform goes up or comes back; next to a landing door it calls the lift cabin, and inside a cabin it goes to the next floor. Returns 1 if something was used. |
+| `G3D_WLD_MOVER_START` | `I`→I | Starts everything that moves with that tag (hinged doors too), as `G3D_WLD_USE` would (a switch, a trigger made in the game); the landing doors of a lift are left to their cabin. Returns how many. |
 | `G3D_WLD_LIFT_CALL` | `II`→I | Sends the cabin with tag `tag` to floor `n` (0 = its lowest stop): a panel of buttons made in the game. Returns 1 if that floor exists. |
 | `G3D_WLD_LIFT_STOP` | `I`→I | The floor (stop) where the cabin with that tag stands; -1 while it is moving or if there is none. |
 | `G3D_WLD_LIFT_STOPS` | `I`→I | How many floors the cabin with that tag stops at (0 if there is none). |
@@ -475,9 +475,11 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_WLD_OBJECTS_CLEAR` | →I | Takes away what `G3D_WLD_OBJECTS` put. |
 | `G3D_WLD_OBJECT_COUNT` | →I | How many objects the last `.wld` has (zones included), in layer order: indices 0 .. count-1. |
 | `G3D_WLD_OBJECT_FIND` | `S`→I | The index of the first object with that name, -1 if none. |
-| `G3D_WLD_OBJECT_KIND` / `_TAG` / `_NAME` | `I`→I/I/S | Of object `i`: its kind (`G3D_WLD_OBJ_MODEL`, `_LIGHT`, `_FIRE`, `_SMOKE`, `_ZONE`; 0 if there is none), its tag and its name (both for the game). |
+| `G3D_WLD_OBJECT_KIND` / `_TAG` / `_NAME` | `I`→I/I/S | Of object `i`: its kind (`G3D_WLD_OBJ_MODEL`, `_LIGHT`, `_FIRE`, `_SMOKE`, `_ZONE`, `_DOOR`; 0 if there is none), its tag and its name (both for the game). |
 | `G3D_WLD_OBJECT_X` / `_Y` / `_Z` | `I`→F | Where object `i` stands (`Y`: its height over the floor under it, on that floor). |
 | `G3D_WLD_OBJECT_HANDLE` | `I`→I | What `G3D_WLD_OBJECTS` made of object `i`: the root entity of a model (to move, hide or animate it), the light, the entity that carries a fire or smoke; -1 if nothing. |
+| `G3D_WLD_OBJECT_TEXT` | `I`→S | The text of object `i` (a zone's message). |
+| `G3D_WLD_OBJECT_ACTION` | `I`→I | What zone `i` does when a character goes in, by itself in `G3D_WLD_OBJECTS`' scene: `G3D_WLD_ZONE_START` (starts what moves with its target tag, as `G3D_WLD_MOVER_START`), `G3D_WLD_ZONE_TELEPORT` (takes the character to the flag with its target number), `G3D_WLD_ZONE_MESSAGE` (nothing: the game shows `G3D_WLD_OBJECT_TEXT`); 0 nothing. A zone marked *once* does it only the first time. |
 | `G3D_WLD_ZONE_AT` | `FFF`→I | The zone (an invisible box of the map, turned with its yaw) the point `(x, y, z)` is in (a character's feet): its object index, -1 if none. Its name and tag say which: a trigger, a room name on the screen. |
 | `G3D_LOAD_FBX` | `S`→I | Loads FBX (static/skinned/animated, via ufbx). |
 | `G3D_LOAD_MD3` | `S`→I | Loads MD3 models (Quake III). |

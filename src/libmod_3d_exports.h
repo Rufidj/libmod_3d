@@ -82,6 +82,10 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"G3D_WLD_OBJ_FIRE",        TYPE_INT,   3},   /* a fire */
     {"G3D_WLD_OBJ_SMOKE",       TYPE_INT,   4},   /* a column of smoke */
     {"G3D_WLD_OBJ_ZONE",        TYPE_INT,   5},   /* a zone (G3D_WLD_ZONE_AT) */
+    {"G3D_WLD_OBJ_DOOR",        TYPE_INT,   6},   /* a door made of a model, on a hinge */
+    {"G3D_WLD_ZONE_START",      TYPE_INT,   1},   /* what a zone does (G3D_WLD_OBJECT_ACTION): starts a tag */
+    {"G3D_WLD_ZONE_MESSAGE",    TYPE_INT,   2},   /* shows its text (G3D_WLD_OBJECT_TEXT) */
+    {"G3D_WLD_ZONE_TELEPORT",   TYPE_INT,   3},   /* sends to a flag */
     {NULL, 0, 0}
 };
 
@@ -208,6 +212,8 @@ int64_t g3d_wld_object_kind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_tag_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_handle_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_text_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_action_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_x_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_y_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_object_z_bgd(INSTANCE *my, int64_t *params);
@@ -840,6 +846,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WLD_OBJECT_TAG", "I", TYPE_INT, g3d_wld_object_tag_bgd),
     FUNC("G3D_WLD_OBJECT_HANDLE", "I", TYPE_INT, g3d_wld_object_handle_bgd),
     FUNC("G3D_WLD_OBJECT_NAME", "I", TYPE_STRING, g3d_wld_object_name_bgd),
+    FUNC("G3D_WLD_OBJECT_TEXT", "I", TYPE_STRING, g3d_wld_object_text_bgd),
+    FUNC("G3D_WLD_OBJECT_ACTION", "I", TYPE_INT, g3d_wld_object_action_bgd),
     FUNC("G3D_WLD_OBJECT_X", "I", TYPE_FLOAT, g3d_wld_object_x_bgd),
     FUNC("G3D_WLD_OBJECT_Y", "I", TYPE_FLOAT, g3d_wld_object_y_bgd),
     FUNC("G3D_WLD_OBJECT_Z", "I", TYPE_FLOAT, g3d_wld_object_z_bgd),

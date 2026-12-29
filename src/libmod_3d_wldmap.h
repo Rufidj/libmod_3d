@@ -78,12 +78,23 @@ typedef struct {
 #define G3D_WLD_OBJ_SMOKE 4     /* p0 size (0 = 1), p1 how much: 0..1 (0 = 1); r,g,b: light = white, dark = soot
                                    (0 = grey) */
 #define G3D_WLD_OBJ_ZONE  5     /* an invisible box: sx wide, sy tall, sz deep (0 = 2 m), turned yaw; the game asks
-                                   G3D_WLD_ZONE_AT where the player is */
-#define G3D_WLD_OBJ_KINDS 5
+                                   G3D_WLD_ZONE_AT where the player is. action: what happens when someone comes in */
+#define G3D_WLD_OBJ_DOOR  6     /* a door made of a model (path, yaw, scale as MODEL) that turns on its left edge (its
+                                   -x side; G3D_WLD_OBJ_HINGE_R: the right one): p0 how far it opens in degrees (0 =
+                                   90; less than 0 = the other way), p1 its speed in degrees a second (0 = 120). Used
+                                   as the other doors (G3D_WLD_USE, the tag with G3D_WLD_MOVER_START) */
+#define G3D_WLD_OBJ_KINDS 6
 /* flags of an object */
 #define G3D_WLD_OBJ_SOLID  1    /* a model: nothing goes through it (a box around it) */
 #define G3D_WLD_OBJ_SHADOW 2    /* a light: it casts shadows */
 #define G3D_WLD_OBJ_SPOT   4    /* a light: a cone towards yaw, pitch (p1 range; the cone 45 degrees) */
+#define G3D_WLD_OBJ_HINGE_R 8   /* a door: it turns on its right edge */
+#define G3D_WLD_OBJ_AUTO   16   /* a door: it opens to whoever comes up to it and closes 3 s after */
+#define G3D_WLD_OBJ_ONCE   32   /* a zone: its action only the first time */
+/* what a zone does when someone comes in (action) */
+#define G3D_WLD_ZONE_START    1 /* uses everything with tag `target` (doors, lifts, platforms), as G3D_WLD_MOVER_START */
+#define G3D_WLD_ZONE_MESSAGE  2 /* its text is for the game to show while someone is in (G3D_WLD_OBJECT_TEXT) */
+#define G3D_WLD_ZONE_TELEPORT 3 /* who comes in goes to flag number `target` */
 typedef struct {
     int    kind;                /* G3D_WLD_OBJ_* */
     double x, z;                /* metres */
@@ -96,6 +107,9 @@ typedef struct {
     int    flags;               /* G3D_WLD_OBJ_SOLID ... */
     char   name[32];            /* for the game: G3D_WLD_OBJECT_FIND */
     char   path[128];
+    int    action;              /* a zone: G3D_WLD_ZONE_* (0 = nothing) */
+    int    target;              /* the tag or the flag of the action */
+    char   text[64];            /* a zone: its message */
 } G3DWldObject;
 
 typedef struct {

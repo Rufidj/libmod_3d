@@ -17,6 +17,7 @@
 #include "libmod_3d_light.h"
 #include "libmod_3d_physics.h"
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -50,7 +51,17 @@ typedef struct {
 
 /* the last built map, for the queries */
 typedef struct { double x, z; int number, layer; } WFlag;
-typedef struct { G3DWldObject o; int layer; } WObj;
+typedef struct {
+    G3DWldObject o; int layer;
+    /* a door (G3D_WLD_OBJ_DOOR) at run time */
+    double ang;                      /* degrees it is open */
+    int dstate;                      /* 0 shut, 1 opening, 2 open, 3 shutting */
+    double timer;
+    float bmn[3], bmx[3];            /* its box, scaled (g3d_wld_object_set_box; a 0.9 x 2.05 m leaf until then) */
+    /* a zone */
+    uint64_t inside;                 /* the characters in it (bit = id) */
+    int done;                        /* G3D_WLD_OBJ_ONCE: it acted */
+} WObj;
 typedef struct {
     WMap *layer; int nlayer;
     WFlag *flag; int nflag;
@@ -523,6 +534,7 @@ static void slab_side(WOut *o, const WMap *m, int h, int x, int y) {
    ============================================================================ */
 static int find_root(int *uf, int i) { while (uf[i] != i) { uf[i] = uf[uf[i]]; i = uf[i]; } return i; }
 
+#define WLD_DEG (3.14159265358979323846 / 180.0)
 #define WLD_MAX_COORD 1.0e6   /* metres: anything further is a broken map */
 
 /* A sector that moves: a door (its ceiling between its floor and ceil_h) or a lift (its floor between floor_h and
@@ -1022,7 +1034,10 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
             if (ob->kind < 1 || ob->kind > G3D_WLD_OBJ_KINDS || fabs(ob->x) > WLD_MAX_COORD || fabs(ob->z) > WLD_MAX_COORD) continue;
             B->obj = G3D_XREALLOC(B->obj, (size_t)(B->nobj + 1) * sizeof(WObj));
             WObj *w = &B->obj[B->nobj++];
+            memset(w, 0, sizeof(*w));
             w->o = *ob; w->layer = li;
+            w->bmn[0] = -0.45f; w->bmn[1] = 0.0f; w->bmn[2] = -0.025f;
+            w->bmx[0] = 0.45f;  w->bmx[1] = 2.05f; w->bmx[2] = 0.025f;
         }
     }
     /* cabins: a stop at the floor of every layer between where they are and where they go; their landing doors */
@@ -1791,19 +1806,142 @@ int g3d_wld_object_find(const char *name) {
 /* the size of a zone, 0 = 2 m */
 static double zone_size(float v) { return v > 0 ? v : 2.0; }
 
+static int zone_holds(int i, float x, float y, float z) {
+    float p[3];
+    const G3DWldObject *o = g3d_wld_object(i, p);
+    double a = o->yaw * WLD_DEG, c = cos(a), sn = sin(a);
+    double dx = x - p[0], dz = z - p[2];
+    double lx = dx * c - dz * sn, lz = dx * sn + dz * c;     /* into the zone, turned back */
+    if (fabs(lx) > zone_size(o->sx) * 0.5 || fabs(lz) > zone_size(o->sz) * 0.5) return 0;
+    return y >= p[1] - 0.05 && y <= p[1] + zone_size(o->sy);
+}
+
 int g3d_wld_zone_at(float x, float y, float z, int from) {
-    for (int i = from < 0 ? 0 : from; i < g_last.nobj; i++) {
-        if (g_last.obj[i].o.kind != G3D_WLD_OBJ_ZONE) continue;
-        float p[3];
-        const G3DWldObject *o = g3d_wld_object(i, p);
-        double a = o->yaw * (3.14159265358979323846 / 180.0), c = cos(a), sn = sin(a);
-        double dx = x - p[0], dz = z - p[2];
-        double lx = dx * c - dz * sn, lz = dx * sn + dz * c;     /* into the zone, turned back */
-        if (fabs(lx) > zone_size(o->sx) * 0.5 || fabs(lz) > zone_size(o->sz) * 0.5) continue;
-        if (y < p[1] - 0.05 || y > p[1] + zone_size(o->sy)) continue;
-        return i;
-    }
+    for (int i = from < 0 ? 0 : from; i < g_last.nobj; i++)
+        if (g_last.obj[i].o.kind == G3D_WLD_OBJ_ZONE && zone_holds(i, x, y, z)) return i;
     return -1;
+}
+
+/* ---- doors made of a model: they turn on a hinge ---- */
+void g3d_wld_object_set_box(int i, const float mn[3], const float mx[3]) {
+    if (i < 0 || i >= g_last.nobj || !mn || !mx || !(mx[0] > mn[0]) || !(mx[2] >= mn[2])) return;
+    memcpy(g_last.obj[i].bmn, mn, sizeof(float) * 3); memcpy(g_last.obj[i].bmx, mx, sizeof(float) * 3);
+}
+static double door_open(const WObj *w) { return w->o.p0 != 0 ? w->o.p0 : 90.0; }
+static double door_speed(const WObj *w) { return w->o.p1 > 0 ? w->o.p1 : 120.0; }
+/* the door open `ang` degrees: where its entity goes (plan x, z), its yaw, and its hinge and free edge in plan */
+static void door_pose(const WObj *w, double ang, double P[2], double *yaw, double H[2], double T[2]) {
+    int right = (w->o.flags & G3D_WLD_OBJ_HINGE_R) != 0;
+    double hx = right ? w->bmx[0] : w->bmn[0], fx = right ? w->bmn[0] : w->bmx[0], hz = (w->bmn[2] + w->bmx[2]) * 0.5;
+    double a0 = w->o.yaw * WLD_DEG, a = (w->o.yaw + ang) * WLD_DEG;
+    double c0 = cos(a0), s0 = sin(a0), c = cos(a), sn = sin(a);
+    double h[2] = { w->o.x + hx * c0 + hz * s0, w->o.z - hx * s0 + hz * c0 };        /* the hinge does not move */
+    double p[2] = { h[0] - (hx * c + hz * sn), h[1] - (-hx * sn + hz * c) };
+    if (P) { P[0] = p[0]; P[1] = p[1]; }
+    if (yaw) *yaw = w->o.yaw + ang;
+    if (H) { H[0] = h[0]; H[1] = h[1]; }
+    if (T) { T[0] = p[0] + fx * c + hz * sn; T[1] = p[1] - fx * sn + hz * c; }
+}
+static double seg_dist(double x, double z, const double a[2], const double b[2]) {
+    double dx = b[0] - a[0], dz = b[1] - a[1], l = dx * dx + dz * dz;
+    double t = l > 0 ? ((x - a[0]) * dx + (z - a[1]) * dz) / l : 0;
+    if (t < 0) t = 0; if (t > 1) t = 1;
+    double ex = a[0] + t * dx - x, ez = a[1] + t * dz - z;
+    return sqrt(ex * ex + ez * ez);
+}
+/* how far a point is from the leaf (plan), and whether it is at the height of the door */
+static double door_dist(int i, double ang, float x, float y, float z) {
+    float p[3];
+    g3d_wld_object(i, p);
+    const WObj *w = &g_last.obj[i];
+    if (y < p[1] + w->bmn[1] - 1.0 || y > p[1] + w->bmx[1]) return 1e30;
+    double H[2], T[2];
+    door_pose(w, ang, NULL, NULL, H, T);
+    return seg_dist(x, z, H, T);
+}
+int g3d_wld_door_pose(int i, float pos[3], float *yaw) {
+    if (i < 0 || i >= g_last.nobj || g_last.obj[i].o.kind != G3D_WLD_OBJ_DOOR) return 0;
+    double P[2], a;
+    float p[3];
+    g3d_wld_object(i, p);
+    door_pose(&g_last.obj[i], g_last.obj[i].ang, P, &a, NULL, NULL);
+    if (pos) { pos[0] = (float)P[0]; pos[1] = p[1]; pos[2] = (float)P[1]; }
+    if (yaw) *yaw = (float)a;
+    return 1;
+}
+float g3d_wld_door_angle(int i) { return i >= 0 && i < g_last.nobj ? (float)g_last.obj[i].ang : 0.0f; }
+static void door_use(WObj *w) {
+    if (w->dstate == 0 || w->dstate == 3) w->dstate = 1;
+    else w->dstate = 3;
+}
+/* the nearest door within reach, -1 */
+static int door_near(float x, float y, float z, float reach, double *dist) {
+    int best = -1; double bd = 1e30;
+    for (int i = 0; i < g_last.nobj; i++) {
+        if (g_last.obj[i].o.kind != G3D_WLD_OBJ_DOOR) continue;
+        double d = door_dist(i, g_last.obj[i].ang, x, y, z);
+        if (d <= reach && d < bd) { bd = d; best = i; }
+    }
+    if (dist) *dist = bd;
+    return best;
+}
+/* a character the leaf would hit open `ang` degrees */
+static int door_hits(int i, double ang) {
+    for (int id = 1; id < g3d_char_max(); id++) {
+        float x, y, z, r, h;
+        if (!g3d_char_info(id, &x, &y, &z, &r, &h)) continue;
+        if (door_dist(i, ang, x, y + 0.1f, z) < r + 0.02) return 1;
+    }
+    return 0;
+}
+static void doors_frame(double dt) {
+    for (int i = 0; i < g_last.nobj; i++) {
+        WObj *w = &g_last.obj[i];
+        if (w->o.kind != G3D_WLD_OBJ_DOOR) continue;
+        if (w->o.flags & G3D_WLD_OBJ_AUTO) {          /* it opens to whoever comes up to it */
+            int near = 0;
+            for (int id = 1; id < g3d_char_max() && !near; id++) {
+                float x, y, z, r, h;
+                if (g3d_char_info(id, &x, &y, &z, &r, &h) && door_dist(i, 0.0, x, y + 0.1f, z) < 1.4) near = 1;
+            }
+            if (near && (w->dstate == 0 || w->dstate == 3)) w->dstate = 1;
+            if (near && w->dstate == 2) w->timer = 3.0;
+            if (w->dstate == 2) { w->timer -= dt; if (w->timer <= 0) w->dstate = 3; }
+        }
+        if (w->dstate != 1 && w->dstate != 3) continue;
+        double target = w->dstate == 1 ? door_open(w) : 0.0, step = door_speed(w) * dt;
+        double na = w->ang < target ? (w->ang + step > target ? target : w->ang + step) : (w->ang - step < target ? target : w->ang - step);
+        if (na != w->ang && door_hits(i, na)) {        /* somebody in the way: shutting, it opens again; opening, it waits */
+            if (w->dstate == 3) w->dstate = 1;
+            continue;
+        }
+        w->ang = na;
+        if (na == target) { w->dstate = w->dstate == 1 ? 2 : 0; w->timer = 3.0; }
+    }
+}
+
+/* ---- what zones do when someone comes in ---- */
+static void zones_frame(void) {
+    int n = g3d_char_max(); if (n > 64) n = 64;
+    for (int i = 0; i < g_last.nobj; i++) {
+        WObj *w = &g_last.obj[i];
+        if (w->o.kind != G3D_WLD_OBJ_ZONE || !w->o.action) continue;
+        for (int id = 1; id < n; id++) {
+            float x, y, z, r, h;
+            uint64_t bit = (uint64_t)1 << id;
+            int in = g3d_char_info(id, &x, &y, &z, &r, &h) && zone_holds(i, x, y, z);
+            if (!in) { w->inside &= ~bit; continue; }
+            if (w->inside & bit) continue;
+            w->inside |= bit;
+            if ((w->o.flags & G3D_WLD_OBJ_ONCE) && w->done) continue;
+            w->done = 1;
+            if (w->o.action == G3D_WLD_ZONE_START) g3d_wld_mover_start(w->o.target);
+            else if (w->o.action == G3D_WLD_ZONE_TELEPORT) {
+                float fx, fy, fz;
+                if (g3d_wld_flag(w->o.target, &fx, &fy, &fz)) { g3d_char_set_position(id, fx, fy + 0.05f, fz); w->inside &= ~bit; }
+            }
+        }
+    }
 }
 
 /* ---- lights of the covered rooms, added to the frame's lights (clustered grid) ---- */
@@ -1914,14 +2052,24 @@ static int mover_near(float x, float y, float z, float reach) {
     }
     return best;
 }
+/* a door made of a model nearer than the mover k: its index, else -1 */
+static int door_first(float x, float y, float z, float reach, int k) {
+    double dd;
+    int j = door_near(x, y, z, reach, &dd);
+    if (j < 0) return -1;
+    if (k >= 0 && (g_mov[k].kind == G3D_WLD_MOVE_CABIN || mover_dist(&g_mov[k], x, z) < dd)) return -1;
+    return j;
+}
 int g3d_wld_use(float x, float y, float z, float reach) {
-    int k = mover_near(x, y, z, reach);
+    int k = mover_near(x, y, z, reach), j = door_first(x, y, z, reach, k);
+    if (j >= 0) { door_use(&g_last.obj[j]); return 1; }
     if (k < 0) return 0;
     mover_use(&g_mov[k]);
     return 1;
 }
 int g3d_wld_usable(float x, float y, float z, float reach) {
-    int k = mover_near(x, y, z, reach);
+    int k = mover_near(x, y, z, reach), j = door_first(x, y, z, reach, k);
+    if (j >= 0) return g_last.obj[j].dstate == 1 || g_last.obj[j].dstate == 2 ? G3D_WLD_USABLE_CLOSE : G3D_WLD_USABLE_OPEN;
     if (k < 0) return 0;
     if (g_mov[k].cabin >= 0) return G3D_WLD_USABLE_CALL;
     switch (g_mov[k].kind) {
@@ -1935,6 +2083,8 @@ int g3d_wld_usable(float x, float y, float z, float reach) {
 int g3d_wld_mover_start(int tag) {
     int n = 0;
     for (int k = 0; k < g_nmov; k++) if (g_mov[k].tag == tag && g_mov[k].cabin < 0) { mover_use(&g_mov[k]); n++; }
+    for (int i = 0; i < g_last.nobj; i++)
+        if (g_last.obj[i].o.kind == G3D_WLD_OBJ_DOOR && g_last.obj[i].o.tag == tag) { door_use(&g_last.obj[i]); n++; }
     return n;
 }
 
@@ -2068,6 +2218,8 @@ void g3d_wld_frame_movers(double seconds) {
     double dt = last < 0 ? 0.0 : seconds - last;
     last = seconds;
     if (dt < 0) dt = 0; if (dt > 0.1) dt = 0.1;
+    doors_frame(dt);
+    zones_frame();
     for (int k = 0; k < g_nmov; k++) {
         WMover *mv = &g_mov[k];
         if (mv->layer >= g_last.nlayer) continue;

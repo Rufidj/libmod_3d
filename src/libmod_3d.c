@@ -733,6 +733,15 @@ int64_t g3d_wld_object_name_bgd(INSTANCE *my, int64_t *params) {
     string_use(str);
     return str;
 }
+/* G3D_WLD_OBJECT_ACTION(i): what a zone does when someone comes in (G3D_WLD_ZONE_*), 0 nothing */
+int64_t g3d_wld_object_action_bgd(INSTANCE *my, int64_t *params) { const G3DWldObject *o = g3d_wld_object((int)params[0], NULL); return o ? o->action : 0; }
+/* G3D_WLD_OBJECT_TEXT(i): the message of a zone ("" if none) */
+int64_t g3d_wld_object_text_bgd(INSTANCE *my, int64_t *params) {
+    const G3DWldObject *o = g3d_wld_object((int)params[0], NULL);
+    int64_t str = string_new(o ? o->text : "");
+    string_use(str);
+    return str;
+}
 static int64_t g3d_wld_object_axis(int i, int axis) {
     float p[3] = { 0, 0, 0 };
     g3d_wld_object(i, p);
