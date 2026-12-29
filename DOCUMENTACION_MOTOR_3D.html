@@ -156,121 +156,184 @@ hr{border:none; border-top:1px solid var(--border); margin:2.5em 0}
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
-<li><a href="#libmod_3d--documentación-completa-del-motor-3d-para-bennugd2" id="toc-libmod_3d--documentación-completa-del-motor-3d-para-bennugd2">libmod_3d
+<li><a
+href="#libmod_3d-documentación-completa-del-motor-3d-para-bennugd2"
+id="toc-libmod_3d-documentación-completa-del-motor-3d-para-bennugd2">libmod_3d
 — Documentación completa del motor 3D para BennuGD2</a>
 <ul>
 <li><a href="#índice" id="toc-índice">Índice</a></li>
-<li><a href="#1-arquitectura-general" id="toc-1-arquitectura-general">1.
+<li><a href="#arquitectura-general" id="toc-arquitectura-general">1.
 Arquitectura general</a></li>
-<li><a href="#2-cómo-se-integra-un-módulo-en-bennugd2" id="toc-2-cómo-se-integra-un-módulo-en-bennugd2">2. Cómo se integra un
+<li><a href="#cómo-se-integra-un-módulo-en-bennugd2"
+id="toc-cómo-se-integra-un-módulo-en-bennugd2">2. Cómo se integra un
 módulo en BennuGD2</a>
 <ul>
-<li><a href="#cómo-leer-las-firmas-importante-para-este-documento" id="toc-cómo-leer-las-firmas-importante-para-este-documento">Cómo leer
+<li><a href="#cómo-leer-las-firmas-importante-para-este-documento"
+id="toc-cómo-leer-las-firmas-importante-para-este-documento">Cómo leer
 las firmas (importante para este documento)</a></li>
 </ul></li>
-<li><a href="#3-compilación-junto-a-bennugd2" id="toc-3-compilación-junto-a-bennugd2">3. Compilación junto a
+<li><a href="#compilación-junto-a-bennugd2"
+id="toc-compilación-junto-a-bennugd2">3. Compilación junto a
 BennuGD2</a>
 <ul>
-<li><a href="#31-dependencias" id="toc-31-dependencias">3.1
+<li><a href="#dependencias" id="toc-dependencias">3.1
 Dependencias</a></li>
-<li><a href="#32-build-completo-recomendado" id="toc-32-build-completo-recomendado">3.2 Build completo
+<li><a href="#build-completo-recomendado"
+id="toc-build-completo-recomendado">3.2 Build completo
 (recomendado)</a></li>
-<li><a href="#33-recompilar-solo-el-módulo-3d-iteración-rápida" id="toc-33-recompilar-solo-el-módulo-3d-iteración-rápida">3.3 Recompilar
+<li><a href="#recompilar-solo-el-módulo-3d-iteración-rápida"
+id="toc-recompilar-solo-el-módulo-3d-iteración-rápida">3.3 Recompilar
 SOLO el módulo 3D (iteración rápida)</a></li>
-<li><a href="#34-compilar-y-ejecutar-un-prg" id="toc-34-compilar-y-ejecutar-un-prg">3.4 Compilar y ejecutar un
+<li><a href="#compilar-y-ejecutar-un-.prg"
+id="toc-compilar-y-ejecutar-un-.prg">3.4 Compilar y ejecutar un
 <code>.PRG</code></a></li>
-<li><a href="#35-notas-de-plataforma-del-cmakeliststxt" id="toc-35-notas-de-plataforma-del-cmakeliststxt">3.5 Notas de
-plataforma (del <code>CMakeLists.txt</code>)</a></li>
+<li><a href="#notas-de-plataforma-del-cmakelists.txt"
+id="toc-notas-de-plataforma-del-cmakelists.txt">3.5 Notas de plataforma
+(del <code>CMakeLists.txt</code>)</a></li>
 </ul></li>
-<li><a href="#4-mapa-de-ficheros-del-código-fuente" id="toc-4-mapa-de-ficheros-del-código-fuente">4. Mapa de ficheros del
+<li><a href="#mapa-de-ficheros-del-código-fuente"
+id="toc-mapa-de-ficheros-del-código-fuente">4. Mapa de ficheros del
 código fuente</a>
 <ul>
-<li><a href="#41-núcleo-e-infraestructura" id="toc-41-núcleo-e-infraestructura">4.1 Núcleo e
-infraestructura</a></li>
-<li><a href="#42-cargadores-de-modelos" id="toc-42-cargadores-de-modelos">4.2 Cargadores de modelos</a></li>
-<li><a href="#43-físicas-y-colisión" id="toc-43-físicas-y-colisión">4.3
+<li><a href="#núcleo-e-infraestructura"
+id="toc-núcleo-e-infraestructura">4.1 Núcleo e infraestructura</a></li>
+<li><a href="#cargadores-de-modelos" id="toc-cargadores-de-modelos">4.2
+Cargadores de modelos</a></li>
+<li><a href="#físicas-y-colisión" id="toc-físicas-y-colisión">4.3
 Físicas y colisión</a></li>
-<li><a href="#44-entorno-cielo-y-agua" id="toc-44-entorno-cielo-y-agua">4.4 Entorno, cielo y agua</a></li>
-<li><a href="#45-postproceso-y-culling" id="toc-45-postproceso-y-culling">4.5 Post‑proceso y culling</a></li>
-<li><a href="#46-terreno-y-herramientas-de-mundo" id="toc-46-terreno-y-herramientas-de-mundo">4.6 Terreno y herramientas
-de mundo</a></li>
-<li><a href="#47-mundos-grandes-instancing-y-streaming" id="toc-47-mundos-grandes-instancing-y-streaming">4.7 Mundos grandes:
+<li><a href="#entorno-cielo-y-agua" id="toc-entorno-cielo-y-agua">4.4
+Entorno, cielo y agua</a></li>
+<li><a href="#postproceso-y-culling" id="toc-postproceso-y-culling">4.5
+Post‑proceso y culling</a></li>
+<li><a href="#terreno-y-herramientas-de-mundo"
+id="toc-terreno-y-herramientas-de-mundo">4.6 Terreno y herramientas de
+mundo</a></li>
+<li><a href="#mundos-grandes-instancing-y-streaming"
+id="toc-mundos-grandes-instancing-y-streaming">4.7 Mundos grandes:
 instancing y streaming</a></li>
-<li><a href="#48-recursos-vendored" id="toc-48-recursos-vendored">4.8
-Recursos vendored</a></li>
-<li><a href="#49-cloth-simulación-de-tela" id="toc-49-cloth-simulación-de-tela">4.9 Cloth (simulación de
+<li><a href="#recursos-vendored" id="toc-recursos-vendored">4.8 Recursos
+vendored</a></li>
+<li><a href="#cloth-simulación-de-tela"
+id="toc-cloth-simulación-de-tela">4.9 Cloth (simulación de
 tela)</a></li>
 </ul></li>
-<li><a href="#5-estructuras-de-datos-principales" id="toc-5-estructuras-de-datos-principales">5. Estructuras de datos
+<li><a href="#estructuras-de-datos-principales"
+id="toc-estructuras-de-datos-principales">5. Estructuras de datos
 principales</a></li>
-<li><a href="#6-referencia-de-la-api-por-subsistemas" id="toc-6-referencia-de-la-api-por-subsistemas">6. Referencia de la API
+<li><a href="#referencia-de-la-api-por-subsistemas"
+id="toc-referencia-de-la-api-por-subsistemas">6. Referencia de la API
 por subsistemas</a>
 <ul>
-<li><a href="#61-escena" id="toc-61-escena">6.1 Escena</a></li>
-<li><a href="#62-entidades" id="toc-62-entidades">6.2 Entidades</a></li>
-<li><a href="#63-cámaras" id="toc-63-cámaras">6.3 Cámaras</a></li>
-<li><a href="#64-carga-y-consulta-de-modelos" id="toc-64-carga-y-consulta-de-modelos">6.4 Carga y consulta de
+<li><a href="#escena" id="toc-escena">6.1 Escena</a></li>
+<li><a href="#entidades" id="toc-entidades">6.2 Entidades</a></li>
+<li><a href="#cámaras" id="toc-cámaras">6.3 Cámaras</a></li>
+<li><a href="#carga-y-consulta-de-modelos"
+id="toc-carga-y-consulta-de-modelos">6.4 Carga y consulta de
 modelos</a></li>
-<li><a href="#65-animación-esqueletal" id="toc-65-animación-esqueletal">6.5 Animación esqueletal</a></li>
-<li><a href="#66-materiales" id="toc-66-materiales">6.6
-Materiales</a></li>
-<li><a href="#67-luces" id="toc-67-luces">6.7 Luces</a></li>
-<li><a href="#68-entorno-y-configuración-de-render" id="toc-68-entorno-y-configuración-de-render">6.8 Entorno y
-configuración de render</a></li>
-<li><a href="#69-cielo" id="toc-69-cielo">6.9 Cielo</a></li>
-<li><a href="#610-agua-superficie-y-océano" id="toc-610-agua-superficie-y-océano">6.10 Agua (superficie y
+<li><a href="#animación-esqueletal" id="toc-animación-esqueletal">6.5
+Animación esqueletal</a></li>
+<li><a href="#materiales" id="toc-materiales">6.6 Materiales</a></li>
+<li><a href="#luces" id="toc-luces">6.7 Luces</a></li>
+<li><a href="#entorno-y-configuración-de-render"
+id="toc-entorno-y-configuración-de-render">6.8 Entorno y configuración
+de render</a></li>
+<li><a href="#cielo" id="toc-cielo">6.9 Cielo</a></li>
+<li><a href="#agua-superficie-y-océano"
+id="toc-agua-superficie-y-océano">6.10 Agua (superficie y
 océano)</a></li>
-<li><a href="#611-ríos-y-cascadas-flow" id="toc-611-ríos-y-cascadas-flow">6.11 Ríos y cascadas (flow)</a></li>
-<li><a href="#612-fuego-y-partículas" id="toc-612-fuego-y-partículas">6.12 Fuego y partículas</a></li>
-<li><a href="#613-espejos" id="toc-613-espejos">6.13 Espejos</a></li>
-<li><a href="#614-colisión-simple-y-raycast-libmod_3d_collidec" id="toc-614-colisión-simple-y-raycast-libmod_3d_collidec">6.14 Colisión
+<li><a href="#ríos-y-cascadas-flow" id="toc-ríos-y-cascadas-flow">6.11
+Ríos y cascadas (flow)</a></li>
+<li><a href="#fuego-y-partículas" id="toc-fuego-y-partículas">6.12 Fuego
+y partículas</a></li>
+<li><a href="#espejos" id="toc-espejos">6.13 Espejos</a></li>
+<li><a href="#colisión-simple-y-raycast-libmod_3d_collide.c"
+id="toc-colisión-simple-y-raycast-libmod_3d_collide.c">6.14 Colisión
 simple y raycast (<code>libmod_3d_collide.c</code>)</a></li>
-<li><a href="#615-character-controller-y-física-cinemática-libmod_3d_physicsc--jolt" id="toc-615-character-controller-y-física-cinemática-libmod_3d_physicsc--jolt">6.15
+<li><a
+href="#character-controller-y-física-cinemática-libmod_3d_physics.c-jolt"
+id="toc-character-controller-y-física-cinemática-libmod_3d_physics.c-jolt">6.15
 Character controller y física cinemática
 (<code>libmod_3d_physics.c</code> / Jolt)</a></li>
-<li><a href="#616-rigid-bodies-jolt" id="toc-616-rigid-bodies-jolt">6.16
-Rigid bodies (Jolt)</a></li>
-<li><a href="#617-vehículos" id="toc-617-vehículos">6.17
-Vehículos</a></li>
-<li><a href="#618-instancing-y-scatter-libmod_3d_instancec" id="toc-618-instancing-y-scatter-libmod_3d_instancec">6.18 Instancing y
+<li><a href="#rigid-bodies-jolt" id="toc-rigid-bodies-jolt">6.16 Rigid
+bodies (Jolt)</a></li>
+<li><a href="#vehículos" id="toc-vehículos">6.17 Vehículos</a></li>
+<li><a href="#instancing-y-scatter-libmod_3d_instance.c"
+id="toc-instancing-y-scatter-libmod_3d_instance.c">6.18 Instancing y
 <em>scatter</em> (<code>libmod_3d_instance.c</code>)</a></li>
-<li><a href="#619-mundos-grandes-rebase-y-streaming" id="toc-619-mundos-grandes-rebase-y-streaming">6.19 Mundos grandes:
-rebase y streaming</a></li>
-<li><a href="#620-generación-procedural-de-terreno-libmod_3d_worldgenc" id="toc-620-generación-procedural-de-terreno-libmod_3d_worldgenc">6.20
+<li><a href="#mundos-grandes-rebase-y-streaming"
+id="toc-mundos-grandes-rebase-y-streaming">6.19 Mundos grandes: rebase y
+streaming</a></li>
+<li><a href="#generación-procedural-de-terreno-libmod_3d_worldgen.c"
+id="toc-generación-procedural-de-terreno-libmod_3d_worldgen.c">6.20
 Generación procedural de terreno
 (<code>libmod_3d_worldgen.c</code>)</a></li>
-<li><a href="#621-escenas-scene-y-consultas-de-mundo-libmod_3d_scenefilec" id="toc-621-escenas-scene-y-consultas-de-mundo-libmod_3d_scenefilec">6.21
+<li><a href="#escenas-.scene-y-consultas-de-mundo-libmod_3d_scenefile.c"
+id="toc-escenas-.scene-y-consultas-de-mundo-libmod_3d_scenefile.c">6.21
 Escenas <code>.scene</code> y consultas de mundo
 (<code>libmod_3d_scenefile.c</code>)</a></li>
-<li><a href="#622-terreno-vóxel-libmod_3d_voxterrainc" id="toc-622-terreno-vóxel-libmod_3d_voxterrainc">6.22 Terreno vóxel
+<li><a href="#terreno-vóxel-libmod_3d_voxterrain.c"
+id="toc-terreno-vóxel-libmod_3d_voxterrain.c">6.22 Terreno vóxel
 (<code>libmod_3d_voxterrain.c</code>)</a></li>
-<li><a href="#623-picking-libmod_3d_pickc" id="toc-623-picking-libmod_3d_pickc">6.23 Picking
+<li><a href="#picking-libmod_3d_pick.c"
+id="toc-picking-libmod_3d_pick.c">6.23 Picking
 (<code>libmod_3d_pick.c</code>)</a></li>
-<li><a href="#624-primitivas-y-edición-de-terreno-libmod_3d_primitivesc--terrainc" id="toc-624-primitivas-y-edición-de-terreno-libmod_3d_primitivesc--terrainc">6.24
+<li><a
+href="#primitivas-y-edición-de-terreno-libmod_3d_primitives.c-terrain.c"
+id="toc-primitivas-y-edición-de-terreno-libmod_3d_primitives.c-terrain.c">6.24
 Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 <code>terrain.c</code>)</a></li>
-<li><a href="#625-pintura-de-terreno-libmod_3d_paintc" id="toc-625-pintura-de-terreno-libmod_3d_paintc">6.25 Pintura de terreno
+<li><a href="#pintura-de-terreno-libmod_3d_paint.c"
+id="toc-pintura-de-terreno-libmod_3d_paint.c">6.25 Pintura de terreno
 (<code>libmod_3d_paint.c</code>)</a></li>
-<li><a href="#626-prefabs-libmod_3d_prefabc" id="toc-626-prefabs-libmod_3d_prefabc">6.26 Prefabs
+<li><a href="#prefabs-libmod_3d_prefab.c"
+id="toc-prefabs-libmod_3d_prefab.c">6.26 Prefabs
 (<code>libmod_3d_prefab.c</code>)</a></li>
-<li><a href="#627-tela-libmod_3d_clothc" id="toc-627-tela-libmod_3d_clothc">6.27 Tela
+<li><a href="#tela-libmod_3d_cloth.c"
+id="toc-tela-libmod_3d_cloth.c">6.27 Tela
 (<code>libmod_3d_cloth.c</code>)</a></li>
-<li><a href="#628-ratón-captura-relativa" id="toc-628-ratón-captura-relativa">6.28 Ratón (captura
-relativa)</a></li>
+<li><a href="#ratón-captura-relativa"
+id="toc-ratón-captura-relativa">6.28 Ratón (captura relativa)</a></li>
+<li><a href="#calcas-libmod_3d_decal.c"
+id="toc-calcas-libmod_3d_decal.c">6.29 Calcas
+(<code>libmod_3d_decal.c</code>)</a></li>
+<li><a href="#navegación-de-la-ia-libmod_3d_nav.cpp-recastdetour"
+id="toc-navegación-de-la-ia-libmod_3d_nav.cpp-recastdetour">6.30
+Navegación de la IA (<code>libmod_3d_nav.cpp</code>,
+Recast/Detour)</a></li>
+<li><a
+href="#abolladuras-deformación-real-de-la-carrocería-libmod_3d_entity.c"
+id="toc-abolladuras-deformación-real-de-la-carrocería-libmod_3d_entity.c">6.31
+Abolladuras: deformación real de la carrocería
+(<code>libmod_3d_entity.c</code>)</a></li>
+<li><a
+href="#agua-que-se-deforma-estelas-golpes-y-salpicaduras-libmod_3d_water_wake.c-libmod_3d_fx.c"
+id="toc-agua-que-se-deforma-estelas-golpes-y-salpicaduras-libmod_3d_water_wake.c-libmod_3d_fx.c">6.32
+Agua que se deforma: estelas, golpes y salpicaduras
+(<code>libmod_3d_water_wake.c</code>,
+<code>libmod_3d_fx.c</code>)</a></li>
+<li><a
+href="#mapas-.wld-div2-doom-duke-nukem-3d-quake-half-life-y-.map-libmod_3d_wld.c-_wad.c-_build.c-_bsp.c"
+id="toc-mapas-.wld-div2-doom-duke-nukem-3d-quake-half-life-y-.map-libmod_3d_wld.c-_wad.c-_build.c-_bsp.c">6.33
+Mapas: <code>.wld</code>, DIV2, Doom, Duke Nukem 3D, Quake, Half-Life y
+<code>.map</code> (<code>libmod_3d_wld*.c</code>, <code>_wad.c</code>,
+<code>_build.c</code>, <code>_bsp.c</code>)</a></li>
 </ul></li>
-<li><a href="#apéndice-a--ejemplos-en-test" id="toc-apéndice-a--ejemplos-en-test">Apéndice A — Ejemplos en
+<li><a href="#apéndice-a-ejemplos-en-test"
+id="toc-apéndice-a-ejemplos-en-test">Apéndice A — Ejemplos en
 <code>TEST/</code></a></li>
-<li><a href="#apéndice-b--resumen-de-cómo-compilar-chuleta" id="toc-apéndice-b--resumen-de-cómo-compilar-chuleta">Apéndice B —
+<li><a href="#apéndice-b-resumen-de-cómo-compilar-chuleta"
+id="toc-apéndice-b-resumen-de-cómo-compilar-chuleta">Apéndice B —
 Resumen de cómo compilar (chuleta)</a></li>
 </ul></li>
 </ul>
 </nav>
-<h1 id="libmod_3d--documentación-completa-del-motor-3d-para-bennugd2">libmod_3d
+<h1
+id="libmod_3d-documentación-completa-del-motor-3d-para-bennugd2">libmod_3d
 — Documentación completa del motor 3D para BennuGD2</h1>
 <blockquote>
 <p>Motor de renderizado 3D moderno (OpenGL 3.3+/4.0) integrado como
 <strong>módulo nativo</strong> de BennuGD2. Se importa desde un
-<code>.PRG</code> con <code>import &quot;libmod_3d&quot;;</code> y expone ~350
+<code>.PRG</code> con <code>import "libmod_3d";</code> y expone ~350
 funciones <code>G3D_*</code> para escenas, modelos
 (glTF/OBJ/FBX/MD3/Tomb Raider), PBR, sombras, IBL, agua, físicas (Jolt),
 partículas, terreno, mundos grandes, etc.</p>
@@ -293,8 +356,12 @@ principales</a></li>
 <li><a href="#6-referencia-de-la-api-por-subsistemas">Referencia de la
 API por subsistemas</a></li>
 </ol>
+<p>Cómo usar los mapas (tus <code>.wld</code>, DIV2, Doom, Duke Nukem
+3D, Quake, Half-Life, <code>.map</code> fuente): <a
+href="docs/MAPAS.md">docs/MAPAS.md</a> (in English: <a
+href="docs/MAPS.md">docs/MAPS.md</a>).</p>
 <hr />
-<h2 id="1-arquitectura-general">1. Arquitectura general</h2>
+<h2 id="arquitectura-general">1. Arquitectura general</h2>
 <p>El motor es un <strong>pipeline de renderizado forward</strong>
 con:</p>
 <ul>
@@ -318,15 +385,17 @@ de texturas, prefabs, ficheros <code>.scene</code>.</li>
 <p>Plataforma principal: <strong>PC (Linux/Windows/macOS), OpenGL
 3.3+/4.0</strong>. Hay ganchos previstos para VITA/Android con
 degradación (renderer alternativo aún no incluido).</p>
-<p>Estado global en <code>g_3d_engine</code> (ver <a href="libmod_3d.h"><code>libmod_3d.h</code></a>): límites fijos de 4096
-entidades, 16 escenas, 16 cámaras, 32 luces, 256 materiales, 512
+<p>Estado global en <code>g_3d_engine</code> (ver <a
+href="libmod_3d.h"><code>libmod_3d.h</code></a>): límites fijos de 4096
+entidades, 16 escenas, 16 cámaras, 1024 luces, 256 materiales, 512
 modelos, 1024 texturas.</p>
 <hr />
-<h2 id="2-cómo-se-integra-un-módulo-en-bennugd2">2. Cómo se integra un
+<h2 id="cómo-se-integra-un-módulo-en-bennugd2">2. Cómo se integra un
 módulo en BennuGD2</h2>
 <p>BennuGD2 carga funciones nativas desde una librería dinámica
 (<code>libmod_3d.so</code> / <code>.dll</code> / <code>.dylib</code>).
-El puente está en <a href="libmod_3d_exports.h"><code>libmod_3d_exports.h</code></a>:</p>
+El puente está en <a
+href="libmod_3d_exports.h"><code>libmod_3d_exports.h</code></a>:</p>
 <ul>
 <li><strong><code>constants_def[]</code></strong> — constantes visibles
 en el <code>.PRG</code>: <code>C_3D</code>,
@@ -345,10 +414,15 @@ inyectan en <strong>cada proceso</strong> cuando se importa el módulo:
 <h3 id="cómo-leer-las-firmas-importante-para-este-documento">Cómo leer
 las firmas (importante para este documento)</h3>
 <p>Cada función se declara con
-<code>FUNC(&quot;NOMBRE&quot;, &quot;firma&quot;, TIPO_RETORNO, wrapper_bgd)</code>. La
+<code>FUNC("NOMBRE", "firma", TIPO_RETORNO, wrapper_bgd)</code>. La
 cadena de <strong>firma</strong> codifica los parámetros, un carácter
 por parámetro:</p>
 <table>
+<colgroup>
+<col style="width: 45%" />
+<col style="width: 27%" />
+<col style="width: 27%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th style="text-align: center;">Letra</th>
@@ -380,7 +454,7 @@ por parámetro:</p>
 función la rellena</td>
 </tr>
 <tr class="odd">
-<td style="text-align: center;"><code>&quot;&quot;</code></td>
+<td style="text-align: center;"><code>""</code></td>
 <td>(vacío)</td>
 <td>sin parámetros</td>
 </tr>
@@ -398,14 +472,14 @@ esperan <strong>grados</strong> (internamente
 <code>g3d_model_spawn</code> convierte con <code>MD2RAD</code>).</p>
 </blockquote>
 <hr />
-<h2 id="3-compilación-junto-a-bennugd2">3. Compilación junto a
+<h2 id="compilación-junto-a-bennugd2">3. Compilación junto a
 BennuGD2</h2>
 <p>El módulo vive dentro del árbol de BennuGD2 en
 <code>modules/libmod_3d/</code> y se compila como parte del build
 global. Se apoya en librerías del propio BennuGD2: <code>bgdrtm</code>
 (runtime), <code>bggfx</code> (gráficos 2D/ventana) y
 <code>sdlhandler</code>.</p>
-<h3 id="31-dependencias">3.1 Dependencias</h3>
+<h3 id="dependencias">3.1 Dependencias</h3>
 <ul>
 <li><strong>CMake ≥ 3.5</strong> y un compilador C/C++ (C++17 para
 Jolt).</li>
@@ -418,21 +492,23 @@ fallback en <code>libmod_3d_physics.c</code>.</li>
 <li><strong>cgltf.h</strong>, <strong>ufbx.c/.h</strong>,
 <strong>stb</strong>‑style headers: incluidos en el módulo.</li>
 </ul>
-<h3 id="32-build-completo-recomendado">3.2 Build completo
+<h3 id="build-completo-recomendado">3.2 Build completo
 (recomendado)</h3>
 <p>Desde la raíz del repo BennuGD2, el script <code>build.sh</code>
 configura CMake y compila todo (compilador <code>bgdc</code>, intérprete
 <code>bgdi</code>, y todos los módulos incluido este):</p>
-<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2</span>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">./build.sh</span> linux            <span class="co"># target linux-gnu -&gt; salida en build/linux-gnu/bin/</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="co"># opciones útiles:  debug   clean   verbose   one-job   static</span></span>
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="co"># otros targets:    windows  windows32  linux32  macosx  switch  android</span></span></code></pre></div>
 <p>Resultado en <code>build/linux-gnu/bin/</code>: <code>bgdc</code>,
 <code>bgdi</code>, <code>libmod_3d.so</code> y el resto de módulos.</p>
-<h3 id="33-recompilar-solo-el-módulo-3d-iteración-rápida">3.3 Recompilar
+<h3 id="recompilar-solo-el-módulo-3d-iteración-rápida">3.3 Recompilar
 SOLO el módulo 3D (iteración rápida)</h3>
 <p>Cuando ya existe el directorio de build y solo tocas C del motor:</p>
-<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/build/linux-gnu</span>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/build/linux-gnu</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> mod_3d                 <span class="co"># reconstruye y enlaza libmod_3d.so en ../../bin/</span></span></code></pre></div>
 <blockquote>
 <p>El <em>target</em> de CMake se llama
@@ -440,9 +516,10 @@ SOLO el módulo 3D (iteración rápida)</h3>
 <code>.so</code> se deja en <code>build/linux-gnu/bin/</code>, que es
 donde <code>bgdi</code> busca los módulos.</p>
 </blockquote>
-<h3 id="34-compilar-y-ejecutar-un-prg">3.4 Compilar y ejecutar un
+<h3 id="compilar-y-ejecutar-un-.prg">3.4 Compilar y ejecutar un
 <code>.PRG</code></h3>
-<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/modules/libmod_3d/TEST</span>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/modules/libmod_3d/TEST</span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="ex">bgdc</span> TEST_TR.PRG            <span class="co"># compila  -&gt; TEST_TR.dcb</span></span>
 <span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="ex">bgdi</span> TEST_TR.dcb           <span class="co"># ejecuta</span></span></code></pre></div>
 <p>Un <code>.PRG</code> mínimo importa el módulo así:</p>
@@ -450,8 +527,8 @@ donde <code>bgdi</code> busca los módulos.</p>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>import <span class="st">&quot;libmod_misc&quot;</span><span class="op">;</span></span>
 <span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>import <span class="st">&quot;libmod_input&quot;</span><span class="op">;</span></span>
 <span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>import <span class="st">&quot;libmod_3d&quot;</span><span class="op">;</span></span></code></pre></div>
-<h3 id="35-notas-de-plataforma-del-cmakeliststxt">3.5 Notas de
-plataforma (del <code>CMakeLists.txt</code>)</h3>
+<h3 id="notas-de-plataforma-del-cmakelists.txt">3.5 Notas de plataforma
+(del <code>CMakeLists.txt</code>)</h3>
 <ul>
 <li><code>-D__LIBMOD_3D</code> define el módulo; en VITA se añade
 <code>-DVITA</code> y se excluye Jolt.</li>
@@ -462,14 +539,18 @@ desactivan sus tests/samples/viewer.</li>
 Jolt está activo (por el <code>.cpp</code>).</li>
 </ul>
 <hr />
-<h2 id="4-mapa-de-ficheros-del-código-fuente">4. Mapa de ficheros del
+<h2 id="mapa-de-ficheros-del-código-fuente">4. Mapa de ficheros del
 código fuente</h2>
 <p>Todos los <code>.c</code> listados están en el
 <code>CMakeLists.txt</code> (39 fuentes propias, más <code>ufbx.c</code>
 y, opcionalmente, <code>libmod_3d_jolt.cpp</code>). Cada <code>.c</code>
 tiene su <code>.h</code> salvo donde se indica.</p>
-<h3 id="41-núcleo-e-infraestructura">4.1 Núcleo e infraestructura</h3>
+<h3 id="núcleo-e-infraestructura">4.1 Núcleo e infraestructura</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -490,7 +571,8 @@ tipos
 <code>G3D_Material/Texture/Mesh/Model/Entity/Light/Camera/Scene/Engine</code>.</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_exports.h"><code>libmod_3d_exports.h</code></a></td>
+<td><a
+href="libmod_3d_exports.h"><code>libmod_3d_exports.h</code></a></td>
 <td>Tabla de exportación a BennuGD2 (constantes, locals y
 <code>FUNC(...)</code>). Es el <strong>índice de toda la API
 pública</strong>.</td>
@@ -563,8 +645,12 @@ submallas.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="42-cargadores-de-modelos">4.2 Cargadores de modelos</h3>
+<h3 id="cargadores-de-modelos">4.2 Cargadores de modelos</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -617,8 +703,12 @@ de raíz (<code>lock_root</code>).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="43-físicas-y-colisión">4.3 Físicas y colisión</h3>
+<h3 id="físicas-y-colisión">4.3 Físicas y colisión</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -644,7 +734,8 @@ También contiene la implementación <em>fallback</em> de <em>rigid
 bodies</em> (cuando <code>USE_JOLT</code> está apagado).</td>
 </tr>
 <tr class="odd">
-<td><a href="libmod_3d_jolt.cpp"><code>libmod_3d_jolt.cpp</code></a></td>
+<td><a
+href="libmod_3d_jolt.cpp"><code>libmod_3d_jolt.cpp</code></a></td>
 <td>Backend <strong>Jolt Physics</strong> (opcional, por defecto ON).
 Implementa la misma API <code>g3d_rigidbody_*</code>/colisión de malla
 que <code>physics.c</code>, alimentando el heightmap del terreno como
@@ -653,8 +744,12 @@ backend.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="44-entorno-cielo-y-agua">4.4 Entorno, cielo y agua</h3>
+<h3 id="entorno-cielo-y-agua">4.4 Entorno, cielo y agua</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -701,7 +796,8 @@ lagos/ríos/cascadas/deltas emergen de una sola superficie. Autoría =
 fuentes + gravedad.</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_fluidfill.c"><code>libmod_3d_fluidfill.c</code></a></td>
+<td><a
+href="libmod_3d_fluidfill.c"><code>libmod_3d_fluidfill.c</code></a></td>
 <td><strong>Inundación de depresiones</strong> (<em>flood‑fill</em>):
 dado un terreno y una semilla, halla el nivel de desbordamiento y genera
 una malla plana de lago que se ajusta a la cuenca. (Sin
@@ -715,7 +811,8 @@ una malla plana de lago que se ajusta a la cuenca. (Sin
 <em>bloom</em>) + luz de punto cálida y parpadeante.</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_particles.c"><code>libmod_3d_particles.c</code></a> /
+<td><a
+href="libmod_3d_particles.c"><code>libmod_3d_particles.c</code></a> /
 <code>.h</code></td>
 <td><strong>Partículas GPU</strong> (<em>point sprites</em>): spray de
 cascada, salpicaduras, niebla, fuentes. Emisor con pool de partículas
@@ -730,8 +827,12 @@ textura.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="45-postproceso-y-culling">4.5 Post‑proceso y culling</h3>
+<h3 id="postproceso-y-culling">4.5 Post‑proceso y culling</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -740,7 +841,8 @@ textura.</td>
 </thead>
 <tbody>
 <tr class="odd">
-<td><a href="libmod_3d_occlusion.c"><code>libmod_3d_occlusion.c</code></a> /
+<td><a
+href="libmod_3d_occlusion.c"><code>libmod_3d_occlusion.c</code></a> /
 <code>.h</code></td>
 <td><strong>Occlusion culling por hardware</strong> (<em>GL occlusion
 queries</em>): tras el paso opaco, prueba la AABB de cada entidad contra
@@ -766,9 +868,13 @@ escala a la de pantalla. Fuentes en <code>fsr/</code> y
 </tr>
 </tbody>
 </table>
-<h3 id="46-terreno-y-herramientas-de-mundo">4.6 Terreno y herramientas
-de mundo</h3>
+<h3 id="terreno-y-herramientas-de-mundo">4.6 Terreno y herramientas de
+mundo</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -777,7 +883,8 @@ de mundo</h3>
 </thead>
 <tbody>
 <tr class="odd">
-<td><a href="libmod_3d_primitives.c"><code>libmod_3d_primitives.c</code></a> /
+<td><a
+href="libmod_3d_primitives.c"><code>libmod_3d_primitives.c</code></a> /
 <code>.h</code></td>
 <td>Generación de <strong>primitivas</strong>: cubo, esfera, plano,
 terreno (heightmap), acantilados, montañas.</td>
@@ -797,7 +904,8 @@ la malla.</td>
 otras texturas con pincel, horneando un único albedo.</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_chunkterrain.c"><code>libmod_3d_chunkterrain.c</code></a>
+<td><a
+href="libmod_3d_chunkterrain.c"><code>libmod_3d_chunkterrain.c</code></a>
 / <code>.h</code></td>
 <td><strong>Terreno por chunks</strong> (mundos kilométricos): un único
 array de alturas compartido, renderizado como rejilla de mallas para
@@ -813,7 +921,8 @@ mallados con <em>marching cubes</em> (ver tablas en
 <code>libmod_3d_mctables.h</code>).</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_voxterrain.c"><code>libmod_3d_voxterrain.c</code></a> /
+<td><a
+href="libmod_3d_voxterrain.c"><code>libmod_3d_voxterrain.c</code></a> /
 <code>.h</code></td>
 <td><strong>Terreno vóxel completo</strong> (marching cubes): todo el
 terreno es un campo de densidad 3D por chunks; soporta
@@ -843,7 +952,8 @@ transform/color/textura/collider; se guardan/cargan en texto y se
 instancian en la escena con posición + yaw.</td>
 </tr>
 <tr class="even">
-<td><a href="libmod_3d_scenefile.c"><code>libmod_3d_scenefile.c</code></a> /
+<td><a
+href="libmod_3d_scenefile.c"><code>libmod_3d_scenefile.c</code></a> /
 <code>.h</code></td>
 <td><strong>Ficheros <code>.scene</code></strong> (mapa declarativo en
 texto): terreno, cielo, niebla, luces, vegetación esparcida, modelos y
@@ -852,9 +962,13 @@ Incluye punto de aparición del jugador.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="47-mundos-grandes-instancing-y-streaming">4.7 Mundos grandes:
+<h3 id="mundos-grandes-instancing-y-streaming">4.7 Mundos grandes:
 instancing y streaming</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -881,8 +995,12 @@ tile (sin callbacks C→script). Síncrono en esta versión.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="48-recursos-vendored">4.8 Recursos vendored</h3>
+<h3 id="recursos-vendored">4.8 Recursos vendored</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Ruta</th>
@@ -895,33 +1013,42 @@ tile (sin callbacks C→script). Síncrono en esta versión.</td>
 <td>Jolt Physics (fuente completa, MIT).</td>
 </tr>
 <tr class="even">
+<td><code>recast/</code></td>
+<td>Recast, Detour y DetourCrowd 1.6.0 (zlib): malla de navegación,
+caminos y multitudes.</td>
+</tr>
+<tr class="odd">
 <td><code>smaa/</code>, <code>smaa_shader.h</code></td>
 <td>Shaders/LUTs oficiales de SMAA.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>fsr/</code>, <code>fsr_shader.h</code></td>
 <td>Shaders de AMD FidelityFX Super Resolution 1.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>cgltf.h</code></td>
 <td>Parser glTF <em>single‑file</em>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>ufbx.c/.h</code></td>
 <td>Parser FBX <em>single‑file</em>.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>libmod_3d_mctables.h</code></td>
 <td>Tablas de <em>marching cubes</em> (cuevas/vóxel).</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>libmod_3d_cloud_glsl.h</code></td>
 <td>GLSL de nubes para el cielo.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="49-cloth-simulación-de-tela">4.9 Cloth (simulación de tela)</h3>
+<h3 id="cloth-simulación-de-tela">4.9 Cloth (simulación de tela)</h3>
 <table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Fichero</th>
@@ -940,7 +1067,7 @@ una <code>G3DMesh</code> normal (texturizada/iluminada/sombreada).</td>
 </tbody>
 </table>
 <hr />
-<h2 id="5-estructuras-de-datos-principales">5. Estructuras de datos
+<h2 id="estructuras-de-datos-principales">5. Estructuras de datos
 principales</h2>
 <p>Definidas en <a href="libmod_3d.h"><code>libmod_3d.h</code></a>.
 Resumen de las más relevantes:</p>
@@ -982,19 +1109,25 @@ contexto GPU, flags de debug, delta time.</li>
 permiten manejar entidades/luces/cámaras como procesos con
 <code>CSUBTYPE</code> = <code>C3D_ENTITY/LIGHT/CAMERA</code>.</p>
 <hr />
-<h2 id="6-referencia-de-la-api-por-subsistemas">6. Referencia de la API
+<h2 id="referencia-de-la-api-por-subsistemas">6. Referencia de la API
 por subsistemas</h2>
 <blockquote>
 <p>Formato: <strong><code>NOMBRE_BGD</code></strong>
 <code>(firma)</code> → retorno — descripción. Recuerda la leyenda de
-firmas de la <a href="#cómo-leer-las-firmas-importante-para-este-documento">§2</a>.</p>
+firmas de la <a
+href="#cómo-leer-las-firmas-importante-para-este-documento">§2</a>.</p>
 <p><strong>Orden de parámetros verificado</strong> contra las firmas C
 reales y los <em>wrappers</em> <code>*_bgd</code> (segunda pasada).
 Donde una función recibe varios <code>float</code>/<code>int</code>, se
 listan sus parámetros en el orden exacto en que hay que pasarlos.</p>
 </blockquote>
-<h3 id="61-escena">6.1 Escena</h3>
+<h3 id="escena">6.1 Escena</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1020,8 +1153,13 @@ listan sus parámetros en el orden exacto en que hay que pasarlos.</p>
 </tr>
 </tbody>
 </table>
-<h3 id="62-entidades">6.2 Entidades</h3>
+<h3 id="entidades">6.2 Entidades</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1099,8 +1237,13 @@ id.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="63-cámaras">6.3 Cámaras</h3>
+<h3 id="cámaras">6.3 Cámaras</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1110,41 +1253,52 @@ id.</td>
 </thead>
 <tbody>
 <tr class="odd">
-<td><code>G3D_CAMERA_CREATE</code></td>
-<td>(—)→I</td>
-<td>Crea una cámara; devuelve id.</td>
+<td><code>G3D_CAMERA_DESTROY</code></td>
+<td><code>I</code></td>
+<td>Libera una cámara; <code>ALL_CAMERA</code> (0) las libera
+todas.</td>
 </tr>
 <tr class="even">
+<td><code>G3D_CAMERA_CREATE</code></td>
+<td>(—)→I</td>
+<td>Crea una cámara; devuelve su id (desde 1), o -1 si no se pudo.</td>
+</tr>
+<tr class="odd">
 <td><code>G3D_CAMERA_SET_ACTIVE</code></td>
 <td><code>I</code>→I</td>
 <td>Cámara activa.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_CAMERA_SET_POSITION</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Posición de la cámara.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_CAMERA_LOOK_AT</code></td>
 <td><code>IFFFFFF</code>→I</td>
 <td>Mira a <code>(tx,ty,tz)</code> con <em>up</em>
 <code>(ux,uy,uz)</code>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_CAMERA_SET_PROJECTION</code></td>
 <td><code>II</code>→I</td>
 <td>Proyección: 0 perspectiva, 1 ortográfica.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_CAMERA_SET_FOV</code></td>
 <td><code>IF</code>→I</td>
 <td>Campo de visión vertical (grados).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="64-carga-y-consulta-de-modelos">6.4 Carga y consulta de
+<h3 id="carga-y-consulta-de-modelos">6.4 Carga y consulta de
 modelos</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1234,36 +1388,57 @@ glTF.</td>
 metallic, 3 roughness).</td>
 </tr>
 <tr class="even">
+<td><code>G3D_MODEL_SET_MATERIAL_MAP</code></td>
+<td>(modelo I, material S, tipo I, textura I)→I</td>
+<td>Asigna un mapa a las submallas de un modelo cargado cuyo material
+(nombre del glTF) empieza por <code>material</code> (sin distinguir
+mayúsculas; “” = todas): tipo 1 normal, 2 metálico, 3 rugosidad, 4
+altura (relieve por paralaje; con <code>textura</code> 0 se saca del
+brillo de su color). Llamar antes de <code>G3D_MODEL_SPAWN</code>.
+Devuelve cuántas submallas cambió.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_MODEL_SET_MATERIAL_PARALLAX</code></td>
+<td>(modelo I, material S, profundidad F)→I</td>
+<td>Profundidad del relieve de esas submallas (0 = sin relieve). Antes
+de <code>G3D_MODEL_SPAWN</code>.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_MODEL_SUBMESH_MATERIAL</code></td>
+<td>(modelo I, submalla I)→S</td>
+<td>Nombre del material de esa submalla.</td>
+</tr>
+<tr class="odd">
 <td><code>G3D_MODEL_SUBMESH_LOD</code></td>
 <td><code>III</code>→I</td>
 <td>Fija/consulta el LOD de una submalla.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_MODEL_SUBMESH_CX/CY/CZ</code></td>
 <td><code>II</code>→F</td>
 <td>Centro (x/y/z) de la AABB de la submalla <code>i</code>.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_MODEL_SUBMESH_HX/HY/HZ</code></td>
 <td><code>II</code>→F</td>
 <td>Semiejes (x/y/z) de la AABB de la submalla <code>i</code>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_MODEL_HEIGHT</code></td>
 <td><code>I</code>→F</td>
 <td>Altura del modelo (extensión en Y del bind‑pose).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_MODEL_SIZE</code></td>
 <td><code>I</code>→F</td>
 <td>Tamaño (diagonal/extensión) del modelo.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_MODEL_ORIENT</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Reorienta el modelo (corrige ejes al importar).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_MODEL_SPAWN</code></td>
 <td><code>IIFFFFF</code>→I</td>
 <td><strong>Instancia un modelo entero</strong> en
@@ -1272,20 +1447,25 @@ entidad por submalla con materiales PBR automáticos.
 <code>height&gt;0</code> escala a esa altura; <code>roty</code> en
 grados. Devuelve la entidad raíz.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_MODEL_SET_GPU_SKIN</code></td>
 <td><code>II</code>→I</td>
 <td>Activa <em>skinning</em> en GPU para el modelo.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_LOAD_TEXTURE</code></td>
 <td><code>S</code>→I</td>
 <td>Carga una textura suelta desde fichero; devuelve id.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="65-animación-esqueletal">6.5 Animación esqueletal</h3>
+<h3 id="animación-esqueletal">6.5 Animación esqueletal</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1331,13 +1511,18 @@ grados. Devuelve la entidad raíz.</td>
 <tr class="odd">
 <td><code>G3D_MODEL_LOCK_ROOT</code></td>
 <td><code>II</code>→I</td>
-<td>Bloquea la traslación del hueso raíz (anima &quot;en el sitio&quot;; la física
+<td>Bloquea la traslación del hueso raíz (anima “en el sitio”; la física
 mueve al personaje).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="66-materiales">6.6 Materiales</h3>
+<h3 id="materiales">6.6 Materiales</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1376,12 +1561,28 @@ mueve al personaje).</td>
 <td><code>G3D_MATERIAL_SET_MAP</code></td>
 <td><code>III</code>→I</td>
 <td>Asigna mapa PBR <code>(material, tipo, texture)</code> — 1 normal, 2
-metallic, 3 roughness.</td>
+metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con
+profundidad 0.04 si no se había fijado).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_MATERIAL_SET_PARALLAX</code></td>
+<td><code>IF</code>→I</td>
+<td>Relieve por <em>parallax occlusion mapping</em>
+<code>(material, profundidad)</code>: profundidad en unidades de UV
+(0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con
+autosombra del sol dentro del relieve; si el material no tiene mapa de
+normales, la normal se saca de la altura. Se apaga solo con la distancia
+(mip). Coste: ~2 ms a 720p si cubre toda la pantalla.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="67-luces">6.7 Luces</h3>
+<h3 id="luces">6.7 Luces</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1391,61 +1592,79 @@ metallic, 3 roughness.</td>
 </thead>
 <tbody>
 <tr class="odd">
+<td><code>G3D_LIGHT_DESTROY</code></td>
+<td><code>I</code></td>
+<td>Destruye una luz; <code>ALL_LIGHT</code> (0) las destruye
+todas.</td>
+</tr>
+<tr class="even">
 <td><code>G3D_LIGHT_CREATE</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Crea luz <code>(tipo, r, g, b)</code>; tipo 0 direccional, 1 punto,
-2 foco.</td>
+2 foco. Devuelve su id (desde 1), o -1 si no se pudo.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_LIGHT_SET_POSITION</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Posición (punto/foco).</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_LIGHT_SET_DIRECTION</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Dirección (direccional/foco).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_LIGHT_SET_INTENSITY</code></td>
 <td><code>IF</code>→I</td>
 <td>Intensidad.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_LIGHT_SET_COLOR</code></td>
 <td><code>IFFF</code>→I</td>
 <td>Color RGB.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_LIGHT_SET_RANGE</code></td>
 <td><code>IF</code>→I</td>
 <td>Rango (punto/foco).</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_LIGHT_SET_CONE</code></td>
 <td><code>IF</code>→I</td>
 <td>Ángulo del cono (foco).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_LIGHT_ENABLE_SHADOW</code></td>
 <td><code>II</code>→I</td>
 <td>Activa sombras para esa luz.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_LIGHT_SET_SHADOW_QUALITY</code></td>
 <td><code>II</code>→I</td>
 <td>Resolución del shadow map (1024/2048/4096).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_SUN</code></td>
 <td><code>F</code>→I</td>
 <td>Ajusta el sol (elevación/parámetro global de luz solar).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="68-entorno-y-configuración-de-render">6.8 Entorno y
-configuración de render</h3>
+<p>Hasta 1024 luces por juego. Las de punto y foco se reparten cada
+fotograma en una rejilla de celdas (16×9 en pantalla × 24 cortes de
+profundidad, <em>clustered lighting</em>): cada píxel solo evalúa las
+luces que le tocan, sin el antiguo límite de 16 luces por objeto. Medido
+a 1080p con 1000 luces pequeñas: GL 409→750 fps.
+<code>G3D_CLUSTERS=0</code> (variable de entorno) vuelve al método
+antiguo; <code>G3D_CLUSTERS_DEBUG=1</code> imprime estadísticas.</p>
+<h3 id="entorno-y-configuración-de-render">6.8 Entorno y configuración
+de render</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1470,106 +1689,285 @@ configuración de render</h3>
 <td>Niebla <code>(on, r, g, b, inicio, fin)</code>.</td>
 </tr>
 <tr class="even">
+<td><code>G3D_WEATHER_SET</code></td>
+<td><code>IF</code>→I</td>
+<td><strong>Clima</strong>: <code>(tipo, intensidad)</code>. tipo 0 =
+nada, 1 = nieve, 2 = lluvia; intensidad 0..1 (cuántas partículas se ven:
+sube y baja poco a poco para entrar y salir de una zona). Las partículas
+las calcula la GPU alrededor de la cámara (no hay que emitirlas) y las
+paredes las tapan.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WEATHER_WIND</code></td>
+<td><code>FF</code>→I</td>
+<td>Viento horizontal <code>(x, z)</code> en m/s: los copos derivan; la
+lluvia, un poco.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WEATHER_STYLE</code></td>
+<td><code>FFFFFF</code>→I</td>
+<td><code>(tamaño, velocidad_caída, r, g, b, lado_caja)</code>:
+multiplicadores (1 = normal), color y lado en m de la caja que sigue a
+la cámara (50 por defecto). Sin llamarla: nieve blanca y lluvia
+azulada.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WEATHER_COVER</code></td>
+<td><code>FFF</code>→F</td>
+<td><code>(x, y, z)</code>: 0..1, cuánto está a cubierto ese punto
+(túnel, techo, puente, cueva). Bajo techo el motor ya no dibuja gotas ni
+moja el suelo; sirve para que el juego tampoco salpique allí. Solo se
+sabe cerca de la cámara (unos 90 m) y mientras llueve, nieva o el suelo
+está mojado (si no, 0). Necesita el nivel en Jolt.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WEATHER_SHELTER</code></td>
+<td><code>""</code>→F</td>
+<td>0..1: cuánto está a cubierto la cámara (media de unos 6 m alrededor,
+cambia poco a poco al entrar en un túnel): para bajar el sonido de la
+lluvia.</td>
+</tr>
+<tr class="odd">
 <td><code>G3D_SET_WIREFRAME_MODE</code></td>
 <td><code>I</code>→I</td>
 <td>Modo alambre on/off.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_SHADOWS</code></td>
 <td><code>I</code>→I</td>
 <td>Sombras globales on/off.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_HDR</code></td>
 <td><code>I</code>→I</td>
 <td>Render HDR on/off.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_TONEMAP</code></td>
 <td><code>I</code>→I</td>
-<td>Tonemapping on/off.</td>
+<td>Curva de tonos: 0 = recorte (por omisión), 1 = ACES, 2 = AgX (luces
+que se desaturan con naturalidad, como Blender), 3 = Khronos PBR Neutral
+(respeta los colores de las texturas y solo comprime las luces).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_AUTO_EXPOSURE</code></td>
+<td>(on I, compensación F, velocidad F)→I</td>
+<td>Exposición automática, como el ojo o una cámara: mide la luz (con
+más peso en el centro) y se adapta poco a poco; a la luz se adapta el
+doble de rápido que a la oscuridad. <code>compensación</code> en pasos
+(+1 = el doble de claro); <code>velocidad</code> en 1/s (0 = 1.5). Con
+ella encendida, <code>G3D_SET_EXPOSURE</code> queda compensada: para
+aclarar u oscurecer se usa <code>compensación</code>.</td>
 </tr>
 <tr class="even">
+<td><code>G3D_SET_EXPOSURE_RANGE</code></td>
+<td>(mín F, máx F)→I</td>
+<td>Cuánto puede corregir la exposición automática, en pasos (por
+omisión −4..+4).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_GRADING</code></td>
+<td>(temperatura F, tinte F, contraste F, saturación F)→I</td>
+<td>Gradación de color: temperatura −1..1 (+ = cálido), tinte −1..1 (+ =
+magenta), contraste y saturación (1 = sin cambio, 0 de saturación =
+blanco y negro).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_SET_LENS</code></td>
+<td>(viñeta F, grano F, aberración F)→I</td>
+<td>Efectos de lente, 0..1 cada uno (0 = apagado). La aberración
+cromática es la más cara (~0,4 ms a 1440p).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_LUT</code></td>
+<td>(ruta S, fuerza F)→I</td>
+<td>Tabla de color 3D: PNG en tira (N·N × N, el formato de Unity/Unreal;
+también vertical) o <code>.cube</code> (DaVinci Resolve, Photoshop,
+Premiere…). <code>fuerza</code> 0..1 mezcla con la imagen original. Ruta
+<code>""</code> la quita. Devuelve 1 si se cargó.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_SET_DOF</code></td>
+<td>(on I, foco F, apertura F, desenfoque máx F)→I</td>
+<td>Profundidad de campo con bokeh: <code>foco</code> en metros (≤ 0 =
+automático: enfoca lo más cercano del centro de la imagen y se adapta en
+~¼ s), <code>apertura</code> = cuánto se desenfoca lo que no está a esa
+distancia (1 = suave, 2 = fuerte), <code>desenfoque máx</code> en
+píxeles a 1080p (por omisión 12). Primer plano y fondo se desenfocan por
+separado, sin bordes duros. ~0,2 ms a 1440p.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_MOTION_BLUR</code></td>
+<td>(on I, fuerza F)→I</td>
+<td>Desenfoque de movimiento de cámara y de cada objeto (personajes
+animados incluidos, con su propio vector). <code>fuerza</code> = parte
+del movimiento de un fotograma a 60 fps (0.5 = obturador de 180°, el del
+cine); no depende de los fps reales. Funciona con o sin TAA/FSR3. ~0,3
+ms a 1440p.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_SET_VOLUMETRIC_FOG</code></td>
+<td>(on I, densidad F, altura F, caída F, anisotropía F)→I</td>
+<td>Niebla volumétrica con haces de luz: el sol (con sus sombras), las
+luces de punto/foco y el ambiente iluminan la niebla.
+<code>densidad</code> por metro (0.005–0.03), la niebla se va aclarando
+por encima de <code>altura</code> según <code>caída</code> (0 =
+uniforme), <code>anisotropía</code> −1..1 (0.6 = brilla mirando hacia la
+luz). Media resolución con acumulación temporal. ~1 ms a 1080p.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_VOLUMETRIC_FOG_DISTANCE</code></td>
+<td><code>F</code>→I</td>
+<td>Distancia máxima que recorre la niebla (por omisión 120 m).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_SET_VOLUMETRIC_FOG_LIGHT</code></td>
+<td>(sol F, luces F, ambiente F)→I</td>
+<td>Multiplicadores de cuánto aporta cada fuente a la niebla (por
+omisión 1, 1, 1).</td>
+</tr>
+<tr class="odd">
 <td><code>G3D_SET_EXPOSURE</code></td>
 <td><code>F</code>→I</td>
 <td>Exposición HDR.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_BLOOM</code></td>
 <td><code>IFF</code>→I</td>
 <td>Bloom <code>(on, umbral, intensidad)</code>.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_SSAO</code></td>
 <td><code>IFF</code>→I</td>
 <td>Oclusión ambiental en pantalla
 <code>(on, radio, intensidad)</code>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_IBL</code></td>
 <td><code>IF</code>→I</td>
 <td>Image Based Lighting <code>(on, intensidad)</code>.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_IBL_REFRESH</code></td>
 <td>(—)→I</td>
 <td>Fuerza recomputar el IBL desde el cielo actual.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_OCCLUSION</code></td>
 <td><code>I</code>→I</td>
 <td>Occlusion culling por hardware on/off.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_SMAA</code></td>
 <td><code>I</code>→I</td>
 <td>Antialias SMAA on/off.</td>
 </tr>
+<tr class="even">
+<td><code>G3D_SET_TAA</code></td>
+<td><code>I</code>→I</td>
+<td>Antialias temporal on/off (requiere HDR). Desplaza la cámara una
+fracción de píxel por fotograma y acumula; quita dientes y parpadeo de
+detalles finos. Lo que se mueve por su cuenta (entidades, piezas
+animadas, personajes con piel por GPU) lleva su propio vector de
+movimiento. Variable de entorno <code>G3D_TAA=0/1</code> lo fuerza;
+<code>G3D_TAA_VEL=0</code> quita los vectores por objeto (para
+comparar).</td>
+</tr>
 <tr class="odd">
+<td><code>G3D_TAA_BLEND</code></td>
+<td><code>F</code>→I</td>
+<td>Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más
+estable, más = responde antes.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_TAA_RESET</code></td>
+<td>(—)→I</td>
+<td>Olvida el historial del TAA: llamarlo en cortes de cámara o cambios
+de escena.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_FSR3</code></td>
+<td>(on I, scale F, sharpness F)→I</td>
+<td>Reescalado temporal AMD FSR 3.1 (MIT, todas las GPU): dibuja a
+<code>scale</code> de la resolución (0.5 rendimiento, 0.59 equilibrado,
+0.67 calidad, 1.0 solo antialias) y reconstruye a resolución completa
+con vectores de movimiento por objeto. Sustituye al TAA, al SMAA y a
+FSR1 mientras está activo. <code>sharpness</code> 0..1 = afilado RCAS (0
+= sin afilado). Necesita HDR y cómputo (GL 4.3 / Vulkan).
+<code>G3D_TAA_RESET</code> también reinicia su historial. Variables de
+entorno: <code>G3D_FSR3=1</code>, <code>G3D_FSR3_SCALE</code>.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_SET_DLSS</code></td>
+<td>(on I, calidad I)→I</td>
+<td>NVIDIA DLSS (reescalado temporal por IA): <code>calidad</code> 0 =
+DLAA (resolución nativa, solo antialias), 1 = calidad (67 %), 2 =
+equilibrado (58 %), 3 = rendimiento (50 %), 4 = ultra rendimiento (33
+%). Sustituye al TAA y a FSR. Necesita Vulkan, GPU NVIDIA RTX y el
+complemento <code>libg3d_dlss.so</code> junto al módulo (se compila
+aparte solo si está el SDK de NVIDIA en <code>vendor/dlss_sdk</code>,
+ver <code>dlss/dlss.cmake</code>; el SDK tiene licencia propia y no va
+en el repositorio). Si no lo hay, pone FSR 3.1 con una escala parecida.
+Devuelve 1 = DLSS, 2 = FSR 3.1 en su lugar, 0 = apagado. RTX 2070 SUPER,
+1080p: ~2,5 ms (modelo transformer) o ~1,4 ms (ligero).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_SET_DLSS_MODEL</code></td>
+<td><code>I</code>→I</td>
+<td>Red de DLSS: 0 = la que elige NVIDIA (transformer en calidad/DLAA),
+1 = ligera (CNN, ~la mitad de coste en RTX 20/30), 2 = transformer (más
+nítida).</td>
+</tr>
+<tr class="even">
 <td><code>G3D_SET_FSR</code></td>
 <td><code>IFF</code>→I</td>
 <td>FSR 1 <code>(on, escala_de_render, nitidez)</code> — reescalado
 espacial (escala &lt; 1 = renderiza a menos y sube).</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_FSR_HEIGHT</code></td>
 <td><code>IIF</code>→I</td>
 <td>Configura FSR por altura de render.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_LOD</code></td>
 <td><code>F</code>→I</td>
 <td>Distancia base de LOD.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_CULLING</code></td>
 <td><code>I</code>→I</td>
 <td>Frustum culling on/off.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_SET_BACKFACE_CULL</code></td>
 <td><code>I</code>→I</td>
 <td>Descarte de caras traseras on/off.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_SET_UNDERWATER</code></td>
 <td><code>IFFFF</code>→I</td>
 <td>Efecto submarino <code>(on, r, g, b, densidad)</code>.</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>G3D_RENDER_WIDTH</code></td>
 <td>(—)→I</td>
 <td>Ancho del render actual.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>G3D_RENDER_HEIGHT</code></td>
 <td>(—)→I</td>
 <td>Alto del render actual.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="69-cielo">6.9 Cielo</h3>
+<h3 id="cielo">6.9 Cielo</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1605,9 +2003,13 @@ espacial (escala &lt; 1 = renderiza a menos y sube).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="610-agua-superficie-y-océano">6.10 Agua (superficie y
-océano)</h3>
+<h3 id="agua-superficie-y-océano">6.10 Agua (superficie y océano)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1623,67 +2025,43 @@ océano)</h3>
 <code>(nivel, tamaño, resolución)</code>.</td>
 </tr>
 <tr class="even">
-<td><code>G3D_WATER_SET_WAVES</code></td>
-<td><code>FFF</code>→I</td>
-<td>Parámetros de olas
-<code>(amplitud, frecuencia, velocidad)</code>.</td>
+<td><code>G3D_WATER_SET_CURL</code></td>
+<td><code>F</code></td>
+<td>Rompiente con rulo y masa de agua donde cae (<code>amount</code>
+&gt; 0 lo activa, 0 lo apaga). Necesita rompiente activa
+(<code>G3D_WATER_SET_SURF</code> y
+<code>G3D_WATER_SET_SURF_WAVE</code>).</td>
 </tr>
 <tr class="odd">
-<td><code>G3D_WATER_SET_COLOR</code></td>
-<td><code>FFFFFF</code>→I</td>
-<td>Color del agua (poco/mucho fondo).</td>
+<td><code>G3D_WATER_SURF_HEIGHT</code></td>
+<td><code>FF</code>→F</td>
+<td>Altura de la rompiente de playa sobre el nivel del mar en
+<code>(x, z)</code>, en este instante (la misma ola que se dibuja, sin
+el labio).</td>
 </tr>
 <tr class="even">
-<td><code>G3D_WATER_SET_ENABLED</code></td>
-<td><code>I</code>→I</td>
-<td>Activa/desactiva el agua.</td>
-</tr>
-<tr class="odd">
-<td><code>G3D_WATER_SET_TEXTURE</code></td>
-<td><code>I</code>→I</td>
-<td>Textura del agua.</td>
-</tr>
-<tr class="even">
-<td><code>G3D_WATER_SET_REFLECTION</code></td>
-<td><code>IF</code>→I</td>
-<td>Reflexión planar <code>(on, intensidad)</code>.</td>
-</tr>
-<tr class="odd">
-<td><code>G3D_WATER_SET_REFLECTION_FLIP</code></td>
-<td><code>I</code>→I</td>
-<td>Invierte la reflexión.</td>
-</tr>
-<tr class="even">
-<td><code>G3D_WATER_SET_SSR</code></td>
-<td><code>IF</code>→I</td>
-<td>Reflexiones en espacio de pantalla
-<code>(on, intensidad)</code>.</td>
-</tr>
-<tr class="odd">
-<td><code>G3D_WATER_SET_OCEAN</code></td>
-<td><code>FFF</code>→I</td>
-<td>Modo océano <code>(dir_x, dir_z, amplitud_marejada)</code> —
-marejada + rompiente (0 = off).</td>
-</tr>
-<tr class="even">
-<td><code>G3D_WATER_SET_TESSELLATION</code></td>
-<td><code>I</code>→I</td>
-<td>Teselación de la malla de agua.</td>
-</tr>
-<tr class="odd">
-<td><code>G3D_WATER_RIPPLE</code></td>
-<td><code>FFF</code>→I</td>
-<td>Genera una onda en <code>(x, z, fuerza)</code>.</td>
-</tr>
-<tr class="even">
-<td><code>G3D_WATER_SPLASH</code></td>
-<td><code>FFFF</code>→I</td>
-<td>Salpicadura <code>(x, y, z, fuerza)</code>.</td>
+<td><code>G3D_WATER_DESTROY</code></td>
+<td>`<code>→I | Elimina toda el agua, incluido el campo calculado sobre el terreno. Después,</code>G3D_WATER_CREATE<code>la crea desde cero sobre el terreno actual. | |</code>G3D_WATER_SET_WAVES<code>|</code>FFF<code>→I | Parámetros de olas</code>(amplitud,
+frecuencia,
+velocidad)<code>. | |</code>G3D_WATER_SET_COLOR<code>|</code>FFFFFF<code>→I | Color del agua (poco/mucho fondo). | |</code>G3D_WATER_SET_ENABLED<code>|</code>I<code>→I | Activa/desactiva el agua. | |</code>G3D_WATER_SET_TEXTURE<code>|</code>I<code>→I | Textura del agua. | |</code>G3D_WATER_SET_REFLECTION<code>|</code>IF<code>→I | Reflexión planar</code>(on,
+intensidad)<code>. | |</code>G3D_WATER_SET_REFLECTION_FLIP<code>|</code>I<code>→I | Invierte la reflexión. | |</code>G3D_WATER_SET_SSR<code>|</code>IF<code>→I | Reflexiones en espacio de pantalla</code>(on,
+intensidad)<code>. | |</code>G3D_WATER_SET_OCEAN<code>|</code>FFF<code>→I | Modo océano</code>(dir_x,
+dir_z,
+amplitud_marejada)<code>— marejada + rompiente (0 = off). | |</code>G3D_WATER_SET_TESSELLATION<code>|</code>I<code>→I | Teselación de la malla de agua. | |</code>G3D_WATER_RIPPLE<code>|</code>FFF<code>→I | Genera una onda en</code>(x,
+z,
+fuerza)<code>. | |</code>G3D_WATER_SPLASH<code>|</code>FFFF<code>→I | Salpicadura</code>(x,
+y, z, fuerza)`.</td>
+<td></td>
 </tr>
 </tbody>
 </table>
-<h3 id="611-ríos-y-cascadas-flow">6.11 Ríos y cascadas (flow)</h3>
+<h3 id="ríos-y-cascadas-flow">6.11 Ríos y cascadas (flow)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1727,8 +2105,13 @@ vertical = cascada, inclinada = río.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="612-fuego-y-partículas">6.12 Fuego y partículas</h3>
+<h3 id="fuego-y-partículas">6.12 Fuego y partículas</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1771,8 +2154,13 @@ cálida.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="613-espejos">6.13 Espejos</h3>
+<h3 id="espejos">6.13 Espejos</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1809,9 +2197,14 @@ cálida.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="614-colisión-simple-y-raycast-libmod_3d_collidec">6.14 Colisión
+<h3 id="colisión-simple-y-raycast-libmod_3d_collide.c">6.14 Colisión
 simple y raycast (<code>libmod_3d_collide.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1864,10 +2257,16 @@ resultado en <code>G3D_COLLIDE_X/Z</code>.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="615-character-controller-y-física-cinemática-libmod_3d_physicsc--jolt">6.15
+<h3
+id="character-controller-y-física-cinemática-libmod_3d_physics.c-jolt">6.15
 Character controller y física cinemática
 (<code>libmod_3d_physics.c</code> / Jolt)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -1948,8 +2347,13 @@ escalones).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="616-rigid-bodies-jolt">6.16 Rigid bodies (Jolt)</h3>
+<h3 id="rigid-bodies-jolt">6.16 Rigid bodies (Jolt)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2067,8 +2471,13 @@ escalones).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="617-vehículos">6.17 Vehículos</h3>
+<h3 id="vehículos">6.17 Vehículos</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2120,9 +2529,14 @@ escalones).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="618-instancing-y-scatter-libmod_3d_instancec">6.18 Instancing y
+<h3 id="instancing-y-scatter-libmod_3d_instance.c">6.18 Instancing y
 <em>scatter</em> (<code>libmod_3d_instance.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2190,9 +2604,14 @@ escalones).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="619-mundos-grandes-rebase-y-streaming">6.19 Mundos grandes:
-rebase y streaming</h3>
+<h3 id="mundos-grandes-rebase-y-streaming">6.19 Mundos grandes: rebase y
+streaming</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2244,10 +2663,15 @@ tiles que entran/salen.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="620-generación-procedural-de-terreno-libmod_3d_worldgenc">6.20
+<h3 id="generación-procedural-de-terreno-libmod_3d_worldgen.c">6.20
 Generación procedural de terreno
 (<code>libmod_3d_worldgen.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2292,10 +2716,15 @@ profundo).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="621-escenas-scene-y-consultas-de-mundo-libmod_3d_scenefilec">6.21
+<h3 id="escenas-.scene-y-consultas-de-mundo-libmod_3d_scenefile.c">6.21
 Escenas <code>.scene</code> y consultas de mundo
 (<code>libmod_3d_scenefile.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2347,9 +2776,14 @@ luces, vegetación, modelos, prefabs).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="622-terreno-vóxel-libmod_3d_voxterrainc">6.22 Terreno vóxel
+<h3 id="terreno-vóxel-libmod_3d_voxterrain.c">6.22 Terreno vóxel
 (<code>libmod_3d_voxterrain.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2391,9 +2825,14 @@ luces, vegetación, modelos, prefabs).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="623-picking-libmod_3d_pickc">6.23 Picking
+<h3 id="picking-libmod_3d_pick.c">6.23 Picking
 (<code>libmod_3d_pick.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2416,10 +2855,16 @@ luces, vegetación, modelos, prefabs).</td>
 </tr>
 </tbody>
 </table>
-<h3 id="624-primitivas-y-edición-de-terreno-libmod_3d_primitivesc--terrainc">6.24
+<h3
+id="primitivas-y-edición-de-terreno-libmod_3d_primitives.c-terrain.c">6.24
 Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 <code>terrain.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2484,9 +2929,14 @@ Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 </tr>
 </tbody>
 </table>
-<h3 id="625-pintura-de-terreno-libmod_3d_paintc">6.25 Pintura de terreno
+<h3 id="pintura-de-terreno-libmod_3d_paint.c">6.25 Pintura de terreno
 (<code>libmod_3d_paint.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2523,9 +2973,14 @@ Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 </tr>
 </tbody>
 </table>
-<h3 id="626-prefabs-libmod_3d_prefabc">6.26 Prefabs
+<h3 id="prefabs-libmod_3d_prefab.c">6.26 Prefabs
 (<code>libmod_3d_prefab.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2572,9 +3027,14 @@ Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 </tr>
 </tbody>
 </table>
-<h3 id="627-tela-libmod_3d_clothc">6.27 Tela
+<h3 id="tela-libmod_3d_cloth.c">6.27 Tela
 (<code>libmod_3d_cloth.c</code>)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2620,8 +3080,13 @@ Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 </tr>
 </tbody>
 </table>
-<h3 id="628-ratón-captura-relativa">6.28 Ratón (captura relativa)</h3>
+<h3 id="ratón-captura-relativa">6.28 Ratón (captura relativa)</h3>
 <table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
 <thead>
 <tr class="header">
 <th>Función</th>
@@ -2652,10 +3117,833 @@ Primitivas y edición de terreno (<code>libmod_3d_primitives.c</code> /
 </tr>
 </tbody>
 </table>
+<h3 id="calcas-libmod_3d_decal.c">6.29 Calcas
+(<code>libmod_3d_decal.c</code>)</h3>
+<p>Marcas sobre lo ya dibujado (huellas de ruedas, pisadas, manchas): un
+anillo de 4096 calcas que se dibuja en <strong>una sola
+llamada</strong>, con mezcla multiplicativa (oscurece o tiñe el suelo),
+desvanecido en la GPU y niebla.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_DECAL_ADD</code></td>
+<td><code>FFFFFFFFFFFF</code>→I</td>
+<td><code>(x, y, z, pitch, yaw, ancho, largo, r, g, b, alfa, vida)</code>;
+ángulos en grados, <code>vida</code> en segundos (0 = para siempre). La
+mitad final de su vida se desvanece. Al llenarse el anillo pisa la más
+vieja.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_DECAL_CLEAR</code></td>
+<td>(—)→I</td>
+<td>Quita todas.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_DECAL_COUNT</code></td>
+<td>(—)→I</td>
+<td>Calcas visibles ahora.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="navegación-de-la-ia-libmod_3d_nav.cpp-recastdetour">6.30
+Navegación de la IA (<code>libmod_3d_nav.cpp</code>, Recast/Detour)</h3>
+<p>Malla de navegación por baldosas construida <strong>sola a partir del
+mundo de colisión</strong>: el relieve de la escena
+(<code>G3D_SET_TERRAIN_COLLIDER</code> / <code>.scene</code>), los
+cuerpos estáticos de Jolt (<code>G3D_COLLIDER_ADD_MESH/MODEL</code>,
+carreteras) y las cajas de <code>G3D_COLLIDER_ADD_BOX</code>. Lo que es
+suelo para la física es suelo para la IA. La construcción reparte las
+baldosas entre los hilos de la CPU (el mapa de GTA3 entero, 1,4 millones
+de triángulos: 0,7 s); se puede guardar y cargar ya hecha (el mismo
+mapa: 13 ms).</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_NAV_BUILD</code></td>
+<td><code>FFFFF</code>→I</td>
+<td><code>(radio, altura, escalón, pendiente_grados, celda)</code> del
+agente tipo; <code>celda</code> 0 = radio/2. Devuelve los polígonos (‑1
+si no hay geometría). Borra los agentes.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_SET_SOURCES</code></td>
+<td><code>I</code>→I</td>
+<td>Qué geometría usa: suma de 1 relieve, 2 Jolt estático, 4 cajas (por
+omisión 7).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_REBUILD_AREA</code></td>
+<td><code>FFFF</code>→I</td>
+<td>Rehace solo las baldosas del rectángulo
+<code>(minx, minz, maxx, maxz)</code> con la geometría de ahora (una
+puerta, un puente que cae).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_SAVE</code> / <code>G3D_NAV_LOAD</code></td>
+<td><code>S</code>→I</td>
+<td>Guarda/carga la malla (para no construirla al jugar, p. ej. en
+consolas).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_CLEAR</code> / <code>G3D_NAV_READY</code></td>
+<td>(—)→I</td>
+<td>Borra la malla / 1 si hay malla.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_PATH</code></td>
+<td><code>FFFFFF</code>→I</td>
+<td>Camino de <code>(sx,sy,sz)</code> a <code>(ex,ey,ez)</code>: número
+de puntos de giro (0 = no hay).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_PATH_X/Y/Z</code></td>
+<td><code>I</code>→F</td>
+<td>Punto <code>i</code> del último camino.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_PATH_PARTIAL</code></td>
+<td>(—)→I</td>
+<td>1 si el destino no se alcanza y el camino acaba en lo más
+cercano.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_NEAREST</code></td>
+<td><code>FFF</code>→I</td>
+<td>Punto de la malla más cercano (resultado en
+<code>G3D_NAV_POINT_X/Y/Z</code>).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_RANDOM</code> / <code>G3D_NAV_RANDOM_NEAR</code></td>
+<td>(—) / <code>FFFF</code>→I</td>
+<td>Punto transitable al azar (en toda la malla / a menos de un radio).
+Para patrullas y deambular.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_RAYCAST</code></td>
+<td><code>FFFFFF</code>→I</td>
+<td>1 si se puede ir en línea recta por el suelo; si no, el corte queda
+en <code>G3D_NAV_POINT_*</code>.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_POINT_X/Y/Z</code></td>
+<td>(—)→F</td>
+<td>Resultado de <code>NEAREST</code>, <code>RANDOM*</code> y
+<code>RAYCAST</code>.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_AGENT_ADD</code></td>
+<td><code>FFFFFF</code>→I</td>
+<td>Agente <code>(x, y, z, radio, altura, velocidad)</code>; se coloca
+en la malla. Hasta 256.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_AGENT_TARGET</code></td>
+<td><code>IFFF</code>→I</td>
+<td>Destino: el agente va solo, esquivando a los demás y anticipando las
+curvas.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_AGENT_STOP</code> / <code>_REMOVE</code></td>
+<td><code>I</code>→I</td>
+<td>Parar / quitar.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_AGENT_TELEPORT</code></td>
+<td><code>IFFF</code>→I</td>
+<td>Mover al instante (conserva el destino).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_AGENT_SET_SPEED</code></td>
+<td><code>IF</code>→I</td>
+<td>Velocidad máxima.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_AGENT_X/Y/Z</code>, <code>_VX/VY/VZ</code></td>
+<td><code>I</code>→F</td>
+<td>Posición (ya sobre el suelo) y velocidad: para colocar el modelo y
+elegir su animación.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_AGENT_STATE</code></td>
+<td><code>I</code>→I</td>
+<td>0 parado o sin camino, 1 yendo, 2 ha llegado, ‑1 no existe.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_NAV_UPDATE</code></td>
+<td><code>F</code>→I</td>
+<td>Avanza a todos los agentes <code>dt</code> segundos (una vez por
+fotograma).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_NAV_DEBUG</code></td>
+<td><code>I</code>→I</td>
+<td>Dibuja la malla (bordes oscuros = paredes y precipicios), los
+agentes y el último camino.</td>
+</tr>
+</tbody>
+</table>
+<pre><code>g3d_set_terrain_collider(suelo);            // y/o g3d_collider_add_model(nivel, ...)
+g3d_nav_build(0.5, 2.0, 0.4, 45.0, 0.0);    // una vez al cargar (o g3d_nav_load)
+enemigo = g3d_nav_agent_add(x, y, z, 0.5, 2.0, 5.0);
+LOOP
+    g3d_nav_agent_target(enemigo, jugador_x, jugador_y, jugador_z);
+    g3d_nav_update(1.0 / 60.0);
+    g3d_entity_set_position(modelo, g3d_nav_agent_x(enemigo), g3d_nav_agent_y(enemigo), g3d_nav_agent_z(enemigo));
+    FRAME;
+END</code></pre>
+<h3
+id="abolladuras-deformación-real-de-la-carrocería-libmod_3d_entity.c">6.31
+Abolladuras: deformación real de la carrocería
+(<code>libmod_3d_entity.c</code>)</h3>
+<p>Hunde de verdad los vértices de las piezas de un modelo puesto con
+<code>G3D_MODEL_SPAWN</code> (coches que chocan, chapa golpeada, un
+poste doblado). Cada pieza tocada recibe una <strong>copia
+propia</strong> de su malla: los demás objetos del mismo modelo no
+cambian. Válido en GL y Vulkan (PC, web, PS5); no toca mallas con piel
+ni con animación de nodos.</p>
+<ul>
+<li><strong>Sin grietas ni costuras</strong>: el hundimiento depende
+solo de la posición, así que los vértices duplicados de las costuras de
+UV y de las aristas vivas se mueven igual.</li>
+<li><strong>Normales correctas</strong>: se giran con la inversa
+traspuesta del jacobiano de la deformación (no se promedian caras), así
+que las aristas vivas siguen vivas y el sombreado de la abolladura es
+exacto.</li>
+<li><strong>Chapa fina</strong>: los triángulos grandes de la zona se
+subdividen (≈7 cm) antes de hundir. Sin esto, una chapa de pocos
+triángulos no se dobla y el tapizado de detrás, más fino, la
+atraviesa.</li>
+<li>La zona es un elipsoide algo alargado en la dirección del golpe: lo
+que hay detrás de la chapa se hunde casi lo mismo y no asoma. Los
+pliegues (<code>arrugas</code>) dependen solo de la posición sobre la
+chapa.</li>
+<li>Coste: unos 5–12 ms por coche y golpe (≈100 000 vértices), todo en
+el fotograma del golpe; a la GPU solo se suben los tramos que cambian.
+Con <code>G3D_ENTITY_DENT_PREPARE</code> al cargar, el primer golpe no
+tiene que crear las copias.</li>
+<li><code>G3D_DENT_LOG=1</code> en el entorno escribe el tiempo de cada
+golpe por fases (<code>=2</code>, además, cada pieza).</li>
+</ul>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_ENTITY_DENT</code></td>
+<td><code>ISFFFFFFFFF</code>→I</td>
+<td><code>(raíz, piezas, x, y, z, dx, dy, dz, radio, hondura, arrugas)</code>:
+golpe en el punto <code>(x,y,z)</code> del mundo, hundiendo hacia
+<code>(dx,dy,dz)</code>; <code>radio</code> y <code>hondura</code> en
+metros (la hondura se limita a 0,6·radio); <code>arrugas</code> 0 =
+chapa lisa … 1 = muy arrugada. <code>piezas</code> filtra por el nombre
+del material como <code>G3D_ENTITY_SET_PART_EMISSIVE</code>
+(<code>""</code> todas; <code>"!rueda"</code> todas menos las que
+empiezan por <em>rueda</em>). Devuelve las piezas abolladas.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_ENTITY_DENT_LOCAL</code></td>
+<td><code>ISFFFFFFFFF</code>→I</td>
+<td>Lo mismo con el punto y la dirección en el espacio del propio modelo
+(+Z el morro de un coche, +Y arriba). Sirve aunque esté volcado, y una
+repetición puede volver a aplicar los golpes donde estén los
+objetos.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_ENTITY_DENT_PREPARE</code></td>
+<td><code>IS</code>→I</td>
+<td>Crea ya las copias de las piezas (al cargar): el primer golpe no da
+tirón. Devuelve cuántas.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_ENTITY_DENT_RESET</code></td>
+<td><code>I</code>→I</td>
+<td>Deja el modelo como nuevo (solo se restaura lo que se tocó; las
+copias siguen preparadas).</td>
+</tr>
+</tbody>
+</table>
+<pre><code>// el coche del trafico i recibe un alcance por detras y el del jugador en el morro
+G3D_ENTITY_DENT_LOCAL(coche[i], &quot;!rueda&quot;, 0.0, 0.6, -2.25,  0.0, 0.1, 1.0,  1.1, 0.25, 0.45);
+G3D_ENTITY_DENT_LOCAL(jugador,  &quot;!rueda&quot;, 0.0, 0.55, 2.2,   0.0, 0.1, -1.0, 1.1, 0.25, 0.45);</code></pre>
+<h3
+id="agua-que-se-deforma-estelas-golpes-y-salpicaduras-libmod_3d_water_wake.c-libmod_3d_fx.c">6.32
+Agua que se deforma: estelas, golpes y salpicaduras
+(<code>libmod_3d_water_wake.c</code>, <code>libmod_3d_fx.c</code>)</h3>
+<p>Un campo de olas de alta resolución (por omisión 192 m con celdas de
+0,6 m) que <strong>sigue a un punto</strong> (la lancha del jugador) y
+resuelve la ecuación de ondas en la CPU, en el hilo del render, una vez
+por fotograma y con el reloj de los efectos (la cámara lenta de
+<code>G3D_SET_TIME_SCALE</code> también lo frena). Todo lo que flota
+empuja el agua: un casco hunde una elipse, al avanzar levanta la ola de
+proa y deja la <strong>estela en V</strong>; lo que cae da un golpe (un
+salto, un delfín) y las ondas se propagan, rebotan, se cruzan y se
+amortiguan. El agua del motor lo lee de una textura (unidad 9):</p>
+<ul>
+<li>la superficie <strong>sube y baja de verdad</strong>: con la estela
+activa el agua se dibuja sin teselación, con la rejilla fina de siempre
+y encima una malla propia de la zona (hasta 512 × 512) que encaja sin
+grietas con la de alrededor;</li>
+<li>las normales salen de las olas de la estela (reflejos y brillos se
+doblan con ella) y la <strong>espuma</strong> de donde rompen;</li>
+<li><code>G3D_WATER_WAKE_HEIGHT</code> devuelve la altura en un punto:
+los barcos botan sobre la estela de otro.</li>
+</ul>
+<p>Los bordes del cuadrado son una esponja (las olas no rebotan contra
+el borde) y el centro se mueve por celdas enteras: lo que sale se pierde
+y lo que entra está en calma.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_WATER_WAKE_ENABLE</code></td>
+<td><code>FI</code>→I</td>
+<td><code>(lado_m, celdas)</code>: crea la zona (16…1024 celdas por
+lado); <code>celdas</code> 0 la apaga y libera. Devuelve 1 si quedó
+activa.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WATER_WAKE_CENTER</code></td>
+<td><code>FF</code>→I</td>
+<td><code>(x, z)</code>: el centro de la zona (llamarlo cada fotograma;
+conviene adelantarlo o atrasarlo para ver más estela).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WATER_WAKE_PUSH</code></td>
+<td><code>FFFFFFF</code>→I</td>
+<td><code>(x, z, dx, dz, eslora, manga, hondura)</code>: un casco en el
+agua <strong>este fotograma</strong> (llamarlo en cada uno mientras
+flote), avanzando hacia <code>(dx, dz)</code>. Una lancha: eslora 9,
+manga 2,2, hondura 0,25…0,7 según la velocidad.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WATER_WAKE_IMPULSE</code></td>
+<td><code>FFFF</code>→I</td>
+<td><code>(x, z, radio, fuerza)</code>: golpe; fuerza &gt; 0 hunde el
+agua (algo que cae) y &lt; 0 la levanta (algo que sale).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WATER_WAKE_HEIGHT</code></td>
+<td><code>FF</code>→F</td>
+<td>Altura de las olas de la estela en <code>(x, z)</code> (0 fuera de
+la zona).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WATER_WAKE_FOAM</code></td>
+<td><code>FF</code>→F</td>
+<td>Espuma de la estela en <code>(x, z)</code> (0…1).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WATER_WAKE_SET_STYLE</code></td>
+<td><code>FFF</code>→I</td>
+<td><code>(velocidad, amortiguación, espuma)</code>: velocidad de las
+olas en m/s (7,5), cuánto se amortiguan por segundo (0,3) y cuánta
+espuma dejan (1).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_ENTITY_SET_WAKE</code></td>
+<td><code>IFFF</code>→I</td>
+<td><code>(entidad, eslora, manga, alto)</code>: <strong>estela
+automática</strong>. El motor mira cada fotograma dónde está la entidad
+y, si toca el agua, empuja él solo (proa, estela en V según su
+velocidad, golpe al caer y al salir). <code>alto</code> es cuánto del
+objeto puede estar bajo el agua y seguir contando. Eslora ≤ 0 la quita.
+Activa la zona sola si no lo estaba (160 m) y la centra en la cámara
+salvo que el juego llame a <code>G3D_WATER_WAKE_CENTER</code>. Hasta 128
+entidades.</td>
+</tr>
+</tbody>
+</table>
+<p>Con <code>G3D_ENTITY_SET_WAKE</code> basta marcar una vez cada barco,
+boya o animal: no hace falta llamar a <code>G3D_WATER_WAKE_PUSH</code>
+ni a <code>G3D_WATER_WAKE_IMPULSE</code> cada fotograma (siguen
+disponibles para casos a mano).</p>
+<p><strong>Espuma de contacto</strong>: donde el agua profunda toca un
+objeto (una pared, una roca, un casco, un pilar) aparece una franja de
+espuma de unos 2 m que respira, como el agua que lame la roca. Sale de
+la profundidad de la escena, así que funciona con cualquier malla sin
+configurar nada.</p>
+<p><strong>Crestas del mar abierto</strong>: la espuma de las olas
+(pliegue del espectro FFT y altura de la cresta) se calcula por píxel y
+solo con las olas cortas, no con el mar de fondo: así no salen rombos
+del tamaño de la rejilla ni zonas enteras blancas al pasar una ola
+larga.</p>
+<p><strong>Salpicaduras</strong>: <code>G3D_FX_EMIT</code> tiene el tipo
+<strong>3 = agua</strong> (además de 0 humo, 1 llama y 2 chispas). Con
+la paleta 0 son gotas que caen con la gravedad y el rozamiento del aire;
+con la paleta 1, bruma que flota y se frena. Se ordenan con el humo
+(transparentes).
+<code>(tipo, paleta, x, y, z, vx, vy, vz, vida, tamaño0, tamaño1, alfa, estirado, rvx, rvy, rvz)</code>.</p>
+<pre><code>// cada fotograma: la zona sigue a la lancha y cada casco empuja el agua
+G3D_WATER_WAKE_CENTER(x - sin(rumbo) * 35.0, z - cos(rumbo) * 35.0);
+G3D_WATER_WAKE_PUSH(x, z, sin(rumbo), cos(rumbo), 9.0, 2.2, 0.25 + 0.45 * v / 52.0);
+// (o, una sola vez al crearla: G3D_ENTITY_SET_WAKE(lancha, 9.0, 2.2, 1.2); y el motor hace el resto)
+y = nivel + G3D_WATER_WAKE_HEIGHT(x, z);                   // flota sobre la estela de los demas
+// al caer de un salto: el golpe en el agua y la salpicadura
+G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);
+G3D_FX_EMIT(3, 0, x, y, z, vx, 8.0, vz, 1.2, 0.3, 0.8, 0.9, 0.3, 0.0, 0.0, 0.0);</code></pre>
+<h3
+id="mapas-.wld-div2-doom-duke-nukem-3d-quake-half-life-y-.map-libmod_3d_wld.c-_wad.c-_build.c-_bsp.c">6.33
+Mapas: <code>.wld</code>, DIV2, Doom, Duke Nukem 3D, Quake, Half-Life y
+<code>.map</code> (<code>libmod_3d_wld*.c</code>, <code>_wad.c</code>,
+<code>_build.c</code>, <code>_bsp.c</code>)</h3>
+<p>Cómo usarlas juntas, las unidades de cada juego, el cambio de mapa y
+cómo hacer tus propios mapas: <a href="docs/MAPAS.md">docs/MAPAS.md</a>
+(in English: <a href="docs/MAPS.md">docs/MAPS.md</a>). Solo se carga el
+mapa: los monstruos, armas, objetos y sprites de decoración no se
+crean.</p>
+<p><strong>Cargar</strong></p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_LOAD_WLD</code></td>
+<td><code>SIF</code>→I</td>
+<td>Carga un <code>.wld</code> como modelo estático:
+<code>(fichero, fpg, escala)</code>. Un mapa del modo 8 de DIV2 usa los
+gráficos de un FPG (<code>fpg_load</code>) y <code>escala</code> =
+metros por unidad (0 = 1/40: un personaje de 64 unidades mide 1,6 m). El
+<code>.wld</code> nuevo con capas (varios pisos, rampas) va en metros y
+no usa <code>escala</code>.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_CONVERT</code></td>
+<td><code>SSF</code>→I</td>
+<td>Guarda cualquier <code>.wld</code> en el formato nuevo con capas:
+<code>(origen, destino, escala)</code>. Un mapa de DIV queda en una capa
+y se construye igual (DIV ya no lo abre). 1 si se hizo.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_CHECK</code></td>
+<td><code>SF</code>→I</td>
+<td>Revisa un <code>.wld</code> <code>(fichero, escala)</code>: cada
+problema va al log (paredes que se cruzan, techos que se meten en el
+piso de arriba, huecos entre pisos, banderas fuera de las
+habitaciones…). Devuelve cuántos son errores, -1 si no carga.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_LOAD_WAD</code></td>
+<td><code>SSS</code>→I</td>
+<td>Carga un mapa de Doom como <code>.wld</code> con capas:
+<code>(iwad, pwad, mapa)</code>, p. ej.
+<code>("doom2.wad", "", "MAP01")</code> (los lumps del añadido mandan).
+1 unidad = 1/32 m (escalón 24 unidades:
+<code>G3D_CHAR_SET_TUNING(jugador, 0.76, 50)</code>). Gráficos del WAD
+(texturas con huecos, suelos, cielo), luz de cada sector, puertas a
+mano, puertas/ascensores/suelos por tag (interruptores = paredes
+<code>G3D_WLD_USABLE_SWITCH</code>, líneas pisadas = zonas START),
+teletransportes (zonas a las banderas 1000+), salidas (zonas
+<code>salida</code>), ácido/limo/agua/lava (líquidos). Salidas del
+jugador: banderas 1-4 (y 0), deathmatch 11+; lámparas y antorchas =
+luces y fuegos. Rechaza Hexen y UDMF.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WAD_MAP_COUNT</code> / <code>G3D_WAD_MAP_NAME</code></td>
+<td><code>SS</code>→I / <code>SSI</code>→S</td>
+<td>Cuántos mapas tienen <code>(iwad, pwad)</code> y el nombre del mapa
+<code>i</code> (“” = ninguno).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WAD_CONVERT</code></td>
+<td><code>SSSS</code>→I</td>
+<td>Guarda un mapa de Doom como <code>.wld</code> para el editor:
+<code>(iwad, pwad, mapa, destino)</code>; sus gráficos van como PNG a la
+carpeta <code>&lt;destino sin .wld&gt;_tex</code>. No compartas el
+resultado de un WAD comercial.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_LOAD_BUILD</code></td>
+<td><code>SS</code>→I</td>
+<td>Carga un mapa de Build (Duke Nukem 3D, MAP 7-9) como
+<code>.wld</code> con capas: <code>(datos, mapa)</code>, con
+<code>datos</code> = el GRP (<code>"DUKE3D.GRP"</code>,
+<code>"E1L1"</code>), una carpeta con sus ficheros sueltos o un
+<code>.MAP</code> (mapa = la misma ruta). 1 unidad = 1/320 m en planta
+(alturas 16 veces más finas; ojos a 1,6 m). Cada pared conserva su
+estiramiento y desplazamiento; las pendientes son rampas, los techos con
+parallax se abren al cielo, el sombreado del sector es su luz. Lotags:
+20/22 puertas, 9/25/26 correderas, 16-19 plataformas y ascensores, 1
+agua, 2 bajo el agua, 32767 secreto (zona <code>secreto</code>), 65535
+final (zona <code>salida</code>). Interruptores y activadores por lotag;
+los sectores que se solapan en planta van a capas propias; los
+transportadores aéreos son zonas TELEPORT a las banderas 2000+.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BUILD_MAP_COUNT</code> /
+<code>G3D_BUILD_MAP_NAME</code></td>
+<td><code>S</code>→I / <code>SI</code>→S</td>
+<td>Cuántos mapas tiene <code>datos</code> y el nombre del mapa
+<code>i</code>.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BUILD_CONVERT</code></td>
+<td><code>SSS</code>→I</td>
+<td>Guarda un mapa de Build como <code>.wld</code> para el editor:
+<code>(datos, mapa, destino)</code>; gráficos en PNG
+(<code>tileNNNN.png</code>) en
+<code>&lt;destino sin .wld&gt;_tex</code>.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_LOAD_BSP</code></td>
+<td><code>SS</code>→I</td>
+<td>Carga un mapa de Quake (BSP 29) o Half-Life (30) como modelo:
+<code>(datos, mapa)</code>, con <code>datos</code> = un
+<code>.pak</code> (<code>"pak0.pak"</code>, <code>"e1m1"</code>), una
+carpeta con sus paks, sus <code>.wad</code> y sus
+<code>maps/*.bsp</code> (la carpeta <code>valve</code> de Half-Life,
+<code>"c1a0"</code>) o un <code>.bsp</code> (mapa <code>""</code>).
+Ponlo con <code>G3D_MODEL_SPAWN</code> y hazlo sólido con
+<code>G3D_COLLIDER_ADD_MODEL</code>. Quake: 1/32 m; Half-Life: 1/40 m.
+Colores de Quake de <code>gfx/palette.lmp</code>; las texturas que
+Half-Life no lleva en el mapa salen de los <code>.wad</code> de la
+carpeta. No dibuja el cielo (se ve el del motor), los disparadores, los
+bloques de colisión ni los invisibles de Half-Life; los líquidos van
+aparte.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_LOAD_MAP</code></td>
+<td><code>SS</code>→I</td>
+<td>Carga un <code>.map</code> fuente (J.A.C.K., Hammer, TrenchBroom:
+formato 220 de Valve o el de Quake) como modelo:
+<code>(fichero, wads)</code>, con las texturas de los <code>.wad</code>
+de <code>wads</code> (carpetas o ficheros separados por <code>;</code>;
+<code>""</code> = la carpeta del mapa); una textura que falta sale como
+un cuadriculado de su color. Corta los bloques en caras y quita las
+tapadas (el agua y la colisión no tapan). Valve: 1/40 m, Quake: 1/32.
+Sus entidades como en <code>G3D_LOAD_BSP</code> (el eje de una puerta
+giratoria es su bloque <code>ORIGIN</code>). Haz tus mapas con
+TrenchBroom y cárgalos así.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mapas <code>.wld</code> (también los de DIV2, Doom y
+Duke)</strong></p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_WLD_FLAG_X</code> / <code>_Y</code> / <code>_Z</code></td>
+<td><code>I</code>→F</td>
+<td>Posición de la bandera <code>n</code> del último <code>.wld</code>
+(donde el autor puso cosas: salidas, destinos).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_FLOOR</code> / <code>G3D_WLD_CEIL</code></td>
+<td><code>FF</code>→F</td>
+<td>Altura del suelo / techo en <code>(x, z)</code>, en la primera
+capa.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_FLOOR_AT</code> / <code>G3D_WLD_CEIL_AT</code></td>
+<td><code>FFF</code>→F</td>
+<td>Con varios pisos: en <code>(x, y, z)</code>, el suelo sobre el que
+está el punto (-1000000 si ninguno) y el techo encima (1000000 si está
+abierto).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_TAG_AT</code></td>
+<td><code>FFF</code>→I</td>
+<td>Tag del sector donde está el punto (-1 si ninguno).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_SKY_TEXTURE</code></td>
+<td><code>I</code>→I</td>
+<td>El fondo del último <code>.wld</code> en ese FPG, como textura para
+<code>G3D_SKY_SET_TEXTURE</code> (0 si no hay).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_LIGHTS</code> / <code>G3D_WLD_LIGHT_COUNT</code></td>
+<td><code>FFFF</code>→I / →I</td>
+<td>Luces automáticas en las habitaciones cubiertas:
+<code>(fuerza, r, g, b)</code>; 0 = apagadas, r,g,b 0 = blanco cálido.
+Cuántas hay.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_USE</code></td>
+<td><code>FFFF</code>→I</td>
+<td>Usa lo que se mueve más cerca de <code>(x, y, z)</code> a
+<code>alcance</code> metros (la tecla «usar»): abre o cierra una puerta,
+sube o baja una plataforma, pulsa un interruptor; junto a la puerta de
+un rellano llama a la cabina del ascensor y dentro de ella va al piso
+siguiente. 1 si usó algo.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_USABLE</code></td>
+<td><code>FFFF</code>→I</td>
+<td>Qué haría <code>G3D_WLD_USE</code> ahí, sin hacerlo (para un aviso
+en pantalla): <code>G3D_WLD_USABLE_OPEN</code> / <code>_CLOSE</code>,
+<code>_LIFT</code>, <code>_CALL</code>, <code>_CABIN</code>,
+<code>_SWITCH</code>; 0 nada.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_MOVER_START</code></td>
+<td><code>I</code>→I</td>
+<td>Pone en marcha todo lo que se mueve con ese tag, como un
+interruptor. Cuántos.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_LIFT_CALL</code> / <code>_STOP</code> /
+<code>_STOPS</code> / <code>_FLOOR</code> / <code>_DIR</code> /
+<code>_CALLS</code> / <code>_AT</code></td>
+<td>varias</td>
+<td>Ascensores con cabina: mandar la cabina del tag al piso
+<code>n</code>; en qué parada está (-1 moviéndose); cuántas paradas
+tiene; el piso de su pantalla; si sube (1), baja (-1) o está quieta (0);
+los pisos llamados (bit <code>n</code>); y el tag de la cabina donde
+está un punto (-1 si ninguna), para mostrar su panel.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_OBJECTS</code> /
+<code>G3D_WLD_OBJECTS_CLEAR</code></td>
+<td><code>I</code>→I / →I</td>
+<td>Pone los objetos del último <code>.wld</code> en una escena (modelos
+junto al mapa, sólidos o no; puertas con bisagra, a mano o automáticas;
+luces; fuegos; humo) / los quita.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_OBJECT_COUNT</code> / <code>_FIND</code></td>
+<td>→I / <code>S</code>→I</td>
+<td>Cuántos objetos tiene (zonas incluidas) / el índice del primero con
+ese nombre (-1).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_OBJECT_KIND</code> / <code>_TAG</code> /
+<code>_NAME</code> / <code>_TEXT</code> / <code>_PATH</code></td>
+<td><code>I</code>→I/I/S/S/S</td>
+<td>Del objeto <code>i</code>: su tipo (<code>G3D_WLD_OBJ_MODEL</code>,
+<code>_LIGHT</code>, <code>_FIRE</code>, <code>_SMOKE</code>,
+<code>_ZONE</code>, <code>_DOOR</code>, <code>_SOUND</code>), su tag, su
+nombre, su texto (el mensaje de una zona) y su fichero junto al
+mapa.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_OBJECT_X</code> / <code>_Y</code> / <code>_Z</code> /
+<code>_HANDLE</code></td>
+<td><code>I</code>→F / <code>I</code>→I</td>
+<td>Dónde está el objeto <code>i</code> y lo que
+<code>G3D_WLD_OBJECTS</code> hizo de él (la entidad de un modelo, la
+luz…; -1 nada).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_OBJECT_ACTION</code></td>
+<td><code>I</code>→I</td>
+<td>Qué hace la zona <code>i</code> cuando entra un personaje:
+<code>G3D_WLD_ZONE_START</code> (pone en marcha su tag destino),
+<code>_TELEPORT</code> (lleva a la bandera destino),
+<code>_MESSAGE</code> (el juego muestra su texto); 0 nada.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_ZONE_AT</code></td>
+<td><code>FFF</code>→I</td>
+<td>La zona (caja invisible del mapa) donde está el punto: su índice de
+objeto, -1 ninguna. Su nombre y tag dicen cuál (<code>salida</code>,
+<code>secreto</code>, el nombre de una sala…).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_LIQUID_AT</code> /
+<code>G3D_WLD_LIQUID_SURFACE</code></td>
+<td><code>FFF</code>→I / <code>FFF</code>→F</td>
+<td>El líquido donde está el punto (<code>G3D_WLD_LIQUID_WATER</code>,
+<code>_LAVA</code>, <code>_ACID</code>; 0 ninguno) y la altura de su
+superficie. Los personajes nadan solos en agua y ácido; para hacer daño
+en lava o ácido, pregúntalo.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_SOUND_GAIN</code> / <code>_PAN</code> /
+<code>_ACTIVE</code> / <code>_NEXT</code> / <code>_PLAY</code></td>
+<td>varias</td>
+<td>Sonidos del mapa: lo fuerte que se oye el sonido <code>i</code>
+desde la cámara (distancia, paredes y puertas cerradas entre medias), a
+qué lado está (-1..1), si un bucle debe sonar ahora, el siguiente sonido
+que tocar una vez (-1 si no hay) y pedir uno. El juego los reproduce
+(<code>SOUND_LOAD(G3D_WLD_OBJECT_PATH(i))</code>).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Mapas BSP (Quake, Half-Life, <code>.map</code>)</strong></p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Función</th>
+<th>Firma</th>
+<th>Descripción</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>G3D_BSP_MAP_COUNT</code> / <code>G3D_BSP_MAP_NAME</code></td>
+<td><code>S</code>→I / <code>SI</code>→S</td>
+<td>Cuántos mapas tiene <code>datos</code> y el nombre del mapa
+<code>i</code> (las cajas de objetos <code>b_*</code> no cuentan).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_LIQUIDS</code></td>
+<td>→I</td>
+<td>El modelo de los líquidos del último mapa (agua, limo, lava: no
+sólidos; 0 si no hay).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_SKY_TEXTURE</code></td>
+<td>→I</td>
+<td>Su cielo como textura para el cielo de la escena (Quake; 0 si no
+hay).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_FEET</code></td>
+<td>→F</td>
+<td>De la salida de un jugador (<code>info_player_start</code>) a sus
+pies, en metros: 0,75 en Quake, 0,9 en Half-Life.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_ENTITY_COUNT</code> /
+<code>G3D_BSP_ENTITY_FIND</code></td>
+<td>→I / <code>SI</code>→I</td>
+<td>Sus entidades: cuántas, la siguiente de una clase desde el índice
+<code>desde</code> (<code>("info_player_start", 0)</code>; -1
+ninguna).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_ENTITY_VALUE</code></td>
+<td><code>IS</code>→S</td>
+<td>Una clave de la entidad <code>i</code> (<code>"classname"</code>,
+<code>"targetname"</code>, <code>"message"</code>…; “” si no la
+tiene).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_ENTITY_X</code> / <code>_Y</code> / <code>_Z</code> /
+<code>_YAW</code></td>
+<td><code>I</code>→F</td>
+<td>Su posición en metros (su <code>origin</code>) y su dirección en
+grados del motor.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_LIGHTS</code></td>
+<td><code>F</code>→I</td>
+<td>Sus entidades <code>light</code> como luces del motor, por
+<code>fuerza</code> (0 = apagadas). Cuántas hay.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_MOVERS</code></td>
+<td><code>I</code>→I</td>
+<td>Sus puertas, plataformas y botones en la escena, moviéndose solos
+como en Quake y Half-Life (cuántos): <code>func_door</code> se abre al
+acercarse (las que se tocan, juntas), <code>func_door_secret</code>
+entra y se aparta, <code>func_door_rotating</code> gira hacia el lado
+contrario de quien llega, <code>func_plat</code> sube al pisarla y lleva
+encima, <code>func_button</code> se pulsa tocándolo.
+<code>target</code>/<code>targetname</code> los enlazan con
+<code>trigger_once</code>, <code>_multiple</code>, <code>_relay</code>,
+<code>_counter</code>, <code>_teleport</code>,
+<code>trigger_auto</code>, <code>multi_manager</code> y su
+<code>delay</code>. Nada se cierra encima de un personaje; lo que se
+abre disparando, aquí se abre tocando.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_MOVERS_CLEAR</code></td>
+<td>→I</td>
+<td>Los quita de la escena.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_FIRE</code></td>
+<td><code>S</code>→I</td>
+<td>Activa lo que tenga ese <code>targetname</code>, como un botón.
+Cuántos móviles lo tienen.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_NEXT_MAP</code></td>
+<td>→S</td>
+<td>El mapa al que entró un personaje por un
+<code>trigger_changelevel</code> (<code>""</code> ninguno). Cárgalo con
+<code>G3D_LOAD_BSP</code> y sus móviles, y llama a
+<code>G3D_BSP_ARRIVE</code>. Los disparadores no actúan el primer
+segundo de un mapa.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_ARRIVE</code></td>
+<td><code>I</code>→I</td>
+<td>Coloca al personaje <code>id</code> donde entra en el mapa nuevo: en
+Half-Life, en el mismo sitio respecto al <code>info_landmark</code> de
+los dos mapas (1); 0 si no hay (Quake: ponlo en
+<code>info_player_start</code>).</td>
+</tr>
+</tbody>
+</table>
 <hr />
-<h2 id="apéndice-a--ejemplos-en-test">Apéndice A — Ejemplos en
+<h2 id="apéndice-a-ejemplos-en-test">Apéndice A — Ejemplos en
 <code>TEST/</code></h2>
-<p>Hay ~45 demos <code>.PRG</code> en <a href="TEST/"><code>TEST/</code></a> que ejercitan cada subsistema.
+<p>Hay ~45 demos <code>.PRG</code> en <a
+href="TEST/"><code>TEST/</code></a> que ejercitan cada subsistema.
 Algunas de referencia:</p>
 <ul>
 <li><strong><code>TEST_TR.PRG</code></strong> — nivel nativo de Tomb
@@ -2684,21 +3972,22 @@ reescalado.</li>
 <code>bgdc X.PRG &amp;&amp; bgdi X.dcb</code> desde
 <code>TEST/</code>.</p>
 <hr />
-<h2 id="apéndice-b--resumen-de-cómo-compilar-chuleta">Apéndice B —
+<h2 id="apéndice-b-resumen-de-cómo-compilar-chuleta">Apéndice B —
 Resumen de cómo compilar (chuleta)</h2>
-<div class="sourceCode" id="cb5"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 1) Build completo de BennuGD2 + módulo 3D (desde la raíz del repo)</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2</span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="ex">./build.sh</span> linux                 <span class="co"># salida: build/linux-gnu/bin/ (bgdc, bgdi, libmod_3d.so)</span></span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="co"># 2) Recompilar SOLO el módulo tras tocar C del motor</span></span>
-<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/build/linux-gnu</span>
-<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> mod_3d                      <span class="co"># target CMake = mod_3d  -&gt;  ../../bin/libmod_3d.so</span></span>
-<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a><span class="co"># 3) Compilar y ejecutar una demo</span></span>
-<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/modules/libmod_3d/TEST</span>
-<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a><span class="ex">bgdc</span> TEST_TR.PRG <span class="kw">&amp;&amp;</span> <span class="ex">bgdi</span> TEST_TR.dcb</span>
-<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Físicas: Jolt va ON por defecto (vendored en jolt/). Para el fallback propio:</span></span>
-<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a><span class="co">#   cmake ... -DUSE_JOLT=OFF</span></span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 1) Build completo de BennuGD2 + módulo 3D (desde la raíz del repo)</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="ex">./build.sh</span> linux                 <span class="co"># salida: build/linux-gnu/bin/ (bgdc, bgdi, libmod_3d.so)</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="co"># 2) Recompilar SOLO el módulo tras tocar C del motor</span></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/build/linux-gnu</span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a><span class="fu">make</span> mod_3d                      <span class="co"># target CMake = mod_3d  -&gt;  ../../bin/libmod_3d.so</span></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a><span class="co"># 3) Compilar y ejecutar una demo</span></span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /home/ruben/BennuGD2/modules/libmod_3d/TEST</span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a><span class="ex">bgdc</span> TEST_TR.PRG <span class="kw">&amp;&amp;</span> <span class="ex">bgdi</span> TEST_TR.dcb</span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Físicas: Jolt va ON por defecto (vendored en jolt/). Para el fallback propio:</span></span>
+<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a><span class="co">#   cmake ... -DUSE_JOLT=OFF</span></span></code></pre></div>
 </body>
 </html>

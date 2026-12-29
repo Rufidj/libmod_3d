@@ -19,6 +19,9 @@
 5. [Estructuras de datos principales](#5-estructuras-de-datos-principales)
 6. [Referencia de la API por subsistemas](#6-referencia-de-la-api-por-subsistemas)
 
+Cómo usar los mapas (tus `.wld`, DIV2, Doom, Duke Nukem 3D, Quake, Half-Life, `.map` fuente): [docs/MAPAS.md](docs/MAPAS.md)
+(in English: [docs/MAPS.md](docs/MAPS.md)).
+
 ---
 
 ## 1. Arquitectura general
@@ -848,6 +851,70 @@ y = nivel + G3D_WATER_WAKE_HEIGHT(x, z);                   // flota sobre la est
 G3D_WATER_WAKE_IMPULSE(x, z, 4.0, 1.2);
 G3D_FX_EMIT(3, 0, x, y, z, vx, 8.0, vz, 1.2, 0.3, 0.8, 0.9, 0.3, 0.0, 0.0, 0.0);
 ```
+
+
+### 6.33 Mapas: `.wld`, DIV2, Doom, Duke Nukem 3D, Quake, Half-Life y `.map` (`libmod_3d_wld*.c`, `_wad.c`, `_build.c`, `_bsp.c`)
+
+Cómo usarlas juntas, las unidades de cada juego, el cambio de mapa y cómo hacer tus propios mapas:
+[docs/MAPAS.md](docs/MAPAS.md) (in English: [docs/MAPS.md](docs/MAPS.md)). Solo se carga el mapa: los monstruos,
+armas, objetos y sprites de decoración no se crean.
+
+**Cargar**
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_LOAD_WLD` | `SIF`→I | Carga un `.wld` como modelo estático: `(fichero, fpg, escala)`. Un mapa del modo 8 de DIV2 usa los gráficos de un FPG (`fpg_load`) y `escala` = metros por unidad (0 = 1/40: un personaje de 64 unidades mide 1,6 m). El `.wld` nuevo con capas (varios pisos, rampas) va en metros y no usa `escala`. |
+| `G3D_WLD_CONVERT` | `SSF`→I | Guarda cualquier `.wld` en el formato nuevo con capas: `(origen, destino, escala)`. Un mapa de DIV queda en una capa y se construye igual (DIV ya no lo abre). 1 si se hizo. |
+| `G3D_WLD_CHECK` | `SF`→I | Revisa un `.wld` `(fichero, escala)`: cada problema va al log (paredes que se cruzan, techos que se meten en el piso de arriba, huecos entre pisos, banderas fuera de las habitaciones...). Devuelve cuántos son errores, -1 si no carga. |
+| `G3D_LOAD_WAD` | `SSS`→I | Carga un mapa de Doom como `.wld` con capas: `(iwad, pwad, mapa)`, p. ej. `("doom2.wad", "", "MAP01")` (los lumps del añadido mandan). 1 unidad = 1/32 m (escalón 24 unidades: `G3D_CHAR_SET_TUNING(jugador, 0.76, 50)`). Gráficos del WAD (texturas con huecos, suelos, cielo), luz de cada sector, puertas a mano, puertas/ascensores/suelos por tag (interruptores = paredes `G3D_WLD_USABLE_SWITCH`, líneas pisadas = zonas START), teletransportes (zonas a las banderas 1000+), salidas (zonas `salida`), ácido/limo/agua/lava (líquidos). Salidas del jugador: banderas 1-4 (y 0), deathmatch 11+; lámparas y antorchas = luces y fuegos. Rechaza Hexen y UDMF. |
+| `G3D_WAD_MAP_COUNT` / `G3D_WAD_MAP_NAME` | `SS`→I / `SSI`→S | Cuántos mapas tienen `(iwad, pwad)` y el nombre del mapa `i` ("" = ninguno). |
+| `G3D_WAD_CONVERT` | `SSSS`→I | Guarda un mapa de Doom como `.wld` para el editor: `(iwad, pwad, mapa, destino)`; sus gráficos van como PNG a la carpeta `<destino sin .wld>_tex`. No compartas el resultado de un WAD comercial. |
+| `G3D_LOAD_BUILD` | `SS`→I | Carga un mapa de Build (Duke Nukem 3D, MAP 7-9) como `.wld` con capas: `(datos, mapa)`, con `datos` = el GRP (`"DUKE3D.GRP"`, `"E1L1"`), una carpeta con sus ficheros sueltos o un `.MAP` (mapa = la misma ruta). 1 unidad = 1/320 m en planta (alturas 16 veces más finas; ojos a 1,6 m). Cada pared conserva su estiramiento y desplazamiento; las pendientes son rampas, los techos con parallax se abren al cielo, el sombreado del sector es su luz. Lotags: 20/22 puertas, 9/25/26 correderas, 16-19 plataformas y ascensores, 1 agua, 2 bajo el agua, 32767 secreto (zona `secreto`), 65535 final (zona `salida`). Interruptores y activadores por lotag; los sectores que se solapan en planta van a capas propias; los transportadores aéreos son zonas TELEPORT a las banderas 2000+. |
+| `G3D_BUILD_MAP_COUNT` / `G3D_BUILD_MAP_NAME` | `S`→I / `SI`→S | Cuántos mapas tiene `datos` y el nombre del mapa `i`. |
+| `G3D_BUILD_CONVERT` | `SSS`→I | Guarda un mapa de Build como `.wld` para el editor: `(datos, mapa, destino)`; gráficos en PNG (`tileNNNN.png`) en `<destino sin .wld>_tex`. |
+| `G3D_LOAD_BSP` | `SS`→I | Carga un mapa de Quake (BSP 29) o Half-Life (30) como modelo: `(datos, mapa)`, con `datos` = un `.pak` (`"pak0.pak"`, `"e1m1"`), una carpeta con sus paks, sus `.wad` y sus `maps/*.bsp` (la carpeta `valve` de Half-Life, `"c1a0"`) o un `.bsp` (mapa `""`). Ponlo con `G3D_MODEL_SPAWN` y hazlo sólido con `G3D_COLLIDER_ADD_MODEL`. Quake: 1/32 m; Half-Life: 1/40 m. Colores de Quake de `gfx/palette.lmp`; las texturas que Half-Life no lleva en el mapa salen de los `.wad` de la carpeta. No dibuja el cielo (se ve el del motor), los disparadores, los bloques de colisión ni los invisibles de Half-Life; los líquidos van aparte. |
+| `G3D_LOAD_MAP` | `SS`→I | Carga un `.map` fuente (J.A.C.K., Hammer, TrenchBroom: formato 220 de Valve o el de Quake) como modelo: `(fichero, wads)`, con las texturas de los `.wad` de `wads` (carpetas o ficheros separados por `;`; `""` = la carpeta del mapa); una textura que falta sale como un cuadriculado de su color. Corta los bloques en caras y quita las tapadas (el agua y la colisión no tapan). Valve: 1/40 m, Quake: 1/32. Sus entidades como en `G3D_LOAD_BSP` (el eje de una puerta giratoria es su bloque `ORIGIN`). Haz tus mapas con TrenchBroom y cárgalos así. |
+
+**Mapas `.wld` (también los de DIV2, Doom y Duke)**
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_WLD_FLAG_X` / `_Y` / `_Z` | `I`→F | Posición de la bandera `n` del último `.wld` (donde el autor puso cosas: salidas, destinos). |
+| `G3D_WLD_FLOOR` / `G3D_WLD_CEIL` | `FF`→F | Altura del suelo / techo en `(x, z)`, en la primera capa. |
+| `G3D_WLD_FLOOR_AT` / `G3D_WLD_CEIL_AT` | `FFF`→F | Con varios pisos: en `(x, y, z)`, el suelo sobre el que está el punto (-1000000 si ninguno) y el techo encima (1000000 si está abierto). |
+| `G3D_WLD_TAG_AT` | `FFF`→I | Tag del sector donde está el punto (-1 si ninguno). |
+| `G3D_WLD_SKY_TEXTURE` | `I`→I | El fondo del último `.wld` en ese FPG, como textura para `G3D_SKY_SET_TEXTURE` (0 si no hay). |
+| `G3D_WLD_LIGHTS` / `G3D_WLD_LIGHT_COUNT` | `FFFF`→I / →I | Luces automáticas en las habitaciones cubiertas: `(fuerza, r, g, b)`; 0 = apagadas, r,g,b 0 = blanco cálido. Cuántas hay. |
+| `G3D_WLD_USE` | `FFFF`→I | Usa lo que se mueve más cerca de `(x, y, z)` a `alcance` metros (la tecla «usar»): abre o cierra una puerta, sube o baja una plataforma, pulsa un interruptor; junto a la puerta de un rellano llama a la cabina del ascensor y dentro de ella va al piso siguiente. 1 si usó algo. |
+| `G3D_WLD_USABLE` | `FFFF`→I | Qué haría `G3D_WLD_USE` ahí, sin hacerlo (para un aviso en pantalla): `G3D_WLD_USABLE_OPEN` / `_CLOSE`, `_LIFT`, `_CALL`, `_CABIN`, `_SWITCH`; 0 nada. |
+| `G3D_WLD_MOVER_START` | `I`→I | Pone en marcha todo lo que se mueve con ese tag, como un interruptor. Cuántos. |
+| `G3D_WLD_LIFT_CALL` / `_STOP` / `_STOPS` / `_FLOOR` / `_DIR` / `_CALLS` / `_AT` | varias | Ascensores con cabina: mandar la cabina del tag al piso `n`; en qué parada está (-1 moviéndose); cuántas paradas tiene; el piso de su pantalla; si sube (1), baja (-1) o está quieta (0); los pisos llamados (bit `n`); y el tag de la cabina donde está un punto (-1 si ninguna), para mostrar su panel. |
+| `G3D_WLD_OBJECTS` / `G3D_WLD_OBJECTS_CLEAR` | `I`→I / →I | Pone los objetos del último `.wld` en una escena (modelos junto al mapa, sólidos o no; puertas con bisagra, a mano o automáticas; luces; fuegos; humo) / los quita. |
+| `G3D_WLD_OBJECT_COUNT` / `_FIND` | →I / `S`→I | Cuántos objetos tiene (zonas incluidas) / el índice del primero con ese nombre (-1). |
+| `G3D_WLD_OBJECT_KIND` / `_TAG` / `_NAME` / `_TEXT` / `_PATH` | `I`→I/I/S/S/S | Del objeto `i`: su tipo (`G3D_WLD_OBJ_MODEL`, `_LIGHT`, `_FIRE`, `_SMOKE`, `_ZONE`, `_DOOR`, `_SOUND`), su tag, su nombre, su texto (el mensaje de una zona) y su fichero junto al mapa. |
+| `G3D_WLD_OBJECT_X` / `_Y` / `_Z` / `_HANDLE` | `I`→F / `I`→I | Dónde está el objeto `i` y lo que `G3D_WLD_OBJECTS` hizo de él (la entidad de un modelo, la luz...; -1 nada). |
+| `G3D_WLD_OBJECT_ACTION` | `I`→I | Qué hace la zona `i` cuando entra un personaje: `G3D_WLD_ZONE_START` (pone en marcha su tag destino), `_TELEPORT` (lleva a la bandera destino), `_MESSAGE` (el juego muestra su texto); 0 nada. |
+| `G3D_WLD_ZONE_AT` | `FFF`→I | La zona (caja invisible del mapa) donde está el punto: su índice de objeto, -1 ninguna. Su nombre y tag dicen cuál (`salida`, `secreto`, el nombre de una sala...). |
+| `G3D_WLD_LIQUID_AT` / `G3D_WLD_LIQUID_SURFACE` | `FFF`→I / `FFF`→F | El líquido donde está el punto (`G3D_WLD_LIQUID_WATER`, `_LAVA`, `_ACID`; 0 ninguno) y la altura de su superficie. Los personajes nadan solos en agua y ácido; para hacer daño en lava o ácido, pregúntalo. |
+| `G3D_WLD_SOUND_GAIN` / `_PAN` / `_ACTIVE` / `_NEXT` / `_PLAY` | varias | Sonidos del mapa: lo fuerte que se oye el sonido `i` desde la cámara (distancia, paredes y puertas cerradas entre medias), a qué lado está (-1..1), si un bucle debe sonar ahora, el siguiente sonido que tocar una vez (-1 si no hay) y pedir uno. El juego los reproduce (`SOUND_LOAD(G3D_WLD_OBJECT_PATH(i))`). |
+
+**Mapas BSP (Quake, Half-Life, `.map`)**
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_BSP_MAP_COUNT` / `G3D_BSP_MAP_NAME` | `S`→I / `SI`→S | Cuántos mapas tiene `datos` y el nombre del mapa `i` (las cajas de objetos `b_*` no cuentan). |
+| `G3D_BSP_LIQUIDS` | →I | El modelo de los líquidos del último mapa (agua, limo, lava: no sólidos; 0 si no hay). |
+| `G3D_BSP_SKY_TEXTURE` | →I | Su cielo como textura para el cielo de la escena (Quake; 0 si no hay). |
+| `G3D_BSP_FEET` | →F | De la salida de un jugador (`info_player_start`) a sus pies, en metros: 0,75 en Quake, 0,9 en Half-Life. |
+| `G3D_BSP_ENTITY_COUNT` / `G3D_BSP_ENTITY_FIND` | →I / `SI`→I | Sus entidades: cuántas, la siguiente de una clase desde el índice `desde` (`("info_player_start", 0)`; -1 ninguna). |
+| `G3D_BSP_ENTITY_VALUE` | `IS`→S | Una clave de la entidad `i` (`"classname"`, `"targetname"`, `"message"`...; "" si no la tiene). |
+| `G3D_BSP_ENTITY_X` / `_Y` / `_Z` / `_YAW` | `I`→F | Su posición en metros (su `origin`) y su dirección en grados del motor. |
+| `G3D_BSP_LIGHTS` | `F`→I | Sus entidades `light` como luces del motor, por `fuerza` (0 = apagadas). Cuántas hay. |
+| `G3D_BSP_MOVERS` | `I`→I | Sus puertas, plataformas y botones en la escena, moviéndose solos como en Quake y Half-Life (cuántos): `func_door` se abre al acercarse (las que se tocan, juntas), `func_door_secret` entra y se aparta, `func_door_rotating` gira hacia el lado contrario de quien llega, `func_plat` sube al pisarla y lleva encima, `func_button` se pulsa tocándolo. `target`/`targetname` los enlazan con `trigger_once`, `_multiple`, `_relay`, `_counter`, `_teleport`, `trigger_auto`, `multi_manager` y su `delay`. Nada se cierra encima de un personaje; lo que se abre disparando, aquí se abre tocando. |
+| `G3D_BSP_MOVERS_CLEAR` | →I | Los quita de la escena. |
+| `G3D_BSP_FIRE` | `S`→I | Activa lo que tenga ese `targetname`, como un botón. Cuántos móviles lo tienen. |
+| `G3D_BSP_NEXT_MAP` | →S | El mapa al que entró un personaje por un `trigger_changelevel` (`""` ninguno). Cárgalo con `G3D_LOAD_BSP` y sus móviles, y llama a `G3D_BSP_ARRIVE`. Los disparadores no actúan el primer segundo de un mapa. |
+| `G3D_BSP_ARRIVE` | `I`→I | Coloca al personaje `id` donde entra en el mapa nuevo: en Half-Life, en el mismo sitio respecto al `info_landmark` de los dos mapas (1); 0 si no hay (Quake: ponlo en `info_player_start`). |
 
 ---
 

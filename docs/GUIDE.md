@@ -23,6 +23,9 @@
 5. [Main data structures](#5-main-data-structures)
 6. [API reference by subsystem](#6-api-reference-by-subsystem)
 
+How to use maps (your own `.wld`, DIV2, Doom, Duke Nukem 3D, Quake, Half-Life, `.map` sources): [MAPS.md](MAPS.md)
+(en español: [MAPAS.md](MAPAS.md)).
+
 ---
 
 ## 1. General architecture
@@ -537,6 +540,8 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SPAWN` | `IIFFFFF`→I | **Instantiates a whole model** at `(scene, model, x, y, z, height, roty)`: creates a root + one entity per submesh with automatic PBR materials. `height>0` scales to that height; `roty` in degrees. Returns the root entity. |
 | `G3D_MODEL_SET_GPU_SKIN` | `II`→I | Enables GPU *skinning* for the model. |
 | `G3D_LOAD_TEXTURE` | `S`→I | Loads a standalone texture from a file; returns its id. |
+
+Maps (`G3D_LOAD_WLD`, `_WAD`, `_BUILD`, `_BSP`, `_MAP` and the `G3D_WLD_*` / `G3D_BSP_*` functions): how to use them together, the units and sizes of each game, changing map and making your own, in [MAPS.md](MAPS.md) (en español: [MAPAS.md](MAPAS.md)).
 
 ### 6.5 Skeletal animation
 

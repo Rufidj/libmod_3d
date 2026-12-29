@@ -1,0 +1,198 @@
+# Maps: your own and those of other games
+
+*Versión en español: [MAPAS.md](MAPAS.md).*
+
+libmod_3d loads levels made as maps, not only models: your own `.wld` maps (made in editor3d's Plan mode), the
+mode 8 maps of DIV Games Studio 2, and the maps of Doom, Duke Nukem 3D, Quake and Half-Life. It also loads `.map`
+sources: the maps of Hammer, J.A.C.K. and TrenchBroom (a free editor), so you can make your own maps with them.
+**Only the map comes in**: walls, floors, textures, lights, doors, lifts, buttons and triggers. Monsters,
+weapons, items and decoration sprites are not made: you put your own with the functions of the engine (models,
+sprites, processes).
+
+The reference of each function (its signature and every detail) is in [GUIDE.md](GUIDE.md), section 6.4, and in
+[API.md](API.md). This page says how to use them together.
+
+## 1. Which map, which function
+
+| What you have | Function | Becomes | Units | Edit it in editor3d |
+|---|---|---|---|---|
+| A `.wld` of your own (with layers) | `G3D_LOAD_WLD(file, 0, 0)` | `.wld` | metres | yes |
+| A DIV2 mode 8 `.wld` + its `.fpg` | `G3D_LOAD_WLD(file, fpg, 0)` | `.wld` | 1/40 m | yes (it saves it as a new `.wld`) |
+| Doom: `doom.wad`, `doom2.wad` (+ an add-on) | `G3D_LOAD_WAD(iwad, pwad, "MAP01")` | `.wld` | 1/32 m | yes (it opens `.wad`) |
+| Duke Nukem 3D: `DUKE3D.GRP` or a Build `.MAP` | `G3D_LOAD_BUILD(grp, "E1L1")` | `.wld` | 1/320 m across | yes (it opens `.grp` and `.map`) |
+| Quake: `pak0.pak`, a folder, a `.bsp` | `G3D_LOAD_BSP(data, "e1m1")` | a model | 1/32 m | no |
+| Half-Life: its `valve` folder, a `.bsp` | `G3D_LOAD_BSP(valve, "c1a0")` | a model | 1/40 m | no |
+| A `.map` source (Hammer, J.A.C.K., TrenchBroom) | `G3D_LOAD_MAP(file, wads)` | a model | 1/40 m (Valve 220), 1/32 m (Quake) | no (use TrenchBroom) |
+
+There are two families:
+
+- **`.wld` maps** (DIV, Doom, Duke and your own): they are built into the engine's `.wld` with layers. Everything
+  of `G3D_WLD_*` works on them: flags, floors, doors used by hand (`G3D_WLD_USE`), lifts with cabins, objects,
+  liquids, zones, sounds. They can be opened, changed and saved in editor3d.
+- **BSP maps** (Quake, Half-Life, `.map` sources): they are true 3D maps, already made of polygons. They become a
+  model with its entities. Everything of `G3D_BSP_*` works on them: entities, lights, doors, platforms, buttons,
+  triggers, changing map.
+
+All loaders return a model: spawn it with `G3D_MODEL_SPAWN` and make it solid with `G3D_COLLIDER_ADD_MODEL`.
+
+## 2. A `.wld` map (your own, DIV, Doom, Duke)
+
+```
+level = g3d_load_wld("casa.wld", 0, 0.0);             // or g3d_load_wad("doom2.wad", "", "MAP01")
+                                                       // or g3d_load_build("DUKE3D.GRP", "E1L1")
+g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
+g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
+g3d_wld_objects(scene);                                // its models, lights, fires, smoke, zones
+g3d_wld_lights(4.0, 0.0, 0.0, 0.0);                    // a light in each covered room
+sky = g3d_wld_sky_texture(fpg);                        // its sky, if it has one
+IF (sky > 0) g3d_sky_set_texture(sky); END
+
+// start at flag 0 (Doom: 1, Duke: 0)
+player = g3d_char_create(g3d_wld_flag_x(0), g3d_wld_flag_y(0) + 0.05, g3d_wld_flag_z(0), 0.30, 1.75);
+
+LOOP
+    IF (key(_E)) g3d_wld_use(x, y, z, 1.5); END        // open a door, call a lift, press a switch
+    ...
+    FRAME;
+END
+```
+
+The doors, lifts and liquids work by themselves each frame. `G3D_WLD_USABLE` tells you what `G3D_WLD_USE` would do
+there (to show "E: open" on the screen). `G3D_WLD_ZONE_AT` tells you which zone a character is in: a trigger, the
+name of a room, a zone `salida` (the end of the level) or `secreto` (a secret).
+
+- **Your own maps:** make them in editor3d, Plan mode. Each floor is a layer. Draw the sectors, give them doors,
+  lifts, liquids, objects and zones, and press *Jugar* to play.
+- **DIV2:** you need its `.fpg` (`fpg_load`). `G3D_WLD_CONVERT` saves it as a new `.wld`.
+- **Doom:** the graphics come from the WAD. Player starts are flags 1-4, deathmatch starts are 11 and up.
+  Teleporters are zones to flags 1000 and up. Nukage, slime, water and lava are liquids. Hexen and UDMF maps are
+  not read. `G3D_WAD_MAP_COUNT` / `G3D_WAD_MAP_NAME` list the maps; `G3D_WAD_CONVERT` saves one as a `.wld` with its
+  graphics as PNG files.
+- **Duke Nukem 3D:** the graphics come from the `.ART` files of the GRP. Sectors that overlap on the plan (a room
+  over another) go to layers of their own. Doors, sliding doors, elevators, water, secrets and the end of the level
+  work. Air transporters (the falls of a level) are TELEPORT zones to flags 2000 and up. `G3D_BUILD_MAP_COUNT` /
+  `G3D_BUILD_MAP_NAME` / `G3D_BUILD_CONVERT` as Doom's.
+
+## 3. A BSP map (Quake, Half-Life, `.map` sources)
+
+```
+level = g3d_load_bsp("/games/Half-Life/valve", "c1a0");   // or g3d_load_bsp("pak0.pak", "e1m1")
+                                                           // or g3d_load_map("mimapa.map", "/games/Half-Life/valve")
+level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
+level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
+IF (g3d_bsp_liquids() > 0)                                 // water, slime, lava: drawn, not solid
+    g3d_model_spawn(scene, g3d_bsp_liquids(), 0.0, 0.0, 0.0, 0.0, 0.0);
+END
+g3d_bsp_movers(scene);                                     // its doors, platforms, buttons, triggers
+g3d_bsp_lights(3.0);                                       // its light entities as lights
+sky = g3d_bsp_sky_texture();                               // Quake's sky
+IF (sky > 0) g3d_sky_set_texture(sky); END
+
+i = g3d_bsp_entity_find("info_player_start", 0);
+IF (i < 0) i = g3d_bsp_entity_find("info_player_deathmatch", 0); END
+player = g3d_char_create(g3d_bsp_entity_x(i), g3d_bsp_entity_y(i) - g3d_bsp_feet() + 0.05,
+                         g3d_bsp_entity_z(i), 0.30, 1.75);
+yaw = g3d_bsp_entity_yaw(i);
+```
+
+What the data can be:
+
+- **Quake:** a `.pak` (`pak0.pak` holds the palette and the first episode; `pak1.pak` the rest), a folder with its
+  paks and loose maps (also in `maps/`), or a `.bsp` file (the map name `""`). The colours come from
+  `gfx/palette.lmp` (inside pak0.pak) or a `palette.lmp` next to the map; without it the map is grey.
+- **Half-Life:** the `valve` folder of the game (Steam: `steamapps/common/Half-Life/valve`). The maps are in
+  `maps/`, and the textures a map does not carry come from the `.wad` files of the folder (`halflife.wad`,
+  `xeno.wad`, `liquids.wad`...). Some brushes are invisible in Half-Life (a render mode with no amount); they are left out.
+- **`.map` sources** (`G3D_LOAD_MAP(file, wads)`): Valve's 220 format (Half-Life, J.A.C.K., Hammer, TrenchBroom's
+  "Valve" format) or Quake's. `wads` is a folder, or `.wad` files and folders separated by `;` (`""` = the folder of
+  the map). Each brush is cut into its faces and those hidden inside other brushes go. Water and clip brushes hide
+  nothing. A texture not found gets a check of a colour of its own, so a map can be tried without its textures.
+
+`G3D_BSP_MAP_COUNT(data)` / `G3D_BSP_MAP_NAME(data, i)` list the maps of a pak or folder.
+`G3D_BSP_ENTITY_COUNT`, `G3D_BSP_ENTITY_FIND(class, from)`, `G3D_BSP_ENTITY_VALUE(i, key)` and
+`G3D_BSP_ENTITY_X/Y/Z/YAW(i)` read every entity of the map: put your own enemies at its `monster_*`, your items at
+its `item_*` or `weapon_*`, your sounds at its `ambient_*`.
+
+### 3.1 What moves, by itself
+
+`G3D_BSP_MOVERS(scene)` makes each brush entity a model of its own with a collision box. They move as in Quake and
+Half-Life, by themselves, each frame:
+
+| Entity | What it does |
+|---|---|
+| `func_door` | Slides along its `angle` (-1 up, -2 down) when a character comes near (60 units). Doors that touch open together. `START_OPEN` and `TOGGLE` work. With a `targetname` it waits to be fired. It does not close on a character. |
+| `func_door_secret` | Moves in, then aside (or down). |
+| `func_door_rotating` | (Half-Life) Turns round its origin brush, `distance` degrees, away from whoever comes within a metre. |
+| `func_plat` | Rests down; rises when someone steps on it and carries them; waits on top while someone is there. |
+| `func_button` | Pressed by touching it; fires its `target`. |
+| `trigger_once` / `trigger_multiple` | Fire their `target` when a character goes in. |
+| `trigger_teleport` | Takes the character to its `info_teleport_destination`. |
+| `trigger_relay`, `trigger_counter` | Pass the fire on (the counter after `count` uses). |
+| `trigger_auto`, `multi_manager` | (Half-Life) The first fires as the map starts; the second fires several names, each after its seconds. |
+| `trigger_changelevel` | Asks for another map (see 3.2). |
+
+Any of them waits its `delay` before firing. What Quake and Half-Life open by shooting (a door with `health`)
+opens here by touching, as there is nothing to shoot with. `G3D_BSP_FIRE("name")` fires from your code whatever has
+that `targetname`, as a button would. Doors that a character of the game opens with an animation
+(`scripted_sequence`) do not open: there are no characters.
+
+### 3.2 Changing map
+
+When a character goes into a `trigger_changelevel`, `G3D_BSP_NEXT_MAP()` says which map. Load it in the same
+scene, then call `G3D_BSP_ARRIVE(player)`. Half-Life puts it at the same place from the `info_landmark` of both
+maps. Quake's have no landmark: it returns 0 and you put the player at the start:
+
+```
+IF (g3d_bsp_next_map() != "")
+    name = g3d_bsp_next_map();
+    g3d_bsp_movers_clear();                                // what moved in the old map
+    g3d_rigidbody_destroy(level_body);                     // its collision
+    g3d_model_despawn(level_ent);
+    level = g3d_load_bsp(data, name);
+    level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
+    level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
+    g3d_bsp_movers(scene);
+    IF (NOT g3d_bsp_arrive(player))                        // Quake: at its start
+        i = g3d_bsp_entity_find("info_player_start", 0);
+        g3d_char_set_position(player, g3d_bsp_entity_x(i), g3d_bsp_entity_y(i) - g3d_bsp_feet() + 0.05, g3d_bsp_entity_z(i));
+    END
+END
+```
+
+Triggers do not fire in the first second of a map, as you arrive inside the one that takes you back. A map you go
+back to starts again from the beginning (its doors closed).
+
+## 4. Sizes of the player
+
+Each game has its own units. Use these for the character so that steps and doors fit:
+
+| Map | Feet under the start | Step (`G3D_CHAR_SET_TUNING`) | Eyes |
+|---|---|---|---|
+| `.wld` of your own | (flags are on the floor) | as you like | 1.6 m |
+| DIV2 | — | — | 1.6 m (a character of 64 units) |
+| Doom | — | 0.76 (24 units) | 1.28 m |
+| Duke Nukem 3D | — | 0.65 | 1.6 m |
+| Quake | `G3D_BSP_FEET()` = 0.75 | 0.56 (18 units) | 1.40 m |
+| Half-Life, Valve `.map` | `G3D_BSP_FEET()` = 0.9 | 0.45 (18 units) | 1.6 m |
+
+## 5. Making your own maps
+
+- **editor3d, Plan mode:** the `.wld` with layers: sectors, several floors, ramps, doors, lifts, liquids, objects,
+  zones and sounds. It also opens Doom's `.wad` and Duke's `.grp` / `.map` to change them and save them as `.wld`.
+  *Jugar* plays the map without a game of its own.
+- **TrenchBroom** (free): choose the Half-Life game (or Quake's), draw with brushes, save the `.map` and load it with
+  `G3D_LOAD_MAP`. Doors, platforms, buttons and triggers are its entities (section 3.1). Without `.wad` files each
+  texture is a check of its own colour; with them (yours, or a game's), its pictures.
+
+## 6. What is not done
+
+- Monsters, weapons, items, decoration sprites (on purpose: you add your own).
+- Quake's and Half-Life's baked lighting (lightmaps): their light entities are lights of the engine. Half-Life's
+  lights from textures (`lights.rad`) and its sky box (`gfx/env`) are not read yet.
+- Half-Life's `scripted_sequence`, `func_train`, `func_rotating` and keys of doors (they open without keys).
+
+## 7. The game data is not yours
+
+The engine reads the files of the game that whoever plays brings: `.wad`, `.grp`, `.pak`, `.bsp`, `.fpg`. Do not
+put them, nor the `.wld` or PNG files converted from them, in your repository or in your game. Your own maps, and
+those made with free textures, are yours.
