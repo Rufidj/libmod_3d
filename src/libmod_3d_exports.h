@@ -208,6 +208,10 @@ int64_t g3d_bsp_entity_y_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_entity_z_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_entity_yaw_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_lights_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_feet_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_movers_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_movers_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_fire_bgd(INSTANCE *my, int64_t *params);
@@ -877,6 +881,10 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_BSP_MOVERS", "I", TYPE_INT, g3d_bsp_movers_bgd),
     FUNC("G3D_BSP_MOVERS_CLEAR", "", TYPE_INT, g3d_bsp_movers_clear_bgd),
     FUNC("G3D_BSP_FIRE", "S", TYPE_INT, g3d_bsp_fire_bgd),
+    FUNC("G3D_LOAD_MAP", "SS", TYPE_INT, g3d_load_map_bgd),
+    FUNC("G3D_BSP_FEET", "", TYPE_FLOAT, g3d_bsp_feet_bgd),
+    FUNC("G3D_BSP_NEXT_MAP", "", TYPE_STRING, g3d_bsp_next_map_bgd),
+    FUNC("G3D_BSP_ARRIVE", "I", TYPE_INT, g3d_bsp_arrive_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),

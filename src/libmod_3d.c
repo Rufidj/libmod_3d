@@ -744,6 +744,40 @@ int64_t g3d_load_bsp_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[0]); string_discard(params[1]);
     return m ? (int64_t)(intptr_t)m : -1;
 }
+/* G3D_LOAD_MAP(file, wads): a .map (Quake's or Half-Life's source) as a static solid model, with the textures of
+   the .wad files of `wads` (folders or files separated by ';'; "" = the folder of the map). Everything of G3D_BSP_*
+   works on it */
+static G3DBsp *g_mapw;
+static char g_mapw_key[1024];
+int64_t g3d_load_map_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *fl = (const char *)string_get(params[0]), *wd = (const char *)string_get(params[1]);
+    char dir[1024];
+    if (wd && wd[0]) snprintf(dir, sizeof(dir), "%s", wd);
+    else {
+        snprintf(dir, sizeof(dir), "%s", fl ? fl : "");
+        char *sl = strrchr(dir, '/'), *bs = strrchr(dir, '\\');
+        if (bs > sl) sl = bs;
+        if (sl) *sl = 0; else snprintf(dir, sizeof(dir), ".");
+    }
+    if (!g_mapw || strcmp(dir, g_mapw_key)) {
+        g3d_bsp_close(g_mapw);
+        g_mapw = g3d_bsp_open_wads(dir);
+        snprintf(g_mapw_key, sizeof(g_mapw_key), "%s", dir);
+    }
+    G3DModel *m = g3d_qmap_load(g_mapw, fl, 0);
+    if (!m) g3d_load_failed(__func__, fl);
+    string_discard(params[0]); string_discard(params[1]);
+    return m ? (int64_t)(intptr_t)m : -1;
+}
+/* the map somebody went into by a trigger_changelevel ("" none); after loading it, G3D_BSP_ARRIVE(char) */
+int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params) {
+    int64_t r = string_new(g3d_bsp_next_map());
+    string_use(r);
+    return r;
+}
+int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params) { return g3d_bsp_arrive((int)params[0]); }
+int64_t g3d_bsp_feet_bgd(INSTANCE *my, int64_t *params) { float v = g3d_bsp_feet(); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_bsp_liquids_bgd(INSTANCE *my, int64_t *params) { G3DModel *m = g3d_bsp_liquids(); return m ? (int64_t)(intptr_t)m : 0; }
 int64_t g3d_bsp_sky_texture_bgd(INSTANCE *my, int64_t *params) { void *t = g3d_bsp_sky_texture(); return t ? (int64_t)(intptr_t)t : 0; }
 int64_t g3d_bsp_map_count_bgd(INSTANCE *my, int64_t *params) {

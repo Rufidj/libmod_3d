@@ -8,7 +8,8 @@
  *
  * The data: a .bsp file, a .pak, or a folder (its .pak files and its loose maps, also in maps/). The colours of Quake
  * are in gfx/palette.lmp (in pak0.pak) or a palette.lmp next to the map; Half-Life's textures carry their own.
- * Its doors, platforms and buttons (func_door, func_door_secret, func_plat, func_button) are models of their own that
+ * Its doors, platforms and buttons (func_door, func_door_secret, func_plat, func_button, and Half-Life's
+ * func_door_rotating) are models of their own that
  * move as in Quake (g3d_bsp_movers_spawn): a door opens to whoever comes near, a platform rises when stepped on, a
  * button is pressed by touching it; "target" / "targetname" link them with the triggers (trigger_once, _multiple,
  * _relay, _counter, _teleport). Without weapons, what Quake opens by shooting opens by touching. The brush models of
@@ -28,6 +29,8 @@ typedef struct G3DBsp G3DBsp;
 /* data: a .bsp, a .pak or a folder. NULL if nothing can be read (the reason goes to the log) */
 G3DBsp *g3d_bsp_open(const char *data);
 void    g3d_bsp_close(G3DBsp *b);
+/* only textures: the .wad files of folders or files separated by ';' (and a palette.lmp: Quake's .wad have none) */
+G3DBsp *g3d_bsp_open_wads(const char *list);
 int     g3d_bsp_has_palette(const G3DBsp *b);           /* 0: Quake's colours were not found (grey shades) */
 
 /* its maps ("e1m1"...): how many, the name of map i ("" if none) */
@@ -35,7 +38,8 @@ int         g3d_bsp_map_count(const G3DBsp *b);
 const char *g3d_bsp_map_name(const G3DBsp *b, int i);
 
 /* What a map becomes, without the GPU. Positions in metres of the engine (y up); scale: metres per unit (0 = 1/32:
-   the player, 56 units, is 1.75 m) */
+   Quake's player, 56 units, is 1.75 m; 1/40 for Half-Life's, 72 units: 1.8 m). Half-Life's textures that a map does
+   not carry come from the .wad files of the data */
 enum { G3D_BSP_SOLID = 0, G3D_BSP_LIQUID = 1, G3D_BSP_SKY = 2 };
 typedef struct { int tex; int kind; G3DVertex *v; int n; int mover; } G3DBspPart;  /* triangles of one texture; of
                                                        the world (mover -1) or of mover `mover` */
@@ -43,7 +47,9 @@ typedef struct { char key[32]; char *value; } G3DBspPair;
 typedef struct { G3DBspPair *kv; int n; float pos[3]; float yaw; } G3DBspEntity;
 /* what moves (or fires): a brush entity. Its offset from where the map draws it: base at rest, then along seg[0] and
    seg[1] when it opens (a platform rests down: base is its drop) */
-enum { G3D_BSP_DOOR = 1, G3D_BSP_SECRET, G3D_BSP_PLAT, G3D_BSP_BUTTON, G3D_BSP_TRIGGER, G3D_BSP_TELEPORT };
+enum { G3D_BSP_DOOR = 1, G3D_BSP_SECRET, G3D_BSP_PLAT, G3D_BSP_BUTTON, G3D_BSP_TRIGGER, G3D_BSP_TELEPORT, G3D_BSP_ROTATE, G3D_BSP_CHANGE };
+/* G3D_BSP_ROTATE (func_door_rotating): it turns round a vertical axis through base, seg[0][0] degrees (speed: degrees
+   a second), away from whoever opens it */
 typedef struct {
     int ent, model, kind;
     float mn[3], mx[3];                                 /* its box where the map draws it */
@@ -58,6 +64,8 @@ typedef struct {
     int ntex;                                           /* its textures: 0 .. ntex - 1 */
     int sky;                                            /* the texture of the sky, -1 none */
     double scale;
+    float feet;                                         /* from a player's origin down to its feet, in metres */
+    char (*texname)[16];                                /* a .map's: the names of its textures */
 } G3DBspMap;
 
 /* map `name` (or the path of a .bsp); NULL if there is no such map or it is not of version 29 / 30 */
@@ -68,8 +76,15 @@ const char *g3d_bsp_entity_value(const G3DBspEntity *e, const char *key);   /* "
    texture ('{') has holes. NULL if the map does not carry it (Half-Life's textures in WAD files) */
 unsigned char *g3d_bsp_image(const G3DBsp *b, const char *map, int t, int *width, int *height, char name[16]);
 
+/* A .map (the source of a map: Quake's, or Valve's 220 of Half-Life, as J.A.C.K., Hammer or TrenchBroom save it), with
+   the textures of the .wad files of b (b may be NULL: a check of a colour of its own for each texture). scale 0: 1/32,
+   or 1/40 for Valve's (Half-Life's player, 72 units, is 1.8 m). Then everything of the BSP's below works on it */
+G3DBspMap *g3d_qmap(const G3DBsp *b, const char *file, double scale);
+
 /* ---- loaded in the engine (needs the GPU): the last map loaded ---- */
 G3DModel *g3d_bsp_load(G3DBsp *b, const char *name, double scale);   /* the solid model; NULL on failure */
+G3DModel *g3d_qmap_load(G3DBsp *b, const char *file, double scale);   /* the same of a .map */
+float     g3d_bsp_feet(void);                          /* from a player's origin to its feet, metres */
 G3DModel *g3d_bsp_liquids(void);                       /* its liquids, NULL if none */
 void     *g3d_bsp_sky_texture(void);                   /* its sky (a G3DTexture), NULL if none */
 int       g3d_bsp_entity_count(void);
@@ -85,6 +100,11 @@ void      g3d_bsp_frame_movers(double seconds);        /* each frame: they open,
 int       g3d_bsp_mover_count(void);
 int       g3d_bsp_mover_state(int i);                  /* 0 at rest, 1 opening, 2 open, 3 closing; -1 none */
 int       g3d_bsp_fire(const char *targetname);        /* uses what has that name, as a button: how many */
+/* changing map (trigger_changelevel): the map somebody went into ("" none). Once the game has loaded it,
+   g3d_bsp_arrive puts that character where it comes in (Half-Life: at the same place from its info_landmark): 1, or 0
+   if the new map has no such landmark (Quake: at the start) */
+const char *g3d_bsp_next_map(void);
+int       g3d_bsp_arrive(int char_id);
 
 #ifdef __cplusplus
 }

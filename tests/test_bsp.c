@@ -1,13 +1,16 @@
 /* Quake maps (libmod_3d_bsp): a small BSP made here, inside a PAK with a palette, is read: its faces by texture (a
    floor, a pool of water as a liquid), their positions, normals and texture coordinates in the engine's space, its
    entities (the start, a light), the image of a texture with the palette, and what moves: a door that goes up, a
-   platform resting down, a trigger and a second door that touches the first (they open together). With G3D_TEST_BSP=<folder, .pak or .bsp>
+   platform resting down, a trigger and a second door that touches the first (they open together). And a .map (the
+   source of a map, Valve's format): its brushes cut into faces, those that touch hidden, water that does not hide the
+   floor, a door. With G3D_TEST_MAP=<folder> it reads every .map of the folder and of its folders. With G3D_TEST_BSP=<folder, .pak or .bsp>
    it also reads every map of the real game and checks the result. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#include <dirent.h>
 #include "libmod_3d_bsp.h"
 
 static int fails;
@@ -76,6 +79,96 @@ static void make_pak(const char *path) {
     fclose(f);
 }
 
+/* a box brush in Valve's format */
+static void box(FILE *f, int x0, int y0, int z0, int x1, int y1, int z1, const char *t) {
+    const char *uv = "[ 1 0 0 0 ] [ 0 -1 0 0 ] 0 1 1";
+    fprintf(f, "{\n");
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x1, y1, z0, x1, y0, z0, x1, y0, z1, t, uv);
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x0, y0, z1, x0, y0, z0, x0, y1, z0, t, uv);
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x0, y1, z1, x0, y1, z0, x1, y1, z0, t, uv);
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x1, y0, z0, x0, y0, z0, x0, y0, z1, t, uv);
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x1, y0, z1, x0, y0, z1, x0, y1, z1, t, uv);
+    fprintf(f, "( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %s\n", x0, y1, z0, x0, y0, z0, x1, y0, z0, t, uv);
+    fprintf(f, "}\n");
+}
+static void test_map(void) {
+    const char *path = "test_bsp.map";
+    FILE *f = fopen(path, "w");
+    fprintf(f, "// a test\n{\n\"classname\" \"worldspawn\"\n\"mapversion\" \"220\"\n");
+    box(f, 0, 0, 0, 64, 64, 64, "CRETE1");           /* two that touch at x = 64 */
+    box(f, 64, 0, 0, 128, 64, 64, "CRETE2");
+    box(f, 0, 0, 64, 64, 64, 96, "!WATER");           /* water on the first: its top stays */
+    box(f, 0, 0, -64, 64, 64, 0, "CLIP");             /* clip: hides nothing, is not drawn */
+    fprintf(f, "}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"32 32 100\"\n\"angles\" \"0 90 0\"\n}\n");
+    fprintf(f, "{\n\"classname\" \"func_door\"\n\"angle\" \"-1\"\n\"lip\" \"0\"\n");
+    box(f, 200, 0, 0, 216, 64, 128, "DOOR");
+    fprintf(f, "}\n{\n\"classname\" \"trigger_once\"\n");
+    box(f, 300, 0, 0, 340, 40, 40, "AAATRIGGER");
+    fprintf(f, "}\n{\n\"classname\" \"func_door_rotating\"\n\"spawnflags\" \"2\"\n");   /* turns the other way */
+    box(f, 400, 0, 0, 464, 8, 96, "DOOR");
+    box(f, 400, 0, 0, 408, 8, 8, "ORIGIN");           /* its axis: not drawn, not its box */
+    fprintf(f, "}\n{\n\"classname\" \"trigger_changelevel\"\n\"map\" \"next\"\n\"landmark\" \"lm\"\n");
+    box(f, 500, 0, 0, 508, 64, 96, "AAATRIGGER");
+    fprintf(f, "}\n");
+    fclose(f);
+    G3DBspMap *m = g3d_qmap(NULL, path, 0);
+    remove(path);
+    CHECK(m != NULL);
+    if (!m) return;
+    const double s = 1.0 / 40.0;
+    CHECK(NEAR(m->scale, s) && NEAR(m->feet, 36 * s) && m->nent == 6);
+    int solid = 0, water = 0, door = 0;
+    for (int i = 0; i < m->npart; i++) {
+        const G3DBspPart *p = &m->part[i];
+        if (p->mover >= 0) door += p->n / 6;
+        else if (p->kind == G3D_BSP_LIQUID) water += p->n / 6;
+        else solid += p->n / 6;
+        if (p->mover < 0 && p->kind == G3D_BSP_SOLID && !strcmp(m->texname[p->tex], "crete1"))
+            for (int k = 0; k < p->n; k++) {                      /* u = x / 64 (the size without its .wad) */
+                const G3DVertex *v = &p->v[k];
+                CHECK(NEAR(v->texcoord[0], -v->position[0] / s / 64.0));
+            }
+    }
+    /* 12 faces less the two that touch; the top of the first under the water stays; the water: 6 less its bottom?
+       no: the water's bottom is on a solid face facing it: it goes. The door: 6 */
+    CHECK(solid == 10);
+    CHECK(water == 5);
+    CHECK(door == 12);                                       /* both doors: 6 faces each */
+    CHECK(m->nmov == 4 && m->mov[0].kind == G3D_BSP_DOOR && m->mov[1].kind == G3D_BSP_TRIGGER && m->mov[3].kind == G3D_BSP_CHANGE);
+    if (m->nmov == 4) {
+        const G3DBspMover *r = &m->mov[2];
+        CHECK(r->kind == G3D_BSP_ROTATE && NEAR(r->seg[0][0], -90) && NEAR(r->speed, 100));
+        CHECK(NEAR(r->base[0], -404 * s) && NEAR(r->base[1], 4 * s) && NEAR(r->base[2], 4 * s));
+        CHECK(NEAR(r->mn[0], -464 * s) && NEAR(r->mx[0], -400 * s) && NEAR(r->mx[1], 96 * s));
+    }
+    if (m->nmov == 2) CHECK(NEAR(m->mov[0].seg[0][1], 128 * s) && NEAR(m->mov[0].mn[0], -216 * s));
+    CHECK(NEAR(m->ent[1].pos[1], 100 * s) && fabs(m->ent[1].yaw) < 0.01);   /* "angles": its yaw */
+    g3d_bsp_map_free(m);
+}
+
+static int real_maps(const char *dir, int depth, int *bad) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int total = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char full[2048]; snprintf(full, sizeof(full), "%.1500s/%.255s", dir, de->d_name);
+        size_t l = strlen(de->d_name);
+        if (l > 4 && !strcmp(de->d_name + l - 4, ".map")) {
+            G3DBspMap *m = g3d_qmap(NULL, full, 0);
+            int tris = 0;
+            if (m) for (int k = 0; k < m->npart; k++) tris += m->part[k].n / 3;
+            printf("  %-40s %7d triangles %3d textures %4d entities %3d movers\n", de->d_name, tris, m ? m->ntex : 0, m ? m->nent : 0, m ? m->nmov : 0);
+            if (!m || !tris) (*bad)++;
+            g3d_bsp_map_free(m);
+            total++;
+        } else if (depth < 2) total += real_maps(full, depth + 1, bad);
+    }
+    closedir(d);
+    return total;
+}
+
 static void real_bsp(const char *data) {
     G3DBsp *b = g3d_bsp_open(data);
     if (!b) { printf("FAIL: cannot open %s\n", data); fails++; return; }
@@ -106,7 +199,7 @@ static void real_bsp(const char *data) {
                m->ntex, nimg, used, liq, m->nent, lights, doors, m->nmov, start < 0 ? " NO START" : "", m->sky < 0 ? " no sky" : "");
         for (int k = 0; k < m->nmov; k++) {                    /* what moves goes somewhere, at a speed */
             const G3DBspMover *mv = &m->mov[k];
-            if (mv->speed <= 0 || !(mv->mx[0] > mv->mn[0]) || (mv->kind < G3D_BSP_TRIGGER && mv->nseg < 1)) { printf("  %s: mover %d bad\n", nm, k); bad++; break; }
+            if (mv->speed <= 0 || !(mv->mx[0] + mv->mx[1] + mv->mx[2] > mv->mn[0] + mv->mn[1] + mv->mn[2]) || (mv->kind < G3D_BSP_TRIGGER && mv->nseg < 1)) { printf("  %s: mover %d bad\n", nm, k); bad++; break; }
         }
         if (!tris || nimg < used) bad++;
         total++;
@@ -182,8 +275,15 @@ int main(void) {
     g3d_bsp_close(b);
     remove(pak);
 
+    test_map();
     const char *real = getenv("G3D_TEST_BSP");
     if (real && real[0]) real_bsp(real);
+    const char *rmap = getenv("G3D_TEST_MAP");
+    if (rmap && rmap[0]) {
+        int bad = 0, n = real_maps(rmap, 0, &bad);
+        printf("  %d .map files, %d bad\n", n, bad);
+        if (bad || !n) fails++;
+    }
 
     printf(fails ? "test_bsp: %d FAILED\n" : "test_bsp: OK\n", fails);
     return fails ? 1 : 0;
