@@ -195,6 +195,22 @@ int64_t g3d_load_build_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_build_map_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_build_map_name_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_build_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_bsp_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_liquids_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_sky_texture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_map_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_map_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_find_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_value_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_yaw_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_lights_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_movers_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_movers_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_fire_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params);
@@ -845,6 +861,22 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_BUILD_MAP_COUNT", "S", TYPE_INT, g3d_build_map_count_bgd),
     FUNC("G3D_BUILD_MAP_NAME", "SI", TYPE_STRING, g3d_build_map_name_bgd),
     FUNC("G3D_BUILD_CONVERT", "SSS", TYPE_INT, g3d_build_convert_bgd),
+    FUNC("G3D_LOAD_BSP", "SS", TYPE_INT, g3d_load_bsp_bgd),
+    FUNC("G3D_BSP_LIQUIDS", "", TYPE_INT, g3d_bsp_liquids_bgd),
+    FUNC("G3D_BSP_SKY_TEXTURE", "", TYPE_INT, g3d_bsp_sky_texture_bgd),
+    FUNC("G3D_BSP_MAP_COUNT", "S", TYPE_INT, g3d_bsp_map_count_bgd),
+    FUNC("G3D_BSP_MAP_NAME", "SI", TYPE_STRING, g3d_bsp_map_name_bgd),
+    FUNC("G3D_BSP_ENTITY_COUNT", "", TYPE_INT, g3d_bsp_entity_count_bgd),
+    FUNC("G3D_BSP_ENTITY_FIND", "SI", TYPE_INT, g3d_bsp_entity_find_bgd),
+    FUNC("G3D_BSP_ENTITY_VALUE", "IS", TYPE_STRING, g3d_bsp_entity_value_bgd),
+    FUNC("G3D_BSP_ENTITY_X", "I", TYPE_FLOAT, g3d_bsp_entity_x_bgd),
+    FUNC("G3D_BSP_ENTITY_Y", "I", TYPE_FLOAT, g3d_bsp_entity_y_bgd),
+    FUNC("G3D_BSP_ENTITY_Z", "I", TYPE_FLOAT, g3d_bsp_entity_z_bgd),
+    FUNC("G3D_BSP_ENTITY_YAW", "I", TYPE_FLOAT, g3d_bsp_entity_yaw_bgd),
+    FUNC("G3D_BSP_LIGHTS", "F", TYPE_INT, g3d_bsp_lights_bgd),
+    FUNC("G3D_BSP_MOVERS", "I", TYPE_INT, g3d_bsp_movers_bgd),
+    FUNC("G3D_BSP_MOVERS_CLEAR", "", TYPE_INT, g3d_bsp_movers_clear_bgd),
+    FUNC("G3D_BSP_FIRE", "S", TYPE_INT, g3d_bsp_fire_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),

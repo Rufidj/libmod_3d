@@ -16,6 +16,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_wldmap.c
     src/libmod_3d_wad.c
     src/libmod_3d_build.c
+    src/libmod_3d_bsp.c
     src/libmod_3d_wldedit.c
     src/libmod_3d_wldobj.c
     src/libmod_3d_fbx.c

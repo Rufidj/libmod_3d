@@ -1,0 +1,93 @@
+/*
+ * libmod_3d_bsp.h - Maps of Quake (BSP version 29) and Half-Life (version 30) as models of the engine.
+ *
+ * A BSP map is a true 3D map, already compiled: polygons in any direction. It is not a .wld (no sectors to edit in
+ * the plan): it becomes a static model (its faces grouped by texture, solid: G3D_COLLIDER_ADD_MODEL), a model of its
+ * liquids (water, slime, lava: not solid), its sky and its entities (the player starts, the lights, the doors...: a
+ * class and its keys, for the game). The lights of the map ("light" entities) light it with the lights of the engine.
+ *
+ * The data: a .bsp file, a .pak, or a folder (its .pak files and its loose maps, also in maps/). The colours of Quake
+ * are in gfx/palette.lmp (in pak0.pak) or a palette.lmp next to the map; Half-Life's textures carry their own.
+ * Its doors, platforms and buttons (func_door, func_door_secret, func_plat, func_button) are models of their own that
+ * move as in Quake (g3d_bsp_movers_spawn): a door opens to whoever comes near, a platform rises when stepped on, a
+ * button is pressed by touching it; "target" / "targetname" link them with the triggers (trigger_once, _multiple,
+ * _relay, _counter, _teleport). Without weapons, what Quake opens by shooting opens by touching. The brush models of
+ * the triggers are not drawn. The game data is never part of the engine: whoever plays brings it.
+ */
+#ifndef __LIBMOD_3D_BSP_H
+#define __LIBMOD_3D_BSP_H
+
+#include "libmod_3d_mesh.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct G3DBsp G3DBsp;
+
+/* data: a .bsp, a .pak or a folder. NULL if nothing can be read (the reason goes to the log) */
+G3DBsp *g3d_bsp_open(const char *data);
+void    g3d_bsp_close(G3DBsp *b);
+int     g3d_bsp_has_palette(const G3DBsp *b);           /* 0: Quake's colours were not found (grey shades) */
+
+/* its maps ("e1m1"...): how many, the name of map i ("" if none) */
+int         g3d_bsp_map_count(const G3DBsp *b);
+const char *g3d_bsp_map_name(const G3DBsp *b, int i);
+
+/* What a map becomes, without the GPU. Positions in metres of the engine (y up); scale: metres per unit (0 = 1/32:
+   the player, 56 units, is 1.75 m) */
+enum { G3D_BSP_SOLID = 0, G3D_BSP_LIQUID = 1, G3D_BSP_SKY = 2 };
+typedef struct { int tex; int kind; G3DVertex *v; int n; int mover; } G3DBspPart;  /* triangles of one texture; of
+                                                       the world (mover -1) or of mover `mover` */
+typedef struct { char key[32]; char *value; } G3DBspPair;
+typedef struct { G3DBspPair *kv; int n; float pos[3]; float yaw; } G3DBspEntity;
+/* what moves (or fires): a brush entity. Its offset from where the map draws it: base at rest, then along seg[0] and
+   seg[1] when it opens (a platform rests down: base is its drop) */
+enum { G3D_BSP_DOOR = 1, G3D_BSP_SECRET, G3D_BSP_PLAT, G3D_BSP_BUTTON, G3D_BSP_TRIGGER, G3D_BSP_TELEPORT };
+typedef struct {
+    int ent, model, kind;
+    float mn[3], mx[3];                                 /* its box where the map draws it */
+    float base[3], seg[2][3]; int nseg;
+    float speed, wait;                                  /* metres a second; seconds open (-1: it stays) */
+    int group;                                          /* doors that touch open together: the first of them */
+} G3DBspMover;
+typedef struct {
+    G3DBspPart *part; int npart;
+    G3DBspMover *mov; int nmov;
+    G3DBspEntity *ent; int nent;
+    int ntex;                                           /* its textures: 0 .. ntex - 1 */
+    int sky;                                            /* the texture of the sky, -1 none */
+    double scale;
+} G3DBspMap;
+
+/* map `name` (or the path of a .bsp); NULL if there is no such map or it is not of version 29 / 30 */
+G3DBspMap  *g3d_bsp_map(const G3DBsp *b, const char *name, double scale);
+void        g3d_bsp_map_free(G3DBspMap *m);
+const char *g3d_bsp_entity_value(const G3DBspEntity *e, const char *key);   /* "" if it has no such key */
+/* texture t of map `map` as RGBA (malloc'd), and its name; the sky: its back layer with its clouds over it. A masked
+   texture ('{') has holes. NULL if the map does not carry it (Half-Life's textures in WAD files) */
+unsigned char *g3d_bsp_image(const G3DBsp *b, const char *map, int t, int *width, int *height, char name[16]);
+
+/* ---- loaded in the engine (needs the GPU): the last map loaded ---- */
+G3DModel *g3d_bsp_load(G3DBsp *b, const char *name, double scale);   /* the solid model; NULL on failure */
+G3DModel *g3d_bsp_liquids(void);                       /* its liquids, NULL if none */
+void     *g3d_bsp_sky_texture(void);                   /* its sky (a G3DTexture), NULL if none */
+int       g3d_bsp_entity_count(void);
+const G3DBspEntity *g3d_bsp_entity(int i);
+int       g3d_bsp_entity_find(const char *classname, int from);   /* the next with that class from `from`; -1 */
+void      g3d_bsp_set_lights(float strength);         /* its "light" entities as lights (0 = off, the default) */
+int       g3d_bsp_light_count(void);
+void      g3d_bsp_frame_lights(Vec3 cam);              /* for g3d_frame_lights_build */
+/* its doors, platforms, buttons and triggers in scene `scene` (those of before go): how many move */
+int       g3d_bsp_movers_spawn(int scene);
+void      g3d_bsp_movers_clear(void);
+void      g3d_bsp_frame_movers(double seconds);        /* each frame: they open, close, carry and fire */
+int       g3d_bsp_mover_count(void);
+int       g3d_bsp_mover_state(int i);                  /* 0 at rest, 1 opening, 2 open, 3 closing; -1 none */
+int       g3d_bsp_fire(const char *targetname);        /* uses what has that name, as a button: how many */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

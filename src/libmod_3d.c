@@ -15,6 +15,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_wad.h"
 #include "libmod_3d_build.h"
+#include "libmod_3d_bsp.h"
 #include "libmod_3d_host.h"     /* BennuGD2 or BennuGD3 (with __BGD3__) */
 #include <SDL.h>
 #include "SDL_gpu.h"
@@ -720,6 +721,74 @@ int64_t g3d_build_convert_bgd(INSTANCE *my, int64_t *params) {
     if (!ok) g3d_load_failed(__func__, mn);
     string_discard(params[0]); string_discard(params[1]); string_discard(params[2]);
     return ok;
+}
+/* ---- Quake and Half-Life maps (BSP): see libmod_3d_bsp.h. data: a .bsp, a .pak or a folder ---- */
+static G3DBsp *g_bspd;
+static char g_bspd_key[1024];
+static G3DBsp *g3d_bsp_get(const char *data) {
+    if (!data) data = "";
+    if (g_bspd && !strcmp(data, g_bspd_key)) return g_bspd;
+    g3d_bsp_close(g_bspd);
+    g_bspd = g3d_bsp_open(data);
+    snprintf(g_bspd_key, sizeof(g_bspd_key), "%s", g_bspd ? data : "");
+    return g_bspd;
+}
+/* G3D_LOAD_BSP(data, map): a map ("e1m1", or "" for the .bsp given as data) as a static solid model. Its liquids:
+   G3D_BSP_LIQUIDS(); its sky: G3D_BSP_SKY_TEXTURE(); its entities: G3D_BSP_ENTITY_*; its lights: G3D_BSP_LIGHTS */
+int64_t g3d_load_bsp_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *dt = (const char *)string_get(params[0]), *mn = (const char *)string_get(params[1]);
+    G3DBsp *b = g3d_bsp_get(dt);
+    G3DModel *m = b ? g3d_bsp_load(b, mn && mn[0] ? mn : dt, 0) : NULL;
+    if (!m) g3d_load_failed(__func__, mn && mn[0] ? mn : dt);
+    string_discard(params[0]); string_discard(params[1]);
+    return m ? (int64_t)(intptr_t)m : -1;
+}
+int64_t g3d_bsp_liquids_bgd(INSTANCE *my, int64_t *params) { G3DModel *m = g3d_bsp_liquids(); return m ? (int64_t)(intptr_t)m : 0; }
+int64_t g3d_bsp_sky_texture_bgd(INSTANCE *my, int64_t *params) { void *t = g3d_bsp_sky_texture(); return t ? (int64_t)(intptr_t)t : 0; }
+int64_t g3d_bsp_map_count_bgd(INSTANCE *my, int64_t *params) {
+    G3DBsp *b = g3d_bsp_get((const char *)string_get(params[0]));
+    string_discard(params[0]);
+    return g3d_bsp_map_count(b);
+}
+int64_t g3d_bsp_map_name_bgd(INSTANCE *my, int64_t *params) {
+    G3DBsp *b = g3d_bsp_get((const char *)string_get(params[0]));
+    int64_t r = string_new(g3d_bsp_map_name(b, (int)params[1]));
+    string_use(r);
+    string_discard(params[0]);
+    return r;
+}
+int64_t g3d_bsp_entity_count_bgd(INSTANCE *my, int64_t *params) { return g3d_bsp_entity_count(); }
+int64_t g3d_bsp_entity_find_bgd(INSTANCE *my, int64_t *params) {
+    int r = g3d_bsp_entity_find((const char *)string_get(params[0]), (int)params[1]);
+    string_discard(params[0]);
+    return r;
+}
+int64_t g3d_bsp_entity_value_bgd(INSTANCE *my, int64_t *params) {
+    int64_t r = string_new(g3d_bsp_entity_value(g3d_bsp_entity((int)params[0]), (const char *)string_get(params[1])));
+    string_use(r);
+    string_discard(params[1]);
+    return r;
+}
+static int64_t bsp_entity_f(int i, int k) {
+    const G3DBspEntity *e = g3d_bsp_entity(i);
+    float v = e ? (k < 3 ? e->pos[k] : e->yaw) : 0.0f;
+    return (int64_t) * (int32_t *)&v;
+}
+int64_t g3d_bsp_entity_x_bgd(INSTANCE *my, int64_t *params) { return bsp_entity_f((int)params[0], 0); }
+int64_t g3d_bsp_entity_y_bgd(INSTANCE *my, int64_t *params) { return bsp_entity_f((int)params[0], 1); }
+int64_t g3d_bsp_entity_z_bgd(INSTANCE *my, int64_t *params) { return bsp_entity_f((int)params[0], 2); }
+int64_t g3d_bsp_entity_yaw_bgd(INSTANCE *my, int64_t *params) { return bsp_entity_f((int)params[0], 3); }
+int64_t g3d_bsp_lights_bgd(INSTANCE *my, int64_t *params) { g3d_bsp_set_lights(*(float *)&params[0]); return g3d_bsp_light_count(); }
+/* its doors, platforms, buttons and triggers in a scene: how many move (they work by themselves each frame) */
+int64_t g3d_bsp_movers_bgd(INSTANCE *my, int64_t *params) { return g3d_bsp_movers_spawn((int)params[0]); }
+int64_t g3d_bsp_movers_clear_bgd(INSTANCE *my, int64_t *params) { g3d_bsp_movers_clear(); return 1; }
+/* uses what has that targetname, as a button would: how many (a door opens, a platform goes...) */
+int64_t g3d_bsp_fire_bgd(INSTANCE *my, int64_t *params) {
+    const char *n = string_get(params[0]);
+    int r = g3d_bsp_fire(n);
+    string_discard(params[0]);
+    return r;
 }
 /* G3D_LOAD_WLD(file, fpg, scale): a DIV2 .wld as a static model; scale = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m) */
 int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params) {
