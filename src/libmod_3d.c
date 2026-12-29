@@ -13,6 +13,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_water_wake.h"
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_rhi.h"
+#include "libmod_3d_wad.h"
 #include "libmod_3d_host.h"     /* BennuGD2 or BennuGD3 (with __BGD3__) */
 #include <SDL.h>
 #include "SDL_gpu.h"
@@ -599,6 +600,72 @@ static void *g3d_wld_texture_from_file(const char *path, int *w, int *h) {
     *w = (int)t->width; *h = (int)t->height;
     return t;
 }
+/* ---- Doom maps (WAD files): see libmod_3d_wad.h. The WAD stays open while its map is the loaded one (its graphics are
+   read from it: "wad:T/NAME", "wad:F/NAME") ---- */
+static G3DWad *g_wad;
+static char g_wad_key[1024];
+static void *g3d_wld_texture_from_file(const char *path, int *w, int *h);
+static G3DWad *g3d_wad_get(const char *iwad, const char *pwad) {
+    char key[1024]; snprintf(key, sizeof(key), "%s|%s", iwad ? iwad : "", pwad ? pwad : "");
+    if (g_wad && !strcmp(key, g_wad_key)) return g_wad;
+    g3d_wad_close(g_wad);
+    g_wad = g3d_wad_open(iwad, pwad && pwad[0] ? pwad : NULL);
+    snprintf(g_wad_key, sizeof(g_wad_key), "%s", g_wad ? key : "");
+    return g_wad;
+}
+static void *g3d_wad_texture_file(const char *path, int *w, int *h) {
+    if (strncmp(path, "wad:", 4)) return g3d_wld_texture_from_file(path, w, h);
+    int iw, ih;
+    unsigned char *img = g_wad ? g3d_wad_image(g_wad, path, &iw, &ih) : NULL;
+    if (!img) return NULL;
+    G3DTexture *t = g3d_texture_create_from_data(path, (uint32_t)iw, (uint32_t)ih, 4, img);
+    free(img);
+    if (!t) return NULL;
+    g3d_texture_upload_gpu(t);
+    *w = iw; *h = ih;
+    return t;
+}
+static void *g3d_wad_no_fpg(void *user, int code, int *w, int *h) { (void)user; (void)code; (void)w; (void)h; return NULL; }
+/* G3D_LOAD_WAD(iwad, pwad, map): a Doom map ("MAP01", "E1M1") of the game's WAD (iwad) or of an add-on (pwad, "" =
+   none) as a .wld map with layers: the same functions as G3D_LOAD_WLD's work on it. 1 unit = 1/32 m */
+int64_t g3d_load_wad_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *iw = (const char *)string_get(params[0]), *pw = (const char *)string_get(params[1]), *mn = (const char *)string_get(params[2]);
+    G3DModel *m = NULL;
+    G3DWad *w = g3d_wad_get(iw, pw);
+    G3DWldMap *map = w ? g3d_wad_map(w, mn, 0) : NULL;
+    if (map) {
+        g3d_wld_set_file_loader(g3d_wad_texture_file);
+        m = g3d_wld_build(map, g3d_wad_no_fpg, NULL, mn);
+        g3d_wldmap_free(map);
+    }
+    if (!m) g3d_load_failed(__func__, mn);
+    string_discard(params[0]); string_discard(params[1]); string_discard(params[2]);
+    return m ? (int64_t)(intptr_t)m : -1;
+}
+/* G3D_WAD_MAP_COUNT(iwad, pwad): how many maps; G3D_WAD_MAP_NAME(iwad, pwad, i): the name of map i ("" = none) */
+int64_t g3d_wad_map_count_bgd(INSTANCE *my, int64_t *params) {
+    G3DWad *w = g3d_wad_get((const char *)string_get(params[0]), (const char *)string_get(params[1]));
+    string_discard(params[0]); string_discard(params[1]);
+    return g3d_wad_map_count(w);
+}
+int64_t g3d_wad_map_name_bgd(INSTANCE *my, int64_t *params) {
+    G3DWad *w = g3d_wad_get((const char *)string_get(params[0]), (const char *)string_get(params[1]));
+    int64_t r = string_new(g3d_wad_map_name(w, (int)params[2]));
+    string_use(r);
+    string_discard(params[0]); string_discard(params[1]);
+    return r;
+}
+/* G3D_WAD_CONVERT(iwad, pwad, map, destination): the map saved as a .wld with its graphics as PNG files in the folder
+   <destination without .wld>_tex beside it, to open in the editor; 1 = done */
+int64_t g3d_wad_convert_bgd(INSTANCE *my, int64_t *params) {
+    G3DWad *w = g3d_wad_get((const char *)string_get(params[0]), (const char *)string_get(params[1]));
+    const char *mn = (const char *)string_get(params[2]), *dst = (const char *)string_get(params[3]);
+    int ok = w && g3d_wad_export(w, mn, 0, dst);
+    if (!ok) g3d_load_failed(__func__, mn);
+    string_discard(params[0]); string_discard(params[1]); string_discard(params[2]); string_discard(params[3]);
+    return ok;
+}
 /* G3D_LOAD_WLD(file, fpg, scale): a DIV2 .wld as a static model; scale = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m) */
 int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
@@ -702,6 +769,10 @@ int64_t g3d_wld_sky_texture_bgd(INSTANCE *my, int64_t *params) {
     if (code <= 0) return 0;
     int64_t fpg = params[0];
     int w = 0, h = 0;
+    if (g3d_wld_sky_path()[0]) {                                  /* an image of the map (a WAD's sky too) */
+        void *t = g3d_wld_load_file(g3d_wld_sky_path(), &w, &h);
+        return t ? (int64_t)(intptr_t)t : 0;
+    }
     void *t = g3d_wld_texture_from_fpg(&fpg, code, &w, &h);
     return t ? (int64_t)(intptr_t)t : 0;
 }
@@ -742,6 +813,31 @@ int64_t g3d_wld_object_text_bgd(INSTANCE *my, int64_t *params) {
     string_use(str);
     return str;
 }
+/* the file of an object (a model, a sound), as the game opens it: next to the map */
+int64_t g3d_wld_object_path_bgd(INSTANCE *my, int64_t *params) {
+    const G3DWldObject *o = g3d_wld_object((int)params[0], NULL);
+    char path[512] = "";
+    if (o && o->path[0]) {
+        int abs = o->path[0] == '/' || o->path[0] == '\\' || o->path[1] == ':';
+        snprintf(path, sizeof(path), "%s%s", abs ? "" : g3d_wld_dir(), o->path);
+    }
+    int64_t str = string_new(path);
+    string_use(str);
+    return str;
+}
+static int64_t g3d_f2i(float v) { return (int64_t) * (int32_t *)&v; }
+int64_t g3d_wld_liquid_at_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_wld_liquid_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], NULL);
+}
+int64_t g3d_wld_liquid_surface_bgd(INSTANCE *my, int64_t *params) {
+    float sf; g3d_wld_liquid_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], &sf);
+    return g3d_f2i(sf);
+}
+int64_t g3d_wld_sound_gain_bgd(INSTANCE *my, int64_t *params) { return g3d_f2i(g3d_wld_sound_gain((int)params[0])); }
+int64_t g3d_wld_sound_pan_bgd(INSTANCE *my, int64_t *params) { return g3d_f2i(g3d_wld_sound_pan((int)params[0])); }
+int64_t g3d_wld_sound_active_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_sound_active((int)params[0]); }
+int64_t g3d_wld_sound_next_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_sound_next(); }
+int64_t g3d_wld_sound_play_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_sound_play((int)params[0]); }
 static int64_t g3d_wld_object_axis(int i, int axis) {
     float p[3] = { 0, 0, 0 };
     g3d_wld_object(i, p);

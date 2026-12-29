@@ -939,6 +939,9 @@ typedef struct {
     float opacity;
     unsigned int tex;
     int has_style;
+    int kind;        /* 0 = water, 1 = lava; -1 = the global kind (g3d_fluid_set_kind) */
+    int owner;       /* who placed it (g3d_fluid_zone_set): 0 = the game, which g3d_fluid_clear_owner(0) leaves */
+    float bottom;    /* the lowest y it fills (a pool over a basement); -1e30 = no bottom */
 } FluidZone;
 
 static struct {
@@ -972,6 +975,55 @@ static void fluid_zone_capture_style(FluidZone *z) {
     z->opacity = g_fluid.opacity > 0.0f ? g_fluid.opacity : 0.85f;
     z->tex = g_fluid.tex;
     z->has_style = 1;
+    z->kind = -1; z->owner = 0; z->bottom = -1.0e30f;
+}
+
+/* Whether a zone covers (x, z): zones placed by an owner (a .wld map: sectors of any shape) look at their
+   triangles; the rest at their box, as always. */
+static int fluid_zone_covers(const FluidZone *fz, float x, float z) {
+    if (!fz->mesh) {
+        float hx = fz->size_x * 0.5f, hz = fz->size_z * 0.5f;
+        return x >= fz->cx - hx && x <= fz->cx + hx && z >= fz->cz - hz && z <= fz->cz + hz;
+    }
+    const G3DMesh *m = fz->mesh;
+    if (x < m->aabb_min[0] || x > m->aabb_max[0] || z < m->aabb_min[2] || z > m->aabb_max[2]) return 0;
+    if (!fz->owner || !m->vertices || !m->indices) return 1;
+    for (uint32_t t = 0; t + 2 < m->index_count; t += 3) {
+        const float *a = m->vertices[m->indices[t]].position, *b = m->vertices[m->indices[t + 1]].position,
+                    *c = m->vertices[m->indices[t + 2]].position;
+        float d1 = (x - b[0]) * (a[2] - b[2]) - (a[0] - b[0]) * (z - b[2]);
+        float d2 = (x - c[0]) * (b[2] - c[2]) - (b[0] - c[0]) * (z - c[2]);
+        float d3 = (x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2]);
+        int neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+        if (!(neg && pos)) return 1;
+    }
+    return 0;
+}
+static float fluid_zone_level(const FluidZone *fz) { return fz->mesh ? fz->mesh->aabb_max[1] : fz->level; }
+
+/* What a placed zone is: its kind (0 water, 1 lava), who placed it, its colours (deep, shallow), its waves and
+   opacity, the lowest y it fills. Ids are those g3d_fluid_add* return. */
+void g3d_fluid_zone_set(int id, int kind, int owner, const float deep[3], const float shallow[3],
+                        float amp, float len, float speed, float opacity, float bottom) {
+    if (id < 1 || id > g_fluid.count) return;
+    FluidZone *z = &g_fluid.zones[id - 1];
+    z->kind = kind; z->owner = owner; z->bottom = bottom;
+    if (deep) memcpy(z->deep, deep, sizeof(z->deep));
+    if (shallow) memcpy(z->shallow, shallow, sizeof(z->shallow));
+    z->amp = amp; z->len = len > 0.1f ? len : 0.1f; z->speed = speed;
+    z->opacity = opacity > 0.0f ? opacity : 0.85f;
+    z->tex = 0; z->has_style = 1;
+}
+
+/* Take away the zones one owner placed (a map rebuilt); the others keep their order. */
+void g3d_fluid_clear_owner(int owner) {
+    int n = 0;
+    for (int i = 0; i < g_fluid.count; i++) {
+        if (g_fluid.zones[i].owner == owner) { if (g_fluid.zones[i].mesh) g3d_mesh_free(g_fluid.zones[i].mesh); continue; }
+        g_fluid.zones[n++] = g_fluid.zones[i];
+    }
+    for (int i = n; i < g_fluid.count; i++) g_fluid.zones[i].mesh = NULL;
+    g_fluid.count = n;
 }
 
 void g3d_fluid_clear(void) {
@@ -1028,13 +1080,12 @@ void g3d_water_update_underwater(G3DCamera *camera) {
         tint[0] = g_water.deep[0]; tint[1] = g_water.deep[1]; tint[2] = g_water.deep[2];
     }
     for (int i = 0; !under && i < g_fluid.count; i++) {
-        G3DMesh *m = g_fluid.zones[i].mesh;
-        if (!m) continue;
-        if (p.y < m->aabb_max[1] &&
-            p.x >= m->aabb_min[0] && p.x <= m->aabb_max[0] &&
-            p.z >= m->aabb_min[2] && p.z <= m->aabb_max[2]) {
+        const FluidZone *fz = &g_fluid.zones[i];
+        if (!fz->mesh) continue;
+        if (p.y < fz->mesh->aabb_max[1] && p.y > fz->bottom && fluid_zone_covers(fz, p.x, p.z)) {
             under = 1;
-            tint[0] = g_fluid.deep[0]; tint[1] = g_fluid.deep[1]; tint[2] = g_fluid.deep[2];
+            const float *dp = fz->has_style ? fz->deep : g_fluid.deep;
+            tint[0] = dp[0]; tint[1] = dp[1]; tint[2] = dp[2];
         }
     }
     g3d_renderer_set_underwater(under, tint[0], tint[1], tint[2], 1.0f);
@@ -1090,19 +1141,8 @@ float g3d_water_level_at(float x, float z) {
     float best = -1.0e30f;
     for (int i = 0; i < g_fluid.count; i++) {
         FluidZone *fz = &g_fluid.zones[i];
-        if (fz->mesh) {
-            G3DMesh *m = fz->mesh;
-            if (x >= m->aabb_min[0] && x <= m->aabb_max[0] &&
-                z >= m->aabb_min[2] && z <= m->aabb_max[2]) {
-                if (m->aabb_max[1] > best) best = m->aabb_max[1];
-            }
-        } else {
-            float hx = fz->size_x * 0.5f, hz = fz->size_z * 0.5f;
-            if (x >= fz->cx - hx && x <= fz->cx + hx &&
-                z >= fz->cz - hz && z <= fz->cz + hz) {
-                if (fz->level > best) best = fz->level;
-            }
-        }
+        float lv = fluid_zone_level(fz);
+        if (lv > best && fluid_zone_covers(fz, x, z)) best = lv;
     }
     if (g_water.enabled && g_water.initialized && g_water.level > best)
         best = g_water.level;
@@ -1306,6 +1346,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
             g3d_shader_set_int(sh, "uHasTex", 0);
         }
         g3d_shader_set_float(sh, "uDepth", z->depth);
+        g3d_shader_set_float(sh, "uLava", (z->kind >= 0 ? z->kind : g_fluid.kind) == 1 ? 1.0f : 0.0f);
         rhi_topology prim = use_tess ? RHI_TOPO_PATCH3 : RHI_TOPO_TRIANGLES;
         if (z->mesh) {
             /* custom lake surface: already in world space at its level; its

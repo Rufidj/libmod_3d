@@ -474,5 +474,139 @@ int main(void) {
         g3d_wldmap_free(e); g3d_wldmap_free(d);
     }
     printf("%s\n", fails ? "test_wld_layers (doors, zones): FAILED" : "test_wld_layers (doors, zones): OK");
+    /* liquids and sounds: room A 0..8 x 0..4 with a pool 2..5 x 1..3 (water up to 2.6: without a collision mesh the ground of a test is 0); room B 9..13 x 0..4,
+       walled off. Sounds: a loop in A at (3, 0.5), one in B at (11, 0.5), a door at (6, 3) with tag 11 and two sounds with
+       its tag (once, and a loop while it moves) */
+    {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        g3d_wldmap_add_layer(d, "Planta 0", 0.0f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        G3DWldSector room = { 0.0f, H, 70, 71, 0, 0.0f, 0 };
+        G3DWldSector pool = { 0.0f, H, 70, 71, 0, 0.0f, 0 }; pool.liquid = G3D_WLD_LIQUID_WATER; pool.liquid_h = 2.6f;
+        double ra[8] = { 0, 0, 8, 0, 8, 4, 0, 4 }, rp[8] = { 2, 1, 5, 1, 5, 3, 2, 3 }, rb[8] = { 9, 0, 13, 0, 13, 4, 9, 4 };
+        CHECK(g3d_wldedit_draw_sector(d, 0, ra, 4, &room, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rp, 4, &pool, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rb, 4, &room, &wl) >= 0);
+        G3DWldLayer *l = &d->layer[0];
+        G3DWldObject s0 = { G3D_WLD_OBJ_SOUND, 3, 0.5, 1.0f }; s0.p0 = 10; s0.flags = G3D_WLD_OBJ_LOOP;
+        G3DWldObject s1 = { G3D_WLD_OBJ_SOUND, 11, 0.5, 1.0f }; s1.flags = G3D_WLD_OBJ_LOOP;
+        G3DWldObject dr = { G3D_WLD_OBJ_DOOR, 6, 3 }; dr.tag = 11;
+        G3DWldObject s3 = { G3D_WLD_OBJ_SOUND, 6, 3 }; s3.tag = 11;
+        G3DWldObject s4 = { G3D_WLD_OBJ_SOUND, 6, 3 }; s4.tag = 11; s4.flags = G3D_WLD_OBJ_LOOP;
+        g3d_wldmap_add_object(l, &s0); g3d_wldmap_add_object(l, &s1); g3d_wldmap_add_object(l, &dr);
+        g3d_wldmap_add_object(l, &s3); g3d_wldmap_add_object(l, &s4);
+        unsigned char *buf; long nb;
+        CHECK(g3d_wldmap_write(d, &buf, &nb));
+        G3DWldMap *e = g3d_wldmap_read(buf, nb, 0);
+        free(buf);
+        int found = 0;
+        for (int i = 0; e && i < e->layer[0].nsector; i++)
+            if (e->layer[0].sector[i].liquid == G3D_WLD_LIQUID_WATER && NEAR(e->layer[0].sector[i].liquid_h, 2.6f)) found = 1;
+        CHECK(found);                                                           /* through the file */
+        np = g3d_wld_geometry(e ? e : d, fake_fn, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        float sf = 0;
+        CHECK(g3d_wld_liquid_at(3.0f, 1.0f, 2.0f, &sf) == G3D_WLD_LIQUID_WATER && NEAR(sf, 2.6f));
+        CHECK(g3d_wld_liquid_at(3.0f, 2.7f, 2.0f, NULL) == 0);                 /* over it */
+        CHECK(g3d_wld_liquid_at(1.0f, 0.0f, 1.0f, NULL) == 0);                 /* beside it */
+        /* a character in it swims up to the surface; out of it, it walks */
+        int c = g3d_char_create(3.5f, 0.0f, 2.0f, 0.3f, 1.75f);
+        double t = 2000.0;
+        g3d_wld_frame_movers(t);
+        CHECK(g3d_char_in_water(c));
+        for (int i = 0; i < 60; i++) { g3d_char_update(c, 0.05f); g3d_wld_frame_movers(t += 0.05); }
+        CHECK(fabsf(g3d_char_y(c) - (2.6f - 1.75f)) < 0.2f);                  /* its head at the surface */
+        g3d_char_set_position(c, 1.0f, 0.0f, 1.0f);
+        g3d_wld_frame_movers(t += 0.05);
+        CHECK(!g3d_char_in_water(c));
+        g3d_char_destroy(c);
+        /* sounds: heard from (1, 1.6, 0.5), its right +x */
+        float lp[3] = { 1.0f, 1.6f, 0.5f }, lr[3] = { 1.0f, 0.0f, 0.0f };
+        g3d_wld_set_listener(lp, lr);
+        double dd = sqrt(4.0 + 0.36), want = (1.0 - dd / 10.0) * (1.0 - dd / 10.0);
+        CHECK(fabs(g3d_wld_sound_gain(0) - want) < 0.01);
+        CHECK(NEAR(g3d_wld_sound_pan(0), 1.0f));
+        float g1 = g3d_wld_sound_gain(1);                                       /* two walls between: much less */
+        double open1 = (1.0 - sqrt(100.0 + 0.36) / 15.0); open1 *= open1;
+        CHECK(g1 > 0 && fabs(g1 - open1 * 0.45 * 0.45) < 0.005);
+        CHECK(g3d_wld_sound_gain(2) == 0.0f);                                   /* a door is no sound */
+        CHECK(g3d_wld_sound_active(0) && g3d_wld_sound_active(1) && !g3d_wld_sound_active(3) && !g3d_wld_sound_active(4));
+        CHECK(g3d_wld_sound_next() == -1);
+        CHECK(g3d_wld_mover_start(11) == 1);                                    /* the door: its sounds */
+        g3d_wld_frame_movers(t += 0.05);
+        CHECK(g3d_wld_sound_next() == 3 && g3d_wld_sound_next() == -1);
+        CHECK(g3d_wld_sound_active(4));                                         /* while it turns */
+        for (int i = 0; i < 30; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(!g3d_wld_sound_active(4) && g3d_wld_sound_next() == -1);
+        CHECK(g3d_wld_sound_play(0) && g3d_wld_sound_next() == 0);
+        g3d_wldmap_free(e); g3d_wldmap_free(d);
+    }
+    printf("%s\n", fails ? "test_wld_layers (liquids, sounds): FAILED" : "test_wld_layers (liquids, sounds): OK");
+
+    /* ramps: A (0..4, floor 0, ceiling 4) | R (4..8: its floor goes up from 0 to 2 towards +x, its ceiling from 4 to 6)
+       | B (8..12, floor 2, ceiling 6). Beside the ramp, C (4..8 x 4..6, floor 1): the step between them changes side
+       half way (x = 6), where the ramp goes through 1 */
+    {
+        G3DWldMap *r = g3d_wldmap_new(0.025f);
+        G3DWldLayer *g = g3d_wldmap_add_layer(r, "Planta 0", 0.0f);
+        static const double P[][2] = { { 0, 0 }, { 4, 0 }, { 8, 0 }, { 12, 0 }, { 12, 4 }, { 8, 4 }, { 4, 4 }, { 0, 4 }, { 8, 6 }, { 4, 6 } };
+        for (int i = 0; i < 10; i++) g3d_wldmap_add_vertex(g, P[i][0], P[i][1]);
+        G3DWldSector A = { 0.0f, 4.0f, 51, 52 }, R = { 0.0f, 4.0f, 51, 52 }, B = { 2.0f, 6.0f, 51, 52 }, C = { 1.0f, 4.0f, 51, 52 };
+        R.slope = G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL; R.slope_dir = 90.0f; R.floor_to = 2.0f; R.ceil_to = 6.0f;
+        int sa = g3d_wldmap_add_sector(g, &A), sr = g3d_wldmap_add_sector(g, &R), sb = g3d_wldmap_add_sector(g, &B), sc = g3d_wldmap_add_sector(g, &C);
+        static const int W[][4] = { { 0, 1, 0, -1 }, { 1, 6, 0, 1 }, { 6, 7, 0, -1 }, { 7, 0, 0, -1 }, { 1, 2, 1, -1 }, { 2, 5, 1, 2 },
+                                    { 5, 6, 1, 3 }, { 2, 3, 2, -1 }, { 3, 4, 2, -1 }, { 4, 5, 2, -1 }, { 5, 8, 3, -1 }, { 8, 9, 3, -1 }, { 9, 6, 3, -1 } };
+        int sid[4] = { sa, sr, sb, sc };
+        for (int i = 0; i < 13; i++) {
+            G3DWldWall w = { W[i][0], W[i][1], sid[W[i][2]], W[i][3] >= 0 ? sid[W[i][3]] : -1, 50, 50, 50 };
+            g3d_wldmap_add_wall(g, &w);
+        }
+        G3DWldPart *parts;
+        int np = g3d_wld_geometry(r, NULL, NULL, &parts);
+        int joins = 0, slope_ok = 1, nramp = 0, lo_side = 0, hi_side = 0, mixed = 0;
+        for (int i = 0; i < np; i++)
+            for (int t = 0; t + 2 < parts[i].n; t += 3) {
+                const G3DVertex *v = &parts[i].v[t];
+                double mnx = 1e9, mxx = -1e9, mxy = -1e9, mnz = 1e9, mxz = -1e9;
+                for (int k = 0; k < 3; k++) {
+                    if (v[k].position[0] < mnx) mnx = v[k].position[0];
+                    if (v[k].position[0] > mxx) mxx = v[k].position[0];
+                    if (v[k].position[1] > mxy) mxy = v[k].position[1];
+                    if (v[k].position[2] < mnz) mnz = v[k].position[2];
+                    if (v[k].position[2] > mxz) mxz = v[k].position[2];
+                }
+                if (fabsf(v[0].normal[1]) < 0.1f) {                 /* a wall */
+                    if (((NEAR(mnx, 4) && NEAR(mxx, 4)) || (NEAR(mnx, 8) && NEAR(mxx, 8))) && mxz < 4.01) joins++;   /* none: no step at the ends */
+                    if (NEAR(mnz, 4) && NEAR(mxz, 4) && mnx > 3.99 && mxx < 8.01 && mxy < 2.01) {
+                        if (mxx < 6.0 + 1e-4) lo_side++; else if (mnx > 6.0 - 1e-4) hi_side++; else mixed++;
+                    }
+                } else if (parts[i].code == 51 && v[0].normal[1] > 0.5f && mnx > 3.99 && mxx < 8.01 && mxz < 4.01) {   /* the ramp */
+                    nramp++;
+                    if (!NEAR(v[0].normal[0], -0.5 / sqrt(1.25))) slope_ok = 0;
+                    for (int k = 0; k < 3; k++) if (!NEAR(v[k].position[1], v[k].position[0] * 0.5 - 2.0)) slope_ok = 0;
+                }
+            }
+        g3d_wld_geometry_free(parts, np);
+        CHECK(joins == 0);
+        CHECK(nramp >= 2 && slope_ok);
+        CHECK(lo_side >= 1 && hi_side >= 1 && mixed == 0);
+        CHECK(NEAR(g3d_wld_floor_at(6, 3, 2), 1.0f) && NEAR(g3d_wld_floor_at(4.5f, 3, 2), 0.25f));
+        CHECK(NEAR(g3d_wld_ceil_at(6, 1.5f, 2), 5.0f) && NEAR(g3d_wld_floor_at(10, 3, 2), 2.0f));
+        float fy, cy;
+        CHECK(g3d_wld_heights(7, 1, &fy, &cy) && NEAR(fy, 1.5f) && NEAR(cy, 5.5f));
+        /* the other way (270: towards -x) it goes down from 2 to 0 the same */
+        g->sector[sr].slope_dir = 270.0f; g->sector[sr].floor_h = 2.0f; g->sector[sr].floor_to = 0.0f;
+        g->sector[sr].slope = G3D_WLD_SLOPE_FLOOR;
+        np = g3d_wld_geometry(r, NULL, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        CHECK(NEAR(g3d_wld_floor_at(4.5f, 3, 2), 0.25f) && NEAR(g3d_wld_ceil_at(6, 1.5f, 2), 4.0f));
+        /* a sector that moves stays flat */
+        g->sector[sr].move = G3D_WLD_MOVE_LIFT; g->sector[sr].move_to = 3.0f;
+        np = g3d_wld_geometry(r, NULL, NULL, &parts);
+        g3d_wld_geometry_free(parts, np);
+        CHECK(NEAR(g3d_wld_floor_at(4.5f, 3, 2), 2.0f));
+        g3d_wldmap_free(r);
+    }
+    printf("%s\n", fails ? "test_wld_layers (ramps): FAILED" : "test_wld_layers (ramps): OK");
     return fails ? 1 : 0;
 }

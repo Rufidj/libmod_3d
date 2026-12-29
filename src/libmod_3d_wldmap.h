@@ -37,7 +37,26 @@ typedef struct {
     float move_to;              /* lift: the height its floor goes to (over the elevation); a door opens up to ceil_h */
     float move_speed;           /* metres per second, 0 = the default (2) */
     float move_wait;            /* seconds open (door) or up (lift) before going back by itself; 0 = until used again */
+    int   liquid;               /* G3D_WLD_LIQUID_*: 0 = none */
+    float liquid_h;             /* metres: the surface of its liquid, over the elevation (above floor_h, or no liquid) */
+    float bright;               /* 0..1: how lit the room is (its automatic lights); 0 = as always (1) */
+    int   slope;                /* G3D_WLD_SLOPE_*: a ramp. 0 = flat */
+    float slope_dir;            /* degrees: the way it goes up (0 = +z, 90 = +x, as the yaw of the objects) */
+    float floor_to, ceil_to;    /* metres: the height of the floor / ceiling at its far end that way (at its near end
+                                   they are floor_h / ceil_h) */
 } G3DWldSector;
+
+/* a ramp (the slope field): the floor and/or the ceiling are a plane, from floor_h (ceil_h) at the end of the sector
+   furthest back along slope_dir to floor_to (ceil_to) at its other end. A sector that moves stays flat */
+#define G3D_WLD_SLOPE_FLOOR 1
+#define G3D_WLD_SLOPE_CEIL  2
+
+/* the liquid of a sector: a surface at liquid_h over its whole floor. Water and acid are swum in (the characters of the
+   engine swim by themselves); lava is walked in. The game asks G3D_WLD_LIQUID_AT to hurt */
+#define G3D_WLD_LIQUID_WATER 1
+#define G3D_WLD_LIQUID_LAVA  2
+#define G3D_WLD_LIQUID_ACID  3
+#define G3D_WLD_LIQUIDS      3
 
 /* sectors that move (the move field): a door is its ceiling, coming down to the floor (closed) and back up to ceil_h; a
    lift is its floor, going between floor_h and move_to; a cabin is a whole closed lift (see G3D_WLD_MOVE_CABIN). They are triggered by use (G3D_WLD_USE), by tag
@@ -60,10 +79,18 @@ typedef struct {
     float tex_x, tex_y;         /* texture offset, in texels */
     int   tag;
     int   flags;                /* G3D_WLD_WALL_*; 0 = as in DIV */
+    int   btop, bmid, bbot;     /* seen from its back sector: its own graphics (0 = the same as the front; Doom's left side) */
+    float btex_x, btex_y;       /* and their offset */
 } G3DWldWall;
 
 /* flags of a wall */
 #define G3D_WLD_WALL_PANE 1     /* between two sectors: its middle graphic fills the opening (glass, a grille) */
+#define G3D_WLD_WALL_SWITCH 2   /* using it (G3D_WLD_USE) starts everything with its tag, as G3D_WLD_MOVER_START */
+#define G3D_WLD_WALL_ONCE   4   /* a switch that works only once */
+#define G3D_WLD_WALL_UPPER_LOW 16   /* the graphic over a lower ceiling hangs from that ceiling (it moves with a door: Doom) */
+#define G3D_WLD_WALL_LOWER_CEIL 32  /* the graphic under a higher floor is aligned from the ceiling (Doom's lower unpegged) */
+#define G3D_WLD_WALL_MID_FLOOR 64   /* the middle graphic stands on the floor instead of hanging from the ceiling */
+#define G3D_WLD_WALL_PANE_ONCE 128  /* a pane drawn once, its graphic's height, not repeated up and down (Doom's grilles) */
 
 typedef struct {
     double x, z;                /* metres */
@@ -83,7 +110,12 @@ typedef struct {
                                    -x side; G3D_WLD_OBJ_HINGE_R: the right one): p0 how far it opens in degrees (0 =
                                    90; less than 0 = the other way), p1 its speed in degrees a second (0 = 120). Used
                                    as the other doors (G3D_WLD_USE, the tag with G3D_WLD_MOVER_START) */
-#define G3D_WLD_OBJ_KINDS 6
+#define G3D_WLD_OBJ_SOUND 7     /* a sound (path: a .wav or .ogg, relative to the map) the engine places and the game plays:
+                                   p0 how far it is heard in metres (0 = 15), p1 its volume 0..1 (0 = 1). With
+                                   G3D_WLD_OBJ_LOOP it loops: always (tag 0) or while something with its tag moves. Without:
+                                   once each time something with its tag starts to move (or a zone starts its tag), or when
+                                   the game asks (G3D_WLD_SOUND_PLAY). See G3D_WLD_SOUND_GAIN */
+#define G3D_WLD_OBJ_KINDS 7
 /* flags of an object */
 #define G3D_WLD_OBJ_SOLID  1    /* a model: nothing goes through it (a box around it) */
 #define G3D_WLD_OBJ_SHADOW 2    /* a light: it casts shadows */
@@ -91,6 +123,7 @@ typedef struct {
 #define G3D_WLD_OBJ_HINGE_R 8   /* a door: it turns on its right edge */
 #define G3D_WLD_OBJ_AUTO   16   /* a door: it opens to whoever comes up to it and closes 3 s after */
 #define G3D_WLD_OBJ_ONCE   32   /* a zone: its action only the first time */
+#define G3D_WLD_OBJ_LOOP   64   /* a sound: it loops */
 /* what a zone does when someone comes in (action) */
 #define G3D_WLD_ZONE_START    1 /* uses everything with tag `target` (doors, lifts, platforms), as G3D_WLD_MOVER_START */
 #define G3D_WLD_ZONE_MESSAGE  2 /* its text is for the game to show while someone is in (G3D_WLD_OBJECT_TEXT) */

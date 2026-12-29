@@ -22,6 +22,7 @@ static G3DWldMap *two_floors(void) {
         int v[4] = { g3d_wldmap_add_vertex(l, 0, 0), g3d_wldmap_add_vertex(l, s, 0),
                      g3d_wldmap_add_vertex(l, s, s), g3d_wldmap_add_vertex(l, 0, s) };
         G3DWldSector sec = { 0.0f, 3.0f, 10 + f, 20 + f, 7 * f };
+        if (!f) { sec.slope = G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL; sec.slope_dir = 45.0f; sec.floor_to = 0.5f; sec.ceil_to = 3.5f; }
         if (f) { sec.move = G3D_WLD_MOVE_LIFT | G3D_WLD_MOVE_AUTO; sec.move_to = 1.25f; sec.move_speed = 1.5f; sec.move_wait = 4.0f; }
         int r = g3d_wldmap_add_sector(l, &sec);
         for (int i = 0; i < 4; i++) {

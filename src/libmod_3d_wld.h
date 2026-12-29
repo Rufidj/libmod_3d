@@ -59,6 +59,7 @@ int   g3d_wld_lift_at(float x, float y, float z);
 #define G3D_WLD_USABLE_LIFT  3     /* a platform */
 #define G3D_WLD_USABLE_CALL  4     /* a landing door: it calls the lift */
 #define G3D_WLD_USABLE_CABIN 5     /* inside a lift: it goes to the next floor */
+#define G3D_WLD_USABLE_SWITCH 6    /* a switch: it starts its tag */
 int   g3d_wld_usable(float x, float y, float z, float reach);
 int   g3d_wld_mover_count(void);
 float g3d_wld_mover_value(int i);          /* the height (world) of its moving surface now */
@@ -134,6 +135,22 @@ int   g3d_wld_zone_at(float x, float y, float z, int from);
 void  g3d_wld_object_set_box(int index, const float mn[3], const float mx[3]);
 int   g3d_wld_door_pose(int index, float pos[3], float *yaw);
 float g3d_wld_door_angle(int index);
+/* the sky of the last map when it is an image of the map (its TEXS), "" when it is a graphic; and that image loaded with
+   the loader of the map's files (g3d_wld_set_file_loader) */
+const char *g3d_wld_sky_path(void);
+void *g3d_wld_load_file(const char *path, int *w, int *h);
+/* Liquids (a sector's liquid): the kind a point is in (G3D_WLD_LIQUID_*, 0 none) and its surface (-G3D_WLD_NONE if
+   none). The characters swim by themselves in water and acid that covers them to the chest (g3d_wld_frame_movers). */
+int   g3d_wld_liquid_at(float x, float y, float z, float *surface);
+/* Sounds (G3D_WLD_OBJ_SOUND): the engine hears them from the listener (the renderer sets the camera each frame);
+   the game plays them. gain 0..1 (distance, walls, shut doors, other floors), pan -1 left .. 1 right; active: a
+   loop that should sound now; next: a sound to play once now (-1 none); play: ask for one. */
+void  g3d_wld_set_listener(const float pos[3], const float right[3]);
+float g3d_wld_sound_gain(int index);
+float g3d_wld_sound_pan(int index);
+int   g3d_wld_sound_active(int index);
+int   g3d_wld_sound_next(void);
+int   g3d_wld_sound_play(int index);
 /* (libmod_3d_wldobj.c) Put the objects of the last map into a scene: models, lights, fires, smoke (zones are only
    asked). It first takes away what it put before. Returns how many it put. handle: what object `index` became (the
    root entity of a model, the light, the entity that carries a fire or smoke), -1 if nothing. */

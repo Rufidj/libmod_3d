@@ -16,6 +16,8 @@
 #include "libmod_3d_texture.h"
 #include "libmod_3d_light.h"
 #include "libmod_3d_physics.h"
+#include "libmod_3d_water.h"
+#include "libmod_3d_mesh.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -28,8 +30,20 @@ typedef struct {
     double floor_h, ceil_h; int floor_tex, ceil_tex, tag; double slab; int slab_tex;
     int move; double move_a, move_b, move_speed, move_wait;   /* a door or a lift: its height at rest (a), moved (b) */
     int mover;                                                /* its index in g_mov (-1: it does not move) */
+    int liquid; double liquid_h;                              /* G3D_WLD_LIQUID_* and its surface (over the elevation) */
+    double bright;                                            /* how lit (its automatic lights), 0..1 */
+    double fs[3], cs[3];                                      /* a ramp: floor / ceiling = floor_h / ceil_h + a x + b y + c */
 } WRegion;
-typedef struct { int a, b; int reg[4]; int nreg; int top, mid, bot; double tex_x, tex_y; int flags; } WEdge;
+
+/* the heights of a sector at a point of the plan (a ramp: a plane; flat: fs = cs = 0) */
+static double r_floor(const WRegion *r, double x, double y) { return r->floor_h + r->fs[0] * x + r->fs[1] * y + r->fs[2]; }
+static double r_ceil(const WRegion *r, double x, double y) { return r->ceil_h + r->cs[0] * x + r->cs[1] * y + r->cs[2]; }
+typedef struct {
+    int a, b; int reg[4]; int nreg; int top, mid, bot; double tex_x, tex_y; int flags;
+    int tag; int fr;                                          /* its tag; the sector its graphics face (the wall's front) */
+    int btop, bmid, bbot; double btex_x, btex_y;              /* the graphics seen from any other sector (0: the same) */
+    int used;                                                 /* a switch that works once: it was used */
+} WEdge;
 
 /* a face: one outer loop and its holes, as lists of half-edges */
 typedef struct { int first, count; double area; int comp; int face; int hole_of; } WLoop;
@@ -46,7 +60,7 @@ typedef struct {
     int face_side;                   /* +1: the face of a half-edge lies to its left (in plan x,y); -1: to its right */
     double elev;                     /* elevation of the layer (metres) */
     double texel;                    /* metres per texel */
-    float *light; int nlight, caplight;  /* lights of the covered sectors: x, y, z, range (metres) */
+    float *light; int nlight, caplight;  /* lights of the covered sectors: x, y, z, range (metres), strength (0..1) */
 } WMap;
 
 /* the last built map, for the queries */
@@ -61,6 +75,8 @@ typedef struct {
     /* a zone */
     uint64_t inside;                 /* the characters in it (bit = id) */
     int done;                        /* G3D_WLD_OBJ_ONCE: it acted */
+    int pstate;                      /* a door: its state the last frame (its sound starts when it starts) */
+    int queued;                      /* a sound: to be played (G3D_WLD_SOUND_NEXT) */
 } WObj;
 typedef struct {
     WMap *layer; int nlayer;
@@ -68,8 +84,14 @@ typedef struct {
     WObj *obj; int nobj;
     int sky;
     char dir[256];                   /* the folder of the map: the paths of its objects */
+    float *glow; int nglow;          /* the glow of its lava: x, y, z, range */
+    char sky_path[512];              /* its sky when it is an image file of the map (TEXS), "" if not */
 } WBuilt;
 static WBuilt g_last;
+static void wld_liquid_meshes(void);
+static void wld_liquid_glow(WBuilt *B);
+static void liquids_release(void);
+static void sounds_tag(int tag);
 
 static void wmap_free(WMap *m) {
     free(m->pt); free(m->reg); free(m->edge); free(m->loop_he); free(m->loop);
@@ -80,7 +102,7 @@ static void wmap_free(WMap *m) {
 
 static void wbuilt_free(WBuilt *b) {
     for (int i = 0; i < b->nlayer; i++) wmap_free(&b->layer[i]);
-    free(b->layer); free(b->flag); free(b->obj);
+    free(b->layer); free(b->flag); free(b->obj); free(b->glow);
     memset(b, 0, sizeof(*b));
 }
 
@@ -437,9 +459,9 @@ static void bucket_tri(WBucket *b, const float *A, const float *B, const float *
 
 /* one piece of wall between heights y0 < y1 (over the layer) on the half-edge p->q, facing the side given by n2.
    vtop: the height where the texture starts; tex_x, tex_y: offset in texels */
-static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p0, const WPt *q0, const double n2[2],
-                       double y0, double y1, double vtop, double tex_x, double tex_y, double inset) {
-    if (!code || y1 <= y0) return;
+static void wall_quad(WOut *o, const WMap *m, int code, const WPt *p0, const WPt *q0, const double n2[2],
+                      const double y0[2], const double y1[2], const double vtop[2], double tex_x, double tex_y, double inset) {
+    if (!code || (y1[0] <= y0[0] && y1[1] <= y0[1])) return;
     /* inset: moved this far (metres) towards its own side. The engine draws both faces of every triangle, so two
        walls back to back in the same plane (one for each sector) would fight for the same pixels and flicker. */
     WPt pp = { p0->x + n2[0] * inset, p0->y + n2[1] * inset }, qq = { q0->x + n2[0] * inset, q0->y + n2[1] * inset };
@@ -449,21 +471,50 @@ static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p0, const WP
     double len = hypot(q->x - p->x, q->y - p->y) / tx;          /* texels */
     /* seen from the face side, p is on the right: u runs from q to p so the texture is not mirrored */
     float u0 = (float)((tex_x + len) / b->tw), u1 = (float)(tex_x / b->tw);
-    float vt = (float)((tex_y + (vtop - y1) / tx) / b->th), vb = (float)((tex_y + (vtop - y0) / tx) / b->th);
     float n[3] = { (float)n2[0], 0.0f, (float)n2[1] };
-    float A[5] = { (float)p->x, (float)(y0 + e), (float)p->y, u0, vb };
-    float B[5] = { (float)q->x, (float)(y0 + e), (float)q->y, u1, vb };
-    float C[5] = { (float)q->x, (float)(y1 + e), (float)q->y, u1, vt };
-    float D[5] = { (float)p->x, (float)(y1 + e), (float)p->y, u0, vt };
-    bucket_tri(b, A, B, C, n);
-    bucket_tri(b, A, C, D, n);
+    float A[5] = { (float)p->x, (float)(y0[0] + e), (float)p->y, u0, (float)((tex_y + (vtop[0] - y0[0]) / tx) / b->th) };
+    float B[5] = { (float)q->x, (float)(y0[1] + e), (float)q->y, u1, (float)((tex_y + (vtop[1] - y0[1]) / tx) / b->th) };
+    float C[5] = { (float)q->x, (float)(y1[1] + e), (float)q->y, u1, (float)((tex_y + (vtop[1] - y1[1]) / tx) / b->th) };
+    float D[5] = { (float)p->x, (float)(y1[0] + e), (float)p->y, u0, (float)((tex_y + (vtop[0] - y1[0]) / tx) / b->th) };
+    if (y1[1] > y0[1]) bucket_tri(b, A, B, C, n);
+    if (y1[0] > y0[0]) bucket_tri(b, A, C, D, n);
+}
+/* the same between two heights that are the same at both ends */
+static void wall_piece(WOut *o, const WMap *m, int code, const WPt *p0, const WPt *q0, const double n2[2],
+                       double y0, double y1, double vtop, double tex_x, double tex_y, double inset) {
+    if (y1 <= y0) return;
+    double a[2] = { y0, y0 }, b[2] = { y1, y1 }, v[2] = { vtop, vtop };
+    wall_quad(o, m, code, p0, q0, n2, a, b, v, tex_x, tex_y, inset);
+}
+/* a band of wall from y0 up to y1 (each given at p and at q, the ends of the half-edge) where y1 is over y0: where they
+   cross (a ramp against a floor) only the part on the right side is drawn */
+static void wall_band(WOut *o, const WMap *m, int code, const WPt *p, const WPt *q, const double n2[2],
+                      const double y0[2], const double y1[2], const double vtop[2], double tex_x, double tex_y, double inset) {
+    double d0 = y1[0] - y0[0], d1 = y1[1] - y0[1];
+    if (!code || (d0 <= 1e-9 && d1 <= 1e-9)) return;
+    if ((d0 > 1e-9) == (d1 > 1e-9) || fabs(d0 - d1) < 1e-12) { wall_quad(o, m, code, p, q, n2, y0, y1, vtop, tex_x, tex_y, inset); return; }
+    double t = d0 / (d0 - d1);                                  /* where they meet, from p */
+    WPt c = { p->x + (q->x - p->x) * t, p->y + (q->y - p->y) * t };
+    double yc = y0[0] + (y0[1] - y0[0]) * t, vc = vtop[0] + (vtop[1] - vtop[0]) * t;
+    double len = hypot(q->x - p->x, q->y - p->y) / m->texel;
+    if (d0 > 0) {                                               /* from p to the crossing */
+        double a[2] = { y0[0], yc }, b[2] = { y1[0], yc }, v[2] = { vtop[0], vc };
+        wall_quad(o, m, code, p, &c, n2, a, b, v, tex_x + len * (1.0 - t), tex_y, inset);
+    } else {                                                    /* from the crossing to q */
+        double a[2] = { yc, y0[1] }, b[2] = { yc, y1[1] }, v[2] = { vc, vtop[1] };
+        wall_quad(o, m, code, &c, q, n2, a, b, v, tex_x, tex_y, inset);
+    }
 }
 
 #define WLD_BACK_TO_BACK 0.0125   /* metres between two walls back to back */
 
 static int pick(int a, int b, int c) { return a ? a : (b ? b : c); }
 
-/* the walls seen from the sector of half-edge h (x) towards the other side (y, -1 = void) */
+/* the height of a graphic in metres (for the anchors of Doom) */
+static double tex_hgt(WOut *o, const WMap *m, int code) { return code ? bucket_for(o, code)->th * m->texel : 0.0; }
+
+/* the walls seen from the sector of half-edge h (x) towards the other side (y, -1 = void). Every height is taken at
+   both ends of the wall (P = 0, Q = 1): with ramps they differ */
 static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset) {
     if (x < 0 || x == y) return;
     const WEdge *e = &m->edge[h >> 1];
@@ -473,34 +524,65 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset)
     double dx = q->x - p->x, dy = q->y - p->y, l = hypot(dx, dy);
     if (l <= 0) return;
     double n2[2] = { -dy / l * m->face_side, dx / l * m->face_side };  /* towards the face of h */
+    /* its graphics as seen from x: the back ones if it has them and x is not its front */
+    int top = e->top, mid = e->mid, bot = e->bot; double tx = e->tex_x, ty = e->tex_y;
+    if (x != e->fr && (e->btop || e->bmid || e->bbot)) { top = e->btop; mid = e->bmid; bot = e->bbot; tx = e->btex_x; ty = e->btex_y; }
+    const WPt *E[2] = { p, q };
+    double fx[2], cx[2], fy[2], cy[2], v[2], a[2], b[2];
+    for (int k = 0; k < 2; k++) { fx[k] = r_floor(rx, E[k]->x, E[k]->y); cx[k] = r_ceil(rx, E[k]->x, E[k]->y); }
     if (y < 0) {
-        wall_piece(o, m, pick(e->mid, e->bot, e->top), p, q, n2, rx->floor_h, rx->ceil_h, rx->ceil_h, e->tex_x, e->tex_y, inset);
+        int code = pick(mid, bot, top);
+        double th = tex_hgt(o, m, code);
+        for (int k = 0; k < 2; k++) v[k] = (e->flags & G3D_WLD_WALL_MID_FLOOR) ? fx[k] + th : cx[k];
+        wall_band(o, m, code, p, q, n2, fx, cx, v, tx, ty, inset);
         return;
     }
     const WRegion *ry = &m->reg[y];
-    if ((e->flags & G3D_WLD_WALL_PANE) && e->mid && x < y && ry->ceil_h > ry->floor_h) {   /* glass, a grille: once */
-        double b0 = rx->floor_h > ry->floor_h ? rx->floor_h : ry->floor_h, b1 = rx->ceil_h < ry->ceil_h ? rx->ceil_h : ry->ceil_h;
-        wall_piece(o, m, e->mid, p, q, n2, b0, b1, b1, e->tex_x, e->tex_y, 0.0);
+    for (int k = 0; k < 2; k++) { fy[k] = r_floor(ry, E[k]->x, E[k]->y); cy[k] = r_ceil(ry, E[k]->x, E[k]->y); }
+    if ((e->flags & G3D_WLD_WALL_PANE) && mid && x < y && ry->ceil_h > ry->floor_h) {   /* glass, a grille: once */
+        for (int k = 0; k < 2; k++) {
+            a[k] = fx[k] > fy[k] ? fx[k] : fy[k]; b[k] = cx[k] < cy[k] ? cx[k] : cy[k]; v[k] = b[k];
+        }
+        if (e->flags & G3D_WLD_WALL_PANE_ONCE) {                /* Doom: one graphic high, from the lower ceiling (or on the floor) */
+            double th = tex_hgt(o, m, mid);
+            for (int k = 0; k < 2; k++) {
+                v[k] = ((e->flags & G3D_WLD_WALL_MID_FLOOR) ? a[k] + th : b[k]) + ty * m->texel;
+                if (v[k] < b[k]) b[k] = v[k];
+                if (v[k] - th > a[k]) a[k] = v[k] - th;
+            }
+            wall_band(o, m, mid, p, q, n2, a, b, v, tx, 0.0, 0.0);
+        } else wall_band(o, m, mid, p, q, n2, a, b, v, tx, ty, 0.0);
     }
     if (ry->ceil_h <= ry->floor_h && ry->slab > 0) {            /* a block (a box): its side, and above it nothing */
-        double bot = ry->floor_h - ry->slab, top = ry->floor_h;
-        if (bot < rx->floor_h) bot = rx->floor_h;
-        if (top > rx->ceil_h) top = rx->ceil_h;
-        wall_piece(o, m, pick(e->bot, e->mid, e->top), p, q, n2, bot, top, top, e->tex_x, e->tex_y, inset);
+        for (int k = 0; k < 2; k++) {
+            a[k] = fy[k] - ry->slab; b[k] = fy[k];
+            if (a[k] < fx[k]) a[k] = fx[k];
+            if (b[k] > cx[k]) b[k] = cx[k];
+            v[k] = b[k];
+        }
+        wall_band(o, m, pick(bot, mid, top), p, q, n2, a, b, v, tx, ty, inset);
         return;
     }
-    if (ry->floor_h > rx->floor_h) {                            /* a step up (or the side of a solid sector) */
-        double top = ry->floor_h < rx->ceil_h ? ry->floor_h : rx->ceil_h;
-        int code = (e->flags & G3D_WLD_WALL_PANE) ? pick(e->bot, e->top, e->mid) : pick(e->bot, e->mid, e->top);   /* a pane: not of glass */
-        wall_piece(o, m, code, p, q, n2, rx->floor_h, top, top, e->tex_x, e->tex_y, inset);
+    {                                                           /* a step up (or the side of a solid sector) */
+        int code = (e->flags & G3D_WLD_WALL_PANE) ? pick(bot, top, mid) : pick(bot, mid, top);   /* a pane: not of glass */
+        for (int k = 0; k < 2; k++) {
+            b[k] = fy[k] < cx[k] ? fy[k] : cx[k];
+            v[k] = (e->flags & G3D_WLD_WALL_LOWER_CEIL) ? cx[k] : b[k];
+        }
+        wall_band(o, m, code, p, q, n2, fx, b, v, tx, ty, inset);
     }
-    if (ry->ceil_h < rx->ceil_h && !(rx->ceil_tex == 0 && ry->ceil_tex == 0)) {   /* a lower ceiling; open sky on both sides: none */
-        double bot = ry->ceil_h > rx->floor_h ? ry->ceil_h : rx->floor_h;
-        int code = (e->flags & G3D_WLD_WALL_PANE) ? pick(e->top, e->bot, e->mid) : pick(e->top, e->mid, e->bot);
+    if (!(rx->ceil_tex == 0 && ry->ceil_tex == 0)) {            /* a lower ceiling; open sky on both sides: none */
+        int code = (e->flags & G3D_WLD_WALL_PANE) ? pick(top, bot, mid) : pick(top, mid, bot);
+        double th = tex_hgt(o, m, code);
         /* the face of a door (it comes down from the lintel): its texture goes with its lower edge, so it slides up and
-           down with it, as in Doom (shut it looks as it did); any other: hung from the ceiling */
-        double vtop = (ry->move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR ? bot + (rx->ceil_h - ry->floor_h) : rx->ceil_h;
-        wall_piece(o, m, code, p, q, n2, bot, rx->ceil_h, vtop, e->tex_x, e->tex_y, inset);
+           down with it, as in Doom (shut it looks as it did); any other: hung from the ceiling. With UPPER_LOW (Doom's
+           default) every upper graphic hangs from the lower ceiling */
+        for (int k = 0; k < 2; k++) {
+            a[k] = cy[k] > fx[k] ? cy[k] : fx[k];
+            v[k] = (e->flags & G3D_WLD_WALL_UPPER_LOW) ? a[k] + th :
+                   (ry->move & G3D_WLD_MOVE_KIND) == G3D_WLD_MOVE_DOOR ? a[k] + (cx[k] - fy[k]) : cx[k];
+        }
+        wall_band(o, m, code, p, q, n2, a, cx, v, tx, ty, inset);
     }
 }
 
@@ -526,7 +608,8 @@ static void slab_side(WOut *o, const WMap *m, int h, int x, int y) {
     if (l <= 0) return;
     double out[2] = { dy / l * m->face_side, -dx / l * m->face_side };   /* away from the face of h */
     /* seen from outside the twin half-edge runs q -> p */
-    wall_piece(o, m, code, q, p, out, rx->floor_h - rx->slab, rx->floor_h, rx->floor_h, e->tex_x, e->tex_y, 0.0);
+    double t[2] = { r_floor(rx, q->x, q->y), r_floor(rx, p->x, p->y) }, u[2] = { t[0] - rx->slab, t[1] - rx->slab };
+    wall_band(o, m, code, q, p, out, u, t, t, e->tex_x, e->tex_y, 0.0);
 }
 
 /* ============================================================================
@@ -598,7 +681,13 @@ static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
         m->reg[i].slab = (isfinite(s->slab) && s->slab > 0 && s->slab < WLD_MAX_COORD) ? s->slab : 0.0;
         m->reg[i].slab_tex = s->slab_tex;
         m->reg[i].mover = -1;
+        m->reg[i].bright = (isfinite(s->bright) && s->bright > 0 && s->bright <= 1) ? s->bright : 1.0;
         wld_region_move(&m->reg[i], s);
+        if (s->liquid > 0 && s->liquid <= G3D_WLD_LIQUIDS && !m->reg[i].move && s->liquid_h > s->floor_h + 0.01f &&
+            s->ceil_h > s->floor_h) {
+            m->reg[i].liquid = s->liquid;
+            m->reg[i].liquid_h = s->liquid_h < s->ceil_h ? s->liquid_h : s->ceil_h;
+        }
     }
     m->edge = (WEdge *)calloc((size_t)(nw ? nw : 1), sizeof(WEdge));
     for (int i = 0; i < nw; i++) {
@@ -613,7 +702,10 @@ static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
         WEdge *e;
         if (k < 0) { e = &m->edge[m->nedge++]; e->a = a; e->b = c; e->nreg = 0;
                      e->top = w->top; e->mid = w->mid; e->bot = w->bot;
-                     e->tex_x = w->tex_x; e->tex_y = w->tex_y; e->flags = w->flags; }
+                     e->tex_x = w->tex_x; e->tex_y = w->tex_y; e->flags = w->flags;
+                     e->tag = w->tag; e->fr = w->front; e->used = 0;
+                     e->btop = w->btop; e->bmid = w->bmid; e->bbot = w->bbot;
+                     e->btex_x = isfinite(w->btex_x) ? w->btex_x : 0; e->btex_y = isfinite(w->btex_y) ? w->btex_y : 0; }
         else { e = &m->edge[k];
                e->flags |= w->flags;
                if (!e->top) e->top = w->top;
@@ -627,6 +719,34 @@ static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
         }
     }
     free(remap);
+    /* ramps: the plane of each, from how far back and forward its points go along its direction */
+    for (int i = 0; i < nr; i++) {
+        const G3DWldSector *s = &L->sector[i];
+        WRegion *r = &m->reg[i];
+        if (!(s->slope & (G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL)) || r->move || r->floor_h == r->ceil_h) continue;
+        double a = s->slope_dir * WLD_DEG, ux = sin(a), uy = cos(a), lo = HUGE_VAL, hi = -HUGE_VAL;
+        for (int k = 0; k < m->nedge; k++) {
+            const WEdge *e = &m->edge[k];
+            int mine = 0;
+            for (int u = 0; u < e->nreg; u++) if (e->reg[u] == i) mine = 1;
+            if (!mine) continue;
+            for (int t = 0; t < 2; t++) {
+                const WPt *pt = &m->pt[t ? e->b : e->a];
+                double d = pt->x * ux + pt->y * uy;
+                if (d < lo) lo = d;
+                if (d > hi) hi = d;
+            }
+        }
+        if (!(hi - lo > 1e-6)) continue;
+        if ((s->slope & G3D_WLD_SLOPE_FLOOR) && isfinite(s->floor_to) && fabsf(s->floor_to) < WLD_MAX_COORD) {
+            double g = (s->floor_to - r->floor_h) / (hi - lo);
+            r->fs[0] = g * ux; r->fs[1] = g * uy; r->fs[2] = -g * lo;
+        }
+        if ((s->slope & G3D_WLD_SLOPE_CEIL) && isfinite(s->ceil_to) && fabsf(s->ceil_to) < WLD_MAX_COORD) {
+            double g = (s->ceil_to - r->ceil_h) / (hi - lo);
+            r->cs[0] = g * ux; r->cs[1] = g * uy; r->cs[2] = -g * lo;
+        }
+    }
 }
 
 typedef struct { int h; double ang; } WOut_he;
@@ -771,11 +891,11 @@ static int point_in_face(const WMap *m, const WFace *f, double x, double y) {
 
 #define WLD_MAX_LIGHTS 4096
 
-static void add_light(WMap *m, double x, double y, double z, double range) {
+static void add_light(WMap *m, double x, double y, double z, double range, double k) {
     if (m->nlight >= WLD_MAX_LIGHTS) return;
-    if (m->nlight >= m->caplight) { m->caplight = m->caplight ? m->caplight * 2 : 64; m->light = G3D_XREALLOC(m->light, (size_t)m->caplight * 4 * sizeof(float)); }
-    float *L = m->light + m->nlight++ * 4;
-    L[0] = (float)x; L[1] = (float)y; L[2] = (float)z; L[3] = (float)range;
+    if (m->nlight >= m->caplight) { m->caplight = m->caplight ? m->caplight * 2 : 64; m->light = G3D_XREALLOC(m->light, (size_t)m->caplight * 5 * sizeof(float)); }
+    float *L = m->light + m->nlight++ * 5;
+    L[0] = (float)x; L[1] = (float)y; L[2] = (float)z; L[3] = (float)range; L[4] = (float)k;
 }
 
 #define WLD_LIGHT_STEP 9.0    /* metres between the lights of a big covered room */
@@ -788,6 +908,7 @@ static void wld_face_lights(WMap *m, const WFace *f, const ECut *c) {
     if (!r->ceil_tex) return;                                   /* open to the sky */
     double hgt = r->ceil_h - r->floor_h;
     double y = r->ceil_h + m->elev - (hgt * 0.2 < 0.4 ? hgt * 0.2 : 0.4);
+#define WLD_LIGHT_Y(gx, gy) (y + r->cs[0] * (gx) + r->cs[1] * (gy) + r->cs[2])   /* a ramp of a ceiling: under it */
     double area = 0, best = -1, bx = 0, bz = 0;
     for (int t = 0; t + 2 < c->ntri; t += 3) {
         const WPt *a = &m->pt[c->tri[t]], *b = &m->pt[c->tri[t + 1]], *d = &m->pt[c->tri[t + 2]];
@@ -811,12 +932,12 @@ static void wld_face_lights(WMap *m, const WFace *f, const ECut *c) {
             for (int j = 0; j < (int)ny; j++)
                 for (int i = 0; i < (int)nx; i++) {
                     double gx = x0 + step * (i + 0.5), gy = y0 + step * (j + 0.5);
-                    if (point_in_face(m, f, gx, gy)) { add_light(m, gx, y, gy, WLD_LIGHT_STEP * 1.25 + hgt * 0.5); added++; }
+                    if (point_in_face(m, f, gx, gy)) { add_light(m, gx, WLD_LIGHT_Y(gx, gy), gy, WLD_LIGHT_STEP * 1.25 + hgt * 0.5, r->bright); added++; }
                 }
     }
     if (!added) {
         double rng = sqrt(area) * 0.9 + hgt * 0.5;
-        add_light(m, bx, y, bz, rng < 4.0 ? 4.0 : (rng > 20.0 ? 20.0 : rng));
+        add_light(m, bx, WLD_LIGHT_Y(bx, bz), bz, rng < 4.0 ? 4.0 : (rng > 20.0 ? 20.0 : rng), r->bright);
     }
 }
 
@@ -863,13 +984,15 @@ static void wld_face_mesh(WOut *o, WMap *m, const WFace *f, int parts) {
         int code = pass == 0 ? r->floor_tex : r->ceil_tex;
         if (!code || (solid && pass == 1) || !(parts & (pass == 0 ? WLD_F_FLOOR : WLD_F_CEIL))) continue;
         WBucket *b = bucket_for(o, code);
+        const double *pl = pass == 0 ? r->fs : r->cs;
         double h = (pass == 0 ? r->floor_h : r->ceil_h) + m->elev;
-        float nn[3] = { 0.0f, pass == 0 ? 1.0f : -1.0f, 0.0f };
+        double nl = sqrt(1.0 + pl[0] * pl[0] + pl[1] * pl[1]), sg = pass == 0 ? 1.0 : -1.0;   /* a ramp: its plane's normal */
+        float nn[3] = { (float)(-pl[0] * sg / nl), (float)(sg / nl), (float)(-pl[1] * sg / nl) };
         for (int t = 0; t + 2 < c.ntri; t += 3) {
             float V[3][5];
             for (int k = 0; k < 3; k++) {
                 const WPt *p = &m->pt[c.tri[t + k]];
-                V[k][0] = (float)p->x; V[k][1] = (float)h; V[k][2] = (float)p->y;
+                V[k][0] = (float)p->x; V[k][1] = (float)(h + pl[0] * p->x + pl[1] * p->y + pl[2]); V[k][2] = (float)p->y;
                 V[k][3] = (float)(p->x / tx / b->tw); V[k][4] = (float)(p->y / tx / b->th);
             }
             bucket_tri(b, V[0], V[1], V[2], nn);
@@ -878,12 +1001,13 @@ static void wld_face_mesh(WOut *o, WMap *m, const WFace *f, int parts) {
     if (r->slab > 0 && r->floor_tex && (parts & WLD_F_SLAB)) {   /* the underside of the slab */
         WBucket *b = bucket_for(o, r->slab_tex ? r->slab_tex : r->floor_tex);
         double h = r->floor_h - r->slab + WLD_SLAB_LIFT + m->elev;
-        float nn[3] = { 0.0f, -1.0f, 0.0f };
+        double nl = sqrt(1.0 + r->fs[0] * r->fs[0] + r->fs[1] * r->fs[1]);
+        float nn[3] = { (float)(r->fs[0] / nl), (float)(-1.0 / nl), (float)(r->fs[1] / nl) };
         for (int t = 0; t + 2 < c.ntri; t += 3) {
             float V[3][5];
             for (int k = 0; k < 3; k++) {
                 const WPt *p = &m->pt[c.tri[t + k]];
-                V[k][0] = (float)p->x; V[k][1] = (float)h; V[k][2] = (float)p->y;
+                V[k][0] = (float)p->x; V[k][1] = (float)(h + r->fs[0] * p->x + r->fs[1] * p->y + r->fs[2]); V[k][2] = (float)p->y;
                 V[k][3] = (float)(p->x / tx / b->tw); V[k][4] = (float)(p->y / tx / b->th);
             }
             bucket_tri(b, V[0], V[1], V[2], nn);
@@ -917,6 +1041,7 @@ typedef struct {
     unsigned calls;                /* the stops it has been called to (a bit each): the lit buttons */
     int wbox[8], nwbox, cbox;      /* boxes of its walls and of its ceiling */
     int cabin;                     /* a landing door: the cabin it belongs to (-1: an ordinary door) */
+    int pstate;                    /* its state the last frame: its sounds start when it starts */
 } WMover;
 static WMover *g_mov; static int g_nmov;
 static G3DModel *g_mov_model;      /* the model that has the moving submeshes */
@@ -1000,6 +1125,12 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
     B->nlayer = map->nlayer;
     B->layer = (WMap *)calloc((size_t)(B->nlayer ? B->nlayer : 1), sizeof(WMap));
     B->sky = map->sky;
+    {   const G3DWldTex *st = map->sky ? g3d_wldmap_find_tex(map, map->sky) : NULL;
+        if (st && st->kind == G3D_WLD_TEX_PNG && st->path[0]) {
+            int abs = st->path[0] == '/' || st->path[0] == '\\' || st->path[1] == ':';
+            snprintf(B->sky_path, sizeof(B->sky_path), "%s%s", abs ? "" : map->dir, st->path);
+        }
+    }
     memcpy(B->dir, map->dir, sizeof(B->dir)); B->dir[sizeof(B->dir) - 1] = 0;
     double texel = map->texel > 0 && isfinite(map->texel) ? map->texel : 1.0 / 40.0;
     for (int li = 0; li < map->nlayer; li++) {
@@ -1384,8 +1515,10 @@ int g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G
     }
     n = movers_prepare(&B, &o, tex, user, map, &out, n);
     wout_free(&o);
+    liquids_release();
     wbuilt_free(&g_last);
     g_last = B;
+    wld_liquid_glow(&g_last);
     for (int k = 0; k < g_nmov; k++) {                          /* their boxes, now that the map is the last one */
         WMover *mv = &g_mov[k];
         mv->box = g3d_collider_add_box(0, 0, 0, 0, 0, 0);
@@ -1462,6 +1595,7 @@ G3DModel *g3d_wld_build(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user
     strncpy(model->filepath, name, sizeof(model->filepath) - 1);
     g3d_model_calculate_bounds(model);
     g_mov_model = g_nmov ? model : NULL;
+    wld_liquid_meshes();
 
     int npt, nreg, nedge, nface, nlight;
     wld_stats(&g_last, &npt, &nreg, &nedge, &nface, &nlight);
@@ -1480,6 +1614,8 @@ G3DModel *g3d_wld_load(const char *path, float scale, g3d_wld_texture_fn tex, vo
 
 int g3d_wld_flag_count(void) { return g_last.nflag; }
 int g3d_wld_sky_code(void) { return g_last.sky; }
+const char *g3d_wld_sky_path(void) { return g_last.sky_path; }
+void *g3d_wld_load_file(const char *path, int *w, int *h) { return g_file_fn && path && path[0] ? g_file_fn(path, w, h) : NULL; }
 
 /* the face under plan point (x, y): the smallest one that contains it and not in one of its holes */
 static int wld_face_at(const WMap *m, double x, double y) {
@@ -1502,8 +1638,8 @@ static int layer_heights(const WMap *m, double x, double z, float *floor_y, floa
     int f = wld_face_at(m, x, z);
     if (f < 0) return 0;
     const WRegion *r = &m->reg[m->face[f].region];
-    if (floor_y) *floor_y = (float)(r->floor_h + m->elev);
-    if (ceil_y) *ceil_y = (float)(r->ceil_h + m->elev);
+    if (floor_y) *floor_y = (float)(r_floor(r, x, z) + m->elev);
+    if (ceil_y) *ceil_y = (float)(r_ceil(r, x, z) + m->elev);
     return 1;
 }
 
@@ -1525,7 +1661,7 @@ static int wld_locate(const WBuilt *B, double x, double y, double z, int *layer,
         if (f < 0) continue;
         const WRegion *r = &m->reg[m->face[f].region];
         if (!r->floor_tex || r->ceil_h <= r->floor_h) continue;
-        double fy = r->floor_h + m->elev;
+        double fy = r_floor(r, x, z) + m->elev;
         if (fy <= y + WLD_FEET && fy > best) { best = fy; found = 1; if (layer) *layer = li; if (region) *region = m->face[f].region; }
     }
     if (found && floor_y) *floor_y = best;
@@ -1546,11 +1682,11 @@ float g3d_wld_ceil_at(float x, float y, float z) {
         if (f < 0) continue;
         const WRegion *r = &m->reg[m->face[f].region];
         if (r->ceil_h <= r->floor_h) continue;
-        double c = r->ceil_h + m->elev;
+        double c = r_ceil(r, x, z) + m->elev, fl = r_floor(r, x, z);
         if (r->ceil_tex && c >= y - WLD_FEET && c < best) best = c;
         if (r->floor_tex) {                                     /* a floor of a layer above: its underside */
-            double under = r->floor_h - (r->slab > 0 ? r->slab : 0.0) + m->elev;
-            if (r->floor_h + m->elev > y + WLD_FEET && under < best) best = under;
+            double under = fl - (r->slab > 0 ? r->slab : 0.0) + m->elev;
+            if (fl + m->elev > y + WLD_FEET && under < best) best = under;
         }
     }
     return best == HUGE_VAL ? G3D_WLD_NONE : (float)best;
@@ -1935,12 +2071,245 @@ static void zones_frame(void) {
             w->inside |= bit;
             if ((w->o.flags & G3D_WLD_OBJ_ONCE) && w->done) continue;
             w->done = 1;
-            if (w->o.action == G3D_WLD_ZONE_START) g3d_wld_mover_start(w->o.target);
+            if (w->o.action == G3D_WLD_ZONE_START) { g3d_wld_mover_start(w->o.target); sounds_tag(w->o.target); }
             else if (w->o.action == G3D_WLD_ZONE_TELEPORT) {
                 float fx, fy, fz;
                 if (g3d_wld_flag(w->o.target, &fx, &fy, &fz)) { g3d_char_set_position(id, fx, fy + 0.05f, fz); w->inside &= ~bit; }
             }
         }
+    }
+}
+
+
+/* ---- liquids: a surface over the floor of a sector ---- */
+static const float WLD_LIQ_DEEP[G3D_WLD_LIQUIDS + 1][3]    = { { 0, 0, 0 }, { 0.02f, 0.11f, 0.17f }, { 0.32f, 0.03f, 0.00f }, { 0.04f, 0.18f, 0.02f } };
+static const float WLD_LIQ_SHALLOW[G3D_WLD_LIQUIDS + 1][3] = { { 0, 0, 0 }, { 0.10f, 0.33f, 0.40f }, { 1.00f, 0.42f, 0.05f }, { 0.32f, 0.78f, 0.10f } };
+static uint64_t g_swim;              /* the characters the map has swimming (bit = id) */
+
+/* the liquid a point is in: the highest sector at (x, z) whose floor is under it and whose surface is over it */
+static int liquid_at(double x, double y, double z, double *surface) {
+    int kind = 0; double best = -HUGE_VAL;
+    for (int li = 0; li < g_last.nlayer; li++) {
+        const WMap *m = &g_last.layer[li];
+        if (!m->nface) continue;
+        int f = wld_face_at(m, x, z);
+        if (f < 0) continue;
+        const WRegion *r = &m->reg[m->face[f].region];
+        if (!r->liquid) continue;
+        double fl = r->floor_h + m->elev, sf = r->liquid_h + m->elev;
+        if (y < fl - WLD_FEET || y > sf || fl <= best) continue;
+        best = fl; kind = r->liquid;
+        if (surface) *surface = sf;
+    }
+    return kind;
+}
+int g3d_wld_liquid_at(float x, float y, float z, float *surface) {
+    double sf = 0; int k = liquid_at(x, y, z, &sf);
+    if (surface) *surface = k ? (float)sf : -G3D_WLD_NONE;
+    return k;
+}
+
+/* the characters swim in water and acid when it covers them to the chest; out of it they walk again */
+static void liquids_frame(void) {
+    int n = g3d_char_max(); if (n > 64) n = 64;
+    for (int id = 1; id < n; id++) {
+        uint64_t bit = (uint64_t)1 << id;
+        float x, y, z, r, h; double sf = 0; int swim = 0;
+        if (g3d_char_info(id, &x, &y, &z, &r, &h)) {
+            int k = liquid_at(x, y, z, &sf);
+            swim = (k == G3D_WLD_LIQUID_WATER || k == G3D_WLD_LIQUID_ACID) && sf > y + h * ((g_swim & bit) ? 0.3 : 0.45);
+        }
+        if (swim) { g3d_char_set_water(id, 1, (float)sf); g_swim |= bit; }
+        else if (g_swim & bit) { g3d_char_set_water(id, 0, 0.0f); g_swim &= ~bit; }
+    }
+}
+static void liquids_release(void) {
+    for (int id = 1; id < 64; id++) if (g_swim & ((uint64_t)1 << id)) g3d_char_set_water(id, 0, 0.0f);
+    g_swim = 0;
+}
+
+/* the glow of lava: orange lights just over it, one in the middle of a small pool, a grid over a big one */
+static void glow_add(WBuilt *B, double x, double y, double z, double range) {
+    if (B->nglow >= WLD_MAX_LIGHTS) return;
+    B->glow = G3D_XREALLOC(B->glow, (size_t)(B->nglow + 1) * 4 * sizeof(float));
+    float *L = B->glow + B->nglow++ * 4;
+    L[0] = (float)x; L[1] = (float)y; L[2] = (float)z; L[3] = (float)range;
+}
+static void wld_liquid_glow(WBuilt *B) {
+    for (int li = 0; li < B->nlayer; li++) {
+        WMap *m = &B->layer[li];
+        for (int fi = 0; fi < m->nface; fi++) {
+            const WFace *f = &m->face[fi];
+            if (f->region < 0 || m->reg[f->region].liquid != G3D_WLD_LIQUID_LAVA) continue;
+            double y = m->reg[f->region].liquid_h + m->elev + 0.6;
+            const WLoop *o = &m->loop[f->outer];
+            double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+            for (int j = 0; j < o->count; j++) {
+                const WPt *p = &m->pt[he_org(m, m->loop_he[o->first + j])];
+                if (p->x < x0) x0 = p->x; if (p->x > x1) x1 = p->x; if (p->y < z0) z0 = p->y; if (p->y > z1) z1 = p->y;
+            }
+            double step = 4.0, nx = ceil((x1 - x0) / step), nz = ceil((z1 - z0) / step);
+            int added = 0;
+            if (nx * nz <= 256)
+                for (int j = 0; j < (int)nz; j++)
+                    for (int i = 0; i < (int)nx; i++) {
+                        double gx = x0 + (x1 - x0) * (i + 0.5) / nx, gz = z0 + (z1 - z0) * (j + 0.5) / nz;
+                        if (point_in_face(m, f, gx, gz)) { glow_add(B, gx, y, gz, step * 1.6); added++; }
+                    }
+            if (!added) {
+                ECut c; face_cut(m, f, &c);
+                if (c.ntri >= 3) {
+                    const WPt *a = &m->pt[c.tri[0]], *b = &m->pt[c.tri[1]], *d = &m->pt[c.tri[2]];
+                    glow_add(B, (a->x + b->x + d->x) / 3, y, (a->y + b->y + d->y) / 3, step * 1.6);
+                }
+                free(c.tri); free(c.pool);
+            }
+        }
+    }
+}
+
+/* the surfaces, drawn by the fluids of the engine (the water shader; lava glows) */
+static void wld_liquid_meshes(void) {
+    g3d_fluid_clear_owner(G3D_FLUID_OWNER_WLD);
+    for (int li = 0; li < g_last.nlayer; li++) {
+        const WMap *m = &g_last.layer[li];
+        for (int fi = 0; fi < m->nface; fi++) {
+            const WFace *f = &m->face[fi];
+            if (f->region < 0) continue;
+            const WRegion *r = &m->reg[f->region];
+            if (!r->liquid) continue;
+            ECut c; face_cut(m, f, &c);
+            if (c.ntri < 3) { free(c.tri); free(c.pool); continue; }
+            double sf = r->liquid_h + m->elev, depth = r->liquid_h - r->floor_h;
+            G3DVertex *v = (G3DVertex *)calloc((size_t)c.ntri, sizeof(G3DVertex));
+            uint32_t *idx = (uint32_t *)malloc((size_t)c.ntri * sizeof(uint32_t));
+            for (int t = 0; t < c.ntri; t++) {
+                const WPt *p = &m->pt[c.tri[t]];
+                v[t].position[0] = (float)p->x; v[t].position[1] = (float)sf; v[t].position[2] = (float)p->y;
+                v[t].normal[1] = 1.0f; v[t].texcoord[0] = (float)depth;
+                idx[t] = (uint32_t)t;
+            }
+            G3DMesh *mesh = g3d_mesh_create("wld_liquid", v, (uint32_t)c.ntri, idx, (uint32_t)c.ntri);
+            free(v); free(idx); free(c.tri); free(c.pool);
+            if (!mesh) continue;
+            g3d_mesh_calculate_bounds(mesh);
+            g3d_mesh_upload_gpu(mesh);
+            int id = g3d_fluid_add_mesh(mesh, (float)depth);
+            if (id < 0) { g3d_mesh_free(mesh); g3d_log(G3D_LOG_WARN, "wld: too many liquids, some are not drawn\n"); return; }
+            int k = r->liquid, lava = k == G3D_WLD_LIQUID_LAVA;
+            g3d_fluid_zone_set(id, lava, G3D_FLUID_OWNER_WLD, WLD_LIQ_DEEP[k], WLD_LIQ_SHALLOW[k],
+                               lava ? 0.02f : 0.03f, 2.5f, lava ? 0.3f : 0.8f, lava ? 1.0f : (k == G3D_WLD_LIQUID_ACID ? 0.9f : 0.8f),
+                               (float)(r->floor_h + m->elev - 0.05));
+        }
+    }
+}
+
+/* ---- sounds: the engine hears them from the camera; the game plays them ---- */
+static float g_lis[3], g_lis_r[3] = { 1.0f, 0.0f, 0.0f };
+static int g_lis_set;
+void g3d_wld_set_listener(const float pos[3], const float right[3]) {
+    if (!pos) { g_lis_set = 0; return; }
+    memcpy(g_lis, pos, sizeof(g_lis));
+    if (right) memcpy(g_lis_r, right, sizeof(g_lis_r));
+    g_lis_set = 1;
+}
+static int is_sound(int i) { return i >= 0 && i < g_last.nobj && g_last.obj[i].o.kind == G3D_WLD_OBJ_SOUND; }
+static int segs_cross(double ax, double az, double bx, double bz, double cx, double cz, double dx, double dz) {
+    double d1 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx), d2 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
+    double d3 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax), d4 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
+    return d1 * d2 < 0 && d3 * d4 < 0;
+}
+/* a sector the sound goes through: not solid, and not a door that is shut */
+static int region_open(const WMap *m, int r) {
+    const WRegion *g = &m->reg[r];
+    if (g->ceil_h <= g->floor_h) return 0;
+    if (g->mover >= 0 && g->mover < g_nmov) {
+        const WMover *mv = &g_mov[g->mover];
+        if ((mv->kind == G3D_WLD_MOVE_DOOR || mv->kind == G3D_WLD_MOVE_SLIDE) && mv->state == 0) return 0;
+    }
+    return 1;
+}
+/* what the walls of a layer let through between two points: a wall (or a shut door) takes more than half, glass less */
+static double sound_walls(int li, double ax, double az, double bx, double bz) {
+    const WMap *m = &g_last.layer[li];
+    double k = 1.0;
+    for (int e = 0; e < m->nedge && k > 0.01; e++) {
+        const WEdge *E = &m->edge[e];
+        const WPt *p = &m->pt[E->a], *q = &m->pt[E->b];
+        if (!segs_cross(ax, az, bx, bz, p->x, p->y, q->x, q->y)) continue;
+        int open = E->nreg >= 2;
+        for (int t = 0; t < E->nreg && open; t++) open = region_open(m, E->reg[t]);
+        if (open) { if (E->flags & G3D_WLD_WALL_PANE) k *= 0.6; continue; }
+        k *= 0.45;
+    }
+    for (int i = 0; i < g_last.nobj && k > 0.01; i++) {          /* the doors on a hinge, shut */
+        const WObj *w = &g_last.obj[i];
+        if (w->o.kind != G3D_WLD_OBJ_DOOR || w->layer != li || fabs(w->ang) > 15.0) continue;
+        double P[2], H[2], T[2], yaw;
+        door_pose(w, w->ang, P, &yaw, H, T);
+        if (segs_cross(ax, az, bx, bz, H[0], H[1], T[0], T[1])) k *= 0.55;
+    }
+    return k;
+}
+float g3d_wld_sound_gain(int i) {
+    if (!is_sound(i) || !g_lis_set) return 0.0f;
+    float p[3];
+    const G3DWldObject *o = g3d_wld_object(i, p);
+    double dx = p[0] - g_lis[0], dy = p[1] - g_lis[1], dz = p[2] - g_lis[2], d = sqrt(dx * dx + dy * dy + dz * dz);
+    double R = o->p0 > 0 ? o->p0 : 15.0, vol = o->p1 > 0 ? (o->p1 < 1 ? o->p1 : 1.0) : 1.0;
+    if (d >= R) return 0.0f;
+    double a = d < 1.0 ? 1.0 - 1.0 / R : 1.0 - d / R; a *= a;
+    int ll = -1;
+    wld_locate(&g_last, g_lis[0], g_lis[1], g_lis[2], &ll, NULL, NULL);
+    int sl = g_last.obj[i].layer;
+    double k = sound_walls(sl, g_lis[0], g_lis[2], p[0], p[2]);
+    if (ll >= 0 && ll != sl) k *= pow(0.3, ll > sl ? ll - sl : sl - ll);   /* another floor of the building */
+    return (float)(vol * a * k);
+}
+float g3d_wld_sound_pan(int i) {
+    if (!is_sound(i) || !g_lis_set) return 0.0f;
+    float p[3]; g3d_wld_object(i, p);
+    double dx = p[0] - g_lis[0], dz = p[2] - g_lis[2], d = sqrt(dx * dx + dz * dz);
+    double rl = sqrt(g_lis_r[0] * g_lis_r[0] + g_lis_r[2] * g_lis_r[2]);
+    if (d < 0.3 || rl < 1e-6) return 0.0f;
+    double v = (dx * g_lis_r[0] + dz * g_lis_r[2]) / (d * rl);
+    return (float)(v < -1 ? -1 : (v > 1 ? 1 : v));
+}
+/* something with that tag moves (a door, a lift, a cabin, a door on a hinge) */
+static int tag_moving(int tag) {
+    for (int k = 0; k < g_nmov; k++) if (g_mov[k].tag == tag && (g_mov[k].state == 1 || g_mov[k].state == 3)) return 1;
+    for (int i = 0; i < g_last.nobj; i++)
+        if (g_last.obj[i].o.kind == G3D_WLD_OBJ_DOOR && g_last.obj[i].o.tag == tag && (g_last.obj[i].dstate == 1 || g_last.obj[i].dstate == 3)) return 1;
+    return 0;
+}
+int g3d_wld_sound_active(int i) {
+    if (!is_sound(i) || !(g_last.obj[i].o.flags & G3D_WLD_OBJ_LOOP)) return 0;
+    return g_last.obj[i].o.tag == 0 || tag_moving(g_last.obj[i].o.tag);
+}
+static void sounds_tag(int tag) {
+    if (!tag) return;
+    for (int i = 0; i < g_last.nobj; i++)
+        if (g_last.obj[i].o.kind == G3D_WLD_OBJ_SOUND && g_last.obj[i].o.tag == tag && !(g_last.obj[i].o.flags & G3D_WLD_OBJ_LOOP))
+            g_last.obj[i].queued = 1;
+}
+int g3d_wld_sound_play(int i) { if (!is_sound(i)) return 0; g_last.obj[i].queued = 1; return 1; }
+int g3d_wld_sound_next(void) {
+    for (int i = 0; i < g_last.nobj; i++) if (g_last.obj[i].queued) { g_last.obj[i].queued = 0; return i; }
+    return -1;
+}
+/* what started to move this frame starts the sounds with its tag */
+static int moving_state(int st) { return st == 1 || st == 3; }
+static void sounds_frame(void) {
+    for (int k = 0; k < g_nmov; k++) {
+        WMover *mv = &g_mov[k];
+        if (moving_state(mv->state) && !moving_state(mv->pstate)) sounds_tag(mv->tag);
+        mv->pstate = mv->state;
+    }
+    for (int i = 0; i < g_last.nobj; i++) {
+        WObj *w = &g_last.obj[i];
+        if (w->o.kind != G3D_WLD_OBJ_DOOR) continue;
+        if (moving_state(w->dstate) && !moving_state(w->pstate)) sounds_tag(w->o.tag);
+        w->pstate = w->dstate;
     }
 }
 
@@ -1960,11 +2329,22 @@ int g3d_wld_light_count(void) {
 }
 
 void g3d_wld_frame_lights(Vec3 cam) {
+    for (int i = 0; i < g_last.nglow; i++) {                    /* lava glows, whatever the lights of the rooms */
+        const float *L = g_last.glow + i * 4;
+        float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
+        if (dx * dx + dy * dy + dz * dz > (WLD_LIGHT_VIEW + L[3]) * (WLD_LIGHT_VIEW + L[3])) continue;
+        G3DFrameLight *f = g3d_frame_light_add();
+        if (!f) return;
+        f->type = G3D_LIGHT_TYPE_POINT; f->lid = -1;
+        f->pos = vec3_make(L[0], L[1], L[2]); f->dir = vec3_make(0, -1, 0);
+        f->col[0] = 1.0f; f->col[1] = 0.42f; f->col[2] = 0.10f;
+        f->intensity = 1.6f; f->range = L[3]; f->cone = 0.0f;
+    }
     if (g_wld_light_k <= 0.0f) return;
     for (int li = 0; li < g_last.nlayer; li++) {
         const WMap *m = &g_last.layer[li];
         for (int i = 0; i < m->nlight; i++) {
-            const float *L = m->light + i * 4;
+            const float *L = m->light + i * 5;
             float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
             if (dx * dx + dy * dy + dz * dz > (WLD_LIGHT_VIEW + L[3]) * (WLD_LIGHT_VIEW + L[3])) continue;
             G3DFrameLight *f = g3d_frame_light_add();
@@ -1972,7 +2352,7 @@ void g3d_wld_frame_lights(Vec3 cam) {
             f->type = G3D_LIGHT_TYPE_POINT; f->lid = -1;
             f->pos = vec3_make(L[0], L[1], L[2]); f->dir = vec3_make(0, -1, 0);
             f->col[0] = g_wld_light_rgb[0]; f->col[1] = g_wld_light_rgb[1]; f->col[2] = g_wld_light_rgb[2];
-            f->intensity = g_wld_light_k; f->range = L[3]; f->cone = 0.0f;
+            f->intensity = g_wld_light_k * L[4]; f->range = L[3]; f->cone = 0.0f;
         }
     }
 }
@@ -2060,8 +2440,45 @@ static int door_first(float x, float y, float z, float reach, int k) {
     if (k >= 0 && (g_mov[k].kind == G3D_WLD_MOVE_CABIN || mover_dist(&g_mov[k], x, z) < dd)) return -1;
     return j;
 }
+/* the switch (a wall with G3D_WLD_WALL_SWITCH) nearest to (x, y, z) within reach, its layer in *layer; -1 none */
+static int switch_near(float x, float y, float z, float reach, int *layer, double *dist) {
+    int best = -1; double bd = 1e30;
+    for (int li = 0; li < g_last.nlayer; li++) {
+        const WMap *m = &g_last.layer[li];
+        for (int i = 0; i < m->nedge; i++) {
+            const WEdge *E = &m->edge[i];
+            if (!(E->flags & G3D_WLD_WALL_SWITCH) || (E->used && (E->flags & G3D_WLD_WALL_ONCE))) continue;
+            double lo = 1e30, hi = -1e30;
+            for (int t = 0; t < E->nreg; t++) {
+                const WRegion *r = &m->reg[E->reg[t]];
+                if (r->floor_h < lo) lo = r->floor_h;
+                if (r->ceil_h > hi) hi = r->ceil_h;
+            }
+            if (E->nreg == 0 || y < lo + m->elev - 0.5 || y > hi + m->elev) continue;
+            double a[2] = { m->pt[E->a].x, m->pt[E->a].y }, b[2] = { m->pt[E->b].x, m->pt[E->b].y };
+            double d = seg_dist(x, z, a, b);
+            if (d <= reach && d < bd) { bd = d; best = i; if (layer) *layer = li; }
+        }
+    }
+    if (dist) *dist = bd;
+    return best;
+}
+static int use_switch(float x, float y, float z, float reach, int k, int j, int doit) {
+    int sl = 0; double sd;
+    int sw = switch_near(x, y, z, reach, &sl, &sd);
+    if (sw < 0 || j >= 0 || (k >= 0 && mover_dist(&g_mov[k], x, z) < sd)) return 0;
+    if (doit) {
+        WEdge *E = &g_last.layer[sl].edge[sw];
+        E->used = 1;
+        g3d_wld_mover_start(E->tag);
+        sounds_tag(E->tag);
+    }
+    return 1;
+}
+
 int g3d_wld_use(float x, float y, float z, float reach) {
     int k = mover_near(x, y, z, reach), j = door_first(x, y, z, reach, k);
+    if (use_switch(x, y, z, reach, k, j, 1)) return 1;
     if (j >= 0) { door_use(&g_last.obj[j]); return 1; }
     if (k < 0) return 0;
     mover_use(&g_mov[k]);
@@ -2069,6 +2486,7 @@ int g3d_wld_use(float x, float y, float z, float reach) {
 }
 int g3d_wld_usable(float x, float y, float z, float reach) {
     int k = mover_near(x, y, z, reach), j = door_first(x, y, z, reach, k);
+    if (use_switch(x, y, z, reach, k, j, 0)) return G3D_WLD_USABLE_SWITCH;
     if (j >= 0) return g_last.obj[j].dstate == 1 || g_last.obj[j].dstate == 2 ? G3D_WLD_USABLE_CLOSE : G3D_WLD_USABLE_OPEN;
     if (k < 0) return 0;
     if (g_mov[k].cabin >= 0) return G3D_WLD_USABLE_CALL;
@@ -2220,6 +2638,7 @@ void g3d_wld_frame_movers(double seconds) {
     if (dt < 0) dt = 0; if (dt > 0.1) dt = 0.1;
     doors_frame(dt);
     zones_frame();
+    liquids_frame();
     for (int k = 0; k < g_nmov; k++) {
         WMover *mv = &g_mov[k];
         if (mv->layer >= g_last.nlayer) continue;
@@ -2262,6 +2681,7 @@ void g3d_wld_frame_movers(double seconds) {
             else mv->state = 0;
         }
     }
+    sounds_frame();
 }
 
 /* ---- one layer for the editor ---- */

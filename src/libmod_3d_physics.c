@@ -101,6 +101,10 @@ void g3d_char_set_water(int id, int in_water, float surface_y) {
     g_chars[id].water_y = surface_y;
 }
 
+int g3d_char_in_water(int id) {
+    return id >= 0 && id < MAX_CHARS && g_chars[id].active && g_chars[id].in_water;
+}
+
 /* Maximum force with which the character pushes rigid bodies. The heavier the
    body, the less it moves, and it always blocks the character's way.
    0 = moves nothing (but still collides). */

@@ -155,8 +155,10 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *         HEAD  list of 1: char name[32], float elevation
  *         VERT  list: double x, z
  *         SECT  list: float floor_h, ceil_h, int32 floor_tex, ceil_tex, tag, float slab, int32 slab_tex, move,
- *               float move_to, move_speed, move_wait
- *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags
+ *               float move_to, move_speed, move_wait, int32 liquid, float liquid_h, bright, int32 slope,
+ *               float slope_dir, floor_to, ceil_to (a ramp)
+ *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags, btop, bmid, bbot,
+ *               float btex_x, btex_y (the graphics seen from the back)
  *         FLAG  list: double x, z, int32 number
  *         OBJS  list: int32 kind, double x, z, float y, yaw, pitch, roll, sx, sy, sz, r, g, b, p0, p1, int32 tag, flags,
  *               char name[32], char path[128], int32 action, target, char text[64] (the objects: G3DWldObject)
@@ -166,8 +168,8 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_INFO 168
 #define REC_HEAD 36
 #define REC_VERT 16
-#define REC_SECT 44
-#define REC_WALL 44
+#define REC_SECT 72
+#define REC_WALL 64
 #define REC_TEXS 152
 #define REC_FLAG 20
 #define REC_OBJS 308
@@ -228,6 +230,14 @@ static void rec_sect(void *ctx, const unsigned char *r) {
     if (!isfinite(s.move_speed) || s.move_speed < 0 || s.move_speed > 1000) s.move_speed = 0;
     if (!isfinite(s.move_wait) || s.move_wait < 0 || s.move_wait > 1.0e6f) s.move_wait = 0;
     if ((s.move & G3D_WLD_MOVE_KIND) > G3D_WLD_MOVE_SLIDE) s.move = 0;
+    s.liquid = (int)ru32(r + 44); s.liquid_h = rf32(r + 48); s.bright = rf32(r + 52);
+    if (!isfinite(s.bright) || s.bright < 0 || s.bright > 1) s.bright = 0;
+    s.slope = (int)ru32(r + 56) & (G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL);
+    s.slope_dir = rf32(r + 60); s.floor_to = rf32(r + 64); s.ceil_to = rf32(r + 68);
+    if (!isfinite(s.slope_dir) || fabsf(s.slope_dir) > 1.0e6f) s.slope_dir = 0;
+    if (!isfinite(s.floor_to) || fabsf(s.floor_to) > 1.0e6f) { s.floor_to = s.floor_h; s.slope &= ~G3D_WLD_SLOPE_FLOOR; }
+    if (!isfinite(s.ceil_to) || fabsf(s.ceil_to) > 1.0e6f) { s.ceil_to = s.ceil_h; s.slope &= ~G3D_WLD_SLOPE_CEIL; }
+    if (s.liquid < 0 || s.liquid > G3D_WLD_LIQUIDS || !isfinite(s.liquid_h) || fabsf(s.liquid_h) > 1.0e6f) { s.liquid = 0; s.liquid_h = 0; }
     g3d_wldmap_add_sector((G3DWldLayer *)ctx, &s);
 }
 static void rec_wall(void *ctx, const unsigned char *r) {
@@ -235,6 +245,10 @@ static void rec_wall(void *ctx, const unsigned char *r) {
     w.v0 = (int)ru32(r); w.v1 = (int)ru32(r + 4); w.front = (int)ru32(r + 8); w.back = (int)ru32(r + 12);
     w.top = (int)ru32(r + 16); w.mid = (int)ru32(r + 20); w.bot = (int)ru32(r + 24);
     w.tex_x = rf32(r + 28); w.tex_y = rf32(r + 32); w.tag = (int)ru32(r + 36); w.flags = (int)ru32(r + 40);
+    w.btop = (int)ru32(r + 44); w.bmid = (int)ru32(r + 48); w.bbot = (int)ru32(r + 52);
+    w.btex_x = rf32(r + 56); w.btex_y = rf32(r + 60);
+    if (!isfinite(w.btex_x) || fabsf(w.btex_x) > 1.0e6f) w.btex_x = 0;
+    if (!isfinite(w.btex_y) || fabsf(w.btex_y) > 1.0e6f) w.btex_y = 0;
     g3d_wldmap_add_wall((G3DWldLayer *)ctx, &w);
 }
 static void rec_texs(void *ctx, const unsigned char *r) {
@@ -353,6 +367,8 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             w_f32(&w, s->floor_h); w_f32(&w, s->ceil_h); w_i32(&w, s->floor_tex); w_i32(&w, s->ceil_tex); w_i32(&w, s->tag);
             w_f32(&w, s->slab); w_i32(&w, s->slab_tex);
             w_i32(&w, s->move); w_f32(&w, s->move_to); w_f32(&w, s->move_speed); w_f32(&w, s->move_wait);
+            w_i32(&w, s->liquid); w_f32(&w, s->liquid_h); w_f32(&w, s->bright);
+            w_i32(&w, s->slope); w_f32(&w, s->slope_dir); w_f32(&w, s->floor_to); w_f32(&w, s->ceil_to);
         }
         w_end(&w, at);
         at = w_list(&w, "WALL", l->nwall, REC_WALL);
@@ -360,7 +376,8 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             const G3DWldWall *x = &l->wall[i];
             w_i32(&w, x->v0); w_i32(&w, x->v1); w_i32(&w, x->front); w_i32(&w, x->back);
             w_i32(&w, x->top); w_i32(&w, x->mid); w_i32(&w, x->bot); w_f32(&w, x->tex_x); w_f32(&w, x->tex_y); w_i32(&w, x->tag);
-            w_i32(&w, x->flags);
+            w_i32(&w, x->flags); w_i32(&w, x->btop); w_i32(&w, x->bmid); w_i32(&w, x->bbot);
+            w_f32(&w, x->btex_x); w_f32(&w, x->btex_y);
         }
         w_end(&w, at);
         at = w_list(&w, "FLAG", l->nflag, REC_FLAG);

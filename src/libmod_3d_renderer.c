@@ -30,6 +30,7 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include "libmod_3d_material.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_light.h"
+#include "libmod_3d_wld.h"
 #include "libmod_3d_water.h"
 #include "libmod_3d_watersim.h"
 #include "libmod_3d_water_field.h"
@@ -2905,6 +2906,12 @@ void g3d_renderer_render(void) {
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
     if (g_renderer.active_camera) g3d_frame_lights_build(g_renderer.active_camera->position);   /* faros + luces automaticas */
+    if (g_renderer.active_camera) {   /* the ear of the sounds of a .wld map: the camera */
+        G3DCamera *cm = g_renderer.active_camera;
+        Mat4 vw = g3d_camera_get_view(cm);
+        float lp[3] = { cm->position.x, cm->position.y, cm->position.z }, lr[3] = { vw.m[0], vw.m[4], vw.m[8] };
+        g3d_wld_set_listener(lp, lr);
+    }
     G3D_STG("r_frame_lights");
 #ifndef __vita__
     if (g_renderer.active_camera) {   /* clustered lights: the grid of the main camera (the rasterization view and projection) */
