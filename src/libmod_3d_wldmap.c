@@ -156,7 +156,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *         VERT  list: double x, z
  *         SECT  list: float floor_h, ceil_h, int32 floor_tex, ceil_tex, tag, float slab, int32 slab_tex, move,
  *               float move_to, move_speed, move_wait, int32 liquid, float liquid_h, bright, int32 slope,
- *               float slope_dir, floor_to, ceil_to (a ramp)
+ *               float slope_dir, floor_to, ceil_to (a ramp), int32 key (G3D_WLD_KEY_*)
  *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags, btop, bmid, bbot,
  *               float btex_x, btex_y (the graphics seen from the back), scale_x, scale_y, bscale_x, bscale_y
  *         FLAG  list: double x, z, int32 number
@@ -168,7 +168,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_INFO 168
 #define REC_HEAD 36
 #define REC_VERT 16
-#define REC_SECT 72
+#define REC_SECT 76
 #define REC_WALL 80
 #define REC_TEXS 152
 #define REC_FLAG 20
@@ -234,6 +234,7 @@ static void rec_sect(void *ctx, const unsigned char *r) {
     if (!isfinite(s.bright) || s.bright < 0 || s.bright > 1) s.bright = 0;
     s.slope = (int)ru32(r + 56) & (G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL);
     s.slope_dir = rf32(r + 60); s.floor_to = rf32(r + 64); s.ceil_to = rf32(r + 68);
+    s.key = (int)ru32(r + 72) & (G3D_WLD_KEY_BLUE | G3D_WLD_KEY_YELLOW | G3D_WLD_KEY_RED);
     if (!isfinite(s.slope_dir) || fabsf(s.slope_dir) > 1.0e6f) s.slope_dir = 0;
     if (!isfinite(s.floor_to) || fabsf(s.floor_to) > 1.0e6f) { s.floor_to = s.floor_h; s.slope &= ~G3D_WLD_SLOPE_FLOOR; }
     if (!isfinite(s.ceil_to) || fabsf(s.ceil_to) > 1.0e6f) { s.ceil_to = s.ceil_h; s.slope &= ~G3D_WLD_SLOPE_CEIL; }
@@ -372,6 +373,7 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             w_i32(&w, s->move); w_f32(&w, s->move_to); w_f32(&w, s->move_speed); w_f32(&w, s->move_wait);
             w_i32(&w, s->liquid); w_f32(&w, s->liquid_h); w_f32(&w, s->bright);
             w_i32(&w, s->slope); w_f32(&w, s->slope_dir); w_f32(&w, s->floor_to); w_f32(&w, s->ceil_to);
+            w_i32(&w, s->key);
         }
         w_end(&w, at);
         at = w_list(&w, "WALL", l->nwall, REC_WALL);

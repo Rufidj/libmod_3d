@@ -282,6 +282,15 @@ static const DSpec SPECS[] = {
     { 11, SP_EXIT, 'S', 1, 0, 0 }, { 51, SP_EXIT, 'S', 1, 0, 0 }, { 52, SP_EXIT, 'W', 1, 0, 0 }, { 124, SP_EXIT, 'W', 1, 0, 0 },
     { 197, SP_EXIT, 'G', 1, 0, 0 }, { 198, SP_EXIT, 'G', 1, 0, 0 },
 };
+/* the key a special needs: cards and skulls of a colour */
+static int doom_key(int special) {
+    switch (special) {
+        case 26: case 32: case 99: case 133: return G3D_WLD_KEY_BLUE;
+        case 27: case 34: case 136: case 137: return G3D_WLD_KEY_YELLOW;
+        case 28: case 33: case 134: case 135: return G3D_WLD_KEY_RED;
+    }
+    return 0;
+}
 static const DSpec *spec_of(int special) {
     for (size_t i = 0; i < sizeof(SPECS) / sizeof(SPECS[0]); i++) if (SPECS[i].special == special) return &SPECS[i];
     return NULL;
@@ -315,6 +324,27 @@ static void line_zone(G3DWldLayer *l, double sc, double x1, double y1, double x2
     if (once) o.flags |= G3D_WLD_OBJ_ONCE;
     if (name) snprintf(o.name, sizeof(o.name), "%s", name);
     g3d_wldmap_add_object(l, &o);
+}
+
+/* the map after `cur` in Doom (ExMy) or Doom II (MAPxx), by the normal or the secret exit; "" at the end of an episode */
+static void doom_next(const char *cur, int secret, char out[128]) {
+    out[0] = 0;
+    if (cur[0] == 'E' && cur[2] == 'M' && cur[1] >= '1' && cur[1] <= '9') {
+        int e = cur[1] - '0', m = atoi(cur + 3);
+        static const int back[5] = { 4, 4, 6, 7, 3 };             /* from ExM9 back to: E1M4, E2M6, E3M7, E4M3 */
+        if (secret) m = 9;
+        else if (m == 9) m = back[e <= 4 ? e : 0];
+        else if (m >= 8) return;                                   /* the boss: the end of the episode */
+        else m++;
+        snprintf(out, 128, "E%dM%d", e, m);
+    } else if (!strncmp(cur, "MAP", 3)) {
+        int n = atoi(cur + 3);
+        if (secret) n = n == 15 ? 31 : n == 31 ? 32 : n + 1;
+        else if (n == 31 || n == 32) n = 16;
+        else if (n >= 30) return;                                  /* the last */
+        else n++;
+        snprintf(out, 128, "MAP%02d", n);
+    }
 }
 
 G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
@@ -380,15 +410,20 @@ G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
     /* what moves: by hand (the back sector of the line) or by tag */
     int *mv_kind = (int *)calloc((size_t)(nsec ? nsec : 1), sizeof(int));
     int *mv_wait = (int *)calloc((size_t)(nsec ? nsec : 1), sizeof(int)), *mv_fast = (int *)calloc((size_t)(nsec ? nsec : 1), sizeof(int));
+    int *mv_key = (int *)calloc((size_t)(nsec ? nsec : 1), sizeof(int));
     for (int i = 0; i < nl; i++) {
         const DSpec *sp = spec_of(L[i].special);
         if (!sp || sp->what == SP_TELEPORT || sp->what == SP_EXIT) continue;
         if (sp->trig == 'D') {
             int b = SEC_OF(L[i].side[1]);
             if (b >= 0 && !mv_kind[b]) { mv_kind[b] = sp->what; mv_wait[b] = sp->wait; mv_fast[b] = sp->fast; }
+            if (b >= 0) mv_key[b] |= doom_key(L[i].special);
         } else if (L[i].tag) {
             for (int s = 0; s < nsec; s++)
-                if (Q[s].tag == L[i].tag && !mv_kind[s]) { mv_kind[s] = sp->what; mv_wait[s] = sp->wait; mv_fast[s] = sp->fast; }
+                if (Q[s].tag == L[i].tag) {
+                    if (!mv_kind[s]) { mv_kind[s] = sp->what; mv_wait[s] = sp->wait; mv_fast[s] = sp->fast; }
+                    mv_key[s] |= doom_key(L[i].special);
+                }
         }
     }
     /* the heights around each sector (for where doors open and lifts go) */
@@ -423,6 +458,7 @@ G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
                 g.ceil_h = (float)(top * sc); g.move = G3D_WLD_MOVE_DOOR;
                 g.move_speed = (float)((mv_fast[s] ? 8 : 2) * 35.0 * sc);   /* units a tic, 35 tics a second */
                 g.move_wait = (float)mv_wait[s];
+                g.key = mv_key[s];
             }
         } else if (k) {
             int to = Q[s].floor;
@@ -486,6 +522,17 @@ G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
         if (ty >= 1 && ty <= 4) { g3d_wldmap_add_flag(lay, x, z, ty); if (ty == 1 && !nstart++) g3d_wldmap_add_flag(lay, x, z, 0); continue; }
         if (ty == 11) { g3d_wldmap_add_flag(lay, x, z, 11 + ndm++); continue; }
         if (ty == 14) { g3d_wldmap_add_flag(lay, x, z, 1000 + ntele++); continue; }
+        {   /* keys (cards and skulls): a zone with their name, for the game to put its own there */
+            const char *kn = ty == 5 || ty == 40 ? "llave_azul" : ty == 6 || ty == 39 ? "llave_amarilla" : ty == 13 || ty == 38 ? "llave_roja" : NULL;
+            if (kn) {
+                G3DWldObject o; memset(&o, 0, sizeof(o));
+                o.kind = G3D_WLD_OBJ_ZONE; o.x = x; o.z = z; o.sx = o.sz = 1.0f; o.sy = 1.5f;
+                o.tag = ty == 5 || ty == 40 ? G3D_WLD_KEY_BLUE : ty == 6 || ty == 39 ? G3D_WLD_KEY_YELLOW : G3D_WLD_KEY_RED;
+                snprintf(o.name, sizeof(o.name), "%s", kn);
+                g3d_wldmap_add_object(lay, &o);
+                continue;
+            }
+        }
         G3DWldObject o; memset(&o, 0, sizeof(o));
         o.x = x; o.z = z; o.kind = G3D_WLD_OBJ_LIGHT; o.p0 = 0.8f; o.p1 = 6.0f;
         switch (ty) {
@@ -514,10 +561,14 @@ G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
             double dx = x2 - x1, dy = y2 - y1, len = hypot(dx, dy);
             if (len < 1) continue;
             double nx = dy / len * 24, ny = -dx / len * 24;    /* 24 units to its right */
-            if (sp->trig == 'W') line_zone(lay, sc, x1, y1, x2, y2, 0.4, G3D_WLD_ZONE_MESSAGE, 0, 0, "salida");
-            else line_zone(lay, sc, x1 + nx, y1 + ny, x2 + nx, y2 + ny, 1.2, G3D_WLD_ZONE_MESSAGE, 0, 0, "salida");
+            int secret = L[i].special == 51 || L[i].special == 124 || L[i].special == 198;
+            int before = lay->nobj;
+            if (sp->trig == 'W') line_zone(lay, sc, x1, y1, x2, y2, 0.4, G3D_WLD_ZONE_EXIT, 0, 0, "salida");
+            else line_zone(lay, sc, x1 + nx, y1 + ny, x2 + nx, y2 + ny, 1.2, G3D_WLD_ZONE_EXIT, 0, 0, "salida");
+            if (lay->nobj == before) continue;
             G3DWldObject *o = &lay->obj[lay->nobj - 1];
-            snprintf(o->text, sizeof(o->text), "%s", L[i].special == 51 || L[i].special == 124 || L[i].special == 198 ? "Salida secreta" : "Salida");
+            snprintf(o->text, sizeof(o->text), "%s", secret ? "Salida secreta" : "Salida");
+            doom_next(want, secret, o->path);
             continue;
         }
         if (sp->trig != 'W' && sp->trig != 'G') continue;
@@ -555,7 +606,7 @@ G3DWldMap *g3d_wad_map(const G3DWad *w, const char *mapname, double scale) {
     g3d_log(G3D_LOG_INFO, "wad: map %s: %d vertices, %d lines, %d sectors, %d things, %d graphics\n", want, nv, nl, nsec, nt, c.nnames);
 #undef SEC_OF
     free(c.names); free(vx); free(vy); free(L); free(S); free(Q); free(T);
-    free(mv_kind); free(mv_wait); free(mv_fast); free(lo_f); free(hi_f); free(lo_c); free(nx_f);
+    free(mv_kind); free(mv_key); free(mv_wait); free(mv_fast); free(lo_f); free(hi_f); free(lo_c); free(nx_f);
     return map;
 }
 

@@ -44,7 +44,12 @@ typedef struct {
     float slope_dir;            /* degrees: the way it goes up (0 = +z, 90 = +x, as the yaw of the objects) */
     float floor_to, ceil_to;    /* metres: the height of the floor / ceiling at its far end that way (at its near end
                                    they are floor_h / ceil_h) */
+    int   key;                  /* a door that needs a key: G3D_WLD_KEY_* (bits; 0 = none). The game says which it
+                                   holds (g3d_map_set_keys) */
 } G3DWldSector;
+#define G3D_WLD_KEY_BLUE   1
+#define G3D_WLD_KEY_YELLOW 2
+#define G3D_WLD_KEY_RED    4
 
 /* a ramp (the slope field): the floor and/or the ceiling are a plane, from floor_h (ceil_h) at the end of the sector
    furthest back along slope_dir to floor_to (ceil_to) at its other end. A sector that moves stays flat */
@@ -131,6 +136,9 @@ typedef struct {
 #define G3D_WLD_ZONE_START    1 /* uses everything with tag `target` (doors, lifts, platforms), as G3D_WLD_MOVER_START */
 #define G3D_WLD_ZONE_MESSAGE  2 /* its text is for the game to show while someone is in (G3D_WLD_OBJECT_TEXT) */
 #define G3D_WLD_ZONE_TELEPORT 3 /* who comes in goes to flag number `target` */
+#define G3D_WLD_ZONE_EXIT     4 /* who comes in leaves for map `path` (a .wld of the map's folder, or a map of the same
+                                   data: "E1M2", "MAP02", "E1L2.MAP"; "" the game decides), to its flag `target` (0 =
+                                   the start): G3D_WLD_NEXT_MAP, then G3D_WLD_ARRIVE */
 typedef struct {
     int    kind;                /* G3D_WLD_OBJ_* */
     double x, z;                /* metres */

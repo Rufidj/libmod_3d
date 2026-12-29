@@ -228,8 +228,12 @@ unsigned char *g3d_build_image(const G3DBuild *b, const char *path, int *width, 
 typedef struct {
     int wallptr, wallnum, ceilz, floorz, cstat, fstat, cpic, cheinum, cshade, fpic, fheinum, fshade, lotag, hitag, extra;
 } BSector;
-typedef struct { int x, y, point2, nextwall, nextsector, cstat, pic, overpic, xrep, yrep, xpan, ypan, lotag, hitag; } BWall;
-typedef struct { int x, y, z, cstat, pic, sect, ang, lotag, hitag; } BSprite;
+typedef struct { int x, y, point2, nextwall, nextsector, cstat, pic, overpic, xrep, yrep, xpan, ypan, lotag, hitag, pal; } BWall;
+typedef struct { int x, y, z, cstat, pic, sect, ang, lotag, hitag, pal; } BSprite;
+/* the access switches and the key cards of Duke Nukem 3D: their palette is their colour */
+#define B_ACCESSCARD 60
+static int is_access(int pic) { return pic == 130 || pic == 131 || pic == 1111 || pic == 1112; }
+static int key_of_pal(int pal) { return pal == 21 ? G3D_WLD_KEY_RED : pal == 23 ? G3D_WLD_KEY_YELLOW : G3D_WLD_KEY_BLUE; }
 
 typedef struct { int *pic; int n; } Codes;
 static int code_of(Codes *c, int pic) {
@@ -392,6 +396,18 @@ static unsigned char *map_bytes(const G3DBuild *b, const char *name, long *n, in
     return NULL;
 }
 
+/* the map after this one: E1L1 -> E1L2 (Duke Nukem 3D's names; the same folder and extension), or level `level` of
+   the episode (a secret one); "" if not so named */
+static void build_next(const char *name, int level, char out[128]) {
+    out[0] = 0;
+    const char *base = name;
+    for (const char *s = name; *s; s++) if (*s == '/' || *s == '\\') base = s + 1;
+    const char *e = base;
+    if (!((e[0] == 'E' || e[0] == 'e') && isdigit((unsigned char)e[1]) && (e[2] == 'L' || e[2] == 'l') && isdigit((unsigned char)e[3]))) return;
+    char *end; long l = strtol(e + 3, &end, 10);
+    snprintf(out, 128, "%.*s%ld%s", (int)(e + 3 - name), name, level > 0 ? (long)level : l + 1, end);
+}
+
 G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
     if (!b || !name) return NULL;
     long n; int owned;
@@ -404,6 +420,7 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
         return NULL;
     }
     double sc = scale > 0 ? scale : 1.0 / 320.0, zs = sc / 16.0;
+    char next[128]; build_next(name, 0, next);
     int px = rd32(p + 4), py = rd32(p + 8), cursect = rd16(p + 18);
     long off = 20;
     int ns = ru16(p + off); off += 2;
@@ -424,7 +441,7 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
         const unsigned char *r = p + off;
         BWall *w = &W[i];
         w->x = rd32(r); w->y = rd32(r + 4); w->point2 = rd16(r + 8); w->nextwall = rd16(r + 10); w->nextsector = rd16(r + 12);
-        w->cstat = ru16(r + 14); w->pic = rd16(r + 16); w->overpic = rd16(r + 18);
+        w->cstat = ru16(r + 14); w->pic = rd16(r + 16); w->overpic = rd16(r + 18); w->pal = r[21];
         w->xrep = r[22]; w->yrep = r[23]; w->xpan = r[24]; w->ypan = r[25]; w->lotag = ru16(r + 26); w->hitag = ru16(r + 28);
         if (w->point2 < 0 || w->point2 >= nw) w->point2 = i;
         if (w->nextwall >= nw) w->nextwall = -1;
@@ -436,7 +453,7 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
     for (int i = 0; i < nspr; i++, off += 44) {
         const unsigned char *r = p + off;
         BSprite *t = &T[i];
-        t->x = rd32(r); t->y = rd32(r + 4); t->z = rd32(r + 8); t->cstat = ru16(r + 12); t->pic = rd16(r + 14);
+        t->x = rd32(r); t->y = rd32(r + 4); t->z = rd32(r + 8); t->cstat = ru16(r + 12); t->pic = rd16(r + 14); t->pal = r[19];
         t->sect = rd16(r + 24); t->ang = rd16(r + 28); t->lotag = ru16(r + 38); t->hitag = ru16(r + 40);
     }
     if (owned) free(p);
@@ -623,6 +640,21 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
         tw[i] = wl; canon[i] = i;
     }
 
+    /* locked doors: what an access switch starts needs the key of its colour (a switch on a wall, or a sprite) */
+    for (int i = 0; i < nw + nspr; i++) {
+        int lotag, key;
+        if (i < nw) {
+            const BWall *w = &W[i];
+            if (!w->lotag || !(is_access(w->pic) || ((w->cstat & 16) && is_access(w->overpic)))) continue;
+            lotag = w->lotag; key = key_of_pal(w->pal);
+        } else {
+            const BSprite *t = &T[i - nw];
+            if (!t->lotag || !is_access(t->pic)) continue;
+            lotag = t->lotag; key = key_of_pal(t->pal);
+        }
+        for (int s = 0; s < ns; s++) if (gs[s].tag == lotag && gs[s].move) gs[s].key |= key;
+    }
+
     /* Sectors that overlap on the plan (Build allows it where they are not seen together: a duct over a room) go to
        layers of their own: each sector, from the lowest floor up, to the lowest layer where it overlaps nothing. A
        sector next to one of another layer is copied into that layer too (unless it overlaps something there or moves),
@@ -683,8 +715,19 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
         double x = BX(t->x), z = BZ(t->y);
         lay = LAYER_OF(t->sect);
         if (t->pic == B_APLAYER) { g3d_wldmap_add_flag(lay, x, z, 11 + nmp++); continue; }
-        if (t->pic == B_NUKEBUTTON && !(t->cstat & 16)) {
-            box_zone(lay, x - 0.6, z - 0.6, x + 0.6, z + 0.6, 2.5, G3D_WLD_ZONE_MESSAGE, 0, 0, "salida", "Salida");
+        if (t->pic == B_ACCESSCARD) {                           /* a key card: a zone with its name, for the game's own */
+            int k = key_of_pal(t->pal);
+            box_zone(lay, x - 0.5, z - 0.5, x + 0.5, z + 0.5, 1.5, 0, 0, 0,
+                     k == G3D_WLD_KEY_RED ? "llave_roja" : k == G3D_WLD_KEY_YELLOW ? "llave_amarilla" : "llave_azul", NULL);
+            lay->obj[lay->nobj - 1].tag = k;
+            continue;
+        }
+        if (t->pic == B_NUKEBUTTON) {      /* (on a wall or standing): the end; lotag 1..: to that level (the secret one) */
+            int lv = t->lotag > 0 && t->lotag < 100 ? t->lotag : 0;
+            box_zone(lay, x - 0.6, z - 0.6, x + 0.6, z + 0.6, 2.5, G3D_WLD_ZONE_EXIT, 0, 0, "salida", "Salida");
+            G3DWldObject *o = &lay->obj[lay->nobj - 1];
+            build_next(name, lv, o->path);
+            if (lv && strcmp(o->path, next) && strcmp(o->path, next) > 0) snprintf(o->text, sizeof(o->text), "Salida secreta");
             continue;
         }
         if (is_switch(t->pic) && t->lotag && (t->cstat & 16) && t->sect >= 0 && t->sect < ns) {
@@ -761,7 +804,10 @@ G3DWldMap *g3d_build_map(const G3DBuild *b, const char *name, double scale) {
         double h = gs[s].ceil_h - gs[s].floor_h;
         lay = LAYER_OF(s);
         if (S[s].lotag == 32767) box_zone(lay, x0, z0, x1, z1, h, G3D_WLD_ZONE_MESSAGE, 0, 1, "secreto", "Zona secreta");
-        else box_zone(lay, x0, z0, x1, z1, h, G3D_WLD_ZONE_MESSAGE, 0, 0, "salida", "Salida");
+        else {
+            box_zone(lay, x0, z0, x1, z1, h, G3D_WLD_ZONE_EXIT, 0, 0, "salida", "Salida");
+            snprintf(lay->obj[lay->nobj - 1].path, sizeof(lay->obj[0].path), "%s", next);
+        }
     }
 
     if (skypic >= 0) map->sky = code_of(&c, skypic);

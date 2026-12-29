@@ -58,9 +58,11 @@ LOOP
 END
 ```
 
-Las puertas, los ascensores y los líquidos funcionan solos en cada fotograma. `G3D_WLD_USABLE` te dice qué haría
-`G3D_WLD_USE` en ese sitio (para mostrar «E: abrir» en pantalla). `G3D_WLD_ZONE_AT` te dice en qué zona está un
-personaje: un disparador, el nombre de una habitación, una zona `salida` (el final del nivel) o `secreto`.
+Las puertas, los ascensores y los líquidos funcionan solos en cada fotograma: los personajes nadan en el agua y el
+ácido que les cubre hasta el pecho. `G3D_WLD_USABLE` te dice qué haría `G3D_WLD_USE` en ese sitio (para mostrar
+«E: abrir» en pantalla; `G3D_WLD_USABLE_LOCKED`: una puerta cuya llave no tiene el jugador). `G3D_WLD_ZONE_AT` te
+dice en qué zona está un personaje: un disparador, el nombre de una habitación, una zona `salida` (ver 2.1),
+`secreto` o `llave_azul`, `llave_amarilla`, `llave_roja` (donde el mapa tenía una llave: ver sección 4).
 
 - **Tus mapas:** hazlos en editor3d, modo Planta. Cada piso es una capa. Dibuja los sectores, ponles puertas,
   ascensores, líquidos, objetos y zonas, y pulsa *Jugar* para probarlo.
@@ -73,6 +75,40 @@ personaje: un disparador, el nombre de una habitación, una zona `salida` (el fi
   habitación encima de otra) van a capas propias. Funcionan puertas, puertas correderas, ascensores, agua, secretos
   y el final del nivel. Los transportadores aéreos (las caídas de un nivel) son zonas TELEPORT hacia las banderas
   2000 y siguientes. `G3D_BUILD_MAP_COUNT` / `G3D_BUILD_MAP_NAME` / `G3D_BUILD_CONVERT` como los de Doom.
+
+### 2.1 Cambiar de mapa
+
+Una salida es una zona con la acción `G3D_WLD_ZONE_EXIT`: su `path` es el mapa siguiente y su objetivo, la bandera
+a la que se llega (0: la de inicio). Las salidas de Doom llevan al mapa siguiente (E1M1 a E1M2, MAP01 a MAP02) y
+las secretas a los mapas secretos (E1M3 a E1M9, MAP15 a MAP31) y de vuelta; tras el último mapa de un episodio la
+salida no nombra ninguno. Los botones del final de Duke llevan al nivel siguiente (E1L1 a E1L2), y los que tienen
+número de nivel, a ese (E1L4 a E1L6, el secreto). En tus mapas, ponle a la zona «Ir a otro mapa» en editor3d: otro
+`.wld` de la misma carpeta.
+
+Cuando un personaje entra, `G3D_WLD_LEAVING()` vale 1 y `G3D_WLD_NEXT_MAP()` dice a qué mapa (`""`: la zona no
+nombra ninguno, decide el juego). Libera el mapa viejo, carga el nuevo y llama a `G3D_WLD_ARRIVE(jugador)`:
+
+```
+IF (g3d_wld_leaving())
+    name = g3d_wld_next_map();
+    IF (name == "") g3d_wld_arrive(0);                     // el final: olvida la salida (decide tu juego)
+    ELSE
+        // un .wld tuyo: de la carpeta de este (el Jugar de editor3d lo da con la ruta entera)
+        IF (find(name, "/") != 0) name = g3d_wld_dir() + name; END
+        g3d_rigidbody_destroy(level_body);
+        g3d_model_despawn(level_ent);
+        g3d_wld_unload(level);                             // el mapa viejo fuera de memoria: modelo, texturas, objetos
+        level = g3d_load_wld(name, fpg, 0.0);              // o g3d_load_wad(iwad, pwad, name), g3d_load_build(grp, name)
+        level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
+        level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
+        g3d_wld_objects(scene);
+        g3d_wld_arrive(player);                            // en su bandera (o en la de inicio)
+    END
+END
+```
+
+`G3D_WLD_UNLOAD(modelo)` libera el modelo del último mapa y todo lo que el motor hizo para él. Destruye antes sus
+entidades, y llámala antes de cargar el mapa siguiente.
 
 ## 3. Un mapa BSP (Quake, Half-Life, `.map` fuente)
 
@@ -111,6 +147,12 @@ Qué pueden ser los datos:
   bloques. El agua y los bloques de colisión invisibles no tapan nada. Una textura que no se encuentra sale como un
   cuadriculado de un color propio, así que un mapa se puede probar sin sus texturas.
 
+Los personajes nadan en su agua y su limo (como en un `.wld`: cubiertos hasta el pecho), sea el agua del mundo o
+la de un `func_water` (Half-Life). El agua pintada en un `func_wall`, una puerta o un tren no es agua, como en el
+juego. `G3D_BSP_LIQUID_AT(x, y, z)` dice en qué está un punto (`G3D_WLD_LIQUID_WATER`, `_LAVA`, `_ACID` para el
+limo, 0) y `G3D_BSP_LIQUID_SURFACE(x, y, z)` la altura de su superficie encima: la lava solo quema si tu juego lo
+dice.
+
 `G3D_BSP_MAP_COUNT(datos)` / `G3D_BSP_MAP_NAME(datos, i)` listan los mapas de un pak o de una carpeta.
 `G3D_BSP_ENTITY_COUNT`, `G3D_BSP_ENTITY_FIND(clase, desde)`, `G3D_BSP_ENTITY_VALUE(i, clave)` y
 `G3D_BSP_ENTITY_X/Y/Z/YAW(i)` leen todas las entidades del mapa: pon tus enemigos donde están sus `monster_*`, tus
@@ -123,7 +165,7 @@ como en Quake y Half-Life, solos, en cada fotograma:
 
 | Entidad | Qué hace |
 |---|---|
-| `func_door` | Se desliza según su `angle` (-1 arriba, -2 abajo) cuando un personaje se acerca (60 unidades). Las puertas que se tocan se abren juntas. Funcionan `START_OPEN` y `TOGGLE`. Con `targetname` espera a que la activen. No se cierra encima de nadie. |
+| `func_door` | Se desliza según su `angle` (-1 arriba, -2 abajo) cuando un personaje se acerca (60 unidades). Las puertas que se tocan se abren juntas. Funcionan `START_OPEN` y `TOGGLE`. Con `targetname` espera a que la activen. No se cierra encima de nadie. Las puertas de llave de oro y de plata de Quake necesitan su llave (sección 4). |
 | `func_door_secret` | Se mete hacia dentro y luego se aparta (o baja). |
 | `func_door_rotating` | (Half-Life) Gira alrededor de su bloque de origen, `distance` grados, hacia el lado contrario de quien se acerca a menos de un metro. |
 | `func_plat` | Espera abajo; sube cuando alguien se pone encima y lo lleva; arriba espera mientras siga alguien encima. |
@@ -141,16 +183,16 @@ que tenga ese `targetname`, como haría un botón. Las puertas que abre un perso
 
 ### 3.2 Cambiar de mapa
 
-Cuando un personaje entra en un `trigger_changelevel`, `G3D_BSP_NEXT_MAP()` dice a qué mapa ir. Cárgalo en la misma
-escena y llama a `G3D_BSP_ARRIVE(jugador)`. En Half-Life lo coloca en el mismo sitio respecto al `info_landmark` de
+Cuando un personaje entra en un `trigger_changelevel`, `G3D_BSP_NEXT_MAP()` dice a qué mapa ir. Libera el viejo,
+cárgalo en la misma escena y llama a `G3D_BSP_ARRIVE(jugador)`. En Half-Life lo coloca en el mismo sitio respecto al `info_landmark` de
 los dos mapas. Los de Quake no tienen ese punto: devuelve 0 y pones al jugador en la salida:
 
 ```
 IF (g3d_bsp_next_map() != "")
     name = g3d_bsp_next_map();
-    g3d_bsp_movers_clear();                                // lo que se movía en el mapa viejo
     g3d_rigidbody_destroy(level_body);                     // su colisión
-    g3d_model_despawn(level_ent);
+    g3d_model_despawn(level_ent);                          // (y la entidad de sus líquidos, si la creaste)
+    g3d_bsp_unload();                                      // el mapa viejo fuera de memoria: modelos, texturas, puertas
     level = g3d_load_bsp(data, name);
     level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
     level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
@@ -165,7 +207,32 @@ END
 Los disparadores no se activan durante el primer segundo de un mapa, porque llegas dentro del que te devuelve al
 anterior. Un mapa al que vuelves empieza de cero (con sus puertas cerradas).
 
-## 4. Tamaño del jugador
+## 4. Llaves
+
+El motor sabe qué puertas piden llave; quién la tiene lo decide el juego. Tres llaves, como bits: `G3D_KEY_BLUE`
+(1), `G3D_KEY_YELLOW` (2), `G3D_KEY_RED` (4). Cada vez que el jugador coge una, dile al motor todas las que tiene;
+una puerta que pide otra no se abre, y `G3D_MAP_LOCKED()` dice (una vez) qué llave quería:
+
+```
+g3d_map_keys(G3D_KEY_BLUE | G3D_KEY_RED);                 // las que tiene ahora el jugador
+...
+IF (g3d_wld_usable(x, y, z, 1.5) == G3D_WLD_USABLE_LOCKED OR key(_E))
+    k = g3d_map_locked();                                  // la puerta quería k (0: ninguna)
+    IF (k & G3D_KEY_RED) say("Te falta la llave roja"); END
+END
+```
+
+- **Doom:** las puertas e interruptores de un color (tarjetas y calaveras por igual). Donde estaban sus llaves hay
+  zonas `llave_azul`, `llave_amarilla` y `llave_roja` (su etiqueta: la llave): pon allí tu propia llave
+  (`G3D_WLD_OBJECT_FIND`, `G3D_WLD_OBJECT_X/Y/Z`) y dásela al jugador cuando llegue (`G3D_WLD_ZONE_AT`).
+- **Duke Nukem 3D:** lo que abre un interruptor de acceso pide la tarjeta de su color; sus tarjetas son esas mismas
+  zonas.
+- **Quake:** las puertas de llave de oro piden `G3D_KEY_YELLOW`; las de plata, `G3D_KEY_BLUE`. Sus llaves son sus
+  entidades `item_key2` (oro) e `item_key1` (plata): `G3D_BSP_ENTITY_FIND`. Las puertas de Half-Life no tienen
+  llave.
+- **Tus mapas:** en editor3d, el sector de una puerta tiene *Llave*. En *Jugar*, la K da todas las llaves.
+
+## 5. Tamaño del jugador
 
 Cada juego tiene sus unidades. Usa estas medidas para el personaje, así encajan los escalones y las puertas:
 
@@ -178,23 +245,27 @@ Cada juego tiene sus unidades. Usa estas medidas para el personaje, así encajan
 | Quake | `G3D_BSP_FEET()` = 0,75 | 0,56 (18 unidades) | 1,40 m |
 | Half-Life, `.map` de Valve | `G3D_BSP_FEET()` = 0,9 | 0,45 (18 unidades) | 1,6 m |
 
-## 5. Hacer tus propios mapas
+## 6. Hacer tus propios mapas
 
 - **editor3d, modo Planta:** el `.wld` con capas: sectores, varios pisos, rampas, puertas, ascensores, líquidos,
-  objetos, zonas y sonidos. También abre los `.wad` de Doom y los `.grp` / `.map` de Duke para cambiarlos y
-  guardarlos como `.wld`. *Jugar* prueba el mapa sin necesidad de un juego propio.
+  objetos, zonas y sonidos, salidas a otros mapas y puertas con llave. También abre los `.wad` de Doom y los
+  `.grp` / `.map` de Duke para cambiarlos y guardarlos como `.wld`. *Jugar* prueba el mapa sin necesidad de un juego
+  propio, de mapa en mapa.
 - **TrenchBroom** (gratuito): elige el juego Half-Life (o Quake), dibuja con bloques, guarda el `.map` y cárgalo con
   `G3D_LOAD_MAP`. Las puertas, plataformas, botones y disparadores son sus entidades (sección 3.1). Sin ficheros
   `.wad`, cada textura es un cuadriculado de su color; con ellos (tuyos o de un juego), sus dibujos.
 
-## 6. Lo que no se hace
+## 7. Lo que no se hace
 
 - Monstruos, armas, objetos y sprites de decoración (a propósito: pones los tuyos).
 - La luz precalculada de Quake y Half-Life (lightmaps): sus entidades de luz son luces del motor. Todavía no se
   leen las luces por textura de Half-Life (`lights.rad`) ni su cielo (`gfx/env`).
-- `scripted_sequence`, `func_train`, `func_rotating` y las llaves de las puertas de Half-Life (se abren sin llave).
+- `scripted_sequence`, `func_train`, `func_tracktrain` (el tren de la intro de Half-Life se queda quieto),
+  `func_rotating` y las puertas que abre un `multisource` en Half-Life (se abren sin él).
+- Lo que pasa en la lava o el ácido (en el ácido solo se nada): lo decide tu juego (`G3D_WLD_LIQUID_AT`,
+  `G3D_BSP_LIQUID_AT`).
 
-## 7. Los datos del juego no son tuyos
+## 8. Los datos del juego no son tuyos
 
 El motor lee los ficheros del juego que trae quien juega: `.wad`, `.grp`, `.pak`, `.bsp`, `.fpg`. No los pongas, ni
 los `.wld` o PNG convertidos a partir de ellos, en tu repositorio ni en tu juego. Tus propios mapas, y los hechos con

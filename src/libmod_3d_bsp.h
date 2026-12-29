@@ -66,6 +66,8 @@ typedef struct {
     double scale;
     float feet;                                         /* from a player's origin down to its feet, in metres */
     char (*texname)[16];                                /* a .map's: the names of its textures */
+    void *vol;                                          /* where its liquids are (for g3d_bsp_map_liquid) */
+    int halflife;                                       /* Half-Life's (BSP 30, Valve's .map): its flags mean other things */
 } G3DBspMap;
 
 /* map `name` (or the path of a .bsp); NULL if there is no such map or it is not of version 29 / 30 */
@@ -75,6 +77,10 @@ const char *g3d_bsp_entity_value(const G3DBspEntity *e, const char *key);   /* "
 /* texture t of map `map` as RGBA (malloc'd), and its name; the sky: its back layer with its clouds over it. A masked
    texture ('{') has holes. NULL if the map does not carry it (Half-Life's textures in WAD files) */
 unsigned char *g3d_bsp_image(const G3DBsp *b, const char *map, int t, int *width, int *height, char name[16]);
+
+/* the liquid a point (metres of the engine) is in: G3D_BSP_WATER, _LAVA, _ACID or 0 (the values of the .wld's) */
+enum { G3D_BSP_WATER = 1, G3D_BSP_LAVA = 2, G3D_BSP_ACID = 3 };
+int g3d_bsp_map_liquid(const G3DBspMap *m, float x, float y, float z);
 
 /* A .map (the source of a map: Quake's, or Valve's 220 of Half-Life, as J.A.C.K., Hammer or TrenchBroom save it), with
    the textures of the .wad files of b (b may be NULL: a check of a colour of its own for each texture). scale 0: 1/32,
@@ -105,6 +111,12 @@ int       g3d_bsp_fire(const char *targetname);        /* uses what has that nam
    if the new map has no such landmark (Quake: at the start) */
 const char *g3d_bsp_next_map(void);
 int       g3d_bsp_arrive(int char_id);
+/* the liquid of the last map a point is in (0 none), and the height of its surface over the point (-1e9 if it is in
+   none). Characters swim in its water and acid once it covers them to the chest, as in a .wld */
+int       g3d_bsp_liquid_at(float x, float y, float z);
+float     g3d_bsp_liquid_surface(float x, float y, float z);
+/* the last map out of memory (its models, textures, sky, movers): the game destroys its entities first */
+void      g3d_bsp_unload(void);
 
 #ifdef __cplusplus
 }

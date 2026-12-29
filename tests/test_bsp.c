@@ -109,6 +109,8 @@ static void test_map(void) {
     box(f, 400, 0, 0, 408, 8, 8, "ORIGIN");           /* its axis: not drawn, not its box */
     fprintf(f, "}\n{\n\"classname\" \"trigger_changelevel\"\n\"map\" \"next\"\n\"landmark\" \"lm\"\n");
     box(f, 500, 0, 0, 508, 64, 96, "AAATRIGGER");
+    fprintf(f, "}\n{\n\"classname\" \"func_water\"\n\"skin\" \"-5\"\n");   /* lava, by its skin */
+    box(f, 600, 0, 0, 664, 64, 32, "!WATERBLUE");
     fprintf(f, "}\n");
     fclose(f);
     G3DBspMap *m = g3d_qmap(NULL, path, 0);
@@ -116,7 +118,7 @@ static void test_map(void) {
     CHECK(m != NULL);
     if (!m) return;
     const double s = 1.0 / 40.0;
-    CHECK(NEAR(m->scale, s) && NEAR(m->feet, 36 * s) && m->nent == 6);
+    CHECK(NEAR(m->scale, s) && NEAR(m->feet, 36 * s) && m->nent == 7);
     int solid = 0, water = 0, door = 0;
     for (int i = 0; i < m->npart; i++) {
         const G3DBspPart *p = &m->part[i];
@@ -132,7 +134,11 @@ static void test_map(void) {
     /* 12 faces less the two that touch; the top of the first under the water stays; the water: 6 less its bottom?
        no: the water's bottom is on a solid face facing it: it goes. The door: 6 */
     CHECK(solid == 10);
-    CHECK(water == 5);
+    CHECK(water == 11);                                      /* and the func_water's 6 */
+    /* where the liquids are: the water over the first box, the lava of the func_water */
+    CHECK(g3d_bsp_map_liquid(m, -32 * s, 80 * s, 32 * s) == G3D_BSP_WATER);
+    CHECK(g3d_bsp_map_liquid(m, -32 * s, 40 * s, 32 * s) == 0 && g3d_bsp_map_liquid(m, -32 * s, 100 * s, 32 * s) == 0);
+    CHECK(g3d_bsp_map_liquid(m, -632 * s, 16 * s, 32 * s) == G3D_BSP_LAVA && g3d_bsp_map_liquid(m, -700 * s, 16 * s, 32 * s) == 0);
     CHECK(door == 12);                                       /* both doors: 6 faces each */
     CHECK(m->nmov == 4 && m->mov[0].kind == G3D_BSP_DOOR && m->mov[1].kind == G3D_BSP_TRIGGER && m->mov[3].kind == G3D_BSP_CHANGE);
     if (m->nmov == 4) {
@@ -144,6 +150,29 @@ static void test_map(void) {
     if (m->nmov == 2) CHECK(NEAR(m->mov[0].seg[0][1], 128 * s) && NEAR(m->mov[0].mn[0], -216 * s));
     CHECK(NEAR(m->ent[1].pos[1], 100 * s) && fabs(m->ent[1].yaw) < 0.01);   /* "angles": its yaw */
     g3d_bsp_map_free(m);
+}
+
+/* the liquids the map draws are where it says it has liquid: just under (or over) the middle of a face */
+static void liquid_probe(const G3DBspMap *m, const G3DBsp *b, const char *nm, int *found, int *total) {
+    for (int k = 0; k < m->npart; k++) {
+        const G3DBspPart *p = &m->part[k];
+        if (p->kind != G3D_BSP_LIQUID || p->mover >= 0) continue;
+        int f0 = *found, t0 = *total;
+        for (int t = 0; t + 2 < p->n; t += 3) {                 /* each of its triangles */
+            const G3DVertex *v = &p->v[t];
+            float c[3];
+            for (int a = 0; a < 3; a++) c[a] = (v[0].position[a] + v[1].position[a] + v[2].position[a]) / 3.0f;
+            int in = 0;
+            for (int sg = -1; sg <= 1 && !in; sg += 2)
+                in = g3d_bsp_map_liquid(m, c[0] + sg * 0.02f * v->normal[0], c[1] + sg * 0.02f * v->normal[1], c[2] + sg * 0.02f * v->normal[2]) != 0;
+            *found += in; (*total)++;
+        }
+        if (getenv("G3D_TEST_LIQ") && *found - f0 < *total - t0) {
+            char tn[16] = ""; int w, h;
+            if (b) free(g3d_bsp_image(b, nm, p->tex, &w, &h, tn));
+            printf("    %s: %s%s: liquid under %d of %d triangles\n", nm ? nm : "", m->texname ? m->texname[p->tex] : "", tn, *found - f0, *total - t0);
+        }
+    }
 }
 
 static int real_maps(const char *dir, int depth, int *bad) {
@@ -161,6 +190,7 @@ static int real_maps(const char *dir, int depth, int *bad) {
             if (m) for (int k = 0; k < m->npart; k++) tris += m->part[k].n / 3;
             printf("  %-40s %7d triangles %3d textures %4d entities %3d movers\n", de->d_name, tris, m ? m->ntex : 0, m ? m->nent : 0, m ? m->nmov : 0);
             if (!m || !tris) (*bad)++;
+            if (m) { int lf = 0, lt = 0; liquid_probe(m, NULL, NULL, &lf, &lt); if (lf * 10 < lt * 9) printf("  %s: liquid under %d of %d liquid triangles (a func_wall's water is a wall)\n", de->d_name, lf, lt); }
             g3d_bsp_map_free(m);
             total++;
         } else if (depth < 2) total += real_maps(full, depth + 1, bad);
@@ -173,13 +203,16 @@ static void real_bsp(const char *data) {
     G3DBsp *b = g3d_bsp_open(data);
     if (!b) { printf("FAIL: cannot open %s\n", data); fails++; return; }
     if (!g3d_bsp_has_palette(b)) printf("  (no palette)\n");
-    int bad = 0, total = 0;
+    int bad = 0, total = 0, all_lf = 0, all_lt = 0;
     for (int i = 0; i < g3d_bsp_map_count(b); i++) {
         const char *nm = g3d_bsp_map_name(b, i);
         G3DBspMap *m = g3d_bsp_map(b, nm, 0);
         if (!m) { printf("  %s: not read\n", nm); bad++; total++; continue; }
-        int tris = 0, liq = 0, nimg = 0;
+        int tris = 0, liq = 0, nimg = 0, lf = 0, lt = 0;
         for (int k = 0; k < m->npart; k++) { tris += m->part[k].n / 3; liq += m->part[k].kind == G3D_BSP_LIQUID; }
+        liquid_probe(m, b, nm, &lf, &lt);
+        all_lf += lf; all_lt += lt;
+        if (lt && lf * 10 < lt * 9) printf("  %s: liquid under %d of %d of its liquid triangles\n", nm, lf, lt);
         int used = 0;
         for (int k = 0; k < m->npart; k++) {                    /* the images of the textures its faces use */
             int w, h; char tn[16];
@@ -205,7 +238,8 @@ static void real_bsp(const char *data) {
         total++;
         g3d_bsp_map_free(m);
     }
-    printf("  %d maps, %d bad\n", total, bad);
+    printf("  %d maps, %d bad; liquid under %d of %d liquid triangles\n", total, bad, all_lf, all_lt);
+    if (all_lf * 10 < all_lt * 9) bad++;
     if (bad || !total) fails++;
     g3d_bsp_close(b);
 }

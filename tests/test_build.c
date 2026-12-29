@@ -128,6 +128,20 @@ static void real_build(const char *data) {
                g3d_build_map_name(b, i), l->nwall, l->nsector, tris, m->ntex, nmiss, movers, slopes, sw, zones, m->nlayer, ni, start ? "" : " NO START");
         if (ni && is) for (int k = 0; k < ni && k < 3; k++) printf("    issue %d: %s\n", is[k].kind, is[k].text);
         free(is);
+        {   /* its exits (in every layer): to which map */
+            int nex = 0; const char *to = "";
+            for (int li = 0; li < m->nlayer; li++)
+                for (int k = 0; k < m->layer[li].nobj; k++) {
+                    const G3DWldObject *o = &m->layer[li].obj[k];
+                    if (o->kind == G3D_WLD_OBJ_ZONE && o->action == G3D_WLD_ZONE_EXIT) { nex++; to = o->path; }
+                }
+            int locked = 0, keys = 0;
+            for (int li = 0; li < m->nlayer; li++) {
+                for (int k = 0; k < m->layer[li].nsector; k++) locked += m->layer[li].sector[k].key != 0;
+                for (int k = 0; k < m->layer[li].nobj; k++) keys += !strncmp(m->layer[li].obj[k].name, "llave_", 6);
+            }
+            printf("    exits: %d -> %s; locked doors %d, keys %d\n", nex, to[0] ? to : "(none named)", locked, keys);
+        }
         if (!tris || !start) bad++;
         total++;
         g3d_wldmap_free(m);

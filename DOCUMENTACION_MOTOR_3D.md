@@ -886,7 +886,7 @@ armas, objetos y sprites de decoración no se crean.
 | `G3D_WLD_SKY_TEXTURE` | `I`→I | El fondo del último `.wld` en ese FPG, como textura para `G3D_SKY_SET_TEXTURE` (0 si no hay). |
 | `G3D_WLD_LIGHTS` / `G3D_WLD_LIGHT_COUNT` | `FFFF`→I / →I | Luces automáticas en las habitaciones cubiertas: `(fuerza, r, g, b)`; 0 = apagadas, r,g,b 0 = blanco cálido. Cuántas hay. |
 | `G3D_WLD_USE` | `FFFF`→I | Usa lo que se mueve más cerca de `(x, y, z)` a `alcance` metros (la tecla «usar»): abre o cierra una puerta, sube o baja una plataforma, pulsa un interruptor; junto a la puerta de un rellano llama a la cabina del ascensor y dentro de ella va al piso siguiente. 1 si usó algo. |
-| `G3D_WLD_USABLE` | `FFFF`→I | Qué haría `G3D_WLD_USE` ahí, sin hacerlo (para un aviso en pantalla): `G3D_WLD_USABLE_OPEN` / `_CLOSE`, `_LIFT`, `_CALL`, `_CABIN`, `_SWITCH`; 0 nada. |
+| `G3D_WLD_USABLE` | `FFFF`→I | Qué haría `G3D_WLD_USE` ahí, sin hacerlo (para un aviso en pantalla): `G3D_WLD_USABLE_OPEN` / `_CLOSE`, `_LIFT`, `_CALL`, `_CABIN`, `_SWITCH`, `_LOCKED` (una puerta cuya llave no tiene: `G3D_MAP_LOCKED` dice cuál); 0 nada. |
 | `G3D_WLD_MOVER_START` | `I`→I | Pone en marcha todo lo que se mueve con ese tag, como un interruptor. Cuántos. |
 | `G3D_WLD_LIFT_CALL` / `_STOP` / `_STOPS` / `_FLOOR` / `_DIR` / `_CALLS` / `_AT` | varias | Ascensores con cabina: mandar la cabina del tag al piso `n`; en qué parada está (-1 moviéndose); cuántas paradas tiene; el piso de su pantalla; si sube (1), baja (-1) o está quieta (0); los pisos llamados (bit `n`); y el tag de la cabina donde está un punto (-1 si ninguna), para mostrar su panel. |
 | `G3D_WLD_OBJECTS` / `G3D_WLD_OBJECTS_CLEAR` | `I`→I / →I | Pone los objetos del último `.wld` en una escena (modelos junto al mapa, sólidos o no; puertas con bisagra, a mano o automáticas; luces; fuegos; humo) / los quita. |
@@ -896,6 +896,11 @@ armas, objetos y sprites de decoración no se crean.
 | `G3D_WLD_OBJECT_ACTION` | `I`→I | Qué hace la zona `i` cuando entra un personaje: `G3D_WLD_ZONE_START` (pone en marcha su tag destino), `_TELEPORT` (lleva a la bandera destino), `_MESSAGE` (el juego muestra su texto); 0 nada. |
 | `G3D_WLD_ZONE_AT` | `FFF`→I | La zona (caja invisible del mapa) donde está el punto: su índice de objeto, -1 ninguna. Su nombre y tag dicen cuál (`salida`, `secreto`, el nombre de una sala...). |
 | `G3D_WLD_LIQUID_AT` / `G3D_WLD_LIQUID_SURFACE` | `FFF`→I / `FFF`→F | El líquido donde está el punto (`G3D_WLD_LIQUID_WATER`, `_LAVA`, `_ACID`; 0 ninguno) y la altura de su superficie. Los personajes nadan solos en agua y ácido; para hacer daño en lava o ácido, pregúntalo. |
+| `G3D_WLD_LEAVING` / `G3D_WLD_NEXT_MAP` | →I / →S | Un personaje entró en una salida (zona `G3D_WLD_ZONE_EXIT`) y el mapa al que lleva (`""`: no dice ninguno, decide el juego). Doom: el siguiente o el secreto; Duke: el nivel siguiente; los tuyos: un `.wld` de la carpeta del mapa (`G3D_WLD_DIR`). |
+| `G3D_WLD_ARRIVE` | `I`→I | Tras cargar el mapa nuevo, pone al personaje en la bandera de la salida (o en la de inicio): 1 si estaba. Con 0 solo olvida la salida. |
+| `G3D_WLD_DIR` | →S | La carpeta del último mapa (`""` = la actual). |
+| `G3D_WLD_UNLOAD` | `I`→I | El último mapa fuera de memoria: su modelo, las texturas y líquidos que hizo el motor y sus objetos. Antes destruye tus entidades de ese modelo; llámala antes de cargar el siguiente. |
+| `G3D_MAP_KEYS` / `G3D_MAP_LOCKED` | `I`→I / →I | Las llaves que tiene el jugador (`G3D_KEY_BLUE` 1, `G3D_KEY_YELLOW` 2, `G3D_KEY_RED` 4, sumadas): una puerta que pide otra no se abre (Doom por colores, Duke por interruptores de acceso, Quake oro = amarilla y plata = azul, las tuyas con *Llave* en editor3d); y la llave que quería la última que no se abrió (una vez; 0 ninguna). Donde el mapa tenía llaves hay zonas `llave_azul`, `llave_amarilla`, `llave_roja` para poner las tuyas. |
 | `G3D_WLD_SOUND_GAIN` / `_PAN` / `_ACTIVE` / `_NEXT` / `_PLAY` | varias | Sonidos del mapa: lo fuerte que se oye el sonido `i` desde la cámara (distancia, paredes y puertas cerradas entre medias), a qué lado está (-1..1), si un bucle debe sonar ahora, el siguiente sonido que tocar una vez (-1 si no hay) y pedir uno. El juego los reproduce (`SOUND_LOAD(G3D_WLD_OBJECT_PATH(i))`). |
 
 **Mapas BSP (Quake, Half-Life, `.map`)**
@@ -913,8 +918,10 @@ armas, objetos y sprites de decoración no se crean.
 | `G3D_BSP_MOVERS` | `I`→I | Sus puertas, plataformas y botones en la escena, moviéndose solos como en Quake y Half-Life (cuántos): `func_door` se abre al acercarse (las que se tocan, juntas), `func_door_secret` entra y se aparta, `func_door_rotating` gira hacia el lado contrario de quien llega, `func_plat` sube al pisarla y lleva encima, `func_button` se pulsa tocándolo. `target`/`targetname` los enlazan con `trigger_once`, `_multiple`, `_relay`, `_counter`, `_teleport`, `trigger_auto`, `multi_manager` y su `delay`. Nada se cierra encima de un personaje; lo que se abre disparando, aquí se abre tocando. |
 | `G3D_BSP_MOVERS_CLEAR` | →I | Los quita de la escena. |
 | `G3D_BSP_FIRE` | `S`→I | Activa lo que tenga ese `targetname`, como un botón. Cuántos móviles lo tienen. |
-| `G3D_BSP_NEXT_MAP` | →S | El mapa al que entró un personaje por un `trigger_changelevel` (`""` ninguno). Cárgalo con `G3D_LOAD_BSP` y sus móviles, y llama a `G3D_BSP_ARRIVE`. Los disparadores no actúan el primer segundo de un mapa. |
+| `G3D_BSP_NEXT_MAP` | →S | El mapa al que entró un personaje por un `trigger_changelevel` (`""` ninguno). Libera el viejo (`G3D_BSP_UNLOAD`), cárgalo con `G3D_LOAD_BSP` y sus móviles, y llama a `G3D_BSP_ARRIVE`. Los disparadores no actúan el primer segundo de un mapa. |
 | `G3D_BSP_ARRIVE` | `I`→I | Coloca al personaje `id` donde entra en el mapa nuevo: en Half-Life, en el mismo sitio respecto al `info_landmark` de los dos mapas (1); 0 si no hay (Quake: ponlo en `info_player_start`). |
+| `G3D_BSP_UNLOAD` | →I | El último BSP o `.map` fuera de memoria: sus modelos (mundo, líquidos, puertas), texturas, cielo y móviles. Antes destruye tus entidades de sus modelos. |
+| `G3D_BSP_LIQUID_AT` / `G3D_BSP_LIQUID_SURFACE` | `FFF`→I / `FFF`→F | El líquido de un punto del último BSP o `.map` (`G3D_WLD_LIQUID_WATER`, `_LAVA`, `_ACID` = limo; 0 ninguno): su agua y la de sus `func_water`. Y la altura de su superficie (-1000000000 si ninguno). Los personajes nadan solos en agua y limo. |
 
 ---
 

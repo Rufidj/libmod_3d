@@ -3739,7 +3739,8 @@ siguiente. 1 si usó algo.</td>
 <td>Qué haría <code>G3D_WLD_USE</code> ahí, sin hacerlo (para un aviso
 en pantalla): <code>G3D_WLD_USABLE_OPEN</code> / <code>_CLOSE</code>,
 <code>_LIFT</code>, <code>_CALL</code>, <code>_CABIN</code>,
-<code>_SWITCH</code>; 0 nada.</td>
+<code>_SWITCH</code>, <code>_LOCKED</code> (una puerta cuya llave no
+tiene: <code>G3D_MAP_LOCKED</code> dice cuál); 0 nada.</td>
 </tr>
 <tr class="odd">
 <td><code>G3D_WLD_MOVER_START</code></td>
@@ -3815,6 +3816,46 @@ superficie. Los personajes nadan solos en agua y ácido; para hacer daño
 en lava o ácido, pregúntalo.</td>
 </tr>
 <tr class="even">
+<td><code>G3D_WLD_LEAVING</code> / <code>G3D_WLD_NEXT_MAP</code></td>
+<td>→I / →S</td>
+<td>Un personaje entró en una salida (zona
+<code>G3D_WLD_ZONE_EXIT</code>) y el mapa al que lleva (<code>""</code>:
+no dice ninguno, decide el juego). Doom: el siguiente o el secreto;
+Duke: el nivel siguiente; los tuyos: un <code>.wld</code> de la carpeta
+del mapa (<code>G3D_WLD_DIR</code>).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_ARRIVE</code></td>
+<td><code>I</code>→I</td>
+<td>Tras cargar el mapa nuevo, pone al personaje en la bandera de la
+salida (o en la de inicio): 1 si estaba. Con 0 solo olvida la
+salida.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_WLD_DIR</code></td>
+<td>→S</td>
+<td>La carpeta del último mapa (<code>""</code> = la actual).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_WLD_UNLOAD</code></td>
+<td><code>I</code>→I</td>
+<td>El último mapa fuera de memoria: su modelo, las texturas y líquidos
+que hizo el motor y sus objetos. Antes destruye tus entidades de ese
+modelo; llámala antes de cargar el siguiente.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_MAP_KEYS</code> / <code>G3D_MAP_LOCKED</code></td>
+<td><code>I</code>→I / →I</td>
+<td>Las llaves que tiene el jugador (<code>G3D_KEY_BLUE</code> 1,
+<code>G3D_KEY_YELLOW</code> 2, <code>G3D_KEY_RED</code> 4, sumadas): una
+puerta que pide otra no se abre (Doom por colores, Duke por
+interruptores de acceso, Quake oro = amarilla y plata = azul, las tuyas
+con <em>Llave</em> en editor3d); y la llave que quería la última que no
+se abrió (una vez; 0 ninguna). Donde el mapa tenía llaves hay zonas
+<code>llave_azul</code>, <code>llave_amarilla</code>,
+<code>llave_roja</code> para poner las tuyas.</td>
+</tr>
+<tr class="odd">
 <td><code>G3D_WLD_SOUND_GAIN</code> / <code>_PAN</code> /
 <code>_ACTIVE</code> / <code>_NEXT</code> / <code>_PLAY</code></td>
 <td>varias</td>
@@ -3924,7 +3965,8 @@ Cuántos móviles lo tienen.</td>
 <td><code>G3D_BSP_NEXT_MAP</code></td>
 <td>→S</td>
 <td>El mapa al que entró un personaje por un
-<code>trigger_changelevel</code> (<code>""</code> ninguno). Cárgalo con
+<code>trigger_changelevel</code> (<code>""</code> ninguno). Libera el
+viejo (<code>G3D_BSP_UNLOAD</code>), cárgalo con
 <code>G3D_LOAD_BSP</code> y sus móviles, y llama a
 <code>G3D_BSP_ARRIVE</code>. Los disparadores no actúan el primer
 segundo de un mapa.</td>
@@ -3936,6 +3978,23 @@ segundo de un mapa.</td>
 Half-Life, en el mismo sitio respecto al <code>info_landmark</code> de
 los dos mapas (1); 0 si no hay (Quake: ponlo en
 <code>info_player_start</code>).</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_UNLOAD</code></td>
+<td>→I</td>
+<td>El último BSP o <code>.map</code> fuera de memoria: sus modelos
+(mundo, líquidos, puertas), texturas, cielo y móviles. Antes destruye
+tus entidades de sus modelos.</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_LIQUID_AT</code> /
+<code>G3D_BSP_LIQUID_SURFACE</code></td>
+<td><code>FFF</code>→I / <code>FFF</code>→F</td>
+<td>El líquido de un punto del último BSP o <code>.map</code>
+(<code>G3D_WLD_LIQUID_WATER</code>, <code>_LAVA</code>,
+<code>_ACID</code> = limo; 0 ninguno): su agua y la de sus
+<code>func_water</code>. Y la altura de su superficie (-1000000000 si
+ninguno). Los personajes nadan solos en agua y limo.</td>
 </tr>
 </tbody>
 </table>

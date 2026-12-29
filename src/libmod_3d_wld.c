@@ -32,6 +32,7 @@ typedef struct {
     int mover;                                                /* its index in g_mov (-1: it does not move) */
     int liquid; double liquid_h;                              /* G3D_WLD_LIQUID_* and its surface (over the elevation) */
     double bright;                                            /* how lit (its automatic lights), 0..1 */
+    int key;                                                  /* a door: the key it needs (G3D_WLD_KEY_*) */
     double fs[3], cs[3];                                      /* a ramp: floor / ceiling = floor_h / ceil_h + a x + b y + c */
 } WRegion;
 
@@ -369,6 +370,17 @@ void g3d_wld_set_file_loader(g3d_wld_file_fn fn) { g_file_fn = fn; }
 
 typedef struct { G3DTexture *shown; G3DTexture **frame; int n; float fps; } WAnim;
 static WAnim *g_anim; static int g_nanim, g_capanim;
+/* the textures the last map made (its loaders give new ones each time): G3D_WLD_UNLOAD frees them */
+static void **g_wtex; static int g_nwtex, g_capwtex;
+static struct { char map[128]; int flag, pending; } g_wexit;     /* a zone of G3D_WLD_ZONE_EXIT came in */
+int g3d_last_map_bsp;                /* (libmod_3d_bsp.c) the last map loaded is a BSP's: a .wld's stays quiet */
+static void *wtex_keep(void *t) {
+    if (!t) return t;
+    for (int i = g_nwtex - 1; i >= 0 && i >= g_nwtex - 8; i--) if (g_wtex[i] == t) return t;   /* (just given) */
+    if (g_nwtex >= g_capwtex) { g_capwtex = g_capwtex ? g_capwtex * 2 : 64; g_wtex = G3D_XREALLOC(g_wtex, (size_t)g_capwtex * sizeof(void *)); }
+    g_wtex[g_nwtex++] = t;
+    return t;
+}
 
 /* an animated texture: the frames are graphics of the FPG; what the meshes use is a texture of its own whose GPU
    image is the frame of the moment (g3d_wld_frame_anim), so nothing else has to know it moves */
@@ -378,7 +390,7 @@ static void *wld_anim(WOut *o, const G3DWldTex *d, int *tw, int *th) {
     int got = 0;
     for (int i = 0; i < n; i++) {
         int w = 0, h = 0;
-        fr[i] = (G3DTexture *)o->fn(o->user, d->first + i, &w, &h);
+        fr[i] = (G3DTexture *)wtex_keep(o->fn(o->user, d->first + i, &w, &h));
         if (fr[i] && !got) { *tw = w; *th = h; got = 1; }
     }
     G3DTexture *first = NULL;
@@ -414,19 +426,19 @@ void g3d_wld_frame_anim(double seconds) {
 static void *wld_texture(WOut *o, int code, int *tw, int *th, float *alpha) {
     const G3DWldTex *d = o->map ? g3d_wldmap_find_tex(o->map, code) : NULL;
     *alpha = (d && d->alpha > 0.0f && d->alpha < 0.999f) ? d->alpha : 0.0f;
-    if (!d) return o->fn ? o->fn(o->user, code, tw, th) : NULL;
+    if (!d) return o->fn ? wtex_keep(o->fn(o->user, code, tw, th)) : NULL;
     switch (d->kind) {
         case G3D_WLD_TEX_PNG: {
             if (!g_file_fn || !d->path[0]) return NULL;
             char p[512];
             int abs = d->path[0] == '/' || d->path[0] == '\\' || (d->path[0] && d->path[1] == ':');
             snprintf(p, sizeof(p), "%s%s", abs ? "" : o->map->dir, d->path);
-            return g_file_fn(p, tw, th);
+            return wtex_keep(g_file_fn(p, tw, th));
         }
         case G3D_WLD_TEX_ANIM:
             return o->fn ? wld_anim(o, d, tw, th) : NULL;
         default:
-            return o->fn ? o->fn(o->user, d->first > 0 ? d->first : code, tw, th) : NULL;
+            return o->fn ? wtex_keep(o->fn(o->user, d->first > 0 ? d->first : code, tw, th)) : NULL;
     }
 }
 
@@ -686,6 +698,7 @@ static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
         m->reg[i].floor_tex = s->floor_tex; m->reg[i].ceil_tex = s->ceil_tex; m->reg[i].tag = s->tag;
         m->reg[i].slab = (isfinite(s->slab) && s->slab > 0 && s->slab < WLD_MAX_COORD) ? s->slab : 0.0;
         m->reg[i].slab_tex = s->slab_tex;
+        m->reg[i].key = s->key;
         m->reg[i].mover = -1;
         m->reg[i].bright = (isfinite(s->bright) && s->bright > 0 && s->bright <= 1) ? s->bright : 1.0;
         wld_region_move(&m->reg[i], s);
@@ -1030,6 +1043,7 @@ static void wld_face_mesh(WOut *o, WMap *m, const WFace *f, int parts) {
 typedef struct { int code; void *tex; int tw, th; float alpha; int cap; int mesh; } WMovTex;
 typedef struct {
     int layer, region, kind, autom, tag;
+    int key;                       /* the keys it needs (G3D_WLD_KEY_*) */
     double a, b;                   /* the moving height at rest and moved (door: its ceiling; lift: its floor) */
     double v, speed, wait, timer;  /* where it is now */
     int state;                     /* 0 at rest, 1 going to b, 2 at b, 3 coming back */
@@ -1152,7 +1166,7 @@ static void wld_build_all(const G3DWldMap *map, WOut *o, WBuilt *B) {
             WMover *mv = &g_mov[g_nmov];
             memset(mv, 0, sizeof(*mv));
             mv->layer = li; mv->region = r; mv->kind = rg->move & G3D_WLD_MOVE_KIND; mv->autom = (rg->move & G3D_WLD_MOVE_AUTO) != 0;
-            mv->tag = rg->tag; mv->a = rg->move_a; mv->b = rg->move_b; mv->speed = rg->move_speed; mv->wait = rg->move_wait;
+            mv->tag = rg->tag; mv->key = rg->key; mv->a = rg->move_a; mv->b = rg->move_b; mv->speed = rg->move_speed; mv->wait = rg->move_wait;
             if (mv->autom && (mv->kind == G3D_WLD_MOVE_DOOR || mv->kind == G3D_WLD_MOVE_SLIDE) && mv->wait <= 0) mv->wait = 3.0;   /* an automatic door closes */
             if (mv->kind == G3D_WLD_MOVE_SLIDE)
                 mv->sdir = (rg->move & G3D_WLD_MOVE_SLIDE_NEG) && !(rg->move & G3D_WLD_MOVE_SLIDE_POS) ? -1 :
@@ -1510,6 +1524,7 @@ int g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G
     if (parts) *parts = NULL;
     if (!map) return -1;
     movers_free();
+    g_nwtex = 0;                     /* (those of the map before, if it was not unloaded, are not ours to free now) */
     WOut o; memset(&o, 0, sizeof(o)); o.fn = tex; o.user = user; o.map = map;
     WBuilt B;
     wld_build_all(map, &o, &B);
@@ -1527,6 +1542,8 @@ int g3d_wld_geometry(const G3DWldMap *map, g3d_wld_texture_fn tex, void *user, G
     liquids_release();
     wbuilt_free(&g_last);
     g_last = B;
+    g3d_last_map_bsp = 0;
+    memset(&g_wexit, 0, sizeof(g_wexit));
     wld_liquid_glow(&g_last);
     for (int k = 0; k < g_nmov; k++) {                          /* their boxes, now that the map is the last one */
         WMover *mv = &g_mov[k];
@@ -2066,7 +2083,20 @@ static void doors_frame(double dt) {
 }
 
 /* ---- what zones do when someone comes in ---- */
+const char *g3d_wld_next_map(void) { return g_wexit.pending ? g_wexit.map : ""; }
+int g3d_wld_leaving(void) { return g_wexit.pending; }
+int g3d_wld_arrive(int id) {
+    float x, y, z;
+    int ok = g3d_wld_flag(g_wexit.flag, &x, &y, &z);
+    if (!ok && !g3d_wld_flag(0, &x, &y, &z)) {                   /* no such flag: the start, or the first there is */
+        if (g_last.nflag) g3d_wld_flag(g_last.flag[0].number, &x, &y, &z); else x = y = z = 0;
+    }
+    if (id > 0) g3d_char_set_position(id, x, y + 0.05f, z);
+    memset(&g_wexit, 0, sizeof(g_wexit));
+    return ok;
+}
 static void zones_frame(void) {
+    if (g3d_last_map_bsp) return;
     int n = g3d_char_max(); if (n > 64) n = 64;
     for (int i = 0; i < g_last.nobj; i++) {
         WObj *w = &g_last.obj[i];
@@ -2084,6 +2114,11 @@ static void zones_frame(void) {
             else if (w->o.action == G3D_WLD_ZONE_TELEPORT) {
                 float fx, fy, fz;
                 if (g3d_wld_flag(w->o.target, &fx, &fy, &fz)) { g3d_char_set_position(id, fx, fy + 0.05f, fz); w->inside &= ~bit; }
+            }
+            else if (w->o.action == G3D_WLD_ZONE_EXIT && !g_wexit.pending) {
+                snprintf(g_wexit.map, sizeof(g_wexit.map), "%s", w->o.path);
+                g_wexit.flag = w->o.target; g_wexit.pending = 1;
+                g3d_log(G3D_LOG_INFO, "wld: exit to %s (flag %d)\n", w->o.path[0] ? w->o.path : "(the game decides)", w->o.target);
             }
         }
     }
@@ -2120,6 +2155,7 @@ int g3d_wld_liquid_at(float x, float y, float z, float *surface) {
 
 /* the characters swim in water and acid when it covers them to the chest; out of it they walk again */
 static void liquids_frame(void) {
+    if (g3d_last_map_bsp) { liquids_release(); return; }
     int n = g3d_char_max(); if (n > 64) n = 64;
     for (int id = 1; id < n; id++) {
         uint64_t bit = (uint64_t)1 << id;
@@ -2338,6 +2374,7 @@ int g3d_wld_light_count(void) {
 }
 
 void g3d_wld_frame_lights(Vec3 cam) {
+    if (g3d_last_map_bsp) return;                  /* a BSP loaded after it: its lights */
     for (int i = 0; i < g_last.nglow; i++) {                    /* lava glows, whatever the lights of the rooms */
         const float *L = g_last.glow + i * 4;
         float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
@@ -2412,7 +2449,12 @@ static int cabin_stop_of(const WMover *c, const WMover *d) {
 }
 /* use: at rest it goes; moved, it comes back; on its way back it turns round. A landing door calls its cabin; inside a
    cabin, it goes to the next floor (up, and down from the top). */
+/* keys: those the game says the player holds, and the one a door wanted the last time it did not open */
+int g3d_map_keys, g3d_map_locked;
+void g3d_map_set_keys(int keys) { g3d_map_keys = keys; }
+int  g3d_map_take_locked(void) { int k = g3d_map_locked; g3d_map_locked = 0; return k; }
 static void mover_use(WMover *mv) {
+    if (mv->key && (mv->key & ~g3d_map_keys) && (mv->state == 0 || mv->state == 3)) { g3d_map_locked = mv->key; return; }
     if (mv->cabin >= 0 && mv->cabin < g_nmov) { WMover *c = &g_mov[mv->cabin]; cabin_call(c, cabin_stop_of(c, mv)); return; }
     if (mv->kind == G3D_WLD_MOVE_CABIN) {
         if (mv->state == 1) return;
@@ -2501,6 +2543,10 @@ int g3d_wld_usable(float x, float y, float z, float reach) {
     if (g_mov[k].cabin >= 0) return G3D_WLD_USABLE_CALL;
     switch (g_mov[k].kind) {
         case G3D_WLD_MOVE_DOOR: case G3D_WLD_MOVE_SLIDE:
+                                 if (g_mov[k].key && (g_mov[k].key & ~g3d_map_keys) && (g_mov[k].state == 0 || g_mov[k].state == 3)) {
+                                     g3d_map_locked = g_mov[k].key;   /* (which one: G3D_MAP_LOCKED) */
+                                     return G3D_WLD_USABLE_LOCKED;
+                                 }
                                  return g_mov[k].state == 1 || g_mov[k].state == 2 ? G3D_WLD_USABLE_CLOSE : G3D_WLD_USABLE_OPEN;
         case G3D_WLD_MOVE_LIFT:  return G3D_WLD_USABLE_LIFT;
         default:                 return G3D_WLD_USABLE_CABIN;
@@ -2762,4 +2808,24 @@ int g3d_wld_plan_wall_sides(const G3DWldPlan *p, double ax, double az, double bx
             return 1;
         }
     return 0;
+}
+
+/* the last map out of memory: its model (the game destroys its entities first), its textures, liquids, objects */
+void g3d_wld_unload(G3DModel *model) {
+    g3d_wld_objects_clear();
+    liquids_release();
+    g3d_fluid_clear_owner(G3D_FLUID_OWNER_WLD);
+    if (model) {
+        void **tx = model->mesh_textures;
+        g3d_model_free(model);
+        free(tx);
+    }
+    for (int i = 0; i < g_nanim; i++) { free(g_anim[i].shown); free(g_anim[i].frame); }
+    g_nanim = 0;
+    for (int i = 0; i < g_nwtex; i++) {
+        int dup = 0;
+        for (int k = 0; k < i && !dup; k++) dup = g_wtex[k] == g_wtex[i];
+        if (!dup) g3d_texture_free((G3DTexture *)g_wtex[i]);
+    }
+    g_nwtex = 0;
 }

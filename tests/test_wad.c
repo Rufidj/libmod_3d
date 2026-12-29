@@ -160,6 +160,20 @@ static void real_wad(const char *iwad, const char *pwad) {
         printf("  %-6s %5d walls %4d sectors %6d triangles %3d graphics (%d missing) %3d movers %3d zones, %d issues%s\n",
                g3d_wad_map_name(w, i), l->nwall, l->nsector, tris, m->ntex, nmiss, movers, zones, ni, start ? "" : " NO START");
         if (ni && is) for (int k = 0; k < ni && k < 3; k++) printf("    issue %d: %s\n", is[k].kind, is[k].text);
+        {   /* its exits: to which map */
+            char ex[256] = ""; int nex = 0;
+            for (int k = 0; k < l->nobj; k++) {
+                const G3DWldObject *o = &l->obj[k];
+                if (o->kind != G3D_WLD_OBJ_ZONE || o->action != G3D_WLD_ZONE_EXIT) continue;
+                nex++;
+                if (!strstr(ex, o->path[0] ? o->path : "(end)") && strlen(ex) < 200) { strcat(ex, " "); strcat(ex, o->path[0] ? o->path : "(end)"); }
+            }
+            int locked[3] = { 0, 0, 0 }, keys = 0;              /* doors with a key (blue, yellow, red); the keys */
+            for (int k = 0; k < l->nsector; k++) for (int c = 0; c < 3; c++) locked[c] += (l->sector[k].key >> c) & 1;
+            for (int k = 0; k < l->nobj; k++) keys += !strncmp(l->obj[k].name, "llave_", 6);
+            printf("    exits: %d ->%s; locked doors %d/%d/%d, keys %d\n", nex, ex, locked[0], locked[1], locked[2], keys);
+            if ((locked[0] || locked[1] || locked[2]) && !keys) { printf("    locked doors but no keys\n"); bad++; }
+        }
         free(is);
         if (!tris || !start) bad++;
         total++;

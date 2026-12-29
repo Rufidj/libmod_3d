@@ -57,9 +57,11 @@ LOOP
 END
 ```
 
-The doors, lifts and liquids work by themselves each frame. `G3D_WLD_USABLE` tells you what `G3D_WLD_USE` would do
-there (to show "E: open" on the screen). `G3D_WLD_ZONE_AT` tells you which zone a character is in: a trigger, the
-name of a room, a zone `salida` (the end of the level) or `secreto` (a secret).
+The doors, lifts and liquids work by themselves each frame: characters swim in water and acid that covers them to
+the chest. `G3D_WLD_USABLE` tells you what `G3D_WLD_USE` would do there (to show "E: open" on the screen;
+`G3D_WLD_USABLE_LOCKED`: a door whose key the player lacks). `G3D_WLD_ZONE_AT` tells you which zone a character is
+in: a trigger, the name of a room, a zone `salida` (an exit: see 2.1), `secreto` (a secret) or `llave_azul`,
+`llave_amarilla`, `llave_roja` (where the map had a key: see section 4).
 
 - **Your own maps:** make them in editor3d, Plan mode. Each floor is a layer. Draw the sectors, give them doors,
   lifts, liquids, objects and zones, and press *Jugar* to play.
@@ -72,6 +74,39 @@ name of a room, a zone `salida` (the end of the level) or `secreto` (a secret).
   over another) go to layers of their own. Doors, sliding doors, elevators, water, secrets and the end of the level
   work. Air transporters (the falls of a level) are TELEPORT zones to flags 2000 and up. `G3D_BUILD_MAP_COUNT` /
   `G3D_BUILD_MAP_NAME` / `G3D_BUILD_CONVERT` as Doom's.
+
+### 2.1 Changing map
+
+An exit is a zone of action `G3D_WLD_ZONE_EXIT`: its `path` is the next map and its target the flag to arrive at
+(0: the start). Doom's exits lead to the next map (E1M1 to E1M2, MAP01 to MAP02) and their secret exits to the
+secret maps (E1M3 to E1M9, MAP15 to MAP31) and back; after the last map of an episode the exit names none. Duke's
+end buttons lead to the next level (E1L1 to E1L2) and those with a level number to that one (E1L4 to E1L6, the
+secret one). In your own maps, give the zone "Go to another map" in editor3d: another `.wld` of the same folder.
+
+When a character goes in, `G3D_WLD_LEAVING()` is 1 and `G3D_WLD_NEXT_MAP()` says which map (`""`: the zone names
+none, the game decides). Free the old map, load the new one, then `G3D_WLD_ARRIVE(player)`:
+
+```
+IF (g3d_wld_leaving())
+    name = g3d_wld_next_map();
+    IF (name == "") g3d_wld_arrive(0);                     // the end: forget the exit (your game decides)
+    ELSE
+        // a .wld of your own: of the folder of this one (editor3d's Jugar gives it whole)
+        IF (find(name, "/") != 0) name = g3d_wld_dir() + name; END
+        g3d_rigidbody_destroy(level_body);
+        g3d_model_despawn(level_ent);
+        g3d_wld_unload(level);                             // the old map out of memory: model, textures, objects
+        level = g3d_load_wld(name, fpg, 0.0);              // or g3d_load_wad(iwad, pwad, name), g3d_load_build(grp, name)
+        level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
+        level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
+        g3d_wld_objects(scene);
+        g3d_wld_arrive(player);                            // on its flag (or the start)
+    END
+END
+```
+
+`G3D_WLD_UNLOAD(model)` frees the model of the last map and everything the engine made for it. Destroy its entities
+first, and call it before loading the next map.
 
 ## 3. A BSP map (Quake, Half-Life, `.map` sources)
 
@@ -108,6 +143,11 @@ What the data can be:
   the map). Each brush is cut into its faces and those hidden inside other brushes go. Water and clip brushes hide
   nothing. A texture not found gets a check of a colour of its own, so a map can be tried without its textures.
 
+Characters swim in its water and slime (as in a `.wld`: covered to the chest), whether they are in the world's
+water or in a `func_water` (Half-Life). Water drawn on a `func_wall`, a door or a train is not water, as in the
+game. `G3D_BSP_LIQUID_AT(x, y, z)` says what a point is in (`G3D_WLD_LIQUID_WATER`, `_LAVA`, `_ACID` for slime, 0)
+and `G3D_BSP_LIQUID_SURFACE(x, y, z)` the height of its surface over it: lava burns only if your game says so.
+
 `G3D_BSP_MAP_COUNT(data)` / `G3D_BSP_MAP_NAME(data, i)` list the maps of a pak or folder.
 `G3D_BSP_ENTITY_COUNT`, `G3D_BSP_ENTITY_FIND(class, from)`, `G3D_BSP_ENTITY_VALUE(i, key)` and
 `G3D_BSP_ENTITY_X/Y/Z/YAW(i)` read every entity of the map: put your own enemies at its `monster_*`, your items at
@@ -120,7 +160,7 @@ Half-Life, by themselves, each frame:
 
 | Entity | What it does |
 |---|---|
-| `func_door` | Slides along its `angle` (-1 up, -2 down) when a character comes near (60 units). Doors that touch open together. `START_OPEN` and `TOGGLE` work. With a `targetname` it waits to be fired. It does not close on a character. |
+| `func_door` | Slides along its `angle` (-1 up, -2 down) when a character comes near (60 units). Doors that touch open together. `START_OPEN` and `TOGGLE` work. With a `targetname` it waits to be fired. It does not close on a character. Quake's gold and silver key doors need their key (section 4). |
 | `func_door_secret` | Moves in, then aside (or down). |
 | `func_door_rotating` | (Half-Life) Turns round its origin brush, `distance` degrees, away from whoever comes within a metre. |
 | `func_plat` | Rests down; rises when someone steps on it and carries them; waits on top while someone is there. |
@@ -138,16 +178,16 @@ that `targetname`, as a button would. Doors that a character of the game opens w
 
 ### 3.2 Changing map
 
-When a character goes into a `trigger_changelevel`, `G3D_BSP_NEXT_MAP()` says which map. Load it in the same
-scene, then call `G3D_BSP_ARRIVE(player)`. Half-Life puts it at the same place from the `info_landmark` of both
-maps. Quake's have no landmark: it returns 0 and you put the player at the start:
+When a character goes into a `trigger_changelevel`, `G3D_BSP_NEXT_MAP()` says which map. Free the old one, load it
+in the same scene, then call `G3D_BSP_ARRIVE(player)`. Half-Life puts it at the same place from the
+`info_landmark` of both maps. Quake's have no landmark: it returns 0 and you put the player at the start:
 
 ```
 IF (g3d_bsp_next_map() != "")
     name = g3d_bsp_next_map();
-    g3d_bsp_movers_clear();                                // what moved in the old map
     g3d_rigidbody_destroy(level_body);                     // its collision
-    g3d_model_despawn(level_ent);
+    g3d_model_despawn(level_ent);                          // (and its liquids' entity, if you spawned it)
+    g3d_bsp_unload();                                      // the old map out of memory: models, textures, doors
     level = g3d_load_bsp(data, name);
     level_ent = g3d_model_spawn(scene, level, 0.0, 0.0, 0.0, 0.0, 0.0);
     level_body = g3d_collider_add_model(level, 0.0, 0.0, 0.0, 1.0);
@@ -162,7 +202,30 @@ END
 Triggers do not fire in the first second of a map, as you arrive inside the one that takes you back. A map you go
 back to starts again from the beginning (its doors closed).
 
-## 4. Sizes of the player
+## 4. Keys
+
+The engine knows which doors need a key; the game decides who has it. Three keys, as bits:
+`G3D_KEY_BLUE` (1), `G3D_KEY_YELLOW` (2), `G3D_KEY_RED` (4). Each time the player picks one, tell the engine all it
+holds; a door that needs another stays shut, and `G3D_MAP_LOCKED()` says (once) which key it wanted:
+
+```
+g3d_map_keys(G3D_KEY_BLUE | G3D_KEY_RED);                 // what the player holds now
+...
+IF (g3d_wld_usable(x, y, z, 1.5) == G3D_WLD_USABLE_LOCKED OR key(_E))
+    k = g3d_map_locked();                                  // the door wanted k (0: none)
+    IF (k & G3D_KEY_RED) say("You need the red key"); END
+END
+```
+
+- **Doom:** the doors and switches of a colour (cards and skulls alike). Where its keys were there are zones
+  `llave_azul`, `llave_amarilla` and `llave_roja` (their tag: the key): put your own key there
+  (`G3D_WLD_OBJECT_FIND`, `G3D_WLD_OBJECT_X/Y/Z`) and give it when the player reaches it (`G3D_WLD_ZONE_AT`).
+- **Duke Nukem 3D:** what an access switch opens needs the card of its colour; its cards become the same zones.
+- **Quake:** the gold key doors need `G3D_KEY_YELLOW`, the silver ones `G3D_KEY_BLUE`. Its keys are its entities
+  `item_key2` (gold) and `item_key1` (silver): `G3D_BSP_ENTITY_FIND`. Half-Life's doors have no keys.
+- **Your own maps:** in editor3d, the sector of a door has a *Key*. In *Jugar*, K gives all the keys.
+
+## 5. Sizes of the player
 
 Each game has its own units. Use these for the character so that steps and doors fit:
 
@@ -175,23 +238,26 @@ Each game has its own units. Use these for the character so that steps and doors
 | Quake | `G3D_BSP_FEET()` = 0.75 | 0.56 (18 units) | 1.40 m |
 | Half-Life, Valve `.map` | `G3D_BSP_FEET()` = 0.9 | 0.45 (18 units) | 1.6 m |
 
-## 5. Making your own maps
+## 6. Making your own maps
 
 - **editor3d, Plan mode:** the `.wld` with layers: sectors, several floors, ramps, doors, lifts, liquids, objects,
-  zones and sounds. It also opens Doom's `.wad` and Duke's `.grp` / `.map` to change them and save them as `.wld`.
-  *Jugar* plays the map without a game of its own.
+  zones and sounds, exits to other maps and doors with keys. It also opens Doom's `.wad` and Duke's `.grp` / `.map`
+  to change them and save them as `.wld`. *Jugar* plays the map without a game of its own, from map to map.
 - **TrenchBroom** (free): choose the Half-Life game (or Quake's), draw with brushes, save the `.map` and load it with
   `G3D_LOAD_MAP`. Doors, platforms, buttons and triggers are its entities (section 3.1). Without `.wad` files each
   texture is a check of its own colour; with them (yours, or a game's), its pictures.
 
-## 6. What is not done
+## 7. What is not done
 
 - Monsters, weapons, items, decoration sprites (on purpose: you add your own).
 - Quake's and Half-Life's baked lighting (lightmaps): their light entities are lights of the engine. Half-Life's
   lights from textures (`lights.rad`) and its sky box (`gfx/env`) are not read yet.
-- Half-Life's `scripted_sequence`, `func_train`, `func_rotating` and keys of doors (they open without keys).
+- Half-Life's `scripted_sequence`, `func_train`, `func_tracktrain` (the tram of its intro stays still),
+  `func_rotating` and its doors opened by a `multisource` (they open
+  without it).
+- What happens in lava or acid (it only swims in acid): your game decides (`G3D_WLD_LIQUID_AT`, `G3D_BSP_LIQUID_AT`).
 
-## 7. The game data is not yours
+## 8. The game data is not yours
 
 The engine reads the files of the game that whoever plays brings: `.wad`, `.grp`, `.pak`, `.bsp`, `.fpg`. Do not
 put them, nor the `.wld` or PNG files converted from them, in your repository or in your game. Your own maps, and

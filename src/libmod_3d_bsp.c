@@ -10,6 +10,7 @@
  * trigger entities are left out.
  */
 #include "libmod_3d_bsp.h"
+#include "libmod_3d_wldmap.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d_texture.h"
@@ -516,12 +517,87 @@ static void link_doors(G3DBspMap *m) {
     }
 }
 
+/* ---- where its liquids are: the leaves of the BSP's trees (the world's, and those of brush entities with liquid),
+   or a .map's liquid brushes. In Quake's units */
+typedef struct { int kind, np; double (*pl)[4]; double mn[3], mx[3]; } LBrush;   /* inside: n . p <= d */
+typedef struct { int head, force; float mn[3], mx[3], org[3]; } LRoot;   /* force: its kind if not empty (func_water) */
+typedef struct {
+    float (*plane)[4]; int nplane;
+    int (*node)[3]; int nnode;                  /* plane, front, back (< 0: leaf -(c + 1)) */
+    int *leaf; int nleaf;                       /* contents */
+    LRoot *root; int nroot;
+    LBrush *br; int nbr;
+} LVol;
+
+static int contents_kind(int c) {
+    if (c == -3 || (c <= -9 && c >= -14)) return G3D_BSP_WATER;        /* water, and Half-Life's currents */
+    if (c == -4) return G3D_BSP_ACID;                                    /* slime */
+    if (c == -5) return G3D_BSP_LAVA;
+    return 0;
+}
+static int name_kind(const char *n) {                                    /* "*lava1", "!toxicgrn", "*04water1" */
+    char l[32]; int i = 0;
+    for (; n[i] && i < 31; i++) l[i] = (char)tolower((unsigned char)n[i]);
+    l[i] = 0;
+    if (strstr(l, "lava")) return G3D_BSP_LAVA;
+    if (strstr(l, "slime") || strstr(l, "toxic") || strstr(l, "acid")) return G3D_BSP_ACID;
+    return G3D_BSP_WATER;
+}
+static int skin_kind(const G3DBspEntity *e) {                             /* func_water: its "skin" (-3 water) */
+    const char *s = g3d_bsp_entity_value(e, "skin");
+    int k = contents_kind(s[0] ? atoi(s) : -3);
+    return k ? k : G3D_BSP_WATER;
+}
+static void vol_free(LVol *v) {
+    if (!v) return;
+    for (int i = 0; i < v->nbr; i++) free(v->br[i].pl);
+    free(v->plane); free(v->node); free(v->leaf); free(v->root); free(v->br);
+    free(v);
+}
+static int vol_tree(const LVol *v, int n, const double q[3]) {
+    for (int guard = 0; n >= 0 && guard < 4096; guard++) {
+        if (n >= v->nnode) return -1;
+        int pl = v->node[n][0];
+        if (pl < 0 || pl >= v->nplane) return -1;
+        const float *P = v->plane[pl];
+        n = v->node[n][P[0] * q[0] + P[1] * q[1] + P[2] * q[2] - P[3] >= 0 ? 1 : 2];
+    }
+    if (n >= 0) return -1;
+    int li = -(n + 1);
+    return li < v->nleaf ? v->leaf[li] : -1;
+}
+static int vol_at(const LVol *v, const double q[3]) {
+    if (!v) return 0;
+    for (int r = 0; r < v->nroot; r++) {
+        const LRoot *R = &v->root[r];
+        double p[3] = { q[0] - R->org[0], q[1] - R->org[1], q[2] - R->org[2] };
+        if (r && (p[0] < R->mn[0] || p[0] > R->mx[0] || p[1] < R->mn[1] || p[1] > R->mx[1] || p[2] < R->mn[2] || p[2] > R->mx[2])) continue;
+        int c = vol_tree(v, R->head, p);
+        int k = R->force ? (c != -1 && c != 0 ? R->force : 0) : contents_kind(c);
+        if (k) return k;
+    }
+    for (int i = 0; i < v->nbr; i++) {
+        const LBrush *b = &v->br[i];
+        if (q[0] < b->mn[0] || q[0] > b->mx[0] || q[1] < b->mn[1] || q[1] > b->mx[1] || q[2] < b->mn[2] || q[2] > b->mx[2]) continue;
+        int in = 1;
+        for (int k = 0; k < b->np && in; k++) if (b->pl[k][0] * q[0] + b->pl[k][1] * q[1] + b->pl[k][2] * q[2] > b->pl[k][3]) in = 0;
+        if (in) return b->kind;
+    }
+    return 0;
+}
+int g3d_bsp_map_liquid(const G3DBspMap *m, float x, float y, float z) {
+    if (!m || !m->vol || m->scale <= 0) return 0;
+    double q[3] = { -x / m->scale, z / m->scale, y / m->scale };
+    return vol_at((const LVol *)m->vol, q);
+}
+
 static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspFile *f, unsigned char **owned) {
     if (!open_file(b, name, f, owned)) return NULL;
     double sc = scale > 0 ? scale : f->version == 30 ? 1.0 / 40.0 : 1.0 / 32.0;   /* Half-Life's units are smaller */
     G3DBspMap *m = (G3DBspMap *)calloc(1, sizeof(G3DBspMap));
     m->scale = sc; m->sky = -1;
     m->feet = (float)((f->version == 30 ? 36 : 24) * sc);
+    m->halflife = f->version == 30;
     {
         char *txt = (char *)malloc((size_t)f->l[L_ENT].len + 1);
         memcpy(txt, f->l[L_ENT].p, (size_t)f->l[L_ENT].len); txt[f->l[L_ENT].len] = 0;
@@ -538,6 +614,7 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
     unsigned char *drawn = (unsigned char *)calloc((size_t)(nmodel ? nmodel : 1), 1);
     int *own = (int *)malloc((size_t)(nmodel ? nmodel : 1) * sizeof(int));
     float (*org)[3] = (float (*)[3])calloc((size_t)(nmodel ? nmodel : 1), sizeof(*org));
+    unsigned char *wet = (unsigned char *)calloc((size_t)(nmodel ? nmodel : 1), 1);   /* 0x80 | a func_water's kind */
     for (int i = 0; i < nmodel; i++) own[i] = -1;
     if (nmodel) drawn[0] = 1;
     for (int i = 0; i < m->nent; i++) {
@@ -553,6 +630,8 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
         /* a model built round an origin (Half-Life's origin brushes): its vertices are from there */
         const char *o = g3d_bsp_entity_value(&m->ent[i], "origin");
         if (o[0]) sscanf(o, "%f %f %f", &org[k][0], &org[k][1], &org[k][2]);
+        if (!strcmp(cl, "func_water") || (!strcmp(cl, "func_illusionary") && contents_kind(atoi(g3d_bsp_entity_value(&m->ent[i], "skin")))))
+            wet[k] = (unsigned char)(0x80 | skin_kind(&m->ent[i]));   /* (Half-Life: its "skin", its contents) */
         int kind = mover_kind(cl);
         if (!kind) continue;
         m->mov = (G3DBspMover *)realloc(m->mov, (size_t)(m->nmov + 1) * sizeof(G3DBspMover));
@@ -628,7 +707,32 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
             }
         }
     }
-    free(slot); free(cap); free(drawn); free(own); free(org);
+    /* where its liquids are: the world's tree, and those of its func_water (and func_illusionary of a liquid "skin");
+       water drawn on a func_wall, a door or a train is not (as in Half-Life) */
+    {
+        LVol *v = (LVol *)calloc(1, sizeof(LVol));
+        int nnode = f->l[L_NODE].len / 24, nleaf = f->l[L_LEAF].len / 28;
+        v->plane = (float (*)[4])malloc((size_t)(nplane ? nplane : 1) * sizeof(*v->plane)); v->nplane = nplane;
+        for (int i = 0; i < nplane; i++) for (int c = 0; c < 4; c++) v->plane[i][c] = rf32(f->l[L_PLANE].p + i * 20 + c * 4);
+        v->node = (int (*)[3])malloc((size_t)(nnode ? nnode : 1) * sizeof(*v->node)); v->nnode = nnode;
+        for (int i = 0; i < nnode; i++) {
+            const unsigned char *nd = f->l[L_NODE].p + i * 24;
+            v->node[i][0] = rd32(nd); v->node[i][1] = rd16(nd + 4); v->node[i][2] = rd16(nd + 6);
+        }
+        v->leaf = (int *)malloc((size_t)(nleaf ? nleaf : 1) * sizeof(int)); v->nleaf = nleaf;
+        for (int i = 0; i < nleaf; i++) v->leaf[i] = rd32(f->l[L_LEAF].p + i * 28);
+        v->root = (LRoot *)calloc((size_t)(nmodel ? nmodel : 1), sizeof(LRoot));
+        for (int mi = 0; mi < nmodel; mi++) {
+            if (mi && !wet[mi]) continue;
+            const unsigned char *md = f->l[L_MODEL].p + mi * 64;
+            LRoot *R = &v->root[v->nroot++];
+            R->head = rd32(md + 36);
+            for (int c = 0; c < 3; c++) { R->mn[c] = rf32(md + c * 4) - 1; R->mx[c] = rf32(md + 12 + c * 4) + 1; R->org[c] = org[mi][c]; }
+            R->force = (wet[mi] & 0x80) ? (wet[mi] & 0x7f) : 0;
+        }
+        m->vol = v;
+    }
+    free(slot); free(cap); free(drawn); free(own); free(org); free(wet);
     return m;
 }
 
@@ -645,6 +749,7 @@ void g3d_bsp_map_free(G3DBspMap *m) {
     for (int i = 0; i < m->npart; i++) free(m->part[i].v);
     for (int i = 0; i < m->nent; i++) { for (int k = 0; k < m->ent[i].n; k++) free(m->ent[i].kv[k].value); free(m->ent[i].kv); }
     free(m->part); free(m->ent); free(m->mov); free(m->texname);
+    vol_free((LVol *)m->vol);
     free(m);
 }
 
@@ -717,8 +822,21 @@ static struct {
     void *sky;
     float k;                        /* strength of its lights, 0 = off */
     float *light; int nlight;       /* x, y, z, range, intensity, r, g, b */
-    G3DModel **mmodel;              /* the model of each mover (NULL: a trigger) */
+    G3DModel **mmodel; int nmmodel; /* the model of each mover (NULL: a trigger) */
+    G3DModel *world;                /* the solid model given to the game */
+    void **tex; int ntex;           /* the textures uploaded */
 } g_bsp;
+static void bsp_swim_release(void);
+extern int g3d_last_map_bsp;
+extern int g3d_map_keys, g3d_map_locked;   /* (libmod_3d_wld.c) the keys the player holds; the one a door wanted */
+
+/* a model of ours (not a glTF's): its meshes, and the array of its textures (not the textures: they are shared) */
+static void bsp_model_free(G3DModel *model) {
+    if (!model) return;
+    void **tx = model->mesh_textures;
+    g3d_model_free(model);
+    free(tx);
+}
 
 static G3DModel *make_model(G3DBspPart **parts, int np, void **textures, const char *name) {
     if (np <= 0) return NULL;
@@ -777,8 +895,11 @@ static G3DModel *install(G3DBspMap *m, ImageFn image, void *ctx, const char *nam
         else { solid[ns] = &m->part[i]; ts[ns++] = tex[t]; }
     }
     G3DModel *model = make_model(solid, ns, ts, name);
-    g3d_bsp_movers_clear();
+    g3d_bsp_movers_clear();                                 /* (their entities go: their models too) */
+    for (int k = 0; k < g_bsp.nmmodel; k++) bsp_model_free(g_bsp.mmodel[k]);
+    bsp_swim_release();
     free(g_bsp.mmodel);
+    g_bsp.nmmodel = m->nmov;
     g_bsp.mmodel = (G3DModel **)calloc((size_t)(m->nmov ? m->nmov : 1), sizeof(G3DModel *));
     for (int k = 0; k < m->nmov; k++) {                     /* each door, platform or button: a model of its own */
         int n = 0;
@@ -791,7 +912,9 @@ static G3DModel *install(G3DBspMap *m, ImageFn image, void *ctx, const char *nam
     g_bsp.liquids = make_model(liq, nl, tl, "liquids");
     g_bsp.sky = NULL;
     if (m->sky >= 0) { int w, h; char tn[16]; unsigned char *img = image(ctx, m->sky, &w, &h, tn); g_bsp.sky = upload("bsp:sky", img, w, h); }
-    free(solid); free(liq); free(ts); free(tl); free(tex);
+    free(solid); free(liq); free(ts); free(tl);
+    free(g_bsp.tex);                /* (those of the map before stay: the game may still draw it; G3D_BSP_UNLOAD) */
+    g_bsp.tex = tex; g_bsp.ntex = m->ntex; g_bsp.world = model;
     /* the lights: "light*" entities, their "light" value (300) the reach in units */
     free(g_bsp.light); g_bsp.light = NULL; g_bsp.nlight = 0;
     for (int i = 0; i < m->nent; i++) {
@@ -826,6 +949,7 @@ static G3DModel *install(G3DBspMap *m, ImageFn image, void *ctx, const char *nam
         L[5] = r; L[6] = g; L[7] = bl;
     }
     g_bsp.map = m;
+    g3d_last_map_bsp = 1;
     int tris = 0;
     for (int i = 0; i < m->npart; i++) tris += m->part[i].n / 3;
     g3d_log(G3D_LOG_INFO, "BSP loaded: %s (%d textures, %d triangles, %d entities, %d lights, %d movers%s)\n", name, m->ntex, tris,
@@ -863,9 +987,56 @@ void g3d_bsp_set_lights(float strength) { g_bsp.k = strength < 0 ? 0 : strength;
 int g3d_bsp_light_count(void) { return g_bsp.nlight; }
 float g3d_bsp_feet(void) { return g_bsp.map ? g_bsp.map->feet : 0.75f; }
 
+/* its liquids: what a point is in, the surface over it; the characters swim (as in a .wld) */
+/* everything of the last map out of memory: its models (the game removes their entities before), textures, sky */
+void g3d_bsp_unload(void) {
+    g3d_bsp_movers_clear();
+    bsp_swim_release();
+    for (int k = 0; k < g_bsp.nmmodel; k++) bsp_model_free(g_bsp.mmodel[k]);
+    free(g_bsp.mmodel); g_bsp.mmodel = NULL; g_bsp.nmmodel = 0;
+    bsp_model_free(g_bsp.world); g_bsp.world = NULL;
+    bsp_model_free(g_bsp.liquids); g_bsp.liquids = NULL;
+    for (int i = 0; i < g_bsp.ntex; i++) if (g_bsp.tex[i]) g3d_texture_free((G3DTexture *)g_bsp.tex[i]);
+    free(g_bsp.tex); g_bsp.tex = NULL; g_bsp.ntex = 0;
+    if (g_bsp.sky) g3d_texture_free((G3DTexture *)g_bsp.sky);
+    g_bsp.sky = NULL;
+    free(g_bsp.light); g_bsp.light = NULL; g_bsp.nlight = 0;
+    g3d_bsp_map_free(g_bsp.map); g_bsp.map = NULL;
+}
+int g3d_bsp_liquid_at(float x, float y, float z) { return g3d_bsp_map_liquid(g_bsp.map, x, y, z); }
+float g3d_bsp_liquid_surface(float x, float y, float z) {
+    int k = g3d_bsp_liquid_at(x, y, z);
+    if (!k) return -1e9f;
+    float lo = y, hi = y;
+    for (int i = 0; i < 640 && g3d_bsp_liquid_at(x, hi, z) == k; i++) { lo = hi; hi += 0.1f; }
+    for (int i = 0; i < 12; i++) { float md = (lo + hi) * 0.5f; if (g3d_bsp_liquid_at(x, md, z) == k) lo = md; else hi = md; }
+    return lo;
+}
+static uint64_t g_bswim;                 /* the characters swimming in it (bit = id) */
+extern int g3d_last_map_bsp;      /* (libmod_3d_wld.c) a .wld loaded after it: it stays quiet */
+static void bsp_swim_frame(void) {
+    if (!g3d_last_map_bsp) { bsp_swim_release(); return; }
+    int n = g3d_char_max(); if (n > 64) n = 64;
+    for (int id = 1; id < n; id++) {
+        uint64_t bit = (uint64_t)1 << id;
+        float x, y, z, r, h, sf = 0; int swim = 0;
+        if (g_bsp.map && g_bsp.map->vol && g3d_char_info(id, &x, &y, &z, &r, &h)) {
+            float probe = y + h * ((g_bswim & bit) ? 0.3f : 0.45f);   /* covered to the chest */
+            int k = g3d_bsp_liquid_at(x, probe, z);
+            if (k == G3D_BSP_WATER || k == G3D_BSP_ACID) { sf = g3d_bsp_liquid_surface(x, probe, z); swim = 1; }
+        }
+        if (swim) { g3d_char_set_water(id, 1, sf); g_bswim |= bit; }
+        else if (g_bswim & bit) { g3d_char_set_water(id, 0, 0.0f); g_bswim &= ~bit; }
+    }
+}
+static void bsp_swim_release(void) {
+    for (int id = 1; id < 64; id++) if (g_bswim & ((uint64_t)1 << id)) g3d_char_set_water(id, 0, 0.0f);
+    g_bswim = 0;
+}
+
 #define BSP_LIGHT_VIEW 60.0f
 void g3d_bsp_frame_lights(Vec3 cam) {
-    if (g_bsp.k <= 0.0f) return;
+    if (g_bsp.k <= 0.0f || !g3d_last_map_bsp) return;   /* (a .wld loaded after it: not its lights) */
     for (int i = 0; i < g_bsp.nlight; i++) {
         const float *L = g_bsp.light + i * 8;
         float dx = L[0] - cam.x, dy = L[1] - cam.y, dz = L[2] - cam.z;
@@ -1118,6 +1289,11 @@ static void use(int i, int depth) {
         return;
     }
     int g = mv->kind == G3D_BSP_DOOR ? mv->group : i;
+    if (mv->kind == G3D_BSP_DOOR && !m->halflife) {              /* Quake's: the gold key (8), the silver one (16) */
+        int sf = (int)key_num(&m->ent[m->mov[g].ent], "spawnflags", 0);
+        int key = (sf & 8 ? G3D_WLD_KEY_YELLOW : 0) | (sf & 16 ? G3D_WLD_KEY_BLUE : 0);
+        if (key && (key & ~g3d_map_keys) && (g_bm[g].state == 0 || g_bm[g].state == 3)) { g3d_map_locked = key; return; }
+    }
     int toggle = mv->kind == G3D_BSP_DOOR && ((int)key_num(&m->ent[m->mov[g].ent], "spawnflags", 0) & 32);
     int opened = 0;
     for (int k = mv->kind == G3D_BSP_DOOR ? g : i; k < m->nmov; k++) {
@@ -1172,7 +1348,8 @@ void g3d_bsp_frame_movers(double seconds) {
     double dt = last < 0 ? 0.0 : seconds - last;
     last = seconds;
     if (dt < 0) dt = 0; if (dt > 0.1) dt = 0.1;
-    if (!g_bm || !g_bsp.map) return;
+    if (g_bsp.map || g_bswim) bsp_swim_frame();
+    if (!g_bm || !g_bsp.map || !g3d_last_map_bsp) return;
     const G3DBspMap *m = g_bsp.map;
     g_now += dt;
     for (int k = 0; k < g_nev; k++)                             /* what was to fire by now */
@@ -1586,6 +1763,7 @@ G3DBspMap *g3d_qmap(const G3DBsp *b, const char *file, double scale) {
     double sc = scale > 0 ? scale : r.valve ? 1.0 / 40.0 : 1.0 / 32.0;    /* Valve's: Half-Life's units */
     m->scale = sc;
     m->feet = (float)((r.valve ? 36 : 24) * sc);
+    m->halflife = r.valve;
     for (int i = 0; i < m->nent; i++) entity_place(&m->ent[i], sc);
     /* func_group: of the world */
     for (int i = 1; i < m->nent; i++) {
@@ -1603,6 +1781,23 @@ G3DBspMap *g3d_qmap(const G3DBsp *b, const char *file, double scale) {
         if (!me->nbr) continue;
         for (int i = 0; i < me->nbr; i++) brush_polys(&me->br[i]);
         const char *cl = g3d_bsp_entity_value(&m->ent[ei], "classname");
+        int fwater = !strcmp(cl, "func_water");
+        if (!ei || fwater) {                                     /* where its liquids are */
+            LVol *v = (LVol *)m->vol;
+            if (!v) m->vol = v = (LVol *)calloc(1, sizeof(LVol));
+            for (int i = 0; i < me->nbr; i++) {
+                const MBrush *br = &me->br[i];
+                if (!br->nf || !strcmp(r.names[br->f[0].tex], "origin")) continue;
+                if (!fwater && brush_content(&r, br) != MC_LIQUID) continue;
+                v->br = (LBrush *)realloc(v->br, (size_t)(v->nbr + 1) * sizeof(LBrush));
+                LBrush *lb = &v->br[v->nbr++];
+                lb->kind = fwater ? skin_kind(&m->ent[ei]) : name_kind(r.names[br->f[0].tex]);
+                lb->np = br->nf;
+                lb->pl = (double (*)[4])malloc((size_t)br->nf * sizeof(*lb->pl));
+                for (int k = 0; k < br->nf; k++) { for (int c = 0; c < 3; c++) lb->pl[k][c] = br->f[k].n[c]; lb->pl[k][3] = br->f[k].d + MEPS; }
+                for (int c = 0; c < 3; c++) { lb->mn[c] = br->mn[c] - 1; lb->mx[c] = br->mx[c] + 1; }
+            }
+        }
         int kind = ei ? mover_kind(cl) : 0, mover = -1;
         if (kind) {
             float q0[3] = { 0, 0, 0 }, q1[3] = { 0, 0, 0 }; int any = 0;

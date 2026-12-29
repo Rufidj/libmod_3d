@@ -777,6 +777,14 @@ int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params) {
     return r;
 }
 int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params) { return g3d_bsp_arrive((int)params[0]); }
+int64_t g3d_bsp_unload_bgd(INSTANCE *my, int64_t *params) { g3d_bsp_unload(); return 1; }
+int64_t g3d_bsp_liquid_at_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_bsp_liquid_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+}
+int64_t g3d_bsp_liquid_surface_bgd(INSTANCE *my, int64_t *params) {
+    float v = g3d_bsp_liquid_surface(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return (int64_t) * (int32_t *)&v;
+}
 int64_t g3d_bsp_feet_bgd(INSTANCE *my, int64_t *params) { float v = g3d_bsp_feet(); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_bsp_liquids_bgd(INSTANCE *my, int64_t *params) { G3DModel *m = g3d_bsp_liquids(); return m ? (int64_t)(intptr_t)m : 0; }
 int64_t g3d_bsp_sky_texture_bgd(INSTANCE *my, int64_t *params) { void *t = g3d_bsp_sky_texture(); return t ? (int64_t)(intptr_t)t : 0; }
@@ -984,6 +992,30 @@ int64_t g3d_wld_object_path_bgd(INSTANCE *my, int64_t *params) {
     return str;
 }
 static int64_t g3d_f2i(float v) { return (int64_t) * (int32_t *)&v; }
+/* changing map: G3D_WLD_NEXT_MAP() the map of the exit somebody went into ("" none; G3D_WLD_LEAVING() 1 if it names
+   none); after loading it, G3D_WLD_ARRIVE(char). G3D_WLD_UNLOAD(model): the last map out of memory */
+int64_t g3d_wld_next_map_bgd(INSTANCE *my, int64_t *params) {
+    int64_t r = string_new(g3d_wld_next_map());
+    string_use(r);
+    return r;
+}
+int64_t g3d_wld_leaving_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_leaving(); }
+/* keys (doors of a .wld, Doom, Duke, Quake): G3D_MAP_KEYS(G3D_KEY_BLUE | ...) the keys the player holds; a door
+   that needs another does not open, and G3D_MAP_LOCKED() says (once) which key it wanted (0 none) */
+int64_t g3d_map_keys_bgd(INSTANCE *my, int64_t *params) { g3d_map_set_keys((int)params[0]); return 1; }
+int64_t g3d_map_locked_bgd(INSTANCE *my, int64_t *params) { return g3d_map_take_locked(); }
+/* G3D_WLD_DIR(): the folder of the last map ("" = the current one), to load the maps beside it */
+int64_t g3d_wld_dir_bgd(INSTANCE *my, int64_t *params) {
+    int64_t r = string_new(g3d_wld_dir());
+    string_use(r);
+    return r;
+}
+int64_t g3d_wld_arrive_bgd(INSTANCE *my, int64_t *params) { return g3d_wld_arrive((int)params[0]); }
+int64_t g3d_wld_unload_bgd(INSTANCE *my, int64_t *params) {
+    if (params[0] == 0 || params[0] == -1) { g3d_wld_unload(NULL); return 0; }
+    g3d_wld_unload(G3D_AS(G3DModel, params[0]));
+    return 1;
+}
 int64_t g3d_wld_liquid_at_bgd(INSTANCE *my, int64_t *params) {
     return g3d_wld_liquid_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], NULL);
 }

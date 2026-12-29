@@ -23,7 +23,7 @@ static G3DWldMap *two_floors(void) {
                      g3d_wldmap_add_vertex(l, s, s), g3d_wldmap_add_vertex(l, 0, s) };
         G3DWldSector sec = { 0.0f, 3.0f, 10 + f, 20 + f, 7 * f };
         if (!f) { sec.slope = G3D_WLD_SLOPE_FLOOR | G3D_WLD_SLOPE_CEIL; sec.slope_dir = 45.0f; sec.floor_to = 0.5f; sec.ceil_to = 3.5f; }
-        if (f) { sec.move = G3D_WLD_MOVE_LIFT | G3D_WLD_MOVE_AUTO; sec.move_to = 1.25f; sec.move_speed = 1.5f; sec.move_wait = 4.0f; }
+        if (f) { sec.move = G3D_WLD_MOVE_LIFT | G3D_WLD_MOVE_AUTO; sec.move_to = 1.25f; sec.move_speed = 1.5f; sec.move_wait = 4.0f; sec.key = G3D_WLD_KEY_RED; }
         int r = g3d_wldmap_add_sector(l, &sec);
         for (int i = 0; i < 4; i++) {
             G3DWldWall w = { v[i], v[(i + 1) % 4], r, -1, 0, 30 + i, 0, 1.5f * i, -2.0f, i, i == 2 ? G3D_WLD_WALL_PANE : 0 };
@@ -88,6 +88,7 @@ int main(void) {
     CHECK(r && same_map(m, r));
     CHECK(r && g3d_wldmap_write(r, &b, &nb) && nb == na && !memcmp(a, b, (size_t)na));
     CHECK(m->layer[1].nobj == 2 && r && r->layer[1].nobj == 2 && !strcmp(r->layer[0].obj[0].path, "modelos/silla.glb"));
+    CHECK(r && r->layer[1].sector[0].key == G3D_WLD_KEY_RED && r->layer[0].sector[0].key == 0);   /* the key it needs */
     if (r) { free(b); g3d_wldmap_free(r); }
     {   /* a copied layer keeps its objects; removing one */
         G3DWldMap *c = g3d_wldmap_copy(m);
@@ -150,7 +151,7 @@ int main(void) {
         CHECK(!strcmp(l->name, "Sotano") && l->elevation == -3.0f);
         CHECK(l->nvert == 2 && l->vert[0].x == 1.5 && l->vert[0].z == -2.25 && l->vert[1].x == 3.0 && l->vert[1].z == 4.0);
         CHECK(l->nsector == 1 && l->sector[0].floor_h == 0.5f && l->sector[0].ceil_h == 2.5f);
-        CHECK(l->sector[0].floor_tex == 0 && l->sector[0].ceil_tex == 0 && l->sector[0].tag == 0);
+        CHECK(l->sector[0].floor_tex == 0 && l->sector[0].ceil_tex == 0 && l->sector[0].tag == 0 && l->sector[0].key == 0);
         CHECK(l->nwall == 1 && l->wall[0].v1 == 1 && l->wall[0].front == 0 && l->wall[0].back == -1 && l->wall[0].mid == 0);
         CHECK(o->texel == 0.05f && o->sky == 9 && !strcmp(o->title, "viejo") && o->fpg[0] == 0);
     }

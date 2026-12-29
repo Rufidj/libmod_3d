@@ -343,6 +343,37 @@ int main(void) {
         CHECK(g3d_wld_mover_count() == 2);
         g3d_wldmap_free(d);
     }
+    /* the same door needing the red key: shut until the game says the player holds it */
+    {
+        G3DWldMap *d = g3d_wldmap_new(0.025f);
+        g3d_wldmap_add_layer(d, "Planta 0", 0.0f);
+        G3DWldWall wl = { 0, 0, 0, 0, 72, 72, 72, 0, 0, 0, 0 };
+        G3DWldSector room = { 0.0f, H, 70, 71, 0, 0.0f, 0 }, block = { H, H, 72, 0, 0, H, 72 };
+        G3DWldSector door = { 0.0f, 2.1f, 70, 71, 9, 0.0f, 0, G3D_WLD_MOVE_DOOR, 0, 0, 0 };
+        door.key = G3D_WLD_KEY_RED;
+        double r0[8] = { 0, 0, 8, 0, 8, 4, 0, 4 }, rb[8] = { 4, 0, 4.2, 0, 4.2, 4, 4, 4 }, rd[8] = { 4, 1, 4.2, 1, 4.2, 2, 4, 2 };
+        CHECK(g3d_wldedit_draw_sector(d, 0, r0, 4, &room, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rb, 4, &block, &wl) >= 0);
+        CHECK(g3d_wldedit_draw_sector(d, 0, rd, 4, &door, &wl) >= 0);
+        G3DWldPart *kp;
+        int kn = g3d_wld_geometry(d, fake_fn, NULL, &kp);
+        g3d_wld_geometry_free(kp, kn);
+        g3d_map_set_keys(G3D_WLD_KEY_BLUE);
+        g3d_map_take_locked();
+        double t = 50.0;
+        g3d_wld_mover_start(9);
+        for (int i = 0; i < 60; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(fabsf(g3d_wld_ceil_at(4.1f, 0.0f, 1.5f)) < 0.01f);               /* still shut: only the blue key */
+        CHECK(g3d_map_take_locked() == G3D_WLD_KEY_RED && g3d_map_take_locked() == 0);   /* it wanted the red one, once */
+        CHECK(g3d_wld_usable(3.9f, 0.0f, 1.5f, 1.0f) == G3D_WLD_USABLE_LOCKED);
+        g3d_map_set_keys(G3D_WLD_KEY_BLUE | G3D_WLD_KEY_RED);
+        CHECK(g3d_wld_usable(3.9f, 0.0f, 1.5f, 1.0f) == G3D_WLD_USABLE_OPEN);
+        CHECK(g3d_wld_use(3.9f, 0.0f, 1.5f, 1.0f) == 1);
+        for (int i = 0; i < 60; i++) g3d_wld_frame_movers(t += 0.05);
+        CHECK(NEAR(g3d_wld_ceil_at(4.1f, 0.0f, 1.5f), 2.1f));                  /* open */
+        g3d_map_set_keys(0);
+        g3d_wldmap_free(d);
+    }
     /* sliding doors in the same thick wall: one leaf going to -z, and two leaves from the middle; the doorway is a
        passage (its ceiling never moves), the leaves are moving parts with the wall's graphic, 1 m of travel at 1 m/s */
     for (int two = 0; two < 2; two++) {
