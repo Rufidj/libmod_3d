@@ -119,8 +119,8 @@ IF (g3d_bsp_liquids() > 0)                                 // water, slime, lava
     g3d_model_spawn(scene, g3d_bsp_liquids(), 0.0, 0.0, 0.0, 0.0, 0.0);
 END
 g3d_bsp_movers(scene);                                     // its doors, platforms, buttons, triggers
-g3d_bsp_lights(3.0);                                       // its light entities as lights
-sky = g3d_bsp_sky_texture();                               // Quake's sky
+g3d_bsp_lights(3.0);                                       // (only with G3D_BSP_LIGHTMAPS(0.0): its lights)
+sky = g3d_bsp_sky_texture();                               // Quake's sky, or Half-Life's sky box
 IF (sky > 0) g3d_sky_set_texture(sky); END
 
 i = g3d_bsp_entity_find("info_player_start", 0);
@@ -142,6 +142,17 @@ What the data can be:
   "Valve" format) or Quake's. `wads` is a folder, or `.wad` files and folders separated by `;` (`""` = the folder of
   the map). Each brush is cut into its faces and those hidden inside other brushes go. Water and clip brushes hide
   nothing. A texture not found gets a check of a colour of its own, so a map can be tried without its textures.
+
+How it looks, as in the games:
+
+- **Its baked light** (lightmaps): the light the game's compiler left on every face, with its shadows. Things you
+  add (your models, sprites) are lit by the engine's lights and sky, not by it. `G3D_BSP_LIGHTMAPS(brightness)`,
+  before loading the map: 1.0 as in the game (the default), more or less to taste, 0.0 none: then its light entities
+  are lights of the engine (`G3D_BSP_LIGHTS`).
+- **Half-Life's sky box:** the six pictures of its `skyname` (`gfx/env/desertup.tga`...) become the engine's sky.
+- **Animated textures** (`+0name`, `+1name`...: screens, lights, buttons) change ten times a second.
+- **Liquids ripple** as in the game: lava, water, slime and teleports (`*name`, Half-Life's `!name`) wave all the time.
+- **Half-Life's glass:** a brush with a render mode (colour, texture, additive) and an amount is see-through.
 
 Characters swim in its water and slime (as in a `.wld`: covered to the chest), whether they are in the world's
 water or in a `func_water` (Half-Life). Water drawn on a `func_wall`, a door or a train is not water, as in the
@@ -170,6 +181,11 @@ Half-Life, by themselves, each frame:
 | `trigger_relay`, `trigger_counter` | Pass the fire on (the counter after `count` uses). |
 | `trigger_auto`, `multi_manager` | (Half-Life) The first fires as the map starts; the second fires several names, each after its seconds. |
 | `trigger_changelevel` | Asks for another map (see 3.2). |
+| `func_train` | Goes from `path_corner` to `path_corner` (round, if the last leads to the first), waiting each one's `wait`. With a `targetname` it waits to be fired. |
+| `func_tracktrain` | (Half-Life) Follows its `path_track` turning to face the way it goes, at their `speed`; stops at the end. Fired, it goes or stops. Its `path_track` fire their `message` as it goes by. |
+
+Trains and platforms carry whoever is in them or on them. A train also turns them: add
+`G3D_BSP_RIDE_TURN(player)` to your yaw each frame so the view turns with it.
 
 Any of them waits its `delay` before firing. What Quake and Half-Life open by shooting (a door with `health`)
 opens here by touching, as there is nothing to shoot with. `G3D_BSP_FIRE("name")` fires from your code whatever has
@@ -200,7 +216,9 @@ END
 ```
 
 Triggers do not fire in the first second of a map, as you arrive inside the one that takes you back. A map you go
-back to starts again from the beginning (its doors closed).
+back to starts again from the beginning (its doors closed). Riding a Half-Life train with a `globalname` (the
+tram of its intro), `G3D_BSP_ARRIVE` puts you in the same place of the train of that name in the new map, which goes
+on running: the ride does not stop between maps.
 
 ## 4. Keys
 
@@ -250,11 +268,9 @@ Each game has its own units. Use these for the character so that steps and doors
 ## 7. What is not done
 
 - Monsters, weapons, items, decoration sprites (on purpose: you add your own).
-- Quake's and Half-Life's baked lighting (lightmaps): their light entities are lights of the engine. Half-Life's
-  lights from textures (`lights.rad`) and its sky box (`gfx/env`) are not read yet.
-- Half-Life's `scripted_sequence`, `func_train`, `func_tracktrain` (the tram of its intro stays still),
-  `func_rotating` and its doors opened by a `multisource` (they open
-  without it).
+- Light for what you add from the map's baked light (light probes): your models are lit by the engine's lights.
+- Half-Life's `scripted_sequence`, `func_rotating`, its doors opened by a `multisource` (they open without it), its
+  track switches (`func_trackchange`, `func_trackautochange`) and trains tilting on slopes (they only turn).
 - What happens in lava or acid (it only swims in acid): your game decides (`G3D_WLD_LIQUID_AT`, `G3D_BSP_LIQUID_AT`).
 
 ## 8. The game data is not yours

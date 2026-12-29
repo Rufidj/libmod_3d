@@ -41,13 +41,18 @@ const char *g3d_bsp_map_name(const G3DBsp *b, int i);
    Quake's player, 56 units, is 1.75 m; 1/40 for Half-Life's, 72 units: 1.8 m). Half-Life's textures that a map does
    not carry come from the .wad files of the data */
 enum { G3D_BSP_SOLID = 0, G3D_BSP_LIQUID = 1, G3D_BSP_SKY = 2 };
-typedef struct { int tex; int kind; G3DVertex *v; int n; int mover; } G3DBspPart;  /* triangles of one texture; of
-                                                       the world (mover -1) or of mover `mover` */
+typedef struct { int tex; int kind; G3DVertex *v; int n; int mover; float alpha; float *lm; } G3DBspPart;  /* triangles of one
+                                                       texture; of the world (mover -1) or of mover `mover`; alpha: see-through
+                                                       (Half-Life's glass: a "rendermode" with a "renderamt"), 0 opaque */
 typedef struct { char key[32]; char *value; } G3DBspPair;
 typedef struct { G3DBspPair *kv; int n; float pos[3]; float yaw; } G3DBspEntity;
 /* what moves (or fires): a brush entity. Its offset from where the map draws it: base at rest, then along seg[0] and
    seg[1] when it opens (a platform rests down: base is its drop) */
-enum { G3D_BSP_DOOR = 1, G3D_BSP_SECRET, G3D_BSP_PLAT, G3D_BSP_BUTTON, G3D_BSP_TRIGGER, G3D_BSP_TELEPORT, G3D_BSP_ROTATE, G3D_BSP_CHANGE };
+enum { G3D_BSP_DOOR = 1, G3D_BSP_SECRET, G3D_BSP_PLAT, G3D_BSP_BUTTON, G3D_BSP_TRIGGER, G3D_BSP_TELEPORT, G3D_BSP_ROTATE, G3D_BSP_CHANGE,
+       G3D_BSP_TRAIN, G3D_BSP_TRACKTRAIN };
+/* G3D_BSP_TRAIN (func_train) goes from path_corner to path_corner without turning; base is its point that goes onto
+   them (Quake: its lowest corner; Half-Life: its middle). G3D_BSP_TRACKTRAIN (Half-Life's func_tracktrain) follows its
+   path_track turning to face the way it goes; base is its origin. speed: metres a second */
 /* G3D_BSP_ROTATE (func_door_rotating): it turns round a vertical axis through base, seg[0][0] degrees (speed: degrees
    a second), away from whoever opens it */
 typedef struct {
@@ -68,6 +73,8 @@ typedef struct {
     char (*texname)[16];                                /* a .map's: the names of its textures */
     void *vol;                                          /* where its liquids are (for g3d_bsp_map_liquid) */
     int halflife;                                       /* Half-Life's (BSP 30, Valve's .map): its flags mean other things */
+    unsigned char *lmap; int lmw, lmh;                  /* its baked light (RGBA, the parts' lm: 2 per vertex), NULL none */
+    float lmscale;                                      /* how bright its texels are drawn */
 } G3DBspMap;
 
 /* map `name` (or the path of a .bsp); NULL if there is no such map or it is not of version 29 / 30 */
@@ -111,12 +118,18 @@ int       g3d_bsp_fire(const char *targetname);        /* uses what has that nam
    if the new map has no such landmark (Quake: at the start) */
 const char *g3d_bsp_next_map(void);
 int       g3d_bsp_arrive(int char_id);
+/* its trains carry who rides them (in them or on them): the degrees one turned character char_id since this was last
+   asked, to turn its view with it (as also on arriving in the train of the next map: Half-Life's "globalname") */
+float     g3d_bsp_ride_turn(int char_id);
 /* the liquid of the last map a point is in (0 none), and the height of its surface over the point (-1e9 if it is in
    none). Characters swim in its water and acid once it covers them to the chest, as in a .wld */
 int       g3d_bsp_liquid_at(float x, float y, float z);
 float     g3d_bsp_liquid_surface(float x, float y, float z);
 /* the last map out of memory (its models, textures, sky, movers): the game destroys its entities first */
 void      g3d_bsp_unload(void);
+/* the baked light of the maps loaded from now on (a BSP's lightmaps): its brightness, 1 as in the games, 0 none (lit by
+   the engine's lights: G3D_BSP_LIGHTS). With it, the map's lights (g3d_bsp_set_lights) are not drawn on the map */
+void      g3d_bsp_set_lightmaps(float brightness);
 
 #ifdef __cplusplus
 }

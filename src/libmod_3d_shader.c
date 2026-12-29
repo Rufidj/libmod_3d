@@ -240,7 +240,9 @@ out VS_OUT {
     vec3 position;
     vec3 normal;
     vec2 texcoord;
+    vec2 lmcoord;
 } vs_out;
+// G3D_LM_IN
 
 void main() {
     gl_Position = uProjection * uView * uModel * vec4(position, 1.0);
@@ -248,6 +250,7 @@ void main() {
     vs_out.position = vec3(uModel * vec4(position, 1.0));
     vs_out.normal = normalize(uNormalMatrix * normal);
     vs_out.texcoord = texcoord;
+    vs_out.lmcoord = vec2(0.0); // G3D_LM_OUT
 }
 )glsl";
 
@@ -259,6 +262,7 @@ in VS_OUT {
     vec3 position;
     vec3 normal;
     vec2 texcoord;
+    vec2 lmcoord;
 } fs_in;
 
 uniform sampler2D uAlbedoTexture;
@@ -276,6 +280,10 @@ uniform vec3 uCameraPosition;
 uniform vec3 uAmbientLight;
 uniform float uAmbientIntensity;
 uniform int uFlipWinding;   // 1 when the GRAPH render flips Y (inverts winding)
+// Baked light (a Quake or Half-Life map's lightmaps): it takes the place of the ambient and the sun
+uniform sampler2D uLightmap; uniform int uHasLightmap; uniform float uLightmapScale;
+// 1 = the texture ripples (the lava, the water and the teleports of a Quake or Half-Life map)
+uniform int uTurb;
 
 // Image based lighting captured from the sky (see libmod_3d_ibl.c). uHasIBL = 0
 // falls back to flat ambient + the analytic skyEnv gradient.
@@ -545,6 +553,7 @@ void main() {
 
     // ---- parallax occlusion mapping (POM): find where the view ray hits the height map and read everything there ----
     vec2 uvp = fs_in.texcoord;
+    if (uTurb == 1) uvp += 0.125 * sin(uvp.yx * 8.0 + uTime);   // as Quake: 8 texels of a 64 one, a turn a 2*pi seconds
     float pomShadow = 1.0;
     vec3 pomN = vec3(0.0);   // tangent-space normal derived from the height map (if there is no normal map)
     // A face that samples a single point of its texture (palette atlases) has no tangent frame: building one from
@@ -792,7 +801,7 @@ void main() {
 
     // Direct: directional (sun)
     vec3 Lo = vec3(0.0);
-    {
+    if (uHasLightmap == 0) {
         vec3 L = normalize(-uLightDirection);
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
         Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
@@ -905,6 +914,11 @@ void main() {
     {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;
         float occS = skyOcclusion(fs_in.position, gnO);
         iblDiff *= occS; iblSpec *= occS; }
+    if (uHasLightmap == 1) {   // the map's own light: no sky inside its rooms
+        vec3 lm = texture(uLightmap, fs_in.lmcoord).rgb * uLightmapScale;
+        iblDiff = lm * albedo * kdA;
+        iblSpec *= clamp(dot(lm, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+    }
     vec3 result = iblDiff + iblSpec + Lo;
 
     // a puddle mirrors the sky, more the flatter you look at it
@@ -1202,6 +1216,29 @@ static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     return p;
 }
 G3DShaderProgram *g3d_shader_load_phong_rt(int refl) { return phong_rt_con(g3d_shader_phong_vert_gl33, refl); }
+/* the PBR for meshes with baked light: the same with attribute 3, its lightmap coordinates (rt: 0 none, 1 ray traced
+   shadows, 2 and reflections) */
+static char *lm_vert(void) {
+    const char *src = g3d_shader_phong_vert_gl33, *mi = "// G3D_LM_IN", *mo = "vec2(0.0); // G3D_LM_OUT";
+    const char *a = strstr(src, mi), *b = strstr(src, mo);
+    if (!a || !b || b < a) return NULL;
+    const char *in = "layout(location = 3) in vec2 lmuv;", *out = "lmuv;";
+    char *v = (char *)malloc(strlen(src) + strlen(in) + strlen(out) + 1), *w = v;
+    if (!v) return NULL;
+    memcpy(w, src, (size_t)(a - src)); w += a - src;
+    w += sprintf(w, "%s", in);
+    memcpy(w, a + strlen(mi), (size_t)(b - (a + strlen(mi)))); w += b - (a + strlen(mi));
+    w += sprintf(w, "%s", out);
+    strcpy(w, b + strlen(mo));
+    return v;
+}
+G3DShaderProgram *g3d_shader_load_phong_lm(int rt) {
+    char *v = lm_vert();
+    if (!v) return NULL;
+    G3DShaderProgram *p = rt ? phong_rt_con(v, rt == 2) : g3d_shader_create(v, g3d_shader_phong_frag_gl33);
+    free(v);
+    return p;
+}
 /* Fragment of the wet ground reflection pass (full screen, after opaque geometry and the sky): rebuilds position and
    normal from depth, reads from the scene alpha how much each pixel reflects and casts the ray with rtReflect.
    Output: reflected color and its weight (blended with RHI_BLEND_ALPHA). Returns owned memory (free). */
@@ -1301,6 +1338,7 @@ static const char *g3d_shader_phong_skin_vert =
     "    vec3 position;\n"
     "    vec3 normal;\n"
     "    vec2 texcoord;\n"
+    "    vec2 lmcoord;\n"
     "} vs_out;\n"
     "void main() {\n"
     "    mat4 sm = skinMatrix();\n"
@@ -1309,6 +1347,7 @@ static const char *g3d_shader_phong_skin_vert =
     "    vs_out.position = wp.xyz;\n"
     "    vs_out.normal = normalize(uNormalMatrix * (mat3(sm) * normal));\n"
     "    vs_out.texcoord = texcoord;\n"
+    "    vs_out.lmcoord = vec2(0.0);\n"
     "}\n";
 static const char *g3d_shader_shadow_skin_vert =
     "#version 330 core\n"

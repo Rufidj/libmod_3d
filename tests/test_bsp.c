@@ -111,18 +111,25 @@ static void test_map(void) {
     box(f, 500, 0, 0, 508, 64, 96, "AAATRIGGER");
     fprintf(f, "}\n{\n\"classname\" \"func_water\"\n\"skin\" \"-5\"\n");   /* lava, by its skin */
     box(f, 600, 0, 0, 664, 64, 32, "!WATERBLUE");
-    fprintf(f, "}\n");
+    fprintf(f, "}\n{\n\"classname\" \"func_wall\"\n\"rendermode\" \"2\"\n\"renderamt\" \"100\"\n");   /* glass */
+    box(f, 700, 0, 0, 708, 64, 64, "GLASS");
+    fprintf(f, "}\n{\n\"classname\" \"func_tracktrain\"\n\"target\" \"p1\"\n\"speed\" \"300\"\n\"height\" \"8\"\n");
+    box(f, 800, 0, 0, 900, 40, 40, "TRAIN");
+    box(f, 840, 16, 0, 856, 32, 16, "ORIGIN");          /* its origin: (848, 24, 8) */
+    fprintf(f, "}\n{\n\"classname\" \"path_track\"\n\"targetname\" \"p1\"\n\"target\" \"p2\"\n\"origin\" \"1000 0 0\"\n}\n");
+    fprintf(f, "{\n\"classname\" \"path_track\"\n\"targetname\" \"p2\"\n\"origin\" \"1000 400 0\"\n}\n");
     fclose(f);
     G3DBspMap *m = g3d_qmap(NULL, path, 0);
     remove(path);
     CHECK(m != NULL);
     if (!m) return;
     const double s = 1.0 / 40.0;
-    CHECK(NEAR(m->scale, s) && NEAR(m->feet, 36 * s) && m->nent == 7);
-    int solid = 0, water = 0, door = 0;
+    CHECK(NEAR(m->scale, s) && NEAR(m->feet, 36 * s) && m->nent == 11);
+    int solid = 0, water = 0, door = 0, glass = 0;
     for (int i = 0; i < m->npart; i++) {
         const G3DBspPart *p = &m->part[i];
-        if (p->mover >= 0) door += p->n / 6;
+        if (p->alpha > 0) { glass += p->n / 6; CHECK(NEAR(p->alpha, 100 / 255.0) && p->mover < 0); }
+        else if (p->mover >= 0) door += p->n / 6;
         else if (p->kind == G3D_BSP_LIQUID) water += p->n / 6;
         else solid += p->n / 6;
         if (p->mover < 0 && p->kind == G3D_BSP_SOLID && !strcmp(m->texname[p->tex], "crete1"))
@@ -139,9 +146,15 @@ static void test_map(void) {
     CHECK(g3d_bsp_map_liquid(m, -32 * s, 80 * s, 32 * s) == G3D_BSP_WATER);
     CHECK(g3d_bsp_map_liquid(m, -32 * s, 40 * s, 32 * s) == 0 && g3d_bsp_map_liquid(m, -32 * s, 100 * s, 32 * s) == 0);
     CHECK(g3d_bsp_map_liquid(m, -632 * s, 16 * s, 32 * s) == G3D_BSP_LAVA && g3d_bsp_map_liquid(m, -700 * s, 16 * s, 32 * s) == 0);
-    CHECK(door == 12);                                       /* both doors: 6 faces each */
-    CHECK(m->nmov == 4 && m->mov[0].kind == G3D_BSP_DOOR && m->mov[1].kind == G3D_BSP_TRIGGER && m->mov[3].kind == G3D_BSP_CHANGE);
-    if (m->nmov == 4) {
+    CHECK(door == 18);                                       /* both doors and the train: 6 faces each */
+    CHECK(glass == 6);                                       /* the glass: on its own, see-through */
+    CHECK(m->nmov == 5 && m->mov[0].kind == G3D_BSP_DOOR && m->mov[1].kind == G3D_BSP_TRIGGER && m->mov[3].kind == G3D_BSP_CHANGE);
+    if (m->nmov == 5) {                                       /* the train: round its origin brush */
+        const G3DBspMover *t = &m->mov[4];
+        CHECK(t->kind == G3D_BSP_TRACKTRAIN && NEAR(t->speed, 300 * s));
+        CHECK(NEAR(t->base[0], -848 * s) && NEAR(t->base[1], 8 * s) && NEAR(t->base[2], 24 * s));
+    }
+    if (m->nmov >= 4) {
         const G3DBspMover *r = &m->mov[2];
         CHECK(r->kind == G3D_BSP_ROTATE && NEAR(r->seg[0][0], -90) && NEAR(r->speed, 100));
         CHECK(NEAR(r->base[0], -404 * s) && NEAR(r->base[1], 4 * s) && NEAR(r->base[2], 4 * s));
@@ -203,7 +216,7 @@ static void real_bsp(const char *data) {
     G3DBsp *b = g3d_bsp_open(data);
     if (!b) { printf("FAIL: cannot open %s\n", data); fails++; return; }
     if (!g3d_bsp_has_palette(b)) printf("  (no palette)\n");
-    int bad = 0, total = 0, all_lf = 0, all_lt = 0;
+    int bad = 0, total = 0, all_lf = 0, all_lt = 0, all_lit = 0, all_ltri = 0;
     for (int i = 0; i < g3d_bsp_map_count(b); i++) {
         const char *nm = g3d_bsp_map_name(b, i);
         G3DBspMap *m = g3d_bsp_map(b, nm, 0);
@@ -234,11 +247,30 @@ static void real_bsp(const char *data) {
             const G3DBspMover *mv = &m->mov[k];
             if (mv->speed <= 0 || !(mv->mx[0] + mv->mx[1] + mv->mx[2] > mv->mn[0] + mv->mn[1] + mv->mn[2]) || (mv->kind < G3D_BSP_TRIGGER && mv->nseg < 1)) { printf("  %s: mover %d bad\n", nm, k); bad++; break; }
         }
+        /* its baked light: every face's corners in the picture, and light under most of them */
+        int lout = 0, llit = 0, ltri = 0;
+        for (int k = 0; m->lmap && k < m->npart; k++) {
+            const G3DBspPart *p = &m->part[k];
+            if (!p->lm) { lout++; continue; }
+            for (int t = 0; t + 2 < p->n; t += 3) {
+                float u = 0, v = 0;
+                for (int c = 0; c < 3; c++) {
+                    float a = p->lm[(t + c) * 2], bb = p->lm[(t + c) * 2 + 1];
+                    if (a < 0 || a > 1 || bb < 0 || bb > 1) lout++;
+                    u += a / 3; v += bb / 3;
+                }
+                int x = (int)(u * m->lmw), y = (int)(v * m->lmh);
+                if (x >= 0 && y >= 0 && x < m->lmw && y < m->lmh) { const unsigned char *px = m->lmap + ((size_t)y * m->lmw + x) * 4; llit += px[0] + px[1] + px[2] > 6; }
+                ltri++;
+            }
+        }
+        if (!m->lmap || lout || llit * 2 < ltri) { printf("  %s: lightmap %s, %d corners out, lit %d of %d\n", nm, m->lmap ? "made" : "NONE", lout, llit, ltri); bad++; }
+        all_lit += llit; all_ltri += ltri;
         if (!tris || nimg < used) bad++;
         total++;
         g3d_bsp_map_free(m);
     }
-    printf("  %d maps, %d bad; liquid under %d of %d liquid triangles\n", total, bad, all_lf, all_lt);
+    printf("  %d maps, %d bad; liquid under %d of %d liquid triangles; baked light on %d of %d triangles\n", total, bad, all_lf, all_lt, all_lit, all_ltri);
     if (all_lf * 10 < all_lt * 9) bad++;
     if (bad || !total) fails++;
     g3d_bsp_close(b);

@@ -220,6 +220,8 @@ int64_t g3d_bsp_liquid_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_liquid_surface_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_ride_turn_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_lightmaps_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_movers_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_movers_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_bsp_fire_bgd(INSTANCE *my, int64_t *params);
@@ -903,6 +905,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_BSP_LIQUID_SURFACE", "FFF", TYPE_FLOAT, g3d_bsp_liquid_surface_bgd),
     FUNC("G3D_BSP_NEXT_MAP", "", TYPE_STRING, g3d_bsp_next_map_bgd),
     FUNC("G3D_BSP_ARRIVE", "I", TYPE_INT, g3d_bsp_arrive_bgd),
+    FUNC("G3D_BSP_RIDE_TURN", "I", TYPE_FLOAT, g3d_bsp_ride_turn_bgd),
+    FUNC("G3D_BSP_LIGHTMAPS", "F", TYPE_INT, g3d_bsp_lightmaps_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),

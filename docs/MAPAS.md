@@ -121,8 +121,8 @@ IF (g3d_bsp_liquids() > 0)                                 // agua, limo, lava: 
     g3d_model_spawn(scene, g3d_bsp_liquids(), 0.0, 0.0, 0.0, 0.0, 0.0);
 END
 g3d_bsp_movers(scene);                                     // sus puertas, plataformas, botones, disparadores
-g3d_bsp_lights(3.0);                                       // sus entidades de luz como luces
-sky = g3d_bsp_sky_texture();                               // el cielo de Quake
+g3d_bsp_lights(3.0);                                       // (solo con G3D_BSP_LIGHTMAPS(0.0): sus luces)
+sky = g3d_bsp_sky_texture();                               // el cielo de Quake, o el de Half-Life
 IF (sky > 0) g3d_sky_set_texture(sky); END
 
 i = g3d_bsp_entity_find("info_player_start", 0);
@@ -146,6 +146,18 @@ Qué pueden ser los datos:
   (`""` = la carpeta del mapa). Cada bloque se corta en sus caras y se quitan las que quedan dentro de otros
   bloques. El agua y los bloques de colisión invisibles no tapan nada. Una textura que no se encuentra sale como un
   cuadriculado de un color propio, así que un mapa se puede probar sin sus texturas.
+
+Se ve como en los juegos:
+
+- **Su luz precalculada** (lightmaps): la luz que dejó el compilador del juego en cada cara, con sus sombras. Lo que
+  añades tú (tus modelos, sprites) lo iluminan las luces y el cielo del motor, no ella.
+  `G3D_BSP_LIGHTMAPS(brillo)`, antes de cargar el mapa: 1.0 como en el juego (lo normal), más o menos a tu gusto,
+  0.0 ninguna: entonces sus entidades de luz son luces del motor (`G3D_BSP_LIGHTS`).
+- **El cielo de Half-Life:** las seis imágenes de su `skyname` (`gfx/env/desertup.tga`...) pasan a ser el cielo
+  del motor.
+- **Texturas animadas** (`+0nombre`, `+1nombre`...: pantallas, luces, botones): cambian diez veces por segundo.
+- **Los líquidos ondulan** como en el juego: la lava, el agua, el ácido y los teletransportes (`*nombre`, y `!nombre` en Half-Life) se mueven sin parar.
+- **El cristal de Half-Life:** un bloque con modo de dibujo (color, textura, aditivo) y una cantidad se ve a través.
 
 Los personajes nadan en su agua y su limo (como en un `.wld`: cubiertos hasta el pecho), sea el agua del mundo o
 la de un `func_water` (Half-Life). El agua pintada en un `func_wall`, una puerta o un tren no es agua, como en el
@@ -175,6 +187,11 @@ como en Quake y Half-Life, solos, en cada fotograma:
 | `trigger_relay`, `trigger_counter` | Pasan la activación (el contador, tras `count` usos). |
 | `trigger_auto`, `multi_manager` | (Half-Life) El primero se activa al empezar el mapa; el segundo activa varios nombres, cada uno pasados sus segundos. |
 | `trigger_changelevel` | Pide otro mapa (ver 3.2). |
+| `func_train` | Va de `path_corner` en `path_corner` (en círculo si el último lleva al primero), esperando el `wait` de cada uno. Con `targetname` espera a que lo activen. |
+| `func_tracktrain` | (Half-Life) Sigue sus `path_track` girando hacia donde va, a su `speed`; se para al final. Al activarlo arranca o se para. Sus `path_track` activan su `message` al pasar. |
+
+Los trenes y las plataformas llevan a quien va dentro o encima. Un tren además lo gira: suma
+`G3D_BSP_RIDE_TURN(jugador)` a tu ángulo en cada fotograma para que la vista gire con él.
 
 Cualquiera de ellos espera su `delay` antes de activar. Lo que Quake y Half-Life abren disparando (una puerta con
 `health`) aquí se abre tocándolo, porque no hay con qué disparar. `G3D_BSP_FIRE("nombre")` activa desde tu código lo
@@ -205,7 +222,9 @@ END
 ```
 
 Los disparadores no se activan durante el primer segundo de un mapa, porque llegas dentro del que te devuelve al
-anterior. Un mapa al que vuelves empieza de cero (con sus puertas cerradas).
+anterior. Un mapa al que vuelves empieza de cero (con sus puertas cerradas). Si vas en un tren de Half-Life con
+`globalname` (el tren de la intro), `G3D_BSP_ARRIVE` te pone en el mismo sitio del tren de ese nombre del mapa nuevo,
+que sigue en marcha: el viaje no se corta entre mapas.
 
 ## 4. Llaves
 
@@ -258,10 +277,9 @@ Cada juego tiene sus unidades. Usa estas medidas para el personaje, así encajan
 ## 7. Lo que no se hace
 
 - Monstruos, armas, objetos y sprites de decoración (a propósito: pones los tuyos).
-- La luz precalculada de Quake y Half-Life (lightmaps): sus entidades de luz son luces del motor. Todavía no se
-  leen las luces por textura de Half-Life (`lights.rad`) ni su cielo (`gfx/env`).
-- `scripted_sequence`, `func_train`, `func_tracktrain` (el tren de la intro de Half-Life se queda quieto),
-  `func_rotating` y las puertas que abre un `multisource` en Half-Life (se abren sin él).
+- Que lo que añades tome la luz precalculada del mapa (sondas de luz): tus modelos los iluminan las luces del motor.
+- `scripted_sequence`, `func_rotating`, las puertas que abre un `multisource` en Half-Life (se abren sin él), sus
+  cambios de vía (`func_trackchange`, `func_trackautochange`) y que los trenes se inclinen en las cuestas (solo giran).
 - Lo que pasa en la lava o el ácido (en el ácido solo se nada): lo decide tu juego (`G3D_WLD_LIQUID_AT`,
   `G3D_BSP_LIQUID_AT`).
 

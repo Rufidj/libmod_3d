@@ -253,6 +253,28 @@ rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos) {
     return solo_pos ? m->skin_geo_pos : m->skin_geo;
 }
 #endif
+#ifndef VITA
+static const rhi_vertex_layout LAY_LM_MESH = { sizeof(G3DVertex), 3, {
+    { 0, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, position) },
+    { 1, 3, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, normal) },
+    { 2, 2, RHI_ATTR_FLOAT, 0, offsetof(G3DVertex, texcoord) } }, 0 };
+static const rhi_vertex_layout LAY_LM_UV = { 8, 1, { { 3, 2, RHI_ATTR_FLOAT, 0, 0 } }, 0 };
+rhi_geometry *g3d_mesh_lm_geometry(G3DMesh *m) {
+    if (!m || !m->lm_uv || !m->lightmap || !m->vertex_count) return NULL;
+    if (!m->lm_geo) {
+        if (!m->gpu_uploaded && !g3d_mesh_upload_gpu(m)) return NULL;
+        if (!m->rhi_vb || !m->rhi_ib) return NULL;
+        if (!m->lm_vb) m->lm_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, (size_t)m->vertex_count * 8, m->lm_uv);
+        if (!m->lm_vb) return NULL;
+        rhi_vertex_layout l[2] = { LAY_LM_MESH, LAY_LM_UV };
+        rhi_buffer *v[2] = { m->rhi_vb, m->lm_vb };
+        m->lm_geo = rhi_geometry_create_multi(l, v, 2, m->rhi_ib, RHI_INDEX_U32);
+    }
+    return m->lm_geo;
+}
+#else
+rhi_geometry *g3d_mesh_lm_geometry(G3DMesh *m) { (void)m; return NULL; }
+#endif
 
 void g3d_mesh_update_indices_gpu(G3DMesh *mesh) {
     if (!mesh || !mesh->gpu_uploaded || !mesh->indices)
@@ -388,8 +410,12 @@ void g3d_mesh_free(G3DMesh *mesh) {
     rhi_geometry_destroy(mesh->skin_geo_pos);
     rhi_buffer_destroy(mesh->skin_vb);
     mesh->skin_geo = mesh->skin_geo_pos = NULL; mesh->skin_vb = NULL;
+    rhi_geometry_destroy(mesh->lm_geo);
+    rhi_buffer_destroy(mesh->lm_vb);
+    mesh->lm_geo = NULL; mesh->lm_vb = NULL;
 #endif
     free(mesh->skin_jrad);
+    free(mesh->lm_uv); mesh->lm_uv = NULL;
 
     if (mesh->vertices)
         free(mesh->vertices);

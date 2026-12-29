@@ -778,6 +778,8 @@ int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params) { return g3d_bsp_arrive((int)params[0]); }
 int64_t g3d_bsp_unload_bgd(INSTANCE *my, int64_t *params) { g3d_bsp_unload(); return 1; }
+int64_t g3d_bsp_lightmaps_bgd(INSTANCE *my, int64_t *params) { g3d_bsp_set_lightmaps(*(float *)&params[0]); return 1; }
+int64_t g3d_bsp_ride_turn_bgd(INSTANCE *my, int64_t *params) { float v = g3d_bsp_ride_turn((int)params[0]); return (int64_t) * (int32_t *)&v; }
 int64_t g3d_bsp_liquid_at_bgd(INSTANCE *my, int64_t *params) {
     return g3d_bsp_liquid_at(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
 }

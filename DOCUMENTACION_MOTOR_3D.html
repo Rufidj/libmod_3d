@@ -3897,8 +3897,9 @@ sólidos; 0 si no hay).</td>
 <tr class="odd">
 <td><code>G3D_BSP_SKY_TEXTURE</code></td>
 <td>→I</td>
-<td>Su cielo como textura para el cielo de la escena (Quake; 0 si no
-hay).</td>
+<td>Su cielo como textura para el cielo de la escena (0 si no hay): el
+de Quake, o las seis imágenes del <code>skyname</code> de Half-Life
+(<code>gfx/env</code>) como un panorama.</td>
 </tr>
 <tr class="even">
 <td><code>G3D_BSP_FEET</code></td>
@@ -3932,7 +3933,23 @@ grados del motor.</td>
 <td><code>G3D_BSP_LIGHTS</code></td>
 <td><code>F</code>→I</td>
 <td>Sus entidades <code>light</code> como luces del motor, por
-<code>fuerza</code> (0 = apagadas). Cuántas hay.</td>
+<code>fuerza</code> (0 = apagadas). Cuántas hay. Solo en mapas cargados
+sin su luz precalculada (<code>G3D_BSP_LIGHTMAPS(0.0)</code>).</td>
+</tr>
+<tr class="odd">
+<td><code>G3D_BSP_LIGHTMAPS</code></td>
+<td><code>F</code>→I</td>
+<td>La luz precalculada (lightmaps) de los mapas BSP que se carguen
+desde ahora: su brillo, 1.0 como en el juego (lo normal), 0.0 ninguna.
+Sustituye en el mapa al ambiente del cielo y al sol; las luces del juego
+se siguen sumando.</td>
+</tr>
+<tr class="even">
+<td><code>G3D_BSP_RIDE_TURN</code></td>
+<td><code>I</code>→F</td>
+<td>Los grados que un tren del mapa ha girado al personaje
+<code>id</code> desde la última vez que se preguntó: súmalo al ángulo de
+tu cámara en cada fotograma.</td>
 </tr>
 <tr class="odd">
 <td><code>G3D_BSP_MOVERS</code></td>
@@ -3942,8 +3959,11 @@ como en Quake y Half-Life (cuántos): <code>func_door</code> se abre al
 acercarse (las que se tocan, juntas), <code>func_door_secret</code>
 entra y se aparta, <code>func_door_rotating</code> gira hacia el lado
 contrario de quien llega, <code>func_plat</code> sube al pisarla y lleva
-encima, <code>func_button</code> se pulsa tocándolo.
-<code>target</code>/<code>targetname</code> los enlazan con
+encima, <code>func_button</code> se pulsa tocándolo. Los trenes
+<code>func_train</code> y <code>func_tracktrain</code> recorren sus
+<code>path_track</code>/<code>path_corner</code> llevando encima a quien
+suba (el tranvía de la intro de Half-Life incluido, también al cambiar
+de mapa). <code>target</code>/<code>targetname</code> los enlazan con
 <code>trigger_once</code>, <code>_multiple</code>, <code>_relay</code>,
 <code>_counter</code>, <code>_teleport</code>,
 <code>trigger_auto</code>, <code>multi_manager</code> y su

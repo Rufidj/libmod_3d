@@ -35,7 +35,18 @@ struct G3DBsp {
     unsigned char pal[768]; int has_pal;
     char (*maps)[64]; int nmaps;
     struct { char name[16]; const unsigned char *p; long len; int own_pal; } *wtex; int nwtex;   /* textures of .wad files */
+    char root[4][512]; int nroot;           /* its folders (Half-Life's valve): where gfx/env/ (its skies) is */
 };
+/* a folder of its data; that of a maps/ folder too */
+static void add_root(G3DBsp *b, const char *dir) {
+    if (!dir || !dir[0] || b->nroot >= 4) return;
+    char d[512]; snprintf(d, sizeof(d), "%s", dir);
+    size_t n = strlen(d);
+    while (n > 1 && (d[n - 1] == '/' || d[n - 1] == '\\')) d[--n] = 0;
+    for (int i = 0; i < b->nroot; i++) if (!strcmp(b->root[i], d)) return;
+    memcpy(b->root[b->nroot++], d, sizeof(d));
+    if (n > 5 && (!strcmp(d + n - 5, "/maps") || !strcmp(d + n - 5, "\\maps"))) { d[n - 5] = 0; add_root(b, d); }
+}
 
 static int32_t rd32(const unsigned char *b) { return (int32_t)((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24)); }
 static int rd16(const unsigned char *b) { return (int16_t)(b[0] | (b[1] << 8)); }
@@ -175,12 +186,13 @@ G3DBsp *g3d_bsp_open(const char *data) {
     if (!data || !data[0]) return NULL;
     G3DBsp *b = (G3DBsp *)calloc(1, sizeof(G3DBsp));
     if (!b) return NULL;
-    if (is_dir(data)) add_folder(b, data);
+    if (is_dir(data)) { add_folder(b, data); add_root(b, data); }
     else {
         char dir[1024]; snprintf(dir, sizeof(dir), "%s", data);
         char *s = strrchr(dir, '/'), *bs = strrchr(dir, '\\');
         if (bs > s) s = bs;
         if (s) *s = 0; else snprintf(dir, sizeof(dir), ".");
+        add_root(b, dir);
         if (ends_with(data, ".pak")) { if (!add_pak(b, data)) { g3d_bsp_close(b); return NULL; } }
         else add_folder(b, dir);                            /* a .bsp: the paks and palette next to it */
         if (ends_with(data, ".pak")) {                      /* the palette of the other paks of its folder */
@@ -213,8 +225,14 @@ G3DBsp *g3d_bsp_open_wads(const char *list) {
     G3DBsp *b = (G3DBsp *)calloc(1, sizeof(G3DBsp));
     char all[2048]; snprintf(all, sizeof(all), "%s", list ? list : "");
     for (char *tok = strtok(all, ";"); tok; tok = strtok(NULL, ";")) {
-        if (ends_with(tok, ".wad")) { add_wad(b, tok); continue; }
+        if (ends_with(tok, ".wad")) {
+            add_wad(b, tok);
+            char d[1024]; snprintf(d, sizeof(d), "%s", tok);
+            char *sl = strrchr(d, '/'); if (sl) { *sl = 0; add_root(b, d); }
+            continue;
+        }
         if (!is_dir(tok)) continue;
+        add_root(b, tok);
         DIR *dd = opendir(tok);
         struct dirent *de;
         while (dd && (de = readdir(dd))) {
@@ -397,6 +415,8 @@ static int mover_kind(const char *cl) {
     if (!strcmp(cl, "func_door_rotating")) return G3D_BSP_ROTATE;
     if (!strcmp(cl, "trigger_teleport")) return G3D_BSP_TELEPORT;
     if (!strcmp(cl, "trigger_changelevel")) return G3D_BSP_CHANGE;
+    if (!strcmp(cl, "func_train")) return G3D_BSP_TRAIN;
+    if (!strcmp(cl, "func_tracktrain")) return G3D_BSP_TRACKTRAIN;
     if (!strcmp(cl, "trigger_once") || !strcmp(cl, "trigger_multiple")) return G3D_BSP_TRIGGER;
     return 0;
 }
@@ -431,8 +451,15 @@ static int model_bounds(const BspFile *f, int k, float q0[3], float q1[3]) {
 }
 static void to_engine(const double q[3], double sc, float o[3]) { o[0] = (float)(-q[0] * sc); o[1] = (float)(q[2] * sc); o[2] = (float)(q[1] * sc); }
 static double key_num(const G3DBspEntity *e, const char *k, double dflt) { const char *v = g3d_bsp_entity_value(e, k); return v[0] ? atof(v) : dflt; }
+/* Half-Life's see-through brushes (glass): render modes colour (1), texture (2) and additive (5) with an amount
+   between 1 and 254; 0 if opaque */
+static float entity_alpha(const G3DBspEntity *e) {
+    int mode = (int)key_num(e, "rendermode", 0), amt = (int)key_num(e, "renderamt", 255);
+    if ((mode != 1 && mode != 2 && mode != 5) || amt <= 0 || amt >= 255) return 0.0f;
+    return amt / 255.0f;
+}
 /* how it moves, as Quake's doors.qc, plats.qc and buttons.qc */
-static void mover_make(G3DBspMover *mv, const G3DBspEntity *e, int kind, const float q0[3], const float q1[3], double sc) {
+static void mover_make(G3DBspMover *mv, const G3DBspEntity *e, int kind, const float q0[3], const float q1[3], double sc, int hl) {
     memset(mv, 0, sizeof(*mv));
     mv->kind = kind;
     mv->mn[0] = (float)(-q1[0] * sc); mv->mx[0] = (float)(-q0[0] * sc);
@@ -492,6 +519,17 @@ static void mover_make(G3DBspMover *mv, const G3DBspEntity *e, int kind, const f
             mv->speed = (float)key_num(e, "speed", 100);
             mv->wait = (float)key_num(e, "wait", 3);
             if (mv->speed <= 0) mv->speed = 100;
+            return;
+        }
+        case G3D_BSP_TRAIN: case G3D_BSP_TRACKTRAIN: {           /* its path is found as it is spawned */
+            double o[3] = { (q0[0] + q1[0]) * 0.5, (q0[1] + q1[1]) * 0.5, (q0[2] + q1[2]) * 0.5 };
+            if (kind == G3D_BSP_TRAIN && !hl) { o[0] = q0[0]; o[1] = q0[1]; o[2] = q0[2]; }   /* Quake's: its mins */
+            const char *os = g3d_bsp_entity_value(e, "origin");
+            if (kind == G3D_BSP_TRACKTRAIN && os[0]) sscanf(os, "%lf %lf %lf", &o[0], &o[1], &o[2]);
+            to_engine(o, sc, mv->base);
+            mv->speed = (float)(key_num(e, "speed", 100) * sc);
+            mv->wait = 0;
+            if (mv->speed <= 0) mv->speed = (float)(100 * sc);
             return;
         }
         default:                                                 /* triggers: once (-1) or again after wait */
@@ -591,6 +629,121 @@ int g3d_bsp_map_liquid(const G3DBspMap *m, float x, float y, float z) {
     return vol_at((const LVol *)m->vol, q);
 }
 
+
+/* ---- baked light: the lightmaps of the faces (Quake's grey, Half-Life's RGB; one luxel each 16 texels), all in one
+   picture (an atlas). Each face's styles are added up (its switchable lights, on). Faces without one (water, sky) get a
+   white corner: fully lit, as in Quake ---- */
+typedef struct { int x, y, w, h; float smin, tmin; } LFace;        /* w 0: none; -1: fully lit */
+static double g_lm_bright = 1.0;                                  /* G3D_BSP_LIGHTMAPS: 0 none */
+void g3d_bsp_set_lightmaps(float brightness) { g_lm_bright = brightness < 0 ? 0 : brightness; }
+static LFace *g_lm_sort;
+static int lm_cmp(const void *a, const void *b) {
+    const LFace *A = &g_lm_sort[*(const int *)a], *B = &g_lm_sort[*(const int *)b];
+    return B->h != A->h ? B->h - A->h : *(const int *)a - *(const int *)b;
+}
+/* the s, t of a vertex on a face's texture (the coordinates of the file, as the compiler lit them) */
+static void lm_st(const unsigned char *tf, const unsigned char *vp, double *s, double *t) {
+    double x = rf32(vp), y = rf32(vp + 4), z = rf32(vp + 8);
+    *s = x * rf32(tf) + y * rf32(tf + 4) + z * rf32(tf + 8) + rf32(tf + 12);
+    *t = x * rf32(tf + 16) + y * rf32(tf + 20) + z * rf32(tf + 24) + rf32(tf + 28);
+}
+static LFace *lm_build(G3DBspMap *m, const BspFile *f, const unsigned char *drawn, int nmodel) {
+    int nface = f->l[L_FACE].len / 20, nvert = f->l[L_VERT].len / 12, ntinfo = f->l[L_TINFO].len / 40;
+    int nedge = f->l[L_EDGE].len / 4, nsedge = f->l[L_SEDGE].len / 4, bpp = f->version == 30 ? 3 : 1;
+    long nlight = f->l[L_LIGHT].len;
+    if (g_lm_bright <= 0 || nlight <= 0 || nface <= 0) return NULL;
+    LFace *lf = (LFace *)calloc((size_t)nface, sizeof(LFace));
+    int *order = (int *)malloc((size_t)nface * sizeof(int)), no = 0, any_white = 0;
+    long area = 0;
+    for (int mi = 0; mi < nmodel; mi++) {
+        if (!drawn[mi]) continue;
+        const unsigned char *md = f->l[L_MODEL].p + mi * 64;
+        int first = rd32(md + 56), num = rd32(md + 60);
+        for (int fi = first; fi < first + num && fi < nface; fi++) {
+            if (fi < 0) continue;
+            const unsigned char *fc = f->l[L_FACE].p + fi * 20;
+            int fe = rd32(fc + 4), ne = rd16(fc + 8), ti = ru16(fc + 10), ofs = rd32(fc + 16);
+            if (ti >= ntinfo || ne < 3 || fe < 0 || fe + ne > nsedge) continue;
+            const unsigned char *tf = f->l[L_TINFO].p + ti * 40;
+            double s0 = 1e30, s1 = -1e30, t0 = 1e30, t1 = -1e30;
+            for (int k = 0; k < ne; k++) {
+                int se = rd32(f->l[L_SEDGE].p + (fe + k) * 4), ei = se < 0 ? -se : se;
+                if (ei >= nedge) break;
+                int vi = ru16(f->l[L_EDGE].p + ei * 4 + (se < 0 ? 2 : 0));
+                if (vi >= nvert) break;
+                double sv, tv; lm_st(tf, f->l[L_VERT].p + vi * 12, &sv, &tv);
+                if (sv < s0) s0 = sv; if (sv > s1) s1 = sv;
+                if (tv < t0) t0 = tv; if (tv > t1) t1 = tv;
+            }
+            int bs0 = (int)floor(s0 / 16), bs1 = (int)ceil(s1 / 16), bt0 = (int)floor(t0 / 16), bt1 = (int)ceil(t1 / 16);
+            int w = bs1 - bs0 + 1, h = bt1 - bt0 + 1;
+            if (ofs < 0 || fc[12] == 255 || w <= 0 || h <= 0 || w > 256 || h > 256 || ofs + (long)w * h * bpp > nlight) { lf[fi].w = -1; any_white = 1; continue; }
+            lf[fi].w = w; lf[fi].h = h; lf[fi].smin = (float)(bs0 * 16); lf[fi].tmin = (float)(bt0 * 16);
+            order[no++] = fi; area += (long)(w + 2) * (h + 2);
+        }
+    }
+    if (!no) { free(order); free(lf); return NULL; }
+    g_lm_sort = lf;
+    qsort(order, (size_t)no, sizeof(int), lm_cmp);
+    /* shelves: the tallest first; a white block of 4 at the start */
+    int W = 256;
+    while ((long)W * W < area * 5 / 4 && W < 4096) W *= 2;
+    int H = 0;
+    for (;;) {
+        int x = 4, y = 0, row = 4, ok = 1;
+        for (int k = 0; k < no; k++) {
+            LFace *r = &lf[order[k]];
+            if (x + r->w + 2 > W) { x = 0; y += row; row = 0; }
+            if (r->w + 2 > W) { ok = 0; break; }
+            r->x = x; r->y = y;
+            x += r->w + 2;
+            if (r->h + 2 > row) row = r->h + 2;
+        }
+        H = y + row;
+        if (ok && H <= W) break;
+        if (W >= 4096) { if (ok && H <= 4096) break; free(order); free(lf); g3d_log(G3D_LOG_WARN, "bsp: lightmaps do not fit: none\n"); return NULL; }
+        W *= 2;
+    }
+    int Hp = 4; while (Hp < H) Hp *= 2;
+    H = Hp;
+    unsigned char *img = (unsigned char *)calloc((size_t)W * H, 4);
+    double scale = (f->version == 30 ? 1.6 : 2.0) * g_lm_bright;         /* Half-Life's are brighter */
+    int white = (int)(255.0 / scale + 0.5); if (white > 255) white = 255;
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { unsigned char *d = img + ((size_t)y * W + x) * 4; d[0] = d[1] = d[2] = (unsigned char)white; d[3] = 255; }
+    for (int k = 0; k < no; k++) {
+        int fi = order[k];
+        const unsigned char *fc = f->l[L_FACE].p + fi * 20;
+        const LFace *r = &lf[fi];
+        long ofs = rd32(fc + 16), each = (long)r->w * r->h * bpp;
+        for (int j = -1; j <= r->h; j++)
+            for (int i = -1; i <= r->w; i++) {                 /* its edge repeated round it (no bleeding) */
+                int ci = i < 0 ? 0 : i >= r->w ? r->w - 1 : i, cj = j < 0 ? 0 : j >= r->h ? r->h - 1 : j;
+                int c[3] = { 0, 0, 0 };
+                for (int st = 0; st < 4 && fc[12 + st] != 255; st++) {
+                    long o = ofs + st * each + ((long)cj * r->w + ci) * bpp;
+                    if (o + bpp > nlight) break;
+                    const unsigned char *p = f->l[L_LIGHT].p + o;
+                    for (int q = 0; q < 3; q++) c[q] += p[bpp == 3 ? q : 0];
+                }
+                unsigned char *d = img + ((size_t)(r->y + 1 + j) * W + (r->x + 1 + i)) * 4;
+                for (int q = 0; q < 3; q++) d[q] = (unsigned char)(c[q] > 255 ? 255 : c[q]);
+                d[3] = 255;
+            }
+    }
+    (void)any_white;
+    free(order);
+    free(m->lmap);
+    m->lmap = img; m->lmw = W; m->lmh = H; m->lmscale = (float)scale;
+    g3d_log(G3D_LOG_INFO, "bsp: lightmaps %dx%d (%d faces)\n", W, H, no);
+    return lf;
+}
+/* where a vertex of face fi is in the lightmaps */
+static void lm_uv(const G3DBspMap *m, const LFace *lf, const unsigned char *tf, const unsigned char *vp, float uv[2]) {
+    if (!lf || lf->w <= 0) { uv[0] = 2.0f / m->lmw; uv[1] = 2.0f / m->lmh; return; }
+    double sv, tv; lm_st(tf, vp, &sv, &tv);
+    uv[0] = (float)((lf->x + 1 + (sv - lf->smin) / 16.0 + 0.5) / m->lmw);
+    uv[1] = (float)((lf->y + 1 + (tv - lf->tmin) / 16.0 + 0.5) / m->lmh);
+}
 static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspFile *f, unsigned char **owned) {
     if (!open_file(b, name, f, owned)) return NULL;
     double sc = scale > 0 ? scale : f->version == 30 ? 1.0 / 40.0 : 1.0 / 32.0;   /* Half-Life's units are smaller */
@@ -606,6 +759,8 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
     }
     m->ntex = f->l[L_TEX].len >= 4 ? rd32(f->l[L_TEX].p) : 0;
     if (m->ntex < 0 || m->ntex > 65536) m->ntex = 0;
+    m->texname = (char (*)[16])calloc((size_t)(m->ntex ? m->ntex : 1), 16);
+    for (int t = 0; t < m->ntex; t++) { int tw, th; miptex(f, t, m->texname[t], &tw, &th); }
 
     int nplane = f->l[L_PLANE].len / 20, nvert = f->l[L_VERT].len / 12, ntinfo = f->l[L_TINFO].len / 40;
     int nface = f->l[L_FACE].len / 20, nedge = f->l[L_EDGE].len / 4, nsedge = f->l[L_SEDGE].len / 4, nmodel = f->l[L_MODEL].len / 64;
@@ -615,6 +770,7 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
     int *own = (int *)malloc((size_t)(nmodel ? nmodel : 1) * sizeof(int));
     float (*org)[3] = (float (*)[3])calloc((size_t)(nmodel ? nmodel : 1), sizeof(*org));
     unsigned char *wet = (unsigned char *)calloc((size_t)(nmodel ? nmodel : 1), 1);   /* 0x80 | a func_water's kind */
+    float *alp = (float *)calloc((size_t)(nmodel ? nmodel : 1), sizeof(float));      /* see-through (glass) */
     for (int i = 0; i < nmodel; i++) own[i] = -1;
     if (nmodel) drawn[0] = 1;
     for (int i = 0; i < m->nent; i++) {
@@ -630,6 +786,7 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
         /* a model built round an origin (Half-Life's origin brushes): its vertices are from there */
         const char *o = g3d_bsp_entity_value(&m->ent[i], "origin");
         if (o[0]) sscanf(o, "%f %f %f", &org[k][0], &org[k][1], &org[k][2]);
+        alp[k] = entity_alpha(&m->ent[i]);
         if (!strcmp(cl, "func_water") || (!strcmp(cl, "func_illusionary") && contents_kind(atoi(g3d_bsp_entity_value(&m->ent[i], "skin")))))
             wet[k] = (unsigned char)(0x80 | skin_kind(&m->ent[i]));   /* (Half-Life: its "skin", its contents) */
         int kind = mover_kind(cl);
@@ -639,11 +796,12 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
         float q0[3], q1[3];
         if (!model_bounds(f, k, q0, q1)) continue;
         for (int c = 0; c < 3; c++) { q0[c] += org[k][c]; q1[c] += org[k][c]; }
-        mover_make(mv, &m->ent[i], kind, q0, q1, sc);
+        mover_make(mv, &m->ent[i], kind, q0, q1, sc, m->halflife);
         mv->ent = i; mv->model = k; mv->group = m->nmov;
         own[k] = m->nmov++;
     }
     link_doors(m);
+    LFace *lfa = lm_build(m, f, drawn, nmodel);                  /* its baked light (NULL: none) */
     /* the triangles, by texture */
     int *slot = (int *)malloc((size_t)(m->ntex ? m->ntex : 1) * sizeof(int));
     for (int i = 0; i < m->ntex; i++) slot[i] = -1;
@@ -671,22 +829,26 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
             const unsigned char *pl = f->l[L_PLANE].p + plane * 20;
             float nx = rf32(pl), ny = rf32(pl + 4), nz = rf32(pl + 8);
             if (side) { nx = -nx; ny = -ny; nz = -nz; }
-            int s = mover < 0 ? slot[tex] : -1;
-            if (mover >= 0) for (int q = m->npart - 1; q >= 0 && m->part[q].mover == mover; q--) if (m->part[q].tex == tex) { s = q; break; }
+            float al = alp[mi];
+            int s = mover < 0 && al == 0.0f ? slot[tex] : -1;
+            if (mover >= 0 || al > 0.0f)
+                for (int q = m->npart - 1; q >= 0 && m->part[q].mover == mover; q--) if (m->part[q].tex == tex && m->part[q].alpha == al) { s = q; break; }
             if (s < 0) {
                 s = m->npart++;
-                if (mover < 0) slot[tex] = s;
+                if (mover < 0 && al == 0.0f) slot[tex] = s;
                 m->part = (G3DBspPart *)realloc(m->part, (size_t)m->npart * sizeof(G3DBspPart));
                 cap = (int *)realloc(cap, (size_t)m->npart * sizeof(int));
                 m->part[s].tex = tex; m->part[s].kind = kind; m->part[s].v = NULL; m->part[s].n = 0; cap[s] = 0;
-                m->part[s].mover = mover;
+                m->part[s].mover = mover; m->part[s].alpha = al; m->part[s].lm = NULL;
             }
             G3DBspPart *pt = &m->part[s];
             if (pt->n + (ne - 2) * 3 > cap[s]) {
                 cap[s] = (pt->n + (ne - 2) * 3) * 2;
                 pt->v = (G3DVertex *)realloc(pt->v, (size_t)cap[s] * sizeof(G3DVertex));
+                if (lfa) pt->lm = (float *)realloc(pt->lm, (size_t)cap[s] * 2 * sizeof(float));
             }
             G3DVertex poly[64];
+            float plm[64][2];
             int np = 0;
             for (int k = 0; k < ne && np < 64; k++) {
                 int se = rd32(f->l[L_SEDGE].p + (fe + k) * 4);
@@ -696,6 +858,7 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
                 if (vi >= nvert) { np = 0; break; }
                 const unsigned char *vp = f->l[L_VERT].p + vi * 12;
                 float x = rf32(vp) + org[mi][0], y = rf32(vp + 4) + org[mi][1], z = rf32(vp + 8) + org[mi][2];
+                if (lfa) lm_uv(m, &lfa[fi], tf, vp, plm[np]);
                 G3DVertex *o = &poly[np++];
                 o->position[0] = (float)(-x * sc); o->position[1] = (float)(z * sc); o->position[2] = (float)(y * sc);
                 o->normal[0] = -nx; o->normal[1] = nz; o->normal[2] = ny;
@@ -703,10 +866,15 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
                 o->texcoord[1] = (x * tv[0] + y * tv[1] + z * tv[2] + tv[3]) / (float)th;
             }
             for (int k = 1; k + 1 < np; k++) {                  /* a fan */
+                if (lfa) {
+                    float *L = pt->lm + pt->n * 2;
+                    L[0] = plm[0][0]; L[1] = plm[0][1]; L[2] = plm[k + 1][0]; L[3] = plm[k + 1][1]; L[4] = plm[k][0]; L[5] = plm[k][1];
+                }
                 pt->v[pt->n++] = poly[0]; pt->v[pt->n++] = poly[k + 1]; pt->v[pt->n++] = poly[k];
             }
         }
     }
+    free(lfa);
     /* where its liquids are: the world's tree, and those of its func_water (and func_illusionary of a liquid "skin");
        water drawn on a func_wall, a door or a train is not (as in Half-Life) */
     {
@@ -732,7 +900,7 @@ static G3DBspMap *load_map(const G3DBsp *b, const char *name, double scale, BspF
         }
         m->vol = v;
     }
-    free(slot); free(cap); free(drawn); free(own); free(org); free(wet);
+    free(slot); free(cap); free(drawn); free(own); free(org); free(wet); free(alp);
     return m;
 }
 
@@ -746,9 +914,9 @@ G3DBspMap *g3d_bsp_map(const G3DBsp *b, const char *name, double scale) {
 
 void g3d_bsp_map_free(G3DBspMap *m) {
     if (!m) return;
-    for (int i = 0; i < m->npart; i++) free(m->part[i].v);
+    for (int i = 0; i < m->npart; i++) { free(m->part[i].v); free(m->part[i].lm); }
     for (int i = 0; i < m->nent; i++) { for (int k = 0; k < m->ent[i].n; k++) free(m->ent[i].kv[k].value); free(m->ent[i].kv); }
-    free(m->part); free(m->ent); free(m->mov); free(m->texname);
+    free(m->part); free(m->ent); free(m->mov); free(m->texname); free(m->lmap);
     vol_free((LVol *)m->vol);
     free(m);
 }
@@ -825,7 +993,10 @@ static struct {
     G3DModel **mmodel; int nmmodel; /* the model of each mover (NULL: a trigger) */
     G3DModel *world;                /* the solid model given to the game */
     void **tex; int ntex;           /* the textures uploaded */
+    void *lightmap;                 /* its baked light (a G3DTexture), NULL none */
 } g_bsp;
+/* what make_model gives its meshes: the lightmap and how bright (NULL: none) */
+static void *g_mk_lm; static float g_mk_lmscale;
 static void bsp_swim_release(void);
 extern int g3d_last_map_bsp;
 extern int g3d_map_keys, g3d_map_locked;   /* (libmod_3d_wld.c) the keys the player holds; the one a door wanted */
@@ -855,6 +1026,15 @@ static G3DModel *make_model(G3DBspPart **parts, int np, void **textures, const c
         meshes[nout] = *mesh; g3d_handle_del(mesh); free(mesh);
         g3d_mesh_calculate_bounds(&meshes[nout]);
         g3d_mesh_upload_gpu(&meshes[nout]);
+        meshes[nout].blend_alpha = p->alpha;                    /* glass */
+        meshes[nout].turb = p->kind == G3D_BSP_LIQUID;           /* lava, water, teleports: they ripple */
+        if (g_mk_lm && p->lm) {                                 /* baked light */
+            meshes[nout].lm_uv = (float *)malloc((size_t)p->n * 2 * sizeof(float));
+            if (meshes[nout].lm_uv) {
+                memcpy(meshes[nout].lm_uv, p->lm, (size_t)p->n * 2 * sizeof(float));
+                meshes[nout].lightmap = g_mk_lm; meshes[nout].lm_scale = g_mk_lmscale;
+            }
+        }
         tx[nout] = textures[i];
         nout++;
     }
@@ -870,6 +1050,117 @@ static G3DModel *make_model(G3DBspPart **parts, int np, void **textures, const c
     return model;
 }
 
+
+/* ---- Half-Life's sky: six pictures (gfx/env/<skyname>rt.tga...) made one panorama for the engine's sky ---- */
+/* a .tga (true colour, raw or RLE) as RGBA from its top row; NULL if it is not one */
+static unsigned char *tga_read(const char *path, int *w, int *h) {
+    long n; unsigned char *f = read_all(path, &n);
+    if (!f || n < 18) { free(f); return NULL; }
+    int idl = f[0], type = f[2], bpp = f[16], W = ru16(f + 12), H = ru16(f + 14), top = (f[17] & 0x20) != 0;
+    if ((type != 2 && type != 10) || (bpp != 24 && bpp != 32) || W <= 0 || H <= 0 || W > 8192 || H > 8192) { free(f); return NULL; }
+    int bp = bpp / 8;
+    unsigned char *o = (unsigned char *)malloc((size_t)W * H * 4);
+    const unsigned char *p = f + 18 + idl, *e = f + n;
+    for (long i = 0; i < (long)W * H;) {
+        int run = 1, raw = 1;
+        if (type == 10) { if (p >= e) break; int c = *p++; run = (c & 0x7f) + 1; raw = !(c & 0x80); }
+        for (int k = 0; k < run && i < (long)W * H; k++, i++) {
+            if (p + bp > e) { i = (long)W * H; break; }
+            long y = i / W, x = i % W, row = top ? y : H - 1 - y;
+            unsigned char *d = o + (row * W + x) * 4;
+            d[0] = p[2]; d[1] = p[1]; d[2] = p[0]; d[3] = bp == 4 ? p[3] : 255;
+            if (raw || k == run - 1) p += bp;
+        }
+    }
+    free(f);
+    *w = W; *h = H;
+    return o;
+}
+static void cube_texel(unsigned char *const img[6], const int fw[6], const int fh[6], int face, double u, double v, double c[3]) {
+    const unsigned char *im = img[face];
+    double x = u * fw[face] - 0.5, y = v * fh[face] - 0.5;
+    int x0 = (int)floor(x), y0 = (int)floor(y);
+    double ax = x - x0, ay = y - y0;
+    c[0] = c[1] = c[2] = 0;
+    for (int k = 0; k < 4; k++) {
+        int xi = x0 + (k & 1), yi = y0 + (k >> 1);
+        if (xi < 0) xi = 0; if (xi >= fw[face]) xi = fw[face] - 1;
+        if (yi < 0) yi = 0; if (yi >= fh[face]) yi = fh[face] - 1;
+        double wgt = (k & 1 ? ax : 1 - ax) * (k >> 1 ? ay : 1 - ay);
+        const unsigned char *t = im + ((size_t)yi * fw[face] + xi) * 4;
+        for (int q = 0; q < 3; q++) c[q] += t[q] * wgt;
+    }
+}
+static unsigned char *hl_sky(const G3DBsp *b, const char *skyname, int *pw, int *ph) {
+    static const char *suf[6] = { "rt", "bk", "lf", "ft", "up", "dn" };
+    /* the face of each direction (Quake's +x, -x, +y, -y, +z, -z: as Quake 2 and Half-Life draw them), and where s, t
+       and the distance are along x, y, z (1 s, 2 t, 3 distance; minus: the other way) */
+    static const int pic[6] = { 0, 2, 1, 3, 4, 5 };
+    static const int st[6][3] = { { 3, -1, 2 }, { -3, 1, 2 }, { 1, 3, 2 }, { -1, -3, 2 }, { -2, -1, 3 }, { 2, -1, -3 } };
+    unsigned char *img[6] = { 0 }; int fw[6], fh[6], ok = 1;
+    char nm[64]; snprintf(nm, sizeof(nm), "%s", skyname);
+    for (char *c = nm; *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (int k = 0; k < 6 && ok; k++) {
+        for (int r = 0; r < b->nroot && !img[k]; r++) {
+            char path[1024]; snprintf(path, sizeof(path), "%s/gfx/env/%s%s.tga", b->root[r], nm, suf[k]);
+            img[k] = tga_read(path, &fw[k], &fh[k]);
+        }
+        if (!img[k]) ok = 0;
+    }
+    if (!ok) {
+        for (int k = 0; k < 6; k++) free(img[k]);
+        g3d_log(G3D_LOG_WARN, "bsp: no sky %s (gfx/env/%srt.tga...)\n", nm, nm);
+        return NULL;
+    }
+    int W = fw[0] * 4; if (W < 1024) W = 1024; if (W > 4096) W = 4096;
+    int H = W / 2;
+    unsigned char *o = (unsigned char *)malloc((size_t)W * H * 4);
+    for (int y = 0; y < H; y++) {
+        double ph_ = (y + 0.5) / H * 3.14159265358979323846;            /* from the top: the engine's sky */
+        for (int x = 0; x < W; x++) {
+            double th = ((x + 0.5) / W - 0.5) * 2.0 * 3.14159265358979323846;
+            double ex = cos(th) * sin(ph_), ey = cos(ph_), ez = sin(th) * sin(ph_);
+            double q[3] = { -ex, ez, ey };                                 /* the engine's to Quake's */
+            int ax = fabs(q[0]) >= fabs(q[1]) && fabs(q[0]) >= fabs(q[2]) ? 0 : fabs(q[1]) >= fabs(q[2]) ? 1 : 2;
+            int face = ax * 2 + (q[ax] < 0);
+            double sv = 0, tv = 0, dv = 1;
+            for (int j = 0; j < 3; j++) {
+                int k = st[face][j], a = k < 0 ? -k : k;
+                double v = k < 0 ? -q[j] : q[j];
+                if (a == 1) sv = v; else if (a == 2) tv = v; else dv = v;
+            }
+            if (dv <= 1e-9) dv = 1e-9;
+            double u = (sv / dv + 1) * 0.5, v = 1.0 - (tv / dv + 1) * 0.5, c[3];
+            if (u < 0) u = 0; if (u > 1) u = 1; if (v < 0) v = 0; if (v > 1) v = 1;
+            cube_texel(img, fw, fh, pic[face], u, v, c);
+            unsigned char *d = o + ((size_t)y * W + x) * 4;
+            for (int q2 = 0; q2 < 3; q2++) d[q2] = (unsigned char)(c[q2] + 0.5);
+            d[3] = 255;
+        }
+    }
+    for (int k = 0; k < 6; k++) free(img[k]);
+    *pw = W; *ph = H;
+    return o;
+}
+/* the lightmaps' picture: without mipmaps (they would mix the faces' light) nor repeating */
+static void *upload_lightmap(const unsigned char *img, int w, int h) {
+    if (!img) return NULL;
+    G3DTexture *t = g3d_texture_create_from_data("bsp:lightmap", (uint32_t)w, (uint32_t)h, 4, (uint8_t *)img);
+    if (!t) return NULL;
+#ifndef VITA
+    rhi_texture_desc d = { RHI_FMT_RGBA8, (uint32_t)w, (uint32_t)h, 0,
+                           { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP } };
+    t->rhi = rhi_texture_create(&d);
+    if (!t->rhi) { g3d_texture_free(t); return NULL; }
+    rhi_texture_upload_level(t->rhi, 0, (uint32_t)w, (uint32_t)h, t->data, 0);
+    t->gl_handle = rhi_gl_texture_id(t->rhi);
+    t->gpu_uploaded = 1;
+    return t;
+#else
+    g3d_texture_free(t);
+    return NULL;
+#endif
+}
 static void *upload(const char *name, unsigned char *img, int w, int h) {
     if (!img) return NULL;
     G3DTexture *t = g3d_texture_create_from_data(name, (uint32_t)w, (uint32_t)h, 4, img);
@@ -880,20 +1171,76 @@ static void *upload(const char *name, unsigned char *img, int w, int h) {
 
 typedef unsigned char *(*ImageFn)(void *ctx, int t, int *w, int *h, char name[16]);
 /* a map made (a BSP's or a .map's) into the engine: its models, its sky, its lights. It keeps m */
-static G3DModel *install(G3DBspMap *m, ImageFn image, void *ctx, const char *name) {
+
+/* ---- animated textures: "+0name", "+1name"... (Quake's and Half-Life's), ten frames a second. What the map's parts
+   use is a texture of its own whose GPU image is the frame of the moment ---- */
+typedef struct { G3DTexture *shown; G3DTexture *frame[10]; int n; } BAnim;
+static BAnim *g_banim; static int g_nbanim;
+static void bsp_anim_free(void) {
+    for (int i = 0; i < g_nbanim; i++) free(g_banim[i].shown);    /* (its frames are the map's textures) */
+    free(g_banim); g_banim = NULL; g_nbanim = 0;
+}
+static void bsp_anim_frame(double seconds) {
+    int k = (int)(seconds * 10.0);
+    for (int i = 0; i < g_nbanim; i++) {
+        BAnim *a = &g_banim[i];
+        G3DTexture *f = a->frame[k % a->n];
+        a->shown->rhi = f->rhi; a->shown->gl_handle = f->gl_handle;
+    }
+}
+/* the texture each of the map's textures is drawn with: use[t] (NULL: tex[t] itself) */
+static void bsp_anim_make(const G3DBspMap *m, void **tex, void **use, ImageFn image, void *ctx) {
+    if (!m->texname) return;
+    for (int t = 0; t < m->ntex; t++) {
+        const char *n = m->texname[t];
+        if (n[0] != '+' || n[1] != '0' || use[t]) continue;
+        int fr[10], nf = 0;
+        for (int d = 0; d < 10; d++) {                         /* +0, +1... while there are */
+            int found = -1;
+            for (int u = 0; u < m->ntex && found < 0; u++) {
+                const char *o = m->texname[u];
+                if (o[0] == '+' && o[1] == '0' + d && !strcasecmp(o + 2, n + 2)) found = u;
+            }
+            if (found < 0) break;
+            fr[nf++] = found;
+        }
+        if (nf < 2) continue;
+        BAnim a; memset(&a, 0, sizeof(a)); a.n = nf;
+        for (int k = 0; k < nf; k++) {
+            int u = fr[k];
+            if (!tex[u]) { int w, h; char tn[16]; unsigned char *img = image(ctx, u, &w, &h, tn); char nm[40]; snprintf(nm, sizeof(nm), "bsp:%s", tn); tex[u] = upload(nm, img, w, h); }
+            a.frame[k] = (G3DTexture *)tex[u];
+        }
+        int ok = 1;
+        for (int k = 0; k < nf; k++) if (!a.frame[k]) ok = 0;
+        if (!ok) continue;
+        a.shown = (G3DTexture *)calloc(1, sizeof(G3DTexture));
+        *a.shown = *a.frame[0];
+        a.shown->data = NULL; a.shown->data_size = 0;            /* not its own: the frames keep their pixels */
+        for (int k = 0; k < nf; k++) use[fr[k]] = a.shown;
+        g_banim = (BAnim *)realloc(g_banim, (size_t)(g_nbanim + 1) * sizeof(BAnim));
+        g_banim[g_nbanim++] = a;
+    }
+}
+static G3DModel *install(const G3DBsp *b, G3DBspMap *m, ImageFn image, void *ctx, const char *name) {
     void **tex = (void **)calloc((size_t)(m->ntex ? m->ntex : 1), sizeof(void *));
     G3DBspPart **solid = (G3DBspPart **)malloc((size_t)(m->npart ? m->npart : 1) * sizeof(*solid));
     G3DBspPart **liq = (G3DBspPart **)malloc((size_t)(m->npart ? m->npart : 1) * sizeof(*liq));
     void **ts = (void **)malloc((size_t)(m->npart ? m->npart : 1) * sizeof(void *));
     void **tl = (void **)malloc((size_t)(m->npart ? m->npart : 1) * sizeof(void *));
     int ns = 0, nl = 0;
+    void **use = (void **)calloc((size_t)(m->ntex ? m->ntex : 1), sizeof(void *));
+    bsp_anim_make(m, tex, use, image, ctx);
+#define BSP_TEX(t) (use[t] ? use[t] : tex[t])
     for (int i = 0; i < m->npart; i++) {
         int t = m->part[i].tex, w, h; char tn[16];
         if (!tex[t]) { unsigned char *img = image(ctx, t, &w, &h, tn); char nm[40]; snprintf(nm, sizeof(nm), "bsp:%s", tn); tex[t] = upload(nm, img, w, h); }
         if (m->part[i].mover >= 0) continue;
-        if (m->part[i].kind == G3D_BSP_LIQUID) { liq[nl] = &m->part[i]; tl[nl++] = tex[t]; }
-        else { solid[ns] = &m->part[i]; ts[ns++] = tex[t]; }
+        if (m->part[i].kind == G3D_BSP_LIQUID) { liq[nl] = &m->part[i]; tl[nl++] = BSP_TEX(t); }
+        else { solid[ns] = &m->part[i]; ts[ns++] = BSP_TEX(t); }
     }
+    g_bsp.lightmap = m->lmap ? upload_lightmap(m->lmap, m->lmw, m->lmh) : NULL;   /* (the map before's stays with it) */
+    g_mk_lm = g_bsp.lightmap; g_mk_lmscale = m->lmscale;
     G3DModel *model = make_model(solid, ns, ts, name);
     g3d_bsp_movers_clear();                                 /* (their entities go: their models too) */
     for (int k = 0; k < g_bsp.nmmodel; k++) bsp_model_free(g_bsp.mmodel[k]);
@@ -904,20 +1251,27 @@ static G3DModel *install(G3DBspMap *m, ImageFn image, void *ctx, const char *nam
     for (int k = 0; k < m->nmov; k++) {                     /* each door, platform or button: a model of its own */
         int n = 0;
         for (int i = 0; i < m->npart; i++)
-            if (m->part[i].mover == k) { solid[n] = &m->part[i]; ts[n++] = tex[m->part[i].tex]; }
+            if (m->part[i].mover == k) { solid[n] = &m->part[i]; ts[n++] = BSP_TEX(m->part[i].tex); }
         char nm[64]; snprintf(nm, sizeof(nm), "%s*%d", name, m->mov[k].model);
         g_bsp.mmodel[k] = make_model(solid, n, ts, nm);
     }
     if (g_bsp.map) g3d_bsp_map_free(g_bsp.map);
     g_bsp.liquids = make_model(liq, nl, tl, "liquids");
+    g_mk_lm = NULL;
     g_bsp.sky = NULL;
-    if (m->sky >= 0) { int w, h; char tn[16]; unsigned char *img = image(ctx, m->sky, &w, &h, tn); g_bsp.sky = upload("bsp:sky", img, w, h); }
-    free(solid); free(liq); free(ts); free(tl);
+    if (m->sky >= 0 && m->halflife && b) {                  /* Half-Life's: the six pictures of its "skyname" */
+        const char *sn = g3d_bsp_entity_value(m->nent ? &m->ent[0] : NULL, "skyname");
+        int w, h; unsigned char *img = hl_sky(b, sn[0] ? sn : "desert", &w, &h);
+        if (img) g_bsp.sky = upload("bsp:sky", img, w, h);
+    }
+    if (m->sky >= 0 && !g_bsp.sky) { int w, h; char tn[16]; unsigned char *img = image(ctx, m->sky, &w, &h, tn); g_bsp.sky = upload("bsp:sky", img, w, h); }
+#undef BSP_TEX
+    free(solid); free(liq); free(ts); free(tl); free(use);
     free(g_bsp.tex);                /* (those of the map before stay: the game may still draw it; G3D_BSP_UNLOAD) */
     g_bsp.tex = tex; g_bsp.ntex = m->ntex; g_bsp.world = model;
     /* the lights: "light*" entities, their "light" value (300) the reach in units */
     free(g_bsp.light); g_bsp.light = NULL; g_bsp.nlight = 0;
-    for (int i = 0; i < m->nent; i++) {
+    for (int i = 0; i < m->nent && !g_bsp.lightmap; i++) {     /* (with its baked light, not again) */
         const G3DBspEntity *e = &m->ent[i];
         const char *cl = g3d_bsp_entity_value(e, "classname");
         if (strncmp(cl, "light", 5) || !strcmp(cl, "light_environment")) continue;   /* (the sun of Half-Life: no) */
@@ -968,7 +1322,7 @@ G3DModel *g3d_bsp_load(G3DBsp *b, const char *name, double scale) {
     G3DBspMap *m = load_map(b, name, scale, &f, &owned);
     if (!m) { free(owned); return NULL; }
     BspCtx c = { b, &f };
-    G3DModel *model = install(m, bsp_image, &c, name);
+    G3DModel *model = install(b, m, bsp_image, &c, name);
     free(owned);
     return model;
 }
@@ -991,6 +1345,7 @@ float g3d_bsp_feet(void) { return g_bsp.map ? g_bsp.map->feet : 0.75f; }
 /* everything of the last map out of memory: its models (the game removes their entities before), textures, sky */
 void g3d_bsp_unload(void) {
     g3d_bsp_movers_clear();
+    bsp_anim_free();
     bsp_swim_release();
     for (int k = 0; k < g_bsp.nmmodel; k++) bsp_model_free(g_bsp.mmodel[k]);
     free(g_bsp.mmodel); g_bsp.mmodel = NULL; g_bsp.nmmodel = 0;
@@ -998,6 +1353,8 @@ void g3d_bsp_unload(void) {
     bsp_model_free(g_bsp.liquids); g_bsp.liquids = NULL;
     for (int i = 0; i < g_bsp.ntex; i++) if (g_bsp.tex[i]) g3d_texture_free((G3DTexture *)g_bsp.tex[i]);
     free(g_bsp.tex); g_bsp.tex = NULL; g_bsp.ntex = 0;
+    if (g_bsp.lightmap) g3d_texture_free((G3DTexture *)g_bsp.lightmap);
+    g_bsp.lightmap = NULL;
     if (g_bsp.sky) g3d_texture_free((G3DTexture *)g_bsp.sky);
     g_bsp.sky = NULL;
     free(g_bsp.light); g_bsp.light = NULL; g_bsp.nlight = 0;
@@ -1060,6 +1417,12 @@ typedef struct {
     float sign;                     /* a turning door: which way it opens this time */
     unsigned inside;                /* characters inside (a trigger) */
     float tmn[3], tmx[3];           /* where it is touched (a door: its group's, 60 units round) */
+    /* a train: its path (points, their entities, the distance to each: cum[npt] is its length), going round or not */
+    float (*pt)[3]; int *pe; double *cum; int npt, loop;
+    int next;                       /* the point it reaches next (npt: the first again, a lap) */
+    double spd, resume;             /* its speed now (0: stopped), and that when used again */
+    float T[3], yaw;                /* how it is drawn: offset, and turn (radians, the engine's) */
+    int mesh;                       /* its collision: a mesh (Jolt), or -1 (its box) */
 } BMov;
 static BMov *g_bm; static int g_nbm;
 #define BSP_COUNTERS 4096
@@ -1071,6 +1434,10 @@ static int g_nev;
 static double g_now;
 /* a change of map pending: its map, its landmark, where the character was from it */
 static struct { char map[64], landmark[64]; float off[3]; int has_off, pending; } g_change;
+/* who rides a train with a "globalname" as the map changes (Half-Life's: the same train goes on in the next map) */
+static struct { char global[64]; float loc[3], yaw; double spd; int has; } g_carry;
+static void train_carry_out(int who);
+static int train_carry_in(int id);
 static void change_map(int i, int who) {
     const G3DBspMap *m = g_bsp.map;
     const G3DBspEntity *e = &m->ent[m->mov[i].ent];
@@ -1089,13 +1456,14 @@ static void change_map(int i, int who) {
                 break;
             }
     g_change.pending = 1;
+    train_carry_out(who);
     g3d_log(G3D_LOG_INFO, "bsp: to map %s%s%s\n", g_change.map, g_change.landmark[0] ? " by " : "", g_change.landmark);
 }
 const char *g3d_bsp_next_map(void) { return g_change.pending ? g_change.map : ""; }
 int g3d_bsp_arrive(int id) {
-    int done = 0;
+    int done = train_carry_in(id);
     const G3DBspMap *m = g_bsp.map;
-    if (m && g_change.has_off)
+    if (m && g_change.has_off && !done)
         for (int k = 0; k < m->nent; k++)
             if (!strcmp(g3d_bsp_entity_value(&m->ent[k], "classname"), "info_landmark") &&
                 !strcmp(g3d_bsp_entity_value(&m->ent[k], "targetname"), g_change.landmark)) {
@@ -1173,6 +1541,229 @@ static int chars_in(const float mn[3], const float mx[3], float g, int standing,
     return 0;
 }
 
+
+/* ---- trains ---- */
+#ifdef USE_JOLT
+extern void g3d_jolt_body_place(int id, float x, float y, float z, float yaw);
+#endif
+static void fire(const char *name, int depth);
+static int is_train(int kind) { return kind == G3D_BSP_TRAIN || kind == G3D_BSP_TRACKTRAIN; }
+static int ent_named(const char *n) {
+    if (!n || !n[0]) return -1;
+    for (int k = 0; k < g_bsp.map->nent; k++) if (!strcmp(g3d_bsp_entity_value(&g_bsp.map->ent[k], "targetname"), n)) return k;
+    return -1;
+}
+/* turned a radians round the engine's Y (as a turning door) */
+static void rot_y(double a, const float v[3], float o[3]) {
+    double c = cos(a), sn = sin(a);
+    float x = v[0], z = v[2];
+    o[0] = (float)(x * c + z * sn); o[1] = v[1]; o[2] = (float)(-x * sn + z * c);
+}
+/* its path: the points its "target" leads to, one after the other (round if it comes back to one) */
+static void train_path(int i) {
+    const G3DBspMap *m = g_bsp.map;
+    const G3DBspMover *mv = &m->mov[i];
+    BMov *b = &g_bm[i];
+    const G3DBspEntity *e = &m->ent[mv->ent];
+    double h = mv->kind == G3D_BSP_TRACKTRAIN ? key_num(e, "height", 0) * m->scale : 0.0;
+    int k = ent_named(g3d_bsp_entity_value(e, "target")), cap = 0;
+    while (k >= 0) {
+        for (int q = 0; q < b->npt; q++) if (b->pe[q] == k) { b->loop = b->npt > 1; k = -1; break; }
+        if (k < 0) break;
+        if (b->npt == cap) {
+            cap = cap ? cap * 2 : 16;
+            b->pt = (float (*)[3])realloc(b->pt, (size_t)cap * sizeof(*b->pt));
+            b->pe = (int *)realloc(b->pe, (size_t)cap * sizeof(int));
+        }
+        memcpy(b->pt[b->npt], m->ent[k].pos, sizeof(float) * 3);
+        b->pt[b->npt][1] += (float)h;
+        b->pe[b->npt++] = k;
+        k = ent_named(g3d_bsp_entity_value(&m->ent[k], "target"));
+    }
+    b->cum = (double *)calloc((size_t)b->npt + 1, sizeof(double));
+    for (int q = 1; q <= b->npt; q++) {
+        const float *a = b->pt[q - 1], *c = b->pt[q % b->npt];
+        if (q == b->npt && !b->loop) { b->cum[q] = b->cum[q - 1]; break; }
+        b->cum[q] = b->cum[q - 1] + sqrt((c[0] - a[0]) * (c[0] - a[0]) + (c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2]));
+    }
+    b->len = b->npt ? b->cum[b->npt] : 0.0;
+    b->next = b->npt > 1 ? 1 : 0;
+}
+/* the point of its path at s along it */
+static void train_at(const BMov *b, double s, float o[3]) {
+    if (b->npt < 1) { o[0] = o[1] = o[2] = 0; return; }
+    if (b->npt == 1 || b->len <= 0) { memcpy(o, b->pt[0], sizeof(float) * 3); return; }
+    if (b->loop) { s = fmod(s, b->len); if (s < 0) s += b->len; }
+    else if (s <= 0) { memcpy(o, b->pt[0], sizeof(float) * 3); return; }
+    else if (s >= b->len) { memcpy(o, b->pt[b->npt - 1], sizeof(float) * 3); return; }
+    int k = 0;
+    while (k + 1 < b->npt && b->cum[k + 1] <= s) k++;
+    double l = b->cum[k + 1] - b->cum[k], t = l > 0 ? (s - b->cum[k]) / l : 0.0;
+    const float *a = b->pt[k], *c = b->pt[(k + 1) % b->npt];
+    for (int q = 0; q < 3; q++) o[q] = (float)(a[q] + (c[q] - a[q]) * t);
+}
+/* where it is drawn at s: a func_train, its base on the path; a func_tracktrain, its origin there, facing the way
+   from its back wheels to its front ones (Half-Life's trains are built facing west: +x of the engine) */
+static void train_pose(int i, double s, float T[3], float *yaw) {
+    const G3DBspMover *mv = &g_bsp.map->mov[i];
+    const BMov *b = &g_bm[i];
+    float P[3], R[3];
+    train_at(b, s, P);
+    double a = 0.0;
+    if (mv->kind == G3D_BSP_TRACKTRAIN) {
+        double w = key_num(&g_bsp.map->ent[mv->ent], "wheels", 0) * g_bsp.map->scale * 0.5;
+        if (w < 0.1) w = 0.1;
+        float f[3], r[3];
+        train_at(b, s + w, f); train_at(b, s - w, r);
+        double dx = f[0] - r[0], dz = f[2] - r[2];
+        a = dx * dx + dz * dz > 1e-8 ? atan2(-dz, dx) : *yaw;
+    }
+    rot_y(a, mv->base, R);
+    for (int c = 0; c < 3; c++) T[c] = P[c] - R[c];
+    *yaw = (float)a;
+}
+/* its box where it is now (round its turned corners) */
+static void train_box(int i, float mn[3], float mx[3]) {
+    const G3DBspMover *mv = &g_bsp.map->mov[i];
+    const BMov *b = &g_bm[i];
+    for (int k = 0; k < 8; k++) {
+        float v[3] = { k & 1 ? mv->mx[0] : mv->mn[0], k & 2 ? mv->mx[1] : mv->mn[1], k & 4 ? mv->mx[2] : mv->mn[2] }, o[3];
+        rot_y(b->yaw, v, o);
+        for (int c = 0; c < 3; c++) {
+            o[c] += b->T[c];
+            if (!k || o[c] < mn[c]) mn[c] = o[c];
+            if (!k || o[c] > mx[c]) mx[c] = o[c];
+        }
+    }
+}
+static void train_place(int i) {
+    BMov *b = &g_bm[i];
+    if (b->entity >= 0) {
+        g3d_entity_impl_set_position(b->entity, b->T[0], b->T[1], b->T[2]);
+        g3d_entity_impl_set_rotation(b->entity, 0.0f, b->yaw, 0.0f);
+    }
+#ifdef USE_JOLT
+    if (b->mesh >= 0) g3d_jolt_body_place(b->mesh, b->T[0], b->T[1], b->T[2], b->yaw);
+#endif
+    if (b->box >= 0) { float mn[3], mx[3]; train_box(i, mn, mx); g3d_collider_set_box(b->box, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]); }
+}
+/* a point of the world in the train's own place (as the map draws it), and back */
+static void train_local(const BMov *b, const float w[3], float l[3]) {
+    float d[3] = { w[0] - b->T[0], w[1] - b->T[1], w[2] - b->T[2] };
+    rot_y(-b->yaw, d, l);
+}
+static void train_world(const BMov *b, const float l[3], float w[3]) {
+    rot_y(b->yaw, l, w);
+    for (int c = 0; c < 3; c++) w[c] += b->T[c];
+}
+/* is a character (its feet) in it or on it */
+static int train_rides(int i, const float feet[3], float r) {
+    const G3DBspMover *mv = &g_bsp.map->mov[i];
+    float l[3]; train_local(&g_bm[i], feet, l);
+    return l[0] > mv->mn[0] - r && l[0] < mv->mx[0] + r && l[2] > mv->mn[2] - r && l[2] < mv->mx[2] + r &&
+           l[1] > mv->mn[1] - 0.05f && l[1] < mv->mx[1] + 0.3f;
+}
+#define BSP_RIDERS 32
+static float g_ride_turn[BSP_RIDERS];    /* degrees a train turned each character since g3d_bsp_ride_turn */
+float g3d_bsp_ride_turn(int id) {
+    if (id < 0 || id >= BSP_RIDERS) return 0.0f;
+    float t = g_ride_turn[id]; g_ride_turn[id] = 0.0f;
+    return t;
+}
+static void train_carry_out(int who) {
+    memset(&g_carry, 0, sizeof(g_carry));
+    float f[3], r, h;
+    if (!g_bm || !g3d_char_info(who, &f[0], &f[1], &f[2], &r, &h)) return;
+    for (int i = 0; i < g_nbm; i++) {
+        const G3DBspMover *mv = &g_bsp.map->mov[i];
+        const char *gl = g3d_bsp_entity_value(&g_bsp.map->ent[mv->ent], "globalname");
+        if (!is_train(mv->kind) || !gl[0] || !train_rides(i, f, r)) continue;
+        snprintf(g_carry.global, sizeof(g_carry.global), "%s", gl);
+        train_local(&g_bm[i], f, g_carry.loc);
+        g_carry.yaw = g_bm[i].yaw; g_carry.spd = g_bm[i].spd; g_carry.has = 1;
+        return;
+    }
+}
+/* in the train of the same name of this map, where it was in that of before: 1 if so */
+static int train_carry_in(int id) {
+    int done = 0;
+    for (int i = 0; g_carry.has && g_bm && i < g_nbm; i++) {
+        const G3DBspMover *mv = &g_bsp.map->mov[i];
+        if (!is_train(mv->kind) || strcmp(g3d_bsp_entity_value(&g_bsp.map->ent[mv->ent], "globalname"), g_carry.global)) continue;
+        float w[3]; train_world(&g_bm[i], g_carry.loc, w);
+        g3d_char_set_position(id, w[0], w[1] + 0.02f, w[2]);
+        if (g_carry.spd != 0.0) g_bm[i].spd = g_carry.spd;
+        if (id > 0 && id < BSP_RIDERS) {
+            double d = (g_bm[i].yaw - g_carry.yaw) * 180.0 / 3.14159265358979323846;
+            while (d > 180) d -= 360; while (d < -180) d += 360;
+            g_ride_turn[id] += (float)d;
+        }
+        done = 1;
+        break;
+    }
+    memset(&g_carry, 0, sizeof(g_carry));
+    return done;
+}
+/* used: a stopped train goes, a going one stops */
+static void train_use(int i) {
+    BMov *b = &g_bm[i];
+    const G3DBspMover *mv = &g_bsp.map->mov[i];
+    if (b->spd != 0.0 || b->timer > 0) { b->resume = b->spd != 0.0 ? b->spd : b->resume; b->spd = 0.0; b->timer = 0; }
+    else b->spd = mv->kind == G3D_BSP_TRACKTRAIN || b->resume <= 0 ? mv->speed : b->resume;
+}
+/* it reached point k of its path */
+static void train_reach(int i, int k) {
+    BMov *b = &g_bm[i];
+    const G3DBspMover *mv = &g_bsp.map->mov[i];
+    const G3DBspEntity *pe = &g_bsp.map->ent[b->pe[k]];
+    double sp = key_num(pe, "speed", 0);
+    if (sp > 0 && (mv->kind == G3D_BSP_TRACKTRAIN || g_bsp.map->halflife)) b->spd = sp * g_bsp.map->scale;
+    const char *msg = g3d_bsp_entity_value(pe, "message");        /* Half-Life: what it fires as it goes by */
+    if (g_bsp.map->halflife && msg[0]) fire(msg, 1);
+    int fl = (int)key_num(pe, "spawnflags", 0);
+    if (mv->kind == G3D_BSP_TRACKTRAIN) {
+        if (fl & 8) { b->resume = b->spd; b->spd = 0.0; }          /* DISABLE_TRAIN: it stops there */
+        return;
+    }
+    double w = key_num(pe, "wait", 0);                             /* a func_train waits at its corners */
+    if (w < 0 || (g_bsp.map->halflife && (fl & 1))) { b->resume = b->spd; b->spd = 0.0; }
+    else if (w > 0) b->timer = w;
+}
+static void train_frame(int i, double dt) {
+    BMov *b = &g_bm[i];
+    if (b->npt < 2) return;
+    if (b->timer > 0) { b->timer -= dt; if (b->timer > 0) return; b->timer = 0; }
+    if (b->spd == 0.0) return;
+    double np = b->p + b->spd * dt;
+    while (b->spd != 0.0 && b->timer <= 0 && b->next <= b->npt && np >= b->cum[b->next]) {
+        int at = b->next;
+        if (at == b->npt && !b->loop) { np = b->len; b->spd = 0.0; break; }   /* the end of its path: it stops */
+        train_reach(i, at % b->npt);
+        if (b->spd == 0.0 || b->timer > 0) np = b->cum[at];               /* stops (or waits) right there */
+        if (at == b->npt) { np -= b->len; b->next = 1; }                  /* round again */
+        else b->next = at + 1;
+    }
+    if (!b->loop && b->next >= b->npt && np >= b->len) { np = b->len; b->spd = 0.0; }
+    /* who rides it goes with it */
+    int riding[BSP_RIDERS]; float loc[BSP_RIDERS][3]; int nr = 0;
+    for (int id = 1; id < g3d_char_max() && id < BSP_RIDERS; id++) {
+        float f[3], r, h;
+        if (!g3d_char_info(id, &f[0], &f[1], &f[2], &r, &h) || !train_rides(i, f, r)) continue;
+        riding[nr] = id; train_local(b, f, loc[nr]); nr++;
+    }
+    float oy = b->yaw;
+    b->p = np;
+    train_pose(i, b->p, b->T, &b->yaw);
+    train_place(i);
+    for (int q = 0; q < nr; q++) {
+        float w[3]; train_world(b, loc[q], w);
+        g3d_char_set_position(riding[q], w[0], w[1], w[2]);
+        double d = (b->yaw - oy) * 180.0 / 3.14159265358979323846;
+        while (d > 180) d -= 360; while (d < -180) d += 360;
+        g_ride_turn[riding[q]] += (float)d;
+    }
+}
+
 int g3d_bsp_movers_spawn(int scene) {
     g3d_bsp_movers_clear();
     if (!g_bsp.map || !g3d_scene_impl_get(scene)) return 0;
@@ -1191,7 +1782,7 @@ int g3d_bsp_movers_spawn(int scene) {
         const G3DBspMover *mv = &m->mov[i];
         const G3DBspEntity *e = &m->ent[mv->ent];
         BMov *b = &g_bm[i];
-        b->entity = b->box = -1; b->armed = 1;
+        b->entity = b->box = b->mesh = -1; b->armed = 1;
         b->named = g3d_bsp_entity_value(e, "targetname")[0] != 0;
         b->sign = 1.0f;
         if (mv->kind == G3D_BSP_ROTATE) b->len = fabs(mv->seg[0][0]);
@@ -1201,6 +1792,24 @@ int g3d_bsp_movers_spawn(int scene) {
         if (mv->kind == G3D_BSP_TRIGGER || mv->kind == G3D_BSP_TELEPORT || mv->kind == G3D_BSP_CHANGE) {
             int fl = (int)key_num(e, "spawnflags", 0);
             b->touch = mv->kind == G3D_BSP_TELEPORT || (mv->kind == G3D_BSP_CHANGE ? !(fl & 2) : !(fl & 1));
+            continue;
+        }
+        if (is_train(mv->kind)) {
+            train_path(i);
+            b->mesh = -1; b->len = b->cum ? b->cum[b->npt] : 0.0;
+            if (g_bsp.mmodel && g_bsp.mmodel[i]) {
+                b->entity = g3d_model_spawn(scene, g_bsp.mmodel[i], 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                made++;
+#ifdef USE_JOLT
+                b->mesh = g3d_collider_add_model(g_bsp.mmodel[i], 0.0f, 0.0f, 0.0f, 1.0f);   /* it can be ridden inside */
+#endif
+            }
+            train_pose(i, 0.0, b->T, &b->yaw);
+            if (b->mesh < 0) { float mn[3], mx[3]; train_box(i, mn, mx); b->box = g3d_collider_add_box(mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]); }
+            b->resume = mv->speed;
+            if (mv->kind == G3D_BSP_TRACKTRAIN) b->spd = key_num(e, "startspeed", 0) * m->scale;
+            else b->spd = b->named ? 0.0 : mv->speed;                      /* a func_train with no name goes at once */
+            train_place(i);
             continue;
         }
         if (mv->kind == G3D_BSP_PLAT && b->named) { b->held = 1; b->p = b->len; b->state = 2; }   /* up until used */
@@ -1244,8 +1853,12 @@ int g3d_bsp_movers_spawn(int scene) {
 
 void g3d_bsp_movers_clear(void) {
     for (int i = 0; i < g_nbm; i++) {
-        if (g_bm[i].entity >= 0) g3d_entity_impl_destroy(g_bm[i].entity);
+        if (g_bm[i].entity >= 0) g3d_entity_impl_destroy_tree(g_bm[i].entity, 1);   /* its submeshes too: their model goes */
         if (g_bm[i].box >= 0) g3d_collider_remove_box(g_bm[i].box);
+#ifdef USE_JOLT
+        if (g_bm[i].mesh >= 0) g3d_rigidbody_destroy(g_bm[i].mesh);
+#endif
+        free(g_bm[i].pt); free(g_bm[i].pe); free(g_bm[i].cum);
     }
     free(g_bm); g_bm = NULL; g_nbm = 0;
 }
@@ -1282,6 +1895,7 @@ static void use(int i, int depth) {
     if (mv->kind == G3D_BSP_TRIGGER) { fire_of(mv->ent, depth); return; }
     if (mv->kind == G3D_BSP_TELEPORT) { g_bm[i].used = 1; return; }
     if (mv->kind == G3D_BSP_CHANGE) { change_map(i, 0); return; }
+    if (is_train(mv->kind)) { train_use(i); return; }
     if (mv->kind == G3D_BSP_PLAT) {
         BMov *b = &g_bm[i];
         if (b->held) { b->held = 0; b->state = 3; }             /* down, and from then on a platform */
@@ -1349,6 +1963,7 @@ void g3d_bsp_frame_movers(double seconds) {
     last = seconds;
     if (dt < 0) dt = 0; if (dt > 0.1) dt = 0.1;
     if (g_bsp.map || g_bswim) bsp_swim_frame();
+    if (g_nbanim && g3d_last_map_bsp) bsp_anim_frame(seconds);
     if (!g_bm || !g_bsp.map || !g3d_last_map_bsp) return;
     const G3DBspMap *m = g_bsp.map;
     g_now += dt;
@@ -1380,6 +1995,7 @@ void g3d_bsp_frame_movers(double seconds) {
             }
             continue;
         }
+        if (is_train(mv->kind)) { train_frame(i, dt); continue; }
         /* touched: a door group, a button, a platform stepped on */
         if (mv->kind == G3D_BSP_PLAT) {
             if (!b->held) {
@@ -1623,11 +2239,10 @@ static void brush_polys(MBrush *br) {
         }
         if (w->n < 3) { free(w); continue; }
         br->poly[i] = w;
-        for (int k = 0; k < w->n; k++)
+        for (int k = 0; k < w->n; k++, any = 1)
             for (int c = 0; c < 3; c++) {
                 if (!any || w->p[k][c] < br->mn[c]) br->mn[c] = w->p[k][c];
                 if (!any || w->p[k][c] > br->mx[c]) br->mx[c] = w->p[k][c];
-                any = 1;
             }
     }
 }
@@ -1670,15 +2285,17 @@ static int brush_content(const MRead *r, const MBrush *br) {
     if (texture_kind(n) == G3D_BSP_LIQUID) return MC_LIQUID;
     return MC_SOLID;                                         /* the sky too: it hides what is behind it */
 }
-static int mpart(G3DBspMap *m, int **cap, int *slot, int tex, int kind, int mover) {
-    int s = mover < 0 ? slot[tex] : -1;
-    if (mover >= 0) for (int q = m->npart - 1; q >= 0 && m->part[q].mover == mover; q--) if (m->part[q].tex == tex) { s = q; break; }
+static int mpart(G3DBspMap *m, int **cap, int *slot, int tex, int kind, int mover, float al) {
+    int s = mover < 0 && al == 0.0f ? slot[tex] : -1;
+    if (mover >= 0 || al > 0.0f)
+        for (int q = m->npart - 1; q >= 0 && m->part[q].mover == mover; q--) if (m->part[q].tex == tex && m->part[q].alpha == al) { s = q; break; }
     if (s >= 0) return s;
     s = m->npart++;
-    if (mover < 0) slot[tex] = s;
+    if (mover < 0 && al == 0.0f) slot[tex] = s;
     m->part = (G3DBspPart *)realloc(m->part, (size_t)m->npart * sizeof(G3DBspPart));
     *cap = (int *)realloc(*cap, (size_t)m->npart * sizeof(int));
     m->part[s].tex = tex; m->part[s].kind = kind; m->part[s].v = NULL; m->part[s].n = 0; m->part[s].mover = mover;
+    m->part[s].alpha = al; m->part[s].lm = NULL;
     (*cap)[s] = 0;
     return s;
 }
@@ -1813,9 +2430,9 @@ G3DBspMap *g3d_qmap(const G3DBsp *b, const char *file, double scale) {
             if (any) {
                 m->mov = (G3DBspMover *)realloc(m->mov, (size_t)(m->nmov + 1) * sizeof(G3DBspMover));
                 G3DBspMover *mv = &m->mov[m->nmov];
-                mover_make(mv, &m->ent[ei], kind, q0, q1, sc);
+                mover_make(mv, &m->ent[ei], kind, q0, q1, sc, m->halflife);
                 mv->ent = ei; mv->model = ei; mv->group = m->nmov;
-                for (int i = 0; i < me->nbr && kind == G3D_BSP_ROTATE; i++) {   /* its axis: the origin brush */
+                for (int i = 0; i < me->nbr && (kind == G3D_BSP_ROTATE || kind == G3D_BSP_TRACKTRAIN); i++) {   /* its axis: the origin brush */
                     const MBrush *br = &me->br[i];
                     if (!br->nf || strcmp(r.names[br->f[0].tex], "origin")) continue;
                     double o[3] = { (br->mn[0] + br->mx[0]) * 0.5, (br->mn[1] + br->mx[1]) * 0.5, (br->mn[2] + br->mx[2]) * 0.5 };
@@ -1851,7 +2468,7 @@ G3DBspMap *g3d_qmap(const G3DBsp *b, const char *file, double scale) {
                 (void)cfr;
                 if (!nfr) culled++;
                 for (int q = 0; q < nfr; q++) {
-                    int sp = mpart(m, &cap, slot, f->tex, tk, mover);
+                    int sp = mpart(m, &cap, slot, f->tex, tk, mover, entity_alpha(&m->ent[ei]));
                     memit(m, &cap, sp, fr[q], f, r.tw[f->tex], r.th[f->tex], sc);
                     free(fr[q]); kept++;
                 }
@@ -1903,5 +2520,5 @@ G3DModel *g3d_qmap_load(G3DBsp *b, const char *file, double scale) {
     G3DBspMap *m = g3d_qmap(b, file, scale);
     if (!m) return NULL;
     MapCtx c = { b, m };
-    return install(m, map_image, &c, file);
+    return install(b, m, map_image, &c, file);
 }

@@ -135,6 +135,8 @@ typedef struct {
     /* 0 = opaque. Otherwise the mesh is drawn blended with this opacity, in the transparent pass, and casts no
        shadow: the glass of a .wld map (its entity's own opacity still multiplies it) */
     float blend_alpha;
+    /* 1 = its texture ripples as a Quake liquid's (lava, water, slime, teleports) */
+    int turb;
     /* 1 = its vertices change at run time (a door or a lift of a .wld map): not in the static collision nor in the
        ray tracing structures */
     int wld_dynamic;
@@ -144,6 +146,14 @@ typedef struct {
     int auto_n;
     float *auto_l;
     unsigned int rt_stamp;
+    /* Baked light (a Quake or Half-Life map's lightmaps): lm_uv = vertex_count * 2 coordinates in `lightmap` (a
+       G3DTexture the mesh does not own). Drawn with it in place of the sky's ambient and the sun; the lights of the game
+       still add. NULL = none */
+    float *lm_uv;
+    void *lightmap;
+    float lm_scale;             /* how bright: its texels times this (0 = 1) */
+    rhi_buffer *lm_vb;
+    rhi_geometry *lm_geo;
 } G3DMesh;
 
 typedef struct {
@@ -233,6 +243,8 @@ void g3d_mesh_update_gpu(G3DMesh *mesh);
 /* GPU skinning: geometry of the mesh at rest with bones and weights (attributes 0,1,2,7,8; solo_pos = no normal nor uv,
    for shadows). NULL if the mesh has no skin or it could not be created. */
 rhi_geometry *g3d_mesh_skin_geometry(G3DMesh *m, int solo_pos);
+/* its geometry with its lightmap coordinates (attribute 3), made the first time; NULL if it has none */
+rhi_geometry *g3d_mesh_lm_geometry(G3DMesh *m);
 /* Maximum number of bones the shader deforms (a model with more keeps moving on the CPU) */
 #if defined(__PROSPERO__) || defined(G3D_PS5_SHADERS)
 #define G3D_SKIN_MAX_BONES 60
