@@ -191,6 +191,10 @@ int64_t g3d_load_wad_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wad_map_count_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wad_map_name_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wad_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_build_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_map_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_map_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_convert_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params);
@@ -837,6 +841,10 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WAD_MAP_COUNT", "SS", TYPE_INT, g3d_wad_map_count_bgd),
     FUNC("G3D_WAD_MAP_NAME", "SSI", TYPE_STRING, g3d_wad_map_name_bgd),
     FUNC("G3D_WAD_CONVERT", "SSSS", TYPE_INT, g3d_wad_convert_bgd),
+    FUNC("G3D_LOAD_BUILD", "SS", TYPE_INT, g3d_load_build_bgd),
+    FUNC("G3D_BUILD_MAP_COUNT", "S", TYPE_INT, g3d_build_map_count_bgd),
+    FUNC("G3D_BUILD_MAP_NAME", "SI", TYPE_STRING, g3d_build_map_name_bgd),
+    FUNC("G3D_BUILD_CONVERT", "SSS", TYPE_INT, g3d_build_convert_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),

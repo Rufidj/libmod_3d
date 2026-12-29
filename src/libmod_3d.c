@@ -14,6 +14,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_rhi.h"
 #include "libmod_3d_wad.h"
+#include "libmod_3d_build.h"
 #include "libmod_3d_host.h"     /* BennuGD2 or BennuGD3 (with __BGD3__) */
 #include <SDL.h>
 #include "SDL_gpu.h"
@@ -613,10 +614,22 @@ static G3DWad *g3d_wad_get(const char *iwad, const char *pwad) {
     snprintf(g_wad_key, sizeof(g_wad_key), "%s", g_wad ? key : "");
     return g_wad;
 }
+static G3DBuild *g_build;
+static char g_build_key[1024];
+static G3DBuild *g3d_build_get(const char *data) {
+    if (!data) data = "";
+    if (g_build && !strcmp(data, g_build_key)) return g_build;
+    g3d_build_close(g_build);
+    g_build = g3d_build_open(data);
+    snprintf(g_build_key, sizeof(g_build_key), "%s", g_build ? data : "");
+    return g_build;
+}
 static void *g3d_wad_texture_file(const char *path, int *w, int *h) {
-    if (strncmp(path, "wad:", 4)) return g3d_wld_texture_from_file(path, w, h);
+    int wad = !strncmp(path, "wad:", 4), art = !strncmp(path, "art:", 4);
+    if (!wad && !art) return g3d_wld_texture_from_file(path, w, h);
     int iw, ih;
-    unsigned char *img = g_wad ? g3d_wad_image(g_wad, path, &iw, &ih) : NULL;
+    unsigned char *img = wad ? (g_wad ? g3d_wad_image(g_wad, path, &iw, &ih) : NULL)
+                             : (g_build ? g3d_build_image(g_build, path, &iw, &ih) : NULL);
     if (!img) return NULL;
     G3DTexture *t = g3d_texture_create_from_data(path, (uint32_t)iw, (uint32_t)ih, 4, img);
     free(img);
@@ -664,6 +677,48 @@ int64_t g3d_wad_convert_bgd(INSTANCE *my, int64_t *params) {
     int ok = w && g3d_wad_export(w, mn, 0, dst);
     if (!ok) g3d_load_failed(__func__, mn);
     string_discard(params[0]); string_discard(params[1]); string_discard(params[2]); string_discard(params[3]);
+    return ok;
+}
+/* ---- Build maps (Duke Nukem 3D): see libmod_3d_build.h. data: the GRP, a folder with the game's files, or a .MAP
+   file (its folder holds the graphics). Its graphics are read from it while its map is the loaded one ("art:N") ---- */
+/* G3D_LOAD_BUILD(data, map): a map ("E1L1", or a .MAP file) as a .wld map with layers: the same functions as
+   G3D_LOAD_WLD's work on it. 1 unit = 1/320 m */
+int64_t g3d_load_build_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ensure_init();
+    const char *dt = (const char *)string_get(params[0]), *mn = (const char *)string_get(params[1]);
+    G3DModel *m = NULL;
+    G3DBuild *b = g3d_build_get(dt);
+    G3DWldMap *map = b ? g3d_build_map(b, mn, 0) : NULL;
+    if (map) {
+        g3d_wld_set_file_loader(g3d_wad_texture_file);
+        m = g3d_wld_build(map, g3d_wad_no_fpg, NULL, mn);
+        g3d_wldmap_free(map);
+    }
+    if (!m) g3d_load_failed(__func__, mn);
+    string_discard(params[0]); string_discard(params[1]);
+    return m ? (int64_t)(intptr_t)m : -1;
+}
+/* G3D_BUILD_MAP_COUNT(data): how many maps; G3D_BUILD_MAP_NAME(data, i): the name of map i ("" = none) */
+int64_t g3d_build_map_count_bgd(INSTANCE *my, int64_t *params) {
+    G3DBuild *b = g3d_build_get((const char *)string_get(params[0]));
+    string_discard(params[0]);
+    return g3d_build_map_count(b);
+}
+int64_t g3d_build_map_name_bgd(INSTANCE *my, int64_t *params) {
+    G3DBuild *b = g3d_build_get((const char *)string_get(params[0]));
+    int64_t r = string_new(g3d_build_map_name(b, (int)params[1]));
+    string_use(r);
+    string_discard(params[0]);
+    return r;
+}
+/* G3D_BUILD_CONVERT(data, map, destination): the map saved as a .wld with its graphics as PNG files in the folder
+   <destination without .wld>_tex beside it, to open in the editor; 1 = done */
+int64_t g3d_build_convert_bgd(INSTANCE *my, int64_t *params) {
+    G3DBuild *b = g3d_build_get((const char *)string_get(params[0]));
+    const char *mn = (const char *)string_get(params[1]), *dst = (const char *)string_get(params[2]);
+    int ok = b && g3d_build_export(b, mn, 0, dst);
+    if (!ok) g3d_load_failed(__func__, mn);
+    string_discard(params[0]); string_discard(params[1]); string_discard(params[2]);
     return ok;
 }
 /* G3D_LOAD_WLD(file, fpg, scale): a DIV2 .wld as a static model; scale = world units per map unit (0 = 1/40: a 64-unit DIV character is 1.6 m) */

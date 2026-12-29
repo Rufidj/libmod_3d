@@ -81,6 +81,9 @@ typedef struct {
     int   flags;                /* G3D_WLD_WALL_*; 0 = as in DIV */
     int   btop, bmid, bbot;     /* seen from its back sector: its own graphics (0 = the same as the front; Doom's left side) */
     float btex_x, btex_y;       /* and their offset */
+    float scale_x, scale_y;     /* how many texels of its graphics for each texel of the map (texel metres) across and
+                                   down: 2 = the graphic half the size; 0 = 1 (Build stretches each wall its own way) */
+    float bscale_x, bscale_y;   /* the same for its back graphics; 0 = 1 */
 } G3DWldWall;
 
 /* flags of a wall */

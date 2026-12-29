@@ -42,6 +42,7 @@ typedef struct {
     int a, b; int reg[4]; int nreg; int top, mid, bot; double tex_x, tex_y; int flags;
     int tag; int fr;                                          /* its tag; the sector its graphics face (the wall's front) */
     int btop, bmid, bbot; double btex_x, btex_y;              /* the graphics seen from any other sector (0: the same) */
+    double su, sv, bsu, bsv;                                  /* texels of the graphic per texel of the map (0 = 1) */
     int used;                                                 /* a switch that works once: it was used */
 } WEdge;
 
@@ -358,7 +359,8 @@ static void e_cut(ECut *c, double **xy, int **ids, int *n, int nrings) {
    Geometry buckets: one per texture
    ============================================================================ */
 typedef struct { int code; void *tex; int tw, th; G3DVertex *v; int n, cap; float alpha; } WBucket;
-typedef struct { WBucket *b; int n, cap; g3d_wld_texture_fn fn; void *user; const G3DWldMap *map; int dyn; } WOut;
+typedef struct { WBucket *b; int n, cap; g3d_wld_texture_fn fn; void *user; const G3DWldMap *map; int dyn;
+                 double su, sv; /* the stretch of the wall being drawn (0 = 1): texels of the graphic per texel of the map */ } WOut;
 /* dyn: building the moving parts of a door or a lift (no lights) */
 
 /* ---- the textures of the map (TEXS): image files and animations ---- */
@@ -468,7 +470,9 @@ static void wall_quad(WOut *o, const WMap *m, int code, const WPt *p0, const WPt
     const WPt *p = &pp, *q = &qq;
     WBucket *b = bucket_for(o, code);
     double tx = m->texel, e = m->elev;
-    double len = hypot(q->x - p->x, q->y - p->y) / tx;          /* texels */
+    double su = o->su > 0 ? o->su : 1.0, sv = o->sv > 0 ? o->sv : 1.0;
+    double len = hypot(q->x - p->x, q->y - p->y) / tx * su;     /* texels */
+    tx /= sv;                                                   /* metres per texel down the wall */
     /* seen from the face side, p is on the right: u runs from q to p so the texture is not mirrored */
     float u0 = (float)((tex_x + len) / b->tw), u1 = (float)(tex_x / b->tw);
     float n[3] = { (float)n2[0], 0.0f, (float)n2[1] };
@@ -496,7 +500,7 @@ static void wall_band(WOut *o, const WMap *m, int code, const WPt *p, const WPt 
     double t = d0 / (d0 - d1);                                  /* where they meet, from p */
     WPt c = { p->x + (q->x - p->x) * t, p->y + (q->y - p->y) * t };
     double yc = y0[0] + (y0[1] - y0[0]) * t, vc = vtop[0] + (vtop[1] - vtop[0]) * t;
-    double len = hypot(q->x - p->x, q->y - p->y) / m->texel;
+    double len = hypot(q->x - p->x, q->y - p->y) / m->texel * (o->su > 0 ? o->su : 1.0);
     if (d0 > 0) {                                               /* from p to the crossing */
         double a[2] = { y0[0], yc }, b[2] = { y1[0], yc }, v[2] = { vtop[0], vc };
         wall_quad(o, m, code, p, &c, n2, a, b, v, tex_x + len * (1.0 - t), tex_y, inset);
@@ -511,7 +515,7 @@ static void wall_band(WOut *o, const WMap *m, int code, const WPt *p, const WPt 
 static int pick(int a, int b, int c) { return a ? a : (b ? b : c); }
 
 /* the height of a graphic in metres (for the anchors of Doom) */
-static double tex_hgt(WOut *o, const WMap *m, int code) { return code ? bucket_for(o, code)->th * m->texel : 0.0; }
+static double tex_hgt(WOut *o, const WMap *m, int code) { return code ? bucket_for(o, code)->th * m->texel / (o->sv > 0 ? o->sv : 1.0) : 0.0; }
 
 /* the walls seen from the sector of half-edge h (x) towards the other side (y, -1 = void). Every height is taken at
    both ends of the wall (P = 0, Q = 1): with ramps they differ */
@@ -526,7 +530,8 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset)
     double n2[2] = { -dy / l * m->face_side, dx / l * m->face_side };  /* towards the face of h */
     /* its graphics as seen from x: the back ones if it has them and x is not its front */
     int top = e->top, mid = e->mid, bot = e->bot; double tx = e->tex_x, ty = e->tex_y;
-    if (x != e->fr && (e->btop || e->bmid || e->bbot)) { top = e->btop; mid = e->bmid; bot = e->bbot; tx = e->btex_x; ty = e->btex_y; }
+    o->su = e->su; o->sv = e->sv;
+    if (x != e->fr && (e->btop || e->bmid || e->bbot)) { top = e->btop; mid = e->bmid; bot = e->bbot; tx = e->btex_x; ty = e->btex_y; o->su = e->bsu; o->sv = e->bsv; }
     const WPt *E[2] = { p, q };
     double fx[2], cx[2], fy[2], cy[2], v[2], a[2], b[2];
     for (int k = 0; k < 2; k++) { fx[k] = r_floor(rx, E[k]->x, E[k]->y); cx[k] = r_ceil(rx, E[k]->x, E[k]->y); }
@@ -546,7 +551,7 @@ static void wall_side(WOut *o, const WMap *m, int h, int x, int y, double inset)
         if (e->flags & G3D_WLD_WALL_PANE_ONCE) {                /* Doom: one graphic high, from the lower ceiling (or on the floor) */
             double th = tex_hgt(o, m, mid);
             for (int k = 0; k < 2; k++) {
-                v[k] = ((e->flags & G3D_WLD_WALL_MID_FLOOR) ? a[k] + th : b[k]) + ty * m->texel;
+                v[k] = ((e->flags & G3D_WLD_WALL_MID_FLOOR) ? a[k] + th : b[k]) + ty * m->texel / (o->sv > 0 ? o->sv : 1.0);
                 if (v[k] < b[k]) b[k] = v[k];
                 if (v[k] - th > a[k]) a[k] = v[k] - th;
             }
@@ -609,6 +614,7 @@ static void slab_side(WOut *o, const WMap *m, int h, int x, int y) {
     double out[2] = { dy / l * m->face_side, -dx / l * m->face_side };   /* away from the face of h */
     /* seen from outside the twin half-edge runs q -> p */
     double t[2] = { r_floor(rx, q->x, q->y), r_floor(rx, p->x, p->y) }, u[2] = { t[0] - rx->slab, t[1] - rx->slab };
+    o->su = y < 0 ? e->su : 0; o->sv = y < 0 ? e->sv : 0;
     wall_band(o, m, code, q, p, out, u, t, t, e->tex_x, e->tex_y, 0.0);
 }
 
@@ -705,7 +711,8 @@ static void wld_from_layer(WMap *m, const G3DWldLayer *L, double texel) {
                      e->tex_x = w->tex_x; e->tex_y = w->tex_y; e->flags = w->flags;
                      e->tag = w->tag; e->fr = w->front; e->used = 0;
                      e->btop = w->btop; e->bmid = w->bmid; e->bbot = w->bbot;
-                     e->btex_x = isfinite(w->btex_x) ? w->btex_x : 0; e->btex_y = isfinite(w->btex_y) ? w->btex_y : 0; }
+                     e->btex_x = isfinite(w->btex_x) ? w->btex_x : 0; e->btex_y = isfinite(w->btex_y) ? w->btex_y : 0;
+                     e->su = w->scale_x; e->sv = w->scale_y; e->bsu = w->bscale_x; e->bsv = w->bscale_y; }
         else { e = &m->edge[k];
                e->flags |= w->flags;
                if (!e->top) e->top = w->top;
@@ -1237,6 +1244,7 @@ static void wout_free(WOut *o) { for (int i = 0; i < o->n; i++) free(o->b[i].v);
    layers above do not fight with them. */
 #define WLD_CABIN_INSET 0.02
 static void cabin_walls(WOut *o, const WMap *m, const WMover *mv) {
+    o->su = o->sv = 0;
     const WRegion *rx = &m->reg[mv->region];
     for (int i = 0; i < mv->nhe; i++) {
         int h = mv->he[i * 3], y = mv->he[i * 3 + 2];
@@ -1274,6 +1282,7 @@ static WPt slide_pt(const WMover *mv, double s, double t) {
 static void slide_emit(WOut *o, const WMap *m, const WMover *mv) {
     const WRegion *r = &m->reg[mv->region];
     double s[2][2], t = mv->swid * 0.5;
+    o->su = o->sv = 0;
     int n = slide_leaves(mv, s);
     for (int k = 0; k < n; k++) {
         WPt a = slide_pt(mv, s[k][0], -t), b = slide_pt(mv, s[k][1], -t), c = slide_pt(mv, s[k][1], t), d = slide_pt(mv, s[k][0], t);

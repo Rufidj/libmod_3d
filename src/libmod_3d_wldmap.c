@@ -158,7 +158,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
  *               float move_to, move_speed, move_wait, int32 liquid, float liquid_h, bright, int32 slope,
  *               float slope_dir, floor_to, ceil_to (a ramp)
  *         WALL  list: int32 v0, v1, front, back, top, mid, bot, float tex_x, tex_y, int32 tag, flags, btop, bmid, bbot,
- *               float btex_x, btex_y (the graphics seen from the back)
+ *               float btex_x, btex_y (the graphics seen from the back), scale_x, scale_y, bscale_x, bscale_y
  *         FLAG  list: double x, z, int32 number
  *         OBJS  list: int32 kind, double x, z, float y, yaw, pitch, roll, sx, sy, sz, r, g, b, p0, p1, int32 tag, flags,
  *               char name[32], char path[128], int32 action, target, char text[64] (the objects: G3DWldObject)
@@ -169,7 +169,7 @@ static G3DWldMap *read_div(const unsigned char *b, long size, float scale) {
 #define REC_HEAD 36
 #define REC_VERT 16
 #define REC_SECT 72
-#define REC_WALL 64
+#define REC_WALL 80
 #define REC_TEXS 152
 #define REC_FLAG 20
 #define REC_OBJS 308
@@ -249,6 +249,9 @@ static void rec_wall(void *ctx, const unsigned char *r) {
     w.btex_x = rf32(r + 56); w.btex_y = rf32(r + 60);
     if (!isfinite(w.btex_x) || fabsf(w.btex_x) > 1.0e6f) w.btex_x = 0;
     if (!isfinite(w.btex_y) || fabsf(w.btex_y) > 1.0e6f) w.btex_y = 0;
+    w.scale_x = rf32(r + 64); w.scale_y = rf32(r + 68); w.bscale_x = rf32(r + 72); w.bscale_y = rf32(r + 76);
+    float *sc[4] = { &w.scale_x, &w.scale_y, &w.bscale_x, &w.bscale_y };
+    for (int k = 0; k < 4; k++) if (!isfinite(*sc[k]) || *sc[k] < 0 || *sc[k] > 1000) *sc[k] = 0;
     g3d_wldmap_add_wall((G3DWldLayer *)ctx, &w);
 }
 static void rec_texs(void *ctx, const unsigned char *r) {
@@ -378,6 +381,7 @@ int g3d_wldmap_write(const G3DWldMap *m, unsigned char **out, long *out_size) {
             w_i32(&w, x->top); w_i32(&w, x->mid); w_i32(&w, x->bot); w_f32(&w, x->tex_x); w_f32(&w, x->tex_y); w_i32(&w, x->tag);
             w_i32(&w, x->flags); w_i32(&w, x->btop); w_i32(&w, x->bmid); w_i32(&w, x->bbot);
             w_f32(&w, x->btex_x); w_f32(&w, x->btex_y);
+            w_f32(&w, x->scale_x); w_f32(&w, x->scale_y); w_f32(&w, x->bscale_x); w_f32(&w, x->bscale_y);
         }
         w_end(&w, at);
         at = w_list(&w, "FLAG", l->nflag, REC_FLAG);
