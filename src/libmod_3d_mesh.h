@@ -256,6 +256,10 @@ void g3d_mesh_update_indices_gpu(G3DMesh *mesh);   /* re-upload the EBO (for ter
 /* Build a lower-poly copy of a mesh (vertex clustering). grid = cells along the
    longest axis; smaller = more aggressive. GPU-uploaded. For distance LOD. */
 G3DMesh *g3d_mesh_simplify(const G3DMesh *src, int grid);
+/* Lower-poly copy for FOLIAGE (alpha-cut leaves): keeps a random `keep` fraction of the leaves (connected islands)
+   and grows them to cover the same area, instead of melting them into blobs. NULL if it is not foliage (fewer than 48
+   islands): use g3d_mesh_simplify then. GPU-uploaded. */
+G3DMesh *g3d_mesh_prune(const G3DMesh *src, float keep, unsigned int seed);
 
 /* Return the mesh's cached low-poly LOD, generating it on first use (or the mesh
    itself if it's too small to simplify). For automatic distance LOD of entities. */

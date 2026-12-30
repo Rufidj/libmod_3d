@@ -243,6 +243,7 @@ typedef struct {
     int dirty;              /* mats changed since last all_vbo upload */
     float *visible;         /* temp visible matrices, cap*16 */
     int alpha_cut;          /* 1 = alpha-test discard (foliage); 0 = solid */
+    int cutout_tex;         /* its texture really has holes (>= 5 % of texels under half alpha): leaves, not a barrel */
     /* GPU skinning */
     int skinned;            /* 1 = skin on the GPU using skin_model's bones */
     G3DModel *skin_model;   /* bone matrix source (whole model, shared submeshes) */
@@ -311,6 +312,11 @@ float g3d_instances_get_lod_distance(void) { return g_lod_dist; }
    away; with only a distance both switched at the same place, and small dense meshes were drawn whole at a few
    pixels. G3D_SET_LOD still caps it; a group's own G3D_INSTANCES_SET_LOD replaces it. */
 static float g_lod_screen = 0.0f;
+/* Shadows take the simplified mesh from this distance (0 = as the camera, G3D_SET_LOD or 60 m). A shadow loses the
+   fine detail anyway (texel size, filtering), and the dense meshes of vegetation were most of the shadow pass: in the
+   river scene the near cascade went 2.6 -> 0.3 ms with them simplified. */
+static float g_shadow_lod = 0.0f;
+void g3d_instances_set_shadow_lod(float dist) { g_shadow_lod = dist > 0.0f ? dist : 0.0f; }
 void g3d_instances_set_lod_screen(float fraction) { g_lod_screen = fraction > 0.0f ? fraction : 0.0f; }
 float g3d_instances_get_lod_screen(void) { return g_lod_screen; }
 /* switch distance per unit of world radius: d = r * k */
@@ -399,15 +405,41 @@ static void build_vao_skinned(Group *gr) {
     gr->vao_shadow = inst_geometry(&LAY_SKIN_SHADOW, gr->skin_vbo, gr->all_vbo, m->rhi_ib);
 }
 
+/* Does the texture really cut holes? Only then is the mesh pruned as foliage (alpha_cut is on by default, so it says
+   nothing): a solid with many islands (a scanned rock) would get holes. No CPU pixels = unknown = no. */
+static int tex_has_cutout(const G3DTexture *t) {
+    if (!t || !t->data || t->channels != 4 || !t->width || !t->height) return 0;
+    size_t n = (size_t)t->width * t->height, step = n / 4096 + 1, holes = 0, seen = 0;
+    for (size_t i = 0; i < n; i += step, seen++) if (t->data[i * 4 + 3] < 128) holes++;
+    return seen && holes * 20 >= seen;
+}
+/* Fraction of the leaves pruning keeps for about `tris` triangles: a budget, not a ratio (a 260k-triangle tree and a
+   6k fern both end up cheap). Never more than half, never under `floor_` (the kept leaves grow as 1/keep^0.42: x2.9 at 8 %, x4.4 at 3 %; the camera
+   sees that, the far shadow does not). */
+static float prune_keep(const G3DMesh *m, float tris, float floor_) {
+    float k = tris / (float)(m->index_count / 3 + 1);
+    return k > 0.5f ? 0.5f : (k < floor_ ? floor_ : k);
+}
 /* Auto-generate the group's low-poly LOD: a decimated STATIC copy of the mesh
    (bind pose for skinned groups) + its own VAO. Far instances draw this. */
 static void group_build_lod(Group *gr) {
     if (!gr->mesh || gr->mesh->vertex_count < 24) return;   /* too small to bother */
-    gr->lod_mesh = g3d_mesh_simplify(gr->mesh, 12);
+    /* foliage is thinned (leaves kept whole), solids are clustered */
+    gr->lod_mesh = gr->alpha_cut && gr->cutout_tex && !gr->skinned ? g3d_mesh_prune(gr->mesh, prune_keep(gr->mesh, 4000.0f, 0.08f), 1u) : NULL;
+    int pruned = gr->lod_mesh != NULL;
+    if (!gr->lod_mesh) gr->lod_mesh = g3d_mesh_simplify(gr->mesh, 12);   /* solids, and alpha-cut meshes that are not leaves */
+    if (gr->lod_mesh) g3d_log(G3D_LOG_DEBUG, "instances: LOD %s %u -> %u triangles\n", pruned ? "pruned (foliage)" : "clustered",
+                              gr->mesh->index_count / 3, gr->lod_mesh->index_count / 3);
     if (!gr->lod_mesh) return;
     gr->lod_visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->lod_inst_vbo = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
     gr->lod_vao = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->lod_inst_vbo, gr->lod_mesh->rhi_ib);
+}
+
+/* the coarsest mesh, only for far shadows */
+static G3DMesh *group_shadow_lod_mesh(Group *gr) {
+    G3DMesh *m = gr->alpha_cut && gr->cutout_tex && !gr->skinned ? g3d_mesh_prune(gr->mesh, prune_keep(gr->mesh, 1500.0f, 0.03f), 2u) : NULL;
+    return m ? m : g3d_mesh_simplify(gr->mesh, 5);
 }
 
 /* Frees everything of the group on the GPU (the meshes, which the geometries hang from, are not its own). */
@@ -659,7 +691,7 @@ static void gd_assign(void) {
         }
         if (g->lod_mesh) {
             ms->gd_lod = 1;
-            if (!g->sh_lod) g->sh_lod = g3d_mesh_simplify(g->mesh, 5);
+            if (!g->sh_lod) g->sh_lod = group_shadow_lod_mesh(g);
             if (g->sh_lod && g->sh_lod->index_count < g->lod_mesh->index_count) ms->gd_shlod = 1;
         }
     }
@@ -782,6 +814,7 @@ int g3d_instances_create(void *mesh, void *texture) {
     gr->mesh = (G3DMesh *)mesh;
     G3DTexture *t = (G3DTexture *)texture;
     gr->tex = (t && (intptr_t)t != -1) ? t->gl_handle : 0;   /* -1 = no texture */
+    gr->cutout_tex = tex_has_cutout((t && (intptr_t)t != -1) ? t : NULL);
     gr->cap = 256;
     gr->mats = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
@@ -954,8 +987,21 @@ void g3d_instances_set_wind(int group, float strength) {
         g_inst.g[group].wind = strength;
 }
 void g3d_instances_set_alpha_cut(int group, int enabled) {
-    if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
-        g_inst.g[group].alpha_cut = enabled ? 1 : 0;
+    if (group < 0 || group >= MAX_GROUPS || !g_inst.g[group].active) return;
+    Group *gr = &g_inst.g[group];
+    enabled = enabled ? 1 : 0;
+    if (gr->alpha_cut == enabled) return;
+    gr->alpha_cut = enabled;
+#ifndef VITA
+    /* its simplified meshes depend on it (foliage is pruned, solids clustered): rebuild them */
+    if (!gr->skinned && gr->mesh) {
+        group_free_gpu(gr);
+        if (gr->lod_mesh) { g3d_mesh_free(gr->lod_mesh); gr->lod_mesh = NULL; }
+        free(gr->lod_visible); gr->lod_visible = NULL;
+        build_vao(gr);
+        group_build_lod(gr);
+    }
+#endif
 }
 /* Makes `group` reuse the culling of `src` instead of computing its own.
    Only valid if both have exactly the same transforms, which is the case of the
@@ -996,7 +1042,9 @@ void g3d_instances_destroy(int group) {
     if (!gr->active) return;
 #ifndef VITA
     group_free_gpu(gr);
+    if (gr->lod_mesh) { g3d_mesh_free(gr->lod_mesh); gr->lod_mesh = NULL; }   /* its own (it leaked) */
 #endif
+    free(gr->lod_visible); gr->lod_visible = NULL;
     free(gr->mats);   gr->mats = NULL;
     free(gr->visible); gr->visible = NULL;
     free(gr->cells);      gr->cells = NULL;
@@ -1093,7 +1141,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
     /* In the shadow, far detail is not noticeable: without a LOD set by the game, simple mesh from 60 m. */
     /* Per group (below): that distance or the group's if smaller; and beyond 2.5 times, an even coarser mesh (in the far
        cascade texels measure ~30 cm). */
-    float shlod = g_lod_dist > 0.0f ? g_lod_dist : 60.0f;
+    float shlod = g_shadow_lod > 0.0f ? g_shadow_lod : g_lod_dist > 0.0f ? g_lod_dist : 60.0f;
     const float *L = light_space.m;
     float lsx = sqrtf(L[0]*L[0] + L[4]*L[4] + L[8]*L[8]);
     float lsy = sqrtf(L[1]*L[1] + L[5]*L[5] + L[9]*L[9]);
@@ -1146,7 +1194,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
                 if (gr->lod_mesh) {
                     gr->shf_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
                     gr->vao_shf[c] = inst_geometry(&LAY_MESH, gr->lod_mesh->rhi_vb, gr->shf_vbo[c], gr->lod_mesh->rhi_ib);
-                    if (!gr->sh_lod) gr->sh_lod = g3d_mesh_simplify(gr->mesh, 5);
+                    if (!gr->sh_lod) gr->sh_lod = group_shadow_lod_mesh(gr);
                     if (gr->sh_lod && gr->sh_lod->index_count < gr->lod_mesh->index_count) {
                         gr->shff_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
                         gr->vao_shff[c] = inst_geometry(&LAY_MESH, gr->sh_lod->rhi_vb, gr->shff_vbo[c], gr->sh_lod->rhi_ib);

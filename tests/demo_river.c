@@ -234,8 +234,10 @@ static void scenery(int material) {
         kind_put(&gg[rand() % 3], x, z, urand() * 360, 0.7f + 0.8f * urand(), 0.02f);
         ng++;
     }
-    g3d_instances_set_lod_distance(30);
+    g3d_instances_set_lod_distance(getenv("DEMO_LOD") ? (float)atof(getenv("DEMO_LOD")) : 30.0f);
     /* and by size on screen: a weed drops to its simplified mesh a few metres away, a tree much farther */
+    /* shadows take the simplified (pruned) vegetation from 8 m: the near cascade went 2.6 -> 0.9 ms */
+    g3d_instances_set_shadow_lod(getenv("DEMO_SHLOD") ? (float)atof(getenv("DEMO_SHLOD")) : 8.0f);
     g3d_instances_set_lod_screen(getenv("DEMO_LODSCREEN") ? (float)atof(getenv("DEMO_LODSCREEN")) : 0.1f);
     printf("scenery: %d trees, %d tufts of grass\n", ntree, ng);
 

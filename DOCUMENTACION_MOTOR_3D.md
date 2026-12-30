@@ -445,7 +445,8 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_DLSS_MODEL` | `I`→I | Red de DLSS: 0 = la que elige NVIDIA (transformer en calidad/DLAA), 1 = ligera (CNN, ~la mitad de coste en RTX 20/30), 2 = transformer (más nítida). |
 | `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, escala_de_render, nitidez)` — reescalado espacial (escala < 1 = renderiza a menos y sube). |
 | `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configura FSR por altura de render. |
-| `G3D_SET_LOD` | `F`→I | Distancia base de LOD. |
+| `G3D_SET_LOD` | `F`→I | Distancia base de LOD. La malla simplificada se genera sola: el follaje (textura con recortes y muchas hojas sueltas) se **poda** (se quita una parte de las hojas y las que quedan crecen, así la copa y su sombra siguen moteadas); lo sólido se simplifica agrupando vértices. |
+| `G3D_SET_SHADOW_LOD` | `F`→I | Distancia desde la que las **sombras** usan la malla simplificada (0 = la misma que la cámara). La sombra pierde el detalle fino de todas formas: en vegetación densa es casi todo el coste del mapa de sombras (en el demo del río, 8 m bajó la cascada cercana de 2,6 a 0,9 ms). |
 | `G3D_SET_LOD_SCREEN` | `F`→I | LOD por tamaño en pantalla: cada instancia pasa a su malla simplificada cuando ocupa menos de esa fracción de la altura de la pantalla (0 = apagado; 0.1 va bien). Lo pequeño baja de detalle antes que lo grande. `G3D_SET_LOD` sigue siendo el tope; la distancia propia de un grupo (`G3D_INSTANCES_SET_LOD`) manda sobre esto. También elige el LOD de las sombras. |
 | `G3D_SET_CULLING` | `I`→I | Frustum culling on/off. |
 | `G3D_SET_BACKFACE_CULL` | `I`→I | Descarte de caras traseras on/off. |

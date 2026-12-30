@@ -45,6 +45,8 @@ float g3d_instances_get_lod_distance(void);   /* 0 = off */
 /* LOD by size on screen: the simplified mesh once an instance covers less than `fraction` of the screen height
    (0 = off; ~0.1 is a good start). G3D_SET_LOD still caps it; a group's own distance replaces it. */
 void g3d_instances_set_lod_screen(float fraction);
+/* Shadows use the simplified mesh from this distance on (0 = the same as the camera). */
+void g3d_instances_set_shadow_lod(float dist);
 float g3d_instances_get_lod_screen(void);
 void g3d_instances_set_distance(int group, float dist);
 void g3d_instances_set_lod(int group, float dist);
