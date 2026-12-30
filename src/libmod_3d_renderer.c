@@ -2784,6 +2784,11 @@ void g3d_prof_mark_pub(const char *name) { (void)name; }
 #define G3D_STG(n) do { if (g_stg_frame < 3) { GLenum e_ = glGetError(); printf("G3D: STAGE f%d %s glerr=0x%x\n", g_stg_frame, n, (unsigned)e_); } } while (0)
 #else
 #define G3D_STG_MAX 40
+#ifdef G3D_HAVE_VULKAN
+#define G3D_STG_GPU(n) do { if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_gpu_mark(n); } while (0)
+#else
+#define G3D_STG_GPU(n) do { } while (0)
+#endif
 static const char *g_stg_name[G3D_STG_MAX]; static double g_stg_acc[G3D_STG_MAX]; static int g_stg_n = 0;
 static double g_stg_fr[G3D_STG_MAX];   /* this frame's (G3D_HITCH) */
 static double g_stg_last = 0, g_stg_t0 = 0;
@@ -2795,7 +2800,7 @@ static int g_stg_fin = -1;
     if (g_stg_frame < 4 && g3d_dev_cfg("glerr", 0)) { GLenum e_ = glGetError(); printf("G3D: STAGE f%d %s glerr=0x%x\n", g_stg_frame, n, (unsigned)e_); } \
     double t_ = g_stg_now(); \
     if (idx_ < 0 && g_stg_n < G3D_STG_MAX) { idx_ = g_stg_n++; g_stg_name[idx_] = n; } \
-    if (idx_ >= 0) { g_stg_acc[idx_] += t_ - g_stg_last; g_stg_fr[idx_] += t_ - g_stg_last; } g_stg_last = t_; } while (0)
+    if (idx_ >= 0) { g_stg_acc[idx_] += t_ - g_stg_last; g_stg_fr[idx_] += t_ - g_stg_last; } g_stg_last = t_; G3D_STG_GPU(n); } while (0)
 void g3d_prof_mark_pub(const char *name) {
     int idx = -1;
     for (int i = 0; i < g_stg_n; i++) if (g_stg_name[i] == name) { idx = i; break; }

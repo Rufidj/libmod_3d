@@ -455,9 +455,7 @@ float pcfAtlas(vec2 uv, float depth, float bias) {
     return s / 9.0;
 }
 
-float calculateShadow() {
-    if (uCastShadow == 0) return 0.0;
-
+float mapShadow() {
     // offset a bit along the normal (more in the far one, with bigger texels): no self-shadow bands on slopes under grazing sun
     vec3 sn = normalize(fs_in.normal);
     vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position + sn * 0.06, 1.0);
@@ -474,6 +472,12 @@ float calculateShadow() {
     if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1.9 m with 600 m of depth (SHADOW_FAR_DIST)
     sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // far away: the shadow fades out instead of popping in
     return mix(sN, sF, smoothstep(0.80, 0.96, en));
+}
+
+float calculateShadow() {
+    if (uCastShadow == 0) return 0.0;
+    float m = mapShadow();
+    return m;
 }
 
 float calculateFog() {
@@ -796,12 +800,12 @@ void main() {
     rough = mix(rough, 0.62, snowK); metal = mix(metal, 0.0, snowK);
     vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
 
-    float shadow = calculateShadow();
-    float shadowFactor = 1.0 - (shadow * 0.7);
-
-    // Direct: directional (sun)
+    // Direct: directional (sun). The shadow (with rays, the dearest thing here) only where the sun lights:
+    // facing away from it or with a lightmap, pbrDirect gives 0 whatever it is.
     vec3 Lo = vec3(0.0);
-    if (uHasLightmap == 0) {
+    if (uHasLightmap == 0 && uLightIntensity > 0.0 && dot(N, normalize(-uLightDirection)) > 0.0) {
+        float shadow = calculateShadow();
+        float shadowFactor = 1.0 - (shadow * 0.7);
         vec3 L = normalize(-uLightDirection);
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
         Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
@@ -1091,8 +1095,7 @@ static const char g3d_rt_sombra_despues[] =
 "    while (rayQueryProceedEXT(rq)) {}\n"
 "    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;\n"
 "}\n"
-"float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
-"    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
+"";
 /* before main: the reflection function (needs the sky, lights and clouds already declared) */
 static const char g3d_rt_reflejo[] =
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
@@ -1157,7 +1160,9 @@ static const char g3d_rt_reflejo[] =
 /* variant patches: { anchor, text, mode } (0 = replace the anchor, 1 = insert before, 2 = insert after) */
 typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
 static const g3d_rt_parche g3d_rt_parches[] = {
-    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 0, 0 },
+    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 1, 0 },
+    /* the ray only where the shadow map does not already say "fully in shadow" (the result is their union: the same) */
+    { "    float m = mapShadow();\n", "    if (m < 0.999 && uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n", 2, 0 },
     { "void main() {\n    if (uClipEnable == 1 &&", g3d_rt_reflejo, 1, 1 },
     /* puddles: the sky is not mixed here; its weight is recorded and the real reflection (buildings, karts, lamps, and the
        sky if the ray hits nothing) is added by the screen pass g3d_renderer_rt_refl_pass, one ray per visible pixel */

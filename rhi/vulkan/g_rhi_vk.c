@@ -305,7 +305,7 @@ static void gpu_ts_open(void) {
     vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * f)); dbg_qp_w[f] = 1;
 }
 /* G3D_VK_GPUPASS=1: a timestamp when closing each pass; every 2 s it lists what each one cost (including the preceding barriers) */
-#define PQ 96
+#define PQ 320
 static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print; static char pq_lab[FRAMES][PQ][40];
 static void pq_init(void) {
     if (pq_on >= 0) return;
@@ -322,12 +322,12 @@ static void pq_open(void) {
     int f = V.cur, n = pq_n[f];
     if (n > 1 && pq_print) { uint64_t ts[PQ];
         if (vkGetQueryPoolResults(V.dev, pq_pool, (uint32_t)(PQ * f), (uint32_t)n, sizeof(ts), ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-            fprintf(stderr, "VK-GPUPASS total=%.2fms\n", (double)(ts[n - 1] - ts[0]) * V.props.limits.timestampPeriod / 1e6);
+            fprintf(stderr, "VK-GPUPASS total=%.2fms marks=%d%s\n", (double)(ts[n - 1] - ts[0]) * V.props.limits.timestampPeriod / 1e6, n, n >= PQ ? " (FULL: the rest is not listed)" : "");
             for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) * V.props.limits.timestampPeriod / 1e6; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, pq_lab[f][i]); }
         } pq_print = 0; }
     vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start");
 }
-static void gpu_ts_close(void) { if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
+static void gpu_ts_close(void) { pq_mark("end of the frame (after the last pass)"); if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
 static int dp_ntypes = 2;   /* 3 with ray tracing (set by init_rest: RT is declared further below) */
 static VkDescriptorPool dp_create(void) {
     VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, DP_SAMP }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, DP_IMG }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, DP_AS } };
@@ -1725,6 +1725,7 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     V.fr[V.cur].open = 0; open_cb();          /* the same frame continues in a new command buffer (the fence is already signaled) */
     return 0;
 }
+void rhi_vk_gpu_mark(const char *label) { if (pq_on > 0) pq_mark(label); }
 void rhi_vk_begin_frame(void) {
     if (V.host) {   /* our own image: nothing to acquire and no semaphore to wait for */
         open_cb(); V.fr[V.cur].avail_used = 1; V.scidx = 0;
