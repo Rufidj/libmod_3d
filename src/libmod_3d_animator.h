@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define G3D_ANIMATOR_LAYERS 4
-#define G3D_ANIMATOR_IK     4
+#define G3D_ANIMATOR_IK     8
 
 int   g3d_animator_create(G3DModel *model);              /* -1 if not possible (model without nodes) */
 void  g3d_animator_destroy(int an);
