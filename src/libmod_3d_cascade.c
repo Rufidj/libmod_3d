@@ -155,6 +155,8 @@ static const char *ca_volume_frag =
     "uniform float uWidth;\n"
     "uniform float uDrop;\n"
     "uniform float uThick;\n"
+    "uniform vec3 uHit;\n"        /* whoever stands under the fall: (a, h, b) of the top of the head */
+    "uniform float uHitR;\n"      /* 0 = nobody */
     "uniform float uCaudal;\n"
     "uniform vec3 uColor;\n"
     "uniform vec3 uSunDir;\n"
@@ -179,15 +181,29 @@ static const char *ca_volume_frag =
     "  float tc = t - uTime;\n"                                          /* the same water lower down, later */
     "  float side = noise3(vec3(q.z > 0.0 ? 3.0 : 17.0, tc * 2.2, 5.0));\n"   /* its sides come and go */
     "  half_ *= mix(1.0, 0.55 + 0.95 * side, smoothstep(0.0, 0.3, down));\n"
+    "  float foot = smoothstep(uDrop - 3.5, uDrop, h);\n"               /* at the bottom it bursts and spreads */
+    "  thick *= 1.0 + 0.8 * foot; half_ *= 1.0 + 0.1 * foot;\n"
     "  float across = abs(q.z) / half_;\n"
-    "  float out_ = length(vec2(far / thick, across * across));\n"
+    "  float out_ = length(vec2(far / thick, mix(across * across, across, foot)));\n"
     "  if (out_ > 1.45 || q.x < -0.4) return 0.0;\n"
     "  float n = noise3(vec3(q.z * 1.9, far * 1.5, tc * 3.6));\n"
     "  if (detail > 0) n = n * 0.6 + 0.4 * noise3(vec3(q.z * 4.3 + 9.0, far * 3.5, tc * 12.0));\n"
     "  float ragged = mix(0.25, 1.0, smoothstep(0.0, 0.45, down));\n"    /* whole at the lip, torn below */
     "  float d = 0.68 - out_ * 0.72 + (n - 0.5) * 3.2 * ragged;\n"
-    "  float ends = smoothstep(-0.3, 0.1, h) * (1.0 - 0.6 * smoothstep(0.9, 1.0, down));\n"
-    "  return clamp(d * 2.2, 0.0, 1.0) * ends * clamp(uCaudal, 0.2, 2.0);\n"
+    "  d -= 0.5 * foot * foot;\n"
+    "  float ends = smoothstep(-0.3, 0.1, h) * (1.0 - smoothstep(uDrop - 1.2, uDrop, h + (n - 0.5) * 1.6));\n"
+    "  float dens = clamp(d * 2.2, 0.0, 1.0);\n"
+    /*  round him the water parts: a gap under his head, following the arc, and what he throws aside */
+    "  if (uHitR > 0.0 && h > uHit.y - 0.7) {\n"
+    "    float t_hit = sqrt(2.0 * max(uHit.y, 0.05) / 9.81);\n"
+    "    float from = length(vec2(q.x - uHit.x - uSpeed * (t - t_hit), q.z - uHit.z)) + (n - 0.5) * 0.5;\n"
+    "    float under = h - uHit.y;\n"
+    "    float r = uHitR * (1.0 + 0.15 * clamp(under, 0.0, 3.0));\n"
+    "    dens *= mix(1.0, smoothstep(r * 0.65, r * 1.3, from), smoothstep(-0.25, 0.25, under));\n"
+    "    float thrown = from - r - 0.15;\n"
+    "    dens += exp(-thrown * thrown * 9.0 - under * under * 4.0) * clamp((n - 0.35) * 2.5, 0.0, 1.0);\n"
+    "  }\n"
+    "  return clamp(dens, 0.0, 1.0) * ends * clamp(uCaudal, 0.2, 2.0);\n"
     "}\n"
     "void main() {\n"
     "    vec3 rd = normalize(vWorld - uCamPos);\n"
@@ -200,11 +216,13 @@ static const char *ca_volume_frag =
     "    float leave = min(min(hi.x, hi.y), hi.z);\n"
     /*  only the far side of the box draws: that way it also works from inside */
     "    if (length(vWorld - uCamPos) < leave - 0.05) discard;\n"
+    "    float wall = 1e9;\n"
     "    if (uHasDepth != 0) {\n"
     "        vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;\n"
     "        float z = texture(uDepthTex, uv).r;\n"
     "        vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);\n"
-    "        leave = min(leave, length(w.xyz / w.w - uCamPos));\n"
+    "        wall = length(w.xyz / w.w - uCamPos);\n"
+    "        leave = min(leave, wall);\n"
     "    }\n"
     "    if (leave <= enter) discard;\n"
     "    float step_ = max((leave - enter) / 48.0, 0.06);\n"
@@ -217,7 +235,13 @@ static const char *ca_volume_frag =
     "    for (int i = 0; i < 48; i++) {\n"
     "        if (t >= leave || through < 0.03) break;\n"
     "        vec3 q = o + d * t;\n"
-    "        float dens = water(q, 1);\n"
+    "        float dens = water(q, 1) * clamp((wall - t) / 0.8, 0.0, 1.0);\n"
+    "        if (uHitR > 0.0) {\n"                 /* the water between the eye and him thins: he stays in sight */
+    "            vec3 to = vec3(uHit.x, uHit.y + 0.8, uHit.z) - o;\n"
+    "            float far_ = length(to);\n"
+    "            float on = dot(q - o, to / far_);\n"
+    "            if (on < far_ + 0.3) dens *= mix(0.02, 1.0, smoothstep(1.3, 3.0, length(q - o - to / far_ * on)));\n"
+    "        }\n"
     "        if (dens > 0.01) {\n"
     "            float shade = exp(-(water(q + sun * 0.35, 0) + water(q + sun * 0.9, 0)) * 1.1);\n"
     "            float air = smoothstep(0.02, 0.4, q.y / uDrop);\n"
@@ -346,6 +370,7 @@ typedef struct {
     float thick;                   /* 0 = drawn as sheets; else a body of water this thick (half, m) */
     float box_min[CA_SLICES][3], box_max[CA_SLICES][3];   /* (a, h, b) */
     int n_volume;
+    float hit[3], hit_r;           /* the obstacle, in the world; radius 0 = none */
     float color[3];
     float fall_t;                  /* seconds of fall */
     float launch;                  /* m/s at which it is thrown off the edge; 0 = from the flow */
@@ -429,8 +454,9 @@ static void ca_build(Cascade *c) {
     for (int q = 0; q < CA_SLICES; q++) {             /* the boxes of the volume */
         float h0 = c->drop * (float)(q * q) / (CA_SLICES * CA_SLICES);
         float h1 = c->drop * (float)((q + 1) * (q + 1)) / (CA_SLICES * CA_SLICES);
-        float thick = c->thick * (0.55f + sqrtf(h1 / c->drop)) * 1.35f;
-        float half = c->width * 0.5f * (1.0f + 0.4f * sqrtf(h1 / c->drop)) * 1.75f;
+        int last = h1 > c->drop - 3.5f;                /* the foot spreads */
+        float thick = c->thick * (0.55f + sqrtf(h1 / c->drop)) * (last ? 3.0f : 1.35f);
+        float half = c->width * 0.5f * (1.0f + 0.4f * sqrtf(h1 / c->drop)) * (last ? 2.8f : 2.0f);
         float *lo = c->box_min[q], *hi = c->box_max[q];
         float a0 = v0 * sqrtf(2.0f * h0 / CA_G), a1 = v0 * sqrtf(2.0f * h1 / CA_G);
         float s0 = v0 / sqrtf(2.0f * CA_G * fmaxf(h0, 0.3f));      /* the arc is flat near the lip: wider there */
@@ -484,6 +510,12 @@ void g3d_cascade_set_volume(int id, float thickness) {
     Cascade *c = ca_get(id); if (!c) return;
     c->thick = fminf(fmaxf(thickness, 0.0f), 4.0f);
     c->dirty = 1;
+}
+
+void g3d_cascade_set_obstacle(int id, float x, float y, float z, float radius) {
+    Cascade *c = ca_get(id); if (!c) return;
+    c->hit[0] = x; c->hit[1] = y; c->hit[2] = z;
+    c->hit_r = fmaxf(radius, 0.0f);
 }
 
 void g3d_cascade_set_launch(int id, float speed) {
@@ -554,6 +586,9 @@ static int ca_begin(G3DCamera *camera, int flip_y, CaFrame *F) {
     F->invvp = mat4_inverse(mat4_multiply(F->proj, F->view));
     F->t = (float)g3d_ticks() / 1000.0f;
     F->has_depth = g3d_renderer_scene_depth_texture() != 0;
+    /* a body of water marches its own rays: it needs this frame's depth to stop at the ground */
+    for (int i = 0; i < G3D_MAX_CASCADES; i++)
+        if (CA.c[i].active && CA.c[i].thick > 0.0f) { F->has_depth = g3d_renderer_fresh_scene_depth(); break; }
     memset(F->sd, 0, sizeof F->sd); memset(F->sc, 0, sizeof F->sc); memset(F->amb, 0, sizeof F->amb);
     g3d_sky_get_sun(F->sd, F->sc);
     g3d_sky_get_ambient(F->amb);
@@ -608,6 +643,12 @@ static void ca_draw_volumes(G3DCamera *camera, const CaFrame *F) {
         g3d_shader_set_float(CA.volume, "uWidth", c->width);
         g3d_shader_set_float(CA.volume, "uDrop", c->drop);
         g3d_shader_set_float(CA.volume, "uThick", c->thick);
+        {
+            float ox = dl > 1e-4f ? c->dx / dl : 0.0f, oz = dl > 1e-4f ? c->dz / dl : 1.0f;
+            float rx = c->hit[0] - c->x, rz = c->hit[2] - c->z;
+            g3d_shader_set_vec3(CA.volume, "uHit", vec3_make(rx * ox + rz * oz, c->y - c->hit[1], -rx * oz + rz * ox));
+            g3d_shader_set_float(CA.volume, "uHitR", c->hit_r);
+        }
         g3d_shader_set_float(CA.volume, "uCaudal", c->caudal);
         g3d_shader_set_vec3(CA.volume, "uColor", vec3_make(c->color[0], c->color[1], c->color[2]));
         /* the pieces farthest from the eye first */
@@ -727,6 +768,7 @@ int  g3d_cascade_add(float x, float y, float z, float dx, float dz, float w, flo
 void g3d_cascade_set_style(int id, float a, float b, float c) { (void)id; (void)a; (void)b; (void)c; }
 void g3d_cascade_set_launch(int id, float s) { (void)id; (void)s; }
 void g3d_cascade_set_volume(int id, float t) { (void)id; (void)t; }
+void g3d_cascade_set_obstacle(int id, float x, float y, float z, float r) { (void)id; (void)x; (void)y; (void)z; (void)r; }
 void g3d_cascade_set_color(int id, float r, float g, float b) { (void)id; (void)r; (void)g; (void)b; }
 void g3d_cascade_remove(int id) { (void)id; }
 void g3d_cascade_clear(void) {}
