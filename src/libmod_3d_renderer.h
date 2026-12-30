@@ -305,6 +305,10 @@ void g3d_renderer_draw_frustum(G3DCamera *camera, Vec3 color);
 /* Host flag: if it is 1 when drawing, the engine clears the screen and sets it to 0. */
 void g3d_renderer_set_deferred_clear_flag(int *flag);
 
+/* Debug lines, drawn over the scene until cleared (colour 0..255). */
+int  g3d_debug_line(float x0, float y0, float z0, float x1, float y1, float z1, int r, int g, int b);
+void g3d_debug_clear(void);
+
 #ifdef __cplusplus
 }
 #endif
