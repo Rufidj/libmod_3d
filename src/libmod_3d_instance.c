@@ -77,6 +77,11 @@ static const char *inst_frag =
     "uniform int uHasShadow;\n"
     "uniform int uAlphaCut;\n"       /* 1 = alpha-test (foliage); 0 = solid (creatures) */
     "uniform float uSnow;\n"         /* settled snow (G3D_WEATHER_SNOW), only on those without a skeleton */
+    "uniform vec3  uCamPos;\n"
+    "uniform int   uFogEnabled;\n"   /* the same distance fog as the rest of the scene */
+    "uniform vec3  uFogColor;\n"
+    "uniform float uFogStart;\n"
+    "uniform float uFogEnd;\n"
     "out vec4 FragColor;\n"
     "float pcfA(vec2 uv, float cur, float bias) {\n"
     "    float sh = 0.0;\n"
@@ -108,9 +113,27 @@ static const char *inst_frag =
     "    if (uSnow > 0.001) { float up = smoothstep(0.25, 0.85, normalize(vN).y);\n"
     "        float n = fract(sin(dot(floor(vWP.xz * 1.7), vec2(12.9898, 78.233))) * 43758.5453);\n"
     "        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), up * clamp(uSnow * 1.3 - n * 0.35, 0.0, 1.0)); }\n"
-    "    float d = max(dot(normalize(vN), normalize(-uLightDir)), 0.0);\n"
+    /* Both faces lit: a leaf, a blade of grass or a fern frond is a sheet seen from either side, and with the normal
+       of the other face it came out black whenever it turned its back to the sun. */
+    "    vec3 n = normalize(vN);\n"
+    "    if (!gl_FrontFacing) n = -n;\n"
+    "    vec3 L = normalize(-uLightDir);\n"
+    "    float d = max(dot(n, L), 0.0);\n"
     "    float sh = shadowAt();\n"
-    "    vec3 col = albedo * (uAmbient + uLightColor * d * (1.0 - sh * 0.7));\n"
+    "    float lit = 1.0 - sh * 0.7;\n"
+    "    vec3 col = albedo * (uAmbient * (0.8 + 0.2 * n.y) + uLightColor * d * lit);\n"
+    /* Foliage is thin: the sun also comes THROUGH it -- the glow of leaves seen against the light, warmer and more
+       saturated than the lit face. Only for the alpha-cut kinds (plants), not rocks or creatures. */
+    "    if (uAlphaCut == 1) {\n"
+    "        vec3 V = normalize(uCamPos - vWP);\n"
+    "        float back = max(dot(-n, L), 0.0);\n"
+    "        float toward = pow(max(dot(-V, L), 0.0), 4.0);\n"
+    "        col += albedo * albedo * 2.2 * uLightColor * (0.25 * back + 0.9 * toward) * lit;\n"
+    "    }\n"
+    "    if (uFogEnabled != 0) {\n"
+    "        float t = clamp((distance(uCamPos, vWP) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "        col = mix(col, uFogColor, t);\n"
+    "    }\n"
     "    FragColor = vec4(col, 1.0);\n"
     "}\n";
 
@@ -1254,6 +1277,13 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         float amb[3] = { 0.40f, 0.42f, 0.45f };
         g3d_sky_get_ambient(amb);
         g3d_shader_set_vec3(sp, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
+        {   int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
+            g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+            g3d_shader_set_int(sp, "uFogEnabled", fen);
+            g3d_shader_set_vec3(sp, "uFogColor", fcol);
+            g3d_shader_set_float(sp, "uFogStart", fst);
+            g3d_shader_set_float(sp, "uFogEnd", fnd);
+            g3d_shader_set_vec3(sp, "uCamPos", camera->position); }
         if (shadows) {
             g3d_shader_set_int(sp, "uShadowMap", 1);
             g3d_shader_set_mat4(sp, "uLightSpace", lspace);

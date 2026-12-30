@@ -129,6 +129,7 @@ static struct {
     float foam_last_t;
     float foam_decay;
     float foam_max_cover;    /* cap: the water tint is never fully hidden */
+    float river_foam;        /* white water born from the flow of inland water (0 = none) */
     float inland_waves;      /* waves of lakes/pools/rivers relative to the sea's (0..1) */
     float hull[4][6];        /* boats: x, z, heading x, z, half length, half beam (length 0 = none) */
 } R = {
@@ -145,7 +146,7 @@ static struct {
     .scatter = { 0.06f, 0.20f, 0.24f },
     .rough = 0.06f, .opacity = 1.0f, .foam = 0.55f, .refract = 1.0f,
     .sea_extent = 4.0f,
-    .foam_decay = 0.22f, .foam_max_cover = 0.78f,
+    .foam_decay = 0.22f, .foam_max_cover = 0.78f, .river_foam = 1.0f,
     .inland_waves = 0.12f,
     /* One in one: a slope of 1 is 45 degrees, well past what a river bed does
        and short of nothing but a real ledge. A fixed DROP would not do -- 0.3
@@ -694,6 +695,7 @@ static void wr_foam_update(float t) {
     g3d_shader_set_int(sh, "uN", S);
     g3d_shader_set_float(sh, "uDt", dt);
     g3d_shader_set_float(sh, "uDecay", R.foam_decay);
+    g3d_shader_set_float(sh, "uRiverFoam", R.river_foam);
     g3d_shader_set_float(sh, "uTime", t);
     g3d_shader_set_float(sh, "uSurfAmount", R.surf_amount);
     g3d_shader_set_float(sh, "uSurfFreq", R.surf_freq);
@@ -1449,6 +1451,8 @@ void g3d_water_render_set_inland(float waves) {
     R.inland_waves = waves < 0.0f ? 0.0f : (waves > 1.0f ? 1.0f : waves);
 }
 
+void g3d_water_render_set_river_foam(float amount) { R.river_foam = amount < 0.0f ? 0.0f : amount; }
+
 void g3d_water_render_set_caustics(float strength) {
     R.caustics = strength < 0.0f ? 0.0f : strength;
 }
@@ -1503,6 +1507,7 @@ void g3d_water_render_set_falls(float s, float d, float f, float m) {
 }
 void g3d_water_render_force_tessellation(int m) { (void)m; }
 void g3d_water_render_set_inland(float w) { (void)w; }
+void g3d_water_render_set_river_foam(float a) { (void)a; }
 void g3d_water_render_set_sea_extent(float m) { (void)m; }
 void g3d_water_render_shutdown(void) {}
 

@@ -49,6 +49,10 @@ void g3d_water_render_set_detail(float foam, float refraction);
    `foam`/`mist` the look at the foot. `slope` huge turns the whole thing off. */
 void g3d_water_render_set_falls(float slope, float drop, float foam, float mist);
 
+/* White water of rivers and streams: foam born where the current is fast and shallow, piles up against rocks, shears
+   round them or runs down a steep stretch, then carried downstream by the flow. 1 = default, 0 = none. */
+void g3d_water_render_set_river_foam(float amount);
+
 /* Caustics: the net of light the surface casts on everything beneath it.
    0 disables the pass entirely; 1 is the default strength. */
 void g3d_water_render_set_caustics(float strength);
