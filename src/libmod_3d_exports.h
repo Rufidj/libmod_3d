@@ -627,6 +627,7 @@ int64_t g3d_replay_get_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_replay_get_step_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_set_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_set_volume_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cascade_set_obstacle_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_remove_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cascade_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_flow_add_river_bgd(INSTANCE *my, int64_t *params);
@@ -1445,6 +1446,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_REPLAY_GET", "IF", TYPE_FLOAT, g3d_replay_get_bgd),   /* valor interpolado */
     FUNC("G3D_REPLAY_GET_STEP", "IF", TYPE_FLOAT, g3d_replay_get_step_bgd),   /* value without interpolation */
     FUNC("G3D_CASCADE_SET_COLOR", "IFFF", TYPE_INT, g3d_cascade_set_color_bgd),
+    FUNC("G3D_CASCADE_SET_OBSTACLE", "IFFFF", TYPE_INT, g3d_cascade_set_obstacle_bgd),
     FUNC("G3D_CASCADE_SET_VOLUME", "IF", TYPE_INT, g3d_cascade_set_volume_bgd),   /* half thickness; 0 = sheets */
     FUNC("G3D_CASCADE_REMOVE", "I", TYPE_INT, g3d_cascade_remove_bgd),
     FUNC("G3D_CASCADE_CLEAR", "", TYPE_INT, g3d_cascade_clear_bgd),

@@ -2386,6 +2386,12 @@ int64_t g3d_cascade_set_launch_bgd(INSTANCE *my, int64_t *params) {
     g3d_cascade_set_launch((int)params[0], *(float *)&params[1]);
     return 1;
 }
+int64_t g3d_cascade_set_obstacle_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cascade_set_obstacle((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3],
+                             *(float *)&params[4]);
+    return 1;
+}
+
 int64_t g3d_cascade_set_volume_bgd(INSTANCE *my, int64_t *params) {
     g3d_cascade_set_volume((int)params[0], *(float *)&params[1]);
     return 1;
