@@ -323,13 +323,13 @@ Mat4 mat4_scale(float x, float y, float z) {
 }
 
 Mat4 mat4_trs(Vec3 translation, Quat rotation, Vec3 scale) {
-    /* Combine Translation, Rotation, Scale: T * R * S */
-    Mat4 t = mat4_translate(translation.x, translation.y, translation.z);
+    /* T * R * S written out: the rotation columns scaled, then the translation (what the two full products gave, without
+       their 128 multiplications by zero and one: it runs for every moving entity every frame) */
     Mat4 r = mat4_from_quat(rotation);
-    Mat4 s = mat4_scale(scale.x, scale.y, scale.z);
-
-    Mat4 rs = mat4_multiply(r, s);
-    return mat4_multiply(t, rs);
+    const float sc[3] = { scale.x, scale.y, scale.z };
+    for (int c = 0; c < 3; c++) for (int k = 0; k < 3; k++) r.m[c * 4 + k] *= sc[c];
+    r.m[12] = translation.x; r.m[13] = translation.y; r.m[14] = translation.z; r.m[15] = 1.0f;
+    return r;
 }
 
 Vec3 mat4_get_scale(Mat4 m) {

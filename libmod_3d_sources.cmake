@@ -25,6 +25,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_renderer.c
     src/libmod_3d_scene.c
     src/libmod_3d_entity.c
+    src/libmod_3d_jobs.c
     src/libmod_3d_material.c
     src/libmod_3d_light.c
     src/libmod_3d_primitives.c

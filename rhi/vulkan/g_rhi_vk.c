@@ -147,6 +147,9 @@ struct rhi_program {
     /* name table with a list per bucket: nh = first name of each bucket, nnext = the one after each name (-1 = none).
        Names are numbered uniforms first, then samplers. */
     int16_t *nh, *nnext; uint32_t nhmask;
+    /* names already asked for, by the address of the string (most are literals): the hash and the list are skipped. The
+       text is compared too, because a name built in a buffer reuses the address with other text. */
+    struct { const char *ptr; int e, idx; char nm[32]; } nc[256];
     int sunit[MAX_SAMP][8];                                         /* texture unit per sampler [binding][index] */
     VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES][UBO_CH];
     uint32_t in_mask;   /* vertex shader input locations (read from the SPIR-V) */
@@ -293,7 +296,12 @@ static uint16_t f2h(float f) {
    rhi_vk_begin_frame (IBL, maps...), and those commands are recorded in the same buffer. */
 /* debug counters (G3D_VK_FPS=1) */
 static int vk_trace(void) { static int t = -1; if (t < 0) t = getenv("G3D_VK_TRACE") != NULL; return t; }
-static double dbg_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+static int dbg_t_on = -1;   /* the clocks only with G3D_VK_FPS: four clock reads per draw were a visible part of the CPU of a frame with thousands */
+static double dbg_now(void) {
+    if (dbg_t_on < 0) dbg_t_on = getenv("G3D_VK_FPS") != NULL;
+    if (!dbg_t_on) return 0.0;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
 static double dbg_ms_wait, dbg_ms_pipe, dbg_ms_draw, dbg_ms_acq, dbg_ms_sub, dbg_ms_gpu; static int dbg_passes, dbg_barriers, dbg_gpu_n; static int dbg_draws, dbg_pipes_new, dbg_alloc, dbg_alloc_stage, dbg_upd_dev, dbg_respec;
 static VkCommandBuffer cmd(void) { return V.fr[V.cur].cb; }
 /* GPU time per frame (only with G3D_VK_FPS): timestamp when opening the command buffer and when presenting */
@@ -816,7 +824,17 @@ static char *read_file(const char *path, size_t *n) {
 }
 static uint32_t name_hash(const char *s, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= (uint8_t)s[i]; h *= 16777619u; } return h; }
 /* name (may carry [i]) -> hash table entry; *idx = array index */
+static int name_lookup_(const rhi_program *p, const char *name, int *idx);
 static int name_lookup(const rhi_program *p, const char *name, int *idx) {
+    rhi_program *w = (rhi_program *)p;
+    unsigned slot = (unsigned)(((uintptr_t)name * 0x9E3779B1u) >> 24) & 255u;
+    if (w->nc[slot].ptr == name && !strcmp(w->nc[slot].nm, name)) { *idx = w->nc[slot].idx; return w->nc[slot].e; }
+    int e = name_lookup_(p, name, idx);
+    size_t l = strlen(name);
+    if (l < sizeof w->nc[0].nm) { w->nc[slot].ptr = name; w->nc[slot].e = e; w->nc[slot].idx = *idx; memcpy(w->nc[slot].nm, name, l + 1); }
+    return e;
+}
+static int name_lookup_(const rhi_program *p, const char *name, int *idx) {
     size_t n = 0; while (name[n] && name[n] != '[') n++;
     *idx = name[n] == '[' ? atoi(name + n + 1) : 0;
     if (!p->nh) return -1;
@@ -1198,7 +1216,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     open_cb();
     rhi_program *p = V.prog; rhi_target *t = cur_target();
     /* 1. textures in the right layout (may close the pass) */
-    rhi_texture *tx[MAX_SAMP][8]; memset(tx, 0, sizeof(tx));
+    rhi_texture *tx[MAX_SAMP][8];   /* only the [binding][index] of the program's samplers are written and read (no 2 KB memset per draw) */
     for (int i = 0; i < p->ns; i++) {
         int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {

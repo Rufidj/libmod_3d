@@ -3,6 +3,8 @@
    Usage: bench_instances gl|vk [trees=100000] [frames=300] [capture.ppm]
    BENCH_MODEL=file.glb uses a real tree (every piece a group with its texture and alpha cut, all sharing the culling of the
    first, as games do); without it, a two-piece synthetic tree.
+   BENCH_ENTITIES=N adds N scene entities (a box root with three box children each, like small vehicles): the CPU load
+   of the entity passes (world matrices, culling, shadows), to measure the job system (G3D_JOBS=0 serial).
    G3D_INST_GPU=0 forces the CPU culling path (to compare). Vulkan needs G3D_SPV_DIR + G3D_GLSL2SPV. */
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
@@ -105,8 +107,28 @@ int main(int argc, char **argv) {
     }
     for (int k = 0; k < ng; k++) { g3d_instances_set_distance(grp[k], 900); g3d_instances_set_wind(grp[k], 0.3f); }
     g3d_instances_set_lod_distance(60);
+    if (getenv("BENCH_ENTITIES")) {   /* N "vehicles": a box root and three box children, scattered over the same area */
+        int ne = atoi(getenv("BENCH_ENTITIES")), mat = g3d_material_impl_create();
+        g3d_material_impl_set_color(mat, 0.8f, 0.3f, 0.2f, 1);
+        G3DMesh *box = g3d_primitive_create_cube(); g3d_mesh_upload_gpu(box);
+        for (int i = 0; i < ne; i++) {
+            float x = ((float)rand() / RAND_MAX - 0.5f) * area, z = ((float)rand() / RAND_MAX - 0.5f) * area;
+            int r = g3d_entity_impl_spawn(sc, 0, x, 0.6f, z);
+            G3DEntity *en = g3d_entity_impl_get(r); if (!en) break; en->mesh = box; en->model_id = 0;
+            g3d_entity_impl_set_scale(r, 2.0f, 0.8f, 4.0f); g3d_entity_impl_set_rotation(r, 0, (float)rand() / RAND_MAX * 360.0f, 0);
+            g3d_entity_impl_set_material(r, mat);
+            for (int k = 0; k < 3; k++) {
+                int c = g3d_entity_impl_spawn(sc, 0, 0, 0, 0);
+                G3DEntity *ce = g3d_entity_impl_get(c); if (!ce) break; ce->mesh = box; ce->model_id = 0;
+                g3d_entity_impl_set_parent(c, r);
+                g3d_entity_impl_set_position(c, k == 2 ? 0.0f : (k ? 0.3f : -0.3f), 0.8f, k == 2 ? -0.3f : 0.2f);
+                g3d_entity_impl_set_scale(c, 0.3f, 0.5f, 0.2f); g3d_entity_impl_set_material(c, mat);
+            }
+        }
+        fprintf(stderr, "%d entities\n", ne * 4);
+    }
     g3d_renderer_set_shadows(getenv("NOSHADOW") ? 0 : 1);
-    double cpu = 0, wall = 0, t_last = now_ms(); int counted = 0;
+    double cpu = 0, wall = 0, t_last = now_ms(); int counted = 0; unsigned int last_dc = 0, last_tc = 0;
     for (int f = 0; f < frames; f++) {
         float t = (float)f / (float)frames;
         cam->position = vec3_make(-0.3f * area + t * 0.6f * area * 0.5f, 30.0f, 0.0f);
@@ -114,8 +136,11 @@ int main(int argc, char **argv) {
         if (vk && out && f == frames - 1) setenv("G3D_VK_SHOT", out, 1);   /* the backend captures every frame while it is set */
         if (vk) rhi_vk_begin_frame();
         double c0 = now_ms();
-        g3d_renderer_render(); g3d_renderer_end_frame();
+        g3d_renderer_render();
+        unsigned int dc = g3d_renderer_get_draw_calls(), tc = g3d_renderer_get_triangle_count();
+        g3d_renderer_end_frame();
         double c1 = now_ms();
+        if (f == frames - 1) { last_dc = dc; last_tc = tc; }
         if (vk) rhi_vk_present();
         else {
             if (out && f == frames - 1) { glBindFramebuffer(GL_FRAMEBUFFER, 0); unsigned char *px = malloc(W * H * 4); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
@@ -131,6 +156,6 @@ int main(int argc, char **argv) {
     const char *e = getenv("G3D_INST_GPU");
     printf("%s %s trees=%d frames=%d: render CPU %.2f ms, frame %.2f ms (%.0f fps), last frame %u draws %u tris\n",
            rhi_backend_name(), e && *e == '0' ? "cpu-cull" : "gpu-cull", trees, counted, cpu / counted, wall / counted, 1000.0 * counted / wall,
-           g3d_renderer_get_draw_calls(), g3d_renderer_get_triangle_count());
+           last_dc, last_tc);
     return 0;
 }

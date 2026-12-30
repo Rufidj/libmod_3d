@@ -20,6 +20,7 @@ static void fog_apply_sky(void);
 static int g_renderer_phong_rt;   /* phong_shader with ray tracing (libmod_3d_rt.c): 1 = shadows, 2 = and reflections */
 static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shadow map */
 #include "libmod_3d_renderer.h"
+#include "libmod_3d_jobs.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
@@ -838,12 +839,17 @@ uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_wi
 /* Does the volume of the mesh (sphere enclosing its box) touch the cascade window? lsm is orthographic.
    On every platform: without this, on PC each cascade drew ALL the entities (a 6 km chunked scenery and the traffic:
    7-8 ms of shadow pass). */
-static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) {
-    Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
-    Vec3 c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
-    Vec3 k = mat4_transform_point(world, hi);
-    Vec3 d = vec3_sub(k, c);
-    float r = sqrtf(vec3_dot(d, d)) / extent;
+static int shadow_caster_inside(Mat4 lsm, Mat4 world, const G3DEntity *e, G3DMesh *m, float extent) {
+    Vec3 c; float r;
+    if (e->box_stamp && e->box_stamp == g3d_entity_world_stamp) {   /* prepared this frame */
+        c = vec3_make(e->wsph[0], e->wsph[1], e->wsph[2]); r = e->wsph[3] / extent;
+    } else {
+        Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
+        c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
+        Vec3 k = mat4_transform_point(world, hi);
+        Vec3 d = vec3_sub(k, c);
+        r = sqrtf(vec3_dot(d, d)) / extent;
+    }
 #ifdef __vita__
     if (r * extent > 25.0f) return 0;      /* huge chunks (ground, track, hills): they receive shadows but do not cast them */
 #endif
@@ -914,7 +920,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
 #endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
-        if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* outside the shadow window: not even submitted */
+        if (!shadow_caster_inside(lsm, world, e, m, extent)) continue;      /* outside the shadow window: not even submitted */
         G3DModel *smo = skin_gpu_model(m);
         rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
         if (sg) {   /* skinned on the GPU: its shader, then back to the normal one */
@@ -1101,11 +1107,16 @@ void g3d_renderer_spot_shadow_pass(void) {
             }
             {   /* out of the light's range it cannot cast a shadow: not even submitted (before only on PS5; on PC each spotlight
                    drew the whole scene again, several ms per spotlight) */
-                Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
-                Vec3 mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
-                Vec3 mk = mat4_transform_point(world, hi);
-                Vec3 md = vec3_sub(mk, mc), ml = vec3_sub(mc, eye);
-                float mr = sqrtf(vec3_dot(md, md)), dist = sqrtf(vec3_dot(ml, ml));
+                Vec3 mc; float mr;
+                if (e->box_stamp && e->box_stamp == g3d_entity_world_stamp) { mc = vec3_make(e->wsph[0], e->wsph[1], e->wsph[2]); mr = e->wsph[3]; }
+                else {
+                    Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
+                    mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
+                    Vec3 mk = mat4_transform_point(world, hi), md = vec3_sub(mk, mc);
+                    mr = sqrtf(vec3_dot(md, md));
+                }
+                Vec3 ml = vec3_sub(mc, eye);
+                float dist = sqrtf(vec3_dot(ml, ml));
                 if (dist - mr > range) continue;
                 /* and outside the light's view volume either: it cannot write anything into its map (what is behind or to the
                    sides of some headlights is half the scene) */
@@ -2571,8 +2582,49 @@ void g3d_renderer_reflection_pass_plane(float px, float py, float pz,
 static float g_detail_cull_px = 0.0f;
 void g3d_renderer_set_detail_cull(float px) { g_detail_cull_px = px > 0.0f ? px : 0.0f; }
 
+/* ---- camera culling on the job threads (see g3d_renderer_render): frustum and size on screen of every prepared box,
+   for the camera of the frame. draw_scene_entities reads the answer while that camera and its planes are the same. ---- */
+static struct { G3DCamera *cam; float planes[6][4]; Vec3 pos; float fov, detail; int *ids; } g_pc;
+static int detail_culled(G3DCamera *camera, Vec3 wmin, Vec3 wmax) {
+    if (!(g_detail_cull_px > 0.0f && camera->fov > 1.0f)) return 0;
+    float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
+    float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
+    float cx = 0.5f * (wmin.x + wmax.x) - camera->position.x, cy = 0.5f * (wmin.y + wmax.y) - camera->position.y,
+          cz = 0.5f * (wmin.z + wmax.z) - camera->position.z;
+    float d = sqrtf(cx*cx + cy*cy + cz*cz) - r;
+    return d > 1.0f && r * 540.0f < g_detail_cull_px * d * tanf(camera->fov * 0.5f * 0.01745329f);
+}
+static void prep_cull(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        G3DEntity *en = g3d_entity_impl_get(g_pc.ids[i]);
+        if (!en || !en->mesh || en->box_stamp != g3d_entity_world_stamp) continue;
+        Vec3 lo = vec3_make(en->wbox[0], en->wbox[1], en->wbox[2]), hi = vec3_make(en->wbox[3], en->wbox[4], en->wbox[5]);
+        en->cull_out = !g3d_camera_frustum_contains_aabb(g_pc.cam, lo, hi) || detail_culled(g_pc.cam, lo, hi);
+        en->cull_stamp = g3d_entity_world_stamp;
+    }
+}
+static void renderer_prepare_cull(void) {
+    G3DCamera *cam = g_renderer.active_camera;
+    g_pc.cam = NULL;
+    if (!cam || !g_renderer.frustum_culling_enabled) return;
+    g3d_camera_update_frustum(cam);   /* here: the threads only read the planes */
+    int n = 0;
+    g_pc.ids = g3d_scene_impl_get_entities(&n);
+    if (!g_pc.ids || n <= 0) return;
+    g_pc.cam = cam; memcpy(g_pc.planes, cam->frustum_planes, sizeof g_pc.planes);
+    g_pc.pos = cam->position; g_pc.fov = cam->fov; g_pc.detail = g_detail_cull_px;
+    g3d_jobs_parallel_for(n, 256, prep_cull, NULL);
+}
+static int prepared_cull_valid(G3DCamera *camera) {
+    return camera && camera == g_pc.cam && camera->frustum_valid && !memcmp(camera->frustum_planes, g_pc.planes, sizeof g_pc.planes)
+        && camera->position.x == g_pc.pos.x && camera->position.y == g_pc.pos.y && camera->position.z == g_pc.pos.z
+        && camera->fov == g_pc.fov && g_detail_cull_px == g_pc.detail;
+}
+
 static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_count,
                                 int want_transparent) {
+    int pc_ok = g3d_entity_world_stamp && prepared_cull_valid(camera);
     for (int i = 0; i < entity_count; i++) {
         int entity_id = entities[i];
         G3DEntity *entity = g3d_entity_impl_get(entity_id);
@@ -2641,7 +2693,10 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
 
         /* Frustum culling: transform the mesh AABB's 8 corners to world space,
            build a world AABB and test it against the camera frustum. */
-        if (g_renderer.frustum_culling_enabled) {
+        if (g_renderer.frustum_culling_enabled && pc_ok && entity->cull_stamp == g3d_entity_world_stamp
+            && entity->box_stamp == g3d_entity_world_stamp) {   /* already answered on the job threads */
+            if (entity->cull_out) { g_renderer.entities_culled++; continue; }
+        } else if (g_renderer.frustum_culling_enabled) {
             G3DMesh *cm = (G3DMesh *)entity->mesh;
             Vec3 wmin, wmax;
             int first = 1, esquinas = 8;
@@ -2655,6 +2710,11 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 }
             }
 #endif
+            if (esquinas && entity->box_stamp && entity->box_stamp == g3d_entity_world_stamp) {   /* prepared this frame */
+                wmin = vec3_make(entity->wbox[0], entity->wbox[1], entity->wbox[2]);
+                wmax = vec3_make(entity->wbox[3], entity->wbox[4], entity->wbox[5]);
+                esquinas = 0;
+            }
             for (int c = 0; c < esquinas; c++) {
                 Vec3 corner = vec3_make(
                     (c & 1) ? cm->aabb_max[0] : cm->aabb_min[0],
@@ -2674,16 +2734,9 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             }
             /* Culling by size on screen (g3d_set_detail_cull): what covers less than N pixels from afar (measured on a
                1080-line screen) is not submitted. Removes thousands of draws of distant details on modest GPUs. */
-            if (g_detail_cull_px > 0.0f && camera->fov > 1.0f) {
-                float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
-                float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
-                float cx = 0.5f * (wmin.x + wmax.x) - camera->position.x, cy = 0.5f * (wmin.y + wmax.y) - camera->position.y,
-                      cz = 0.5f * (wmin.z + wmax.z) - camera->position.z;
-                float d = sqrtf(cx*cx + cy*cy + cz*cz) - r;
-                if (d > 1.0f && r * 540.0f < g_detail_cull_px * d * tanf(camera->fov * 0.5f * 0.01745329f)) {
-                    g_renderer.entities_culled++;
-                    continue;
-                }
+            if (detail_culled(camera, wmin, wmax)) {
+                g_renderer.entities_culled++;
+                continue;
             }
 #ifdef __vita__
             /* Draw distance: if the closest point of the box is already beyond the end of the fog, the mesh would come out
@@ -3031,6 +3084,10 @@ void g3d_renderer_render(void) {
 #endif
     {   static unsigned int gen = 0; if (++gen == 0) gen = 1;   /* while drawing nobody moves anything: each world matrix is computed once */
         g3d_entity_world_stamp = gen; }
+#ifndef __vita__
+    g3d_entity_impl_prepare_frame();   /* world matrices, boxes and spheres of every entity, on the job threads */
+    renderer_prepare_cull();           /* and what the camera does not see */
+#endif
 #ifdef __vita__
     /* PS Vita: the shadow BEFORE touching the screen. If the screen is cleared, then the shadow map is drawn and then the
        screen again, that is two scenes on the screen in one frame and the CPU waits ~20 ms for the GPU (measured on the
@@ -3372,18 +3429,56 @@ static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat,
    changed for that program: a mesh sent ~110 uniforms by name, most of them these, and looking the names up was a quarter
    of the frame's CPU. The program keeps them (in GL and in Vulkan). What they depend on is hashed; the epoch changes
    when a PBR program is made or freed (a new one may get the address of an old one) or someone else writes them. ---- */
+#define G3D_VSIG_MAX (16 * 3 + 3 + 4 + 3 + 4 + 10 + 5 + 16 + 36 + 33 + 1 + G3D_MAX_SC * 18 + 5 + 6 + 4 + 5)
 static uint32_t g_vsig_epoch = 1;
-static struct { const void *prog; uint64_t h; } g_vsig[16];
+/* the values themselves, compared with memcmp: a hash of ~300 floats one after the other was ~900 cycles per draw */
+static struct { const void *prog; int n; float v[G3D_VSIG_MAX]; } g_vsig[16];
 static int g_vsig_next;
 static void view_consts_forget(void) { g_vsig_epoch++; }
 static int view_consts_fresh(const void *prog, const float *v, int n) {
-    uint64_t h = 1469598103934665603ull;
-    const uint32_t *w = (const uint32_t *)v;
-    for (int i = 0; i < n; i++) { h ^= w[i]; h *= 1099511628211ull; }
+    if (n > G3D_VSIG_MAX) n = G3D_VSIG_MAX;
     for (int i = 0; i < 16; i++)
-        if (g_vsig[i].prog == prog) { if (g_vsig[i].h == h) return 1; g_vsig[i].h = h; return 0; }
-    g_vsig[g_vsig_next].prog = prog; g_vsig[g_vsig_next].h = h; g_vsig_next = (g_vsig_next + 1) % 16;
+        if (g_vsig[i].prog == prog) {
+            if (g_vsig[i].n == n && !memcmp(g_vsig[i].v, v, (size_t)n * sizeof(float))) return 1;
+            g_vsig[i].n = n; memcpy(g_vsig[i].v, v, (size_t)n * sizeof(float)); return 0;
+        }
+    g_vsig[g_vsig_next].prog = prog; g_vsig[g_vsig_next].n = n; memcpy(g_vsig[g_vsig_next].v, v, (size_t)n * sizeof(float));
+    g_vsig_next = (g_vsig_next + 1) % 16;
     return 0;
+}
+
+/* ---- the material's uniforms (and the mesh's lightmap/turbulence ones) are written down first and sent only when they
+   differ from what the same program got last: consecutive draws of one material cost ~35 lookups less each. Texture
+   binds are not part of this (units are shared by every program): they are made at every draw. ---- */
+typedef struct { const char *n; int t, c; float v[4]; } MRec;   /* t: 0 float x c, 1 int */
+typedef struct { int n; uint32_t epoch; G3DShaderProgram *sh; MRec r[64]; } MRecList;
+static struct { const void *prog; MRecList l; } g_msig[8];
+static int g_msig_next;
+static void mrec_apply(G3DShaderProgram *shader, const MRec *r) {
+    if (r->t == 1) { int v; memcpy(&v, &r->v[0], sizeof v); g3d_shader_set_int(shader, r->n, v); }
+    else if (r->c == 1) g3d_shader_set_float(shader, r->n, r->v[0]);
+    else if (r->c == 3) g3d_shader_set_vec3(shader, r->n, vec3_make(r->v[0], r->v[1], r->v[2]));
+    else g3d_shader_set_vec4(shader, r->n, vec4_make(r->v[0], r->v[1], r->v[2], r->v[3]));
+}
+static void mrec_add(MRecList *l, const char *name, int t, int c, const float *v) {
+    MRec r; memset(&r, 0, sizeof r);
+    r.n = name; r.t = t; r.c = c; memcpy(r.v, v, (size_t)c * sizeof(float));
+    if (l->n >= (int)(sizeof l->r / sizeof l->r[0])) { mrec_apply(l->sh, &r); return; }   /* full (should not happen): right away */
+    l->r[l->n++] = r;
+}
+static void mrec_i(MRecList *l, const char *name, int v) { float f; memcpy(&f, &v, sizeof f); mrec_add(l, name, 1, 1, &f); }
+static void mrec_f(MRecList *l, const char *name, float v) { mrec_add(l, name, 0, 1, &v); }
+static void mrec_v3(MRecList *l, const char *name, Vec3 v) { float f[3] = { v.x, v.y, v.z }; mrec_add(l, name, 0, 3, f); }
+static void mrec_v4(MRecList *l, const char *name, Vec4 v) { float f[4] = { v.x, v.y, v.z, v.w }; mrec_add(l, name, 0, 4, f); }
+static void mrec_send(G3DShaderProgram *shader, MRecList *l) {
+    l->epoch = g_vsig_epoch;
+    int slot = -1;
+    for (int i = 0; i < 8; i++) if (g_msig[i].prog == shader) { slot = i; break; }
+    if (slot >= 0 && g_msig[slot].l.n == l->n && g_msig[slot].l.epoch == l->epoch
+        && !memcmp(g_msig[slot].l.r, l->r, (size_t)l->n * sizeof(MRec))) return;   /* the program already has them */
+    for (int i = 0; i < l->n; i++) mrec_apply(shader, &l->r[i]);
+    if (slot < 0) { slot = g_msig_next; g_msig_next = (g_msig_next + 1) % 8; g_msig[slot].prog = shader; }
+    g_msig[slot].l.n = l->n; g_msig[slot].l.epoch = l->epoch; memcpy(g_msig[slot].l.r, l->r, (size_t)l->n * sizeof(MRec));
 }
 
 void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
@@ -3470,7 +3565,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     int nsc = (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) ? g_renderer.num_shadow_casters : 0;
     int fresh;
     {
-        float vs[16 * 3 + 3 + 4 + 3 + 4 + 10 + 5 + 16 + 36 + 33 + 1 + G3D_MAX_SC * 18 + 5 + 6 + 4 + 5];
+        float vs[G3D_VSIG_MAX];
         int n = 0;
         memcpy(vs + n, view.m, 64); n += 16;
         memcpy(vs + n, proj.m, 64); n += 16;
@@ -3518,11 +3613,12 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     }
     if (skin_mo) skin_set_bones(shader, skin_mo);
     /* baked light: its lightmap, or white (an unset sampler would point to another unit's texture) */
-    g3d_shader_set_int(shader, "uHasLightmap", lightmap != NULL);
-    g3d_shader_set_int(shader, "uTurb", g3d_mesh->turb);
+    MRecList mr; mr.n = 0; mr.sh = shader;
+    mrec_i(&mr, "uHasLightmap", lightmap != NULL);
+    mrec_i(&mr, "uTurb", g3d_mesh->turb);
     if (lightmap) {
         g3d_texture_bind(lightmap, G3D_LM_UNIT);
-        g3d_shader_set_float(shader, "uLightmapScale", g3d_mesh->lm_scale > 0.0f ? g3d_mesh->lm_scale : 1.0f);
+        mrec_f(&mr, "uLightmapScale", g3d_mesh->lm_scale > 0.0f ? g3d_mesh->lm_scale : 1.0f);
     } else rhi_texture_bind(g_renderer.white_rhi, G3D_LM_UNIT);
     glActiveTexture(GL_TEXTURE0);
 
@@ -3535,23 +3631,23 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     if (g3d_material) {
         Vec3 albedo = vec3_make(g3d_material->color[0], g3d_material->color[1],
                                 g3d_material->color[2]);
-        g3d_shader_set_vec3(shader, "uAlbedoColor", albedo);
-        g3d_shader_set_float(shader, "uMetallic", g3d_material->metallic);
-        g3d_shader_set_float(shader, "uRoughness", g3d_material->roughness);
+        mrec_v3(&mr, "uAlbedoColor", albedo);
+        mrec_f(&mr, "uMetallic", g3d_material->metallic);
+        mrec_f(&mr, "uRoughness", g3d_material->roughness);
 
         /* Use the material's albedo map if assigned */
         G3DTexture *albedo_tex = (G3DTexture *)g3d_material->albedo_texture;
         if (albedo_tex && albedo_tex->gl_handle)
             albedo_sel = albedo_tex;
-        g3d_shader_set_int(shader, "uTriplanar", g3d_material->triplanar);
-        g3d_shader_set_int(shader, "uScreen", g3d_material->screen);
+        mrec_i(&mr, "uTriplanar", g3d_material->triplanar);
+        mrec_i(&mr, "uScreen", g3d_material->screen);
         if (g3d_material->screen) {
-            g3d_shader_set_float(shader, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
-            g3d_shader_set_int(shader, "uScreenAces", g_renderer.tonemap_mode == 1);
+            mrec_f(&mr, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
+            mrec_i(&mr, "uScreenAces", g_renderer.tonemap_mode == 1);
         }
-        g3d_shader_set_int(shader, "uBiome", g3d_material->biome);
-        g3d_shader_set_float(shader, "uBiomeAmp", g3d_material->biome_amp);
-        g3d_shader_set_float(shader, "uBiomeSea", g3d_material->biome_sea);
+        mrec_i(&mr, "uBiome", g3d_material->biome);
+        mrec_f(&mr, "uBiomeAmp", g3d_material->biome_amp);
+        mrec_f(&mr, "uBiomeSea", g3d_material->biome_sea);
         /* Optional per-biome textures on units 11..14 (sand/grass/rock/snow). Each
            band is independent: bands without a texture keep the flat colour, and
            their unit gets the default white texture so the sampler stays valid. */
@@ -3561,63 +3657,63 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         G3DSplatSet *spl = (G3DSplatSet *)g3d_material->splat;
         G3DTexture *splmap = spl ? (G3DTexture *)spl->map : NULL;
         int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
-        g3d_shader_set_int(shader, "uSplat", splat_on);
-        if (splat_on) { g3d_texture_bind(splmap, 22); g3d_shader_set_sampler2d(shader, "uSplatMap", 22); }
+        mrec_i(&mr, "uSplat", splat_on);
+        if (splat_on) { g3d_texture_bind(splmap, 22); mrec_i(&mr, "uSplatMap", 22); }
         if (g3d_material->biome || splat_on) {
             for (int b = 0; b < 4; b++) {
                 G3DTexture *bt = (G3DTexture *)(splat_on ? spl->layer[b] : g3d_material->biome_tex[b]);
                 if (bt && bt->gl_handle) { bmask[b] = 1.0f; any_biome_tex = 1; g3d_texture_bind(bt, 11 + b); }
                 else rhi_texture_bind(g_renderer.white_rhi, 11 + b);
-                g3d_shader_set_sampler2d(shader, bn[b], 11 + b);
+                mrec_i(&mr, bn[b], 11 + b);
             }
             glActiveTexture(GL_TEXTURE0);
         }
-        g3d_shader_set_int(shader, "uHasBiomeTex", any_biome_tex);
+        mrec_i(&mr, "uHasBiomeTex", any_biome_tex);
         if (any_biome_tex) {
-            g3d_shader_set_float(shader, "uBiomeTexScale", splat_on ? spl->scale : g3d_material->biome_tex_scale);
-            g3d_shader_set_vec4(shader, "uBiomeTexMask",
+            mrec_f(&mr, "uBiomeTexScale", splat_on ? spl->scale : g3d_material->biome_tex_scale);
+            mrec_v4(&mr, "uBiomeTexMask",
                                 vec4_make(bmask[0], bmask[1], bmask[2], bmask[3]));
         }
         G3DTexture *wall_tex = (G3DTexture *)g3d_material->wall_texture;
         if (g3d_material->triplanar && wall_tex && wall_tex->gl_handle) {
             g3d_texture_bind(wall_tex, 3);
-            g3d_shader_set_sampler2d(shader, "uWallTexture", 3);
-            g3d_shader_set_int(shader, "uHasWallTex", 1);
+            mrec_i(&mr, "uWallTexture", 3);
+            mrec_i(&mr, "uHasWallTex", 1);
             glActiveTexture(GL_TEXTURE0);
         } else {
-            g3d_shader_set_int(shader, "uHasWallTex", 0);
+            mrec_i(&mr, "uHasWallTex", 0);
         }
         /* PBR maps: normal (unit 8) / metallic (9) / roughness (10) */
         G3DTexture *ntex = (G3DTexture *)g3d_material->normal_texture;
         G3DTexture *mtex = (G3DTexture *)g3d_material->metallic_texture;
         G3DTexture *rtex = (G3DTexture *)g3d_material->roughness_texture;
-        if (ntex && ntex->gl_handle) { g3d_texture_bind(ntex, 8); g3d_shader_set_sampler2d(shader, "uNormalMap", 8); g3d_shader_set_int(shader, "uHasNormalMap", 1); }
-        else g3d_shader_set_int(shader, "uHasNormalMap", 0);
-        if (mtex && mtex->gl_handle) { g3d_texture_bind(mtex, 9); g3d_shader_set_sampler2d(shader, "uMetalMap", 9); g3d_shader_set_int(shader, "uHasMetalMap", 1); }
-        else g3d_shader_set_int(shader, "uHasMetalMap", 0);
-        if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); g3d_shader_set_sampler2d(shader, "uRoughMap", 10); g3d_shader_set_int(shader, "uHasRoughMap", 1); }
-        else g3d_shader_set_int(shader, "uHasRoughMap", 0);
+        if (ntex && ntex->gl_handle) { g3d_texture_bind(ntex, 8); mrec_i(&mr, "uNormalMap", 8); mrec_i(&mr, "uHasNormalMap", 1); }
+        else mrec_i(&mr, "uHasNormalMap", 0);
+        if (mtex && mtex->gl_handle) { g3d_texture_bind(mtex, 9); mrec_i(&mr, "uMetalMap", 9); mrec_i(&mr, "uHasMetalMap", 1); }
+        else mrec_i(&mr, "uHasMetalMap", 0);
+        if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); mrec_i(&mr, "uRoughMap", 10); mrec_i(&mr, "uHasRoughMap", 1); }
+        else mrec_i(&mr, "uHasRoughMap", 0);
         G3DTexture *htex = (G3DTexture *)g3d_material->height_texture;   /* parallax occlusion mapping (unit 21) */
         if (htex && htex->gl_handle && g3d_material->parallax > 0.0f) {
-            g3d_texture_bind(htex, 21); g3d_shader_set_sampler2d(shader, "uHeightMap", 21);
-            g3d_shader_set_int(shader, "uHasHeightMap", 1); g3d_shader_set_float(shader, "uParallax", g3d_material->parallax);
-        } else g3d_shader_set_int(shader, "uHasHeightMap", 0);
+            g3d_texture_bind(htex, 21); mrec_i(&mr, "uHeightMap", 21);
+            mrec_i(&mr, "uHasHeightMap", 1); mrec_f(&mr, "uParallax", g3d_material->parallax);
+        } else mrec_i(&mr, "uHasHeightMap", 0);
         glActiveTexture(GL_TEXTURE0);
     } else {
         /* No material: render with white albedo so geometry stays visible */
-        g3d_shader_set_vec3(shader, "uAlbedoColor", vec3_make(1, 1, 1));
-        g3d_shader_set_float(shader, "uMetallic", 0.0f);
-        g3d_shader_set_float(shader, "uRoughness", 0.5f);
-        g3d_shader_set_int(shader, "uTriplanar", 0);
-        g3d_shader_set_int(shader, "uScreen", 0);
-        g3d_shader_set_int(shader, "uBiome", 0);
-        g3d_shader_set_int(shader, "uSplat", 0);
-        g3d_shader_set_int(shader, "uHasBiomeTex", 0);
-        g3d_shader_set_int(shader, "uHasWallTex", 0);
-        g3d_shader_set_int(shader, "uHasNormalMap", 0);
-        g3d_shader_set_int(shader, "uHasMetalMap", 0);
-        g3d_shader_set_int(shader, "uHasRoughMap", 0);
-        g3d_shader_set_int(shader, "uHasHeightMap", 0);
+        mrec_v3(&mr, "uAlbedoColor", vec3_make(1, 1, 1));
+        mrec_f(&mr, "uMetallic", 0.0f);
+        mrec_f(&mr, "uRoughness", 0.5f);
+        mrec_i(&mr, "uTriplanar", 0);
+        mrec_i(&mr, "uScreen", 0);
+        mrec_i(&mr, "uBiome", 0);
+        mrec_i(&mr, "uSplat", 0);
+        mrec_i(&mr, "uHasBiomeTex", 0);
+        mrec_i(&mr, "uHasWallTex", 0);
+        mrec_i(&mr, "uHasNormalMap", 0);
+        mrec_i(&mr, "uHasMetalMap", 0);
+        mrec_i(&mr, "uHasRoughMap", 0);
+        mrec_i(&mr, "uHasHeightMap", 0);
     }
 
     if (!fresh) {
@@ -3660,7 +3756,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
            gl_FrontFacing two-sided normal flip stays correct. */
         g3d_shader_set_int(shader, "uFlipWinding", g_renderer.flip_y);
     }
-    g3d_shader_set_float(shader, "uOpacity", g_draw_opacity);
+    mrec_f(&mr, "uOpacity", g_draw_opacity);
     {   /* wetness and puddles (weather): puddles only appear on big meshes (ground, track), not on karts or objects */
         int ground = 0;
         if (wet[1] > 0.001f) {
@@ -3670,10 +3766,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             ground = (ex * sx > 5.0f && ez * sz > 5.0f);
         }
         if (!fresh) g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
-        g3d_shader_set_int(shader, "uWetGround", ground);
-        {   float sn = g3d_weather_get_snow() * g_draw_snow; g3d_shader_set_float(shader, "uSnow", sn > 1.0f ? 1.0f : sn); }
+        mrec_i(&mr, "uWetGround", ground);
+        {   float sn = g3d_weather_get_snow() * g_draw_snow; mrec_f(&mr, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
-            g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
+            mrec_v3(&mr, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
         if (g_renderer_phong_rt == 2 && !fresh) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
@@ -3682,7 +3778,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
             if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
             else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }
-    g3d_shader_set_vec3(shader, "uEntityColor",
+    mrec_v3(&mr, "uEntityColor",
                         vec3_make(g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]));
 
     if (!fresh) {
@@ -3768,8 +3864,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     /* Shadow mapping: bind the depth map (unit 1) and the light-space matrix */
 #ifdef __vita__
-    g3d_shader_set_sampler2d(shader, "uShadowMap", 1);       /* always: the sampler cannot stay on the color unit */
-    g3d_shader_set_float(shader, "uExposure", g_renderer.exposure);
+    mrec_i(&mr, "uShadowMap", 1);       /* always: the sampler cannot stay on the color unit */
+    mrec_f(&mr, "uExposure", g_renderer.exposure);
 #endif
     if (g_renderer.shadow_enabled) {
 #ifdef __vita__
@@ -3885,6 +3981,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     /* Bind and render mesh */
     int screen = g3d_material && g3d_material->screen;
     if (screen) { rhi_set_depth_bias(-1.0f, -8.0f); }   /* wins over the panel behind at any distance */
+    mrec_send(shader, &mr);   /* the material's and the draw's own uniforms, only if they changed (see mrec_send) */
     rhi_draw_indexed(draw_geo, RHI_TOPO_TRIANGLES, g3d_mesh->index_count, 0);
     if (screen) { rhi_set_depth_bias(0.0f, 0.0f); }
     rhi_geometry_unbind();

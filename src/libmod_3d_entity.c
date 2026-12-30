@@ -10,6 +10,7 @@
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_fire.h"
+#include "libmod_3d_jobs.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +64,7 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
     tree_dirty(entity->parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (entity->parent_id >= 0) g_entities[entity->parent_id].has_child = 1;
     entity->active = 1;
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     entity->occ_visible = 1;  /* drawn until a query proves it's hidden */
     entity->opacity = 1.0f;   /* opaque by default */
     entity->tint[0] = entity->tint[1] = entity->tint[2] = 1.0f;   /* no tint */
@@ -128,7 +129,7 @@ void g3d_entity_impl_rebase(float dx, float dy, float dz) {
         G3DEntity *e = &g_entities[i];
         if (!e->active || e->parent_id >= 0) continue;   /* children follow roots */
         e->position.x -= dx; e->position.y -= dy; e->position.z -= dz;
-        e->world_matrix_dirty = 1; e->world_stamp = 0;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
 }
 
@@ -174,7 +175,7 @@ int g3d_entity_impl_set_position(int entity_id, float x, float y, float z) {
         return 0;
 
     entity->position = vec3_make(x, y, z);
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -200,7 +201,7 @@ int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float ro
         return 0;
 
     entity->rotation = quat_from_euler(pitch, yaw, roll);
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -211,7 +212,7 @@ int g3d_entity_impl_set_rotation_quat(int entity_id, float x, float y, float z, 
         return 0;
     Quat q; q.x = x; q.y = y; q.z = z; q.w = w;
     entity->rotation = quat_normalize(q);
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -228,7 +229,7 @@ int g3d_entity_impl_set_scale(int entity_id, float sx, float sy, float sz) {
         return 0;
 
     entity->scale = vec3_make(sx, sy, sz);
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -255,7 +256,7 @@ int g3d_entity_impl_set_parent(int entity_id, int parent_id) {
     entity->parent_id = parent_id;
     tree_dirty(parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (parent_id >= 0 && parent_id < g_entity_count) g_entities[parent_id].has_child = 1;
-    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -377,6 +378,60 @@ Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
     entity->world_matrix_dirty = 0;
 
     return world;
+}
+
+/* ---- per-frame preparation on the job threads ---- */
+static unsigned char *g_prep_depth; static int g_prep_cap;
+static int g_prep_level;
+static void prep_depth(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        G3DEntity *en = &g_entities[i];
+        int d = 255;
+        if (en->active) {
+            d = 0;
+            for (int p = en->parent_id; p >= 0 && p < g_entity_count && d < 250; p = g_entities[p].parent_id) d++;
+        }
+        g_prep_depth[i] = (unsigned char)d;
+    }
+}
+static void prep_level(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        if (g_prep_depth[i] != g_prep_level) continue;
+        G3DEntity *en = &g_entities[i];
+        Mat4 w = g3d_entity_impl_get_world_matrix(i);
+        G3DMesh *m = (G3DMesh *)en->mesh;
+        if (!m) continue;
+        /* box of the 8 transformed corners = center transformed +- |M| * half extent (Arvo); the sphere as the shadow passes
+           always measured it: center of the box and distance to its transformed max corner = |M * half extent| */
+        float h[3], c[3];
+        for (int a = 0; a < 3; a++) { h[a] = 0.5f * (m->aabb_max[a] - m->aabb_min[a]); c[a] = 0.5f * (m->aabb_max[a] + m->aabb_min[a]); }
+        float r2 = 0.0f;
+        for (int a = 0; a < 3; a++) {
+            float wc = w.m[a] * c[0] + w.m[4 + a] * c[1] + w.m[8 + a] * c[2] + w.m[12 + a];
+            float ext = fabsf(w.m[a]) * h[0] + fabsf(w.m[4 + a]) * h[1] + fabsf(w.m[8 + a]) * h[2];
+            float d = w.m[a] * h[0] + w.m[4 + a] * h[1] + w.m[8 + a] * h[2];
+            en->wbox[a] = wc - ext; en->wbox[3 + a] = wc + ext;
+            en->wsph[a] = wc; r2 += d * d;
+        }
+        en->wsph[3] = sqrtf(r2);
+        en->box_stamp = g3d_entity_world_stamp;
+    }
+}
+void g3d_entity_impl_prepare_frame(void) {
+    int n = g_entity_count;
+    if (!g3d_entity_world_stamp || n <= 0) return;
+    if (n > g_prep_cap) {
+        unsigned char *d = realloc(g_prep_depth, (size_t)n);
+        if (!d) return;
+        g_prep_depth = d; g_prep_cap = n;
+    }
+    g3d_jobs_parallel_for(n, 512, prep_depth, NULL);
+    int maxd = 0;
+    for (int i = 0; i < n; i++) if (g_prep_depth[i] != 255 && g_prep_depth[i] > maxd) maxd = g_prep_depth[i];
+    for (g_prep_level = 0; g_prep_level <= maxd; g_prep_level++)
+        g3d_jobs_parallel_for(n, 256, prep_level, NULL);
 }
 
 void g3d_entity_impl_shutdown(void) {
@@ -585,7 +640,7 @@ int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the pivot stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1; e->world_stamp = 0;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
     return cnt;
 }
@@ -602,7 +657,7 @@ int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float 
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the center of the wheel stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1; e->world_stamp = 0;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
     return cnt;
 }
