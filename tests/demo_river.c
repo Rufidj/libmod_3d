@@ -317,6 +317,8 @@ int main(int argc, char **argv) {
     G3DEntity *en = g3d_entity_impl_get(e); en->mesh = tm; en->model_id = 0;
     g3d_entity_impl_set_material(e, mat);
 
+    /* a forest river: clear but green-brown in depth (tannins, algae), not the turquoise of a tropical sea */
+    g3d_water_render_set_optics(0.55f, 0.15f, 0.28f, 0.025f, 0.055f, 0.040f, 0.05f, 1.0f);
     if (getenv("DEMO_NOCAUST")) g3d_water_render_set_caustics(0.0f);
     g3d_waterfield_init(terr, S, WS);
     g3d_waterfield_set_evaporation(0.003f);   /* splashes on the banks dry up; the river itself barely notices */

@@ -124,6 +124,7 @@ static struct {
     G3DShaderProgram *foam_prog;
     int   foam_failed;
     unsigned int foam_tex[2]; struct rhi_texture *foam_rt[2];
+    struct rhi_texture *detail_rt; int detail_failed;   /* surface detail: ripple slopes + foam lace */
     int   foam_side;
     int   foam_cur;
     float foam_last_t;
@@ -629,6 +630,150 @@ static int wr_ensure_field_texture(void) {
 #ifndef GL_WRITE_ONLY
 #define GL_WRITE_ONLY 0x88B9
 #endif
+
+/* ---- Surface detail texture -------------------------------------------------------------------------------
+   Built once on the CPU, tileable, so the engine needs no asset file:
+     RG = slope of a field of capillary-gravity ripples, synthesised by inverse FFT of an isotropic spectrum
+          (Phillips falloff for the long end, a capillary cut for the short end): real water statistics, not value
+          noise, so it has no lattice and no blobs.
+     B  = foam lace: a cellular (Worley F2-F1) network of filaments plus small bubble clusters. A value near 1
+          foams first; the shader thresholds it against the remembered foam, so thin cover is a lace of streaks
+          and thick cover goes white, as river foam does.
+     A  = ripple height (0.5 = mean), so foam can gather in the troughs. */
+#define WD_N 512
+static unsigned int wd_hash(unsigned int x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x;
+}
+static float wd_rand(unsigned int *s) { *s = wd_hash(*s + 0x9e3779b9U); return (float)(*s & 0xffffff) / 16777216.0f; }
+/* in-place radix-2 FFT of n complex values with stride; inverse when inv */
+static void wd_fft(float *re, float *im, int n, int stride, int inv) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float t = re[i * stride]; re[i * stride] = re[j * stride]; re[j * stride] = t;
+            t = im[i * stride]; im[i * stride] = im[j * stride]; im[j * stride] = t;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        double ang = 2.0 * M_PI / len * (inv ? 1.0 : -1.0);
+        float wr = (float)cos(ang), wi = (float)sin(ang);
+        for (int i = 0; i < n; i += len) {
+            float cr = 1.0f, ci = 0.0f;
+            for (int k = 0; k < len / 2; k++) {
+                int a = (i + k) * stride, b = (i + k + len / 2) * stride;
+                float tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - tr; im[b] = im[a] - ti;
+                re[a] += tr; im[a] += ti;
+                float nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+            }
+        }
+    }
+}
+static void wd_fft2(float *re, float *im, int n) {
+    for (int y = 0; y < n; y++) wd_fft(re + y * n, im + y * n, n, 1, 1);
+    for (int x = 0; x < n; x++) wd_fft(re + x, im + x, n, n, 1);
+}
+/* tileable Worley: F1 and F2 distances (in cell units) over a g x g grid of jittered points */
+static void wd_worley(float u, float v, int g, unsigned int seed, float *f1, float *f2) {
+    float px = u * g, py = v * g;
+    int cx = (int)floorf(px), cy = (int)floorf(py);
+    float d1 = 9.0f, d2 = 9.0f;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        int gx = cx + i, gy = cy + j;
+        unsigned int h = wd_hash((unsigned int)(((gx % g) + g) % g) * 73856093U ^ (unsigned int)(((gy % g) + g) % g) * 19349663U ^ seed);
+        float ox = (float)(h & 0xffff) / 65536.0f, oy = (float)(h >> 16) / 65536.0f;
+        float dx = gx + ox - px, dy = gy + oy - py, d = sqrtf(dx * dx + dy * dy);
+        if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    }
+    *f1 = d1; *f2 = d2;
+}
+static unsigned char *wd_build(void) {
+    const int N = WD_N;
+    const float L = 6.0f;                                      /* metres the tile spans at uv scale 1 */
+    float *hr = (float *)calloc((size_t)N * N, sizeof(float)), *hi = (float *)calloc((size_t)N * N, sizeof(float));
+    float *xr = (float *)calloc((size_t)N * N, sizeof(float)), *xi = (float *)calloc((size_t)N * N, sizeof(float));
+    float *zr = (float *)calloc((size_t)N * N, sizeof(float)), *zi = (float *)calloc((size_t)N * N, sizeof(float));
+    unsigned char *out = (unsigned char *)malloc((size_t)N * N * 4);
+    if (!hr || !hi || !xr || !xi || !zr || !zi || !out) { free(hr); free(hi); free(xr); free(xi); free(zr); free(zi); free(out); return NULL; }
+    unsigned int s = 12345u;
+    const float kpeak = 2.0f * (float)M_PI / 1.2f;              /* longest ripples ~1 m */
+    const float kcap = 2.0f * (float)M_PI / 0.10f;              /* capillary cut ~10 cm: round ripples, not crumple */
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        int mx = x <= N / 2 ? x : x - N, my = y <= N / 2 ? y : y - N;
+        float kx = 2.0f * (float)M_PI * mx / L, kz = 2.0f * (float)M_PI * my / L;
+        float k = sqrtf(kx * kx + kz * kz);
+        size_t i = (size_t)y * N + x;
+        if (k < 1e-4f) continue;
+        float P = expf(-(kpeak * kpeak) / (k * k)) / (k * k * k * k * sqrtf(k)) * expf(-(k * k) / (kcap * kcap));
+        float a = sqrtf(P * 0.5f);
+        float g1 = wd_rand(&s), g2 = wd_rand(&s);           /* Box-Muller */
+        float r = sqrtf(-2.0f * logf(g1 + 1e-7f)), th = 2.0f * (float)M_PI * g2;
+        float re = a * r * cosf(th), im = a * r * sinf(th);
+        hr[i] = re; hi[i] = im;
+        xr[i] = -kx * im; xi[i] = kx * re;                     /* d/dx = i kx */
+        zr[i] = -kz * im; zi[i] = kz * re;
+    }
+    wd_fft2(hr, hi, N); wd_fft2(xr, xi, N); wd_fft2(zr, zi, N);
+    double vs = 0.0, vh = 0.0;
+    for (size_t i = 0; i < (size_t)N * N; i++) { vs += xr[i] * xr[i] + zr[i] * zr[i]; vh += hr[i] * hr[i]; }
+    float ss = (float)(0.5 * 0.28 / sqrt(vs / (2.0 * N * N) + 1e-20));   /* 1 sigma of slope -> 0.14 around 0.5 */
+    float hs = (float)(0.5 * 0.30 / sqrt(vh / ((double)N * N) + 1e-20));
+    float ws = (float)(1.0 / sqrt(vh / ((double)N * N) + 1e-20));   /* hr, hi: two independent unit fields for warping */
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        size_t i = (size_t)y * N + x;
+        float u = (x + 0.5f) / N, v = (y + 0.5f) / N;
+        /* foam lace: filaments on the borders of big cells, broken by medium cells, dotted with bubbles */
+        float a1, a2, b1, b2, c1, c2;
+        /* warp the cells with the (smooth, tileable) ripple fields so the net is torn and stretched like real
+           foam instead of a tiling of polygons, and let a third field thin out whole stretches of it */
+        float w1 = hr[i] * ws, w2 = hi[i] * ws;
+        size_t j = (size_t)((y + N / 3) % N) * N + (size_t)((x + N / 2) % N);
+        float w3 = hi[j] * ws;
+        float wu = u + 0.035f * w1, wv = v + 0.035f * w2;
+        wd_worley(wu, wv, 7, 0x1234u, &a1, &a2);
+        wd_worley(wu + 0.01f * w2, wv - 0.01f * w1, 19, 0x5678u, &b1, &b2);
+        wd_worley(u, v, 64, 0x9abcu, &c1, &c2);
+        float width = 0.10f + 0.12f * fminf(fmaxf(0.5f + 0.4f * w3, 0.0f), 1.0f);
+        float fil = 1.0f - fminf((a2 - a1) / width, 1.0f);       /* 1 on the borders of the big cells */
+        float med = 1.0f - fminf((b2 - b1) / 0.30f, 1.0f);
+        float bub = 1.0f - fminf(c1 / 0.5f, 1.0f);               /* small round bubbles */
+        float keep = fminf(fmaxf(0.55f + 0.45f * w3, 0.0f), 1.0f); /* some filaments fade out */
+        float lace = 0.6f * fil * fil * (0.35f + 0.65f * keep) + 0.25f * med * keep + 0.25f * bub * (0.3f + 0.7f * fmaxf(fil, med));
+        lace = fminf(fmaxf(lace * 1.2f, 0.0f), 1.0f);
+        float sx = 0.5f + xr[i] * ss, sz = 0.5f + zr[i] * ss, h = 0.5f + hr[i] * hs;
+        out[i * 4 + 0] = (unsigned char)(fminf(fmaxf(sx, 0.0f), 1.0f) * 255.0f + 0.5f);
+        out[i * 4 + 1] = (unsigned char)(fminf(fmaxf(sz, 0.0f), 1.0f) * 255.0f + 0.5f);
+        out[i * 4 + 2] = (unsigned char)(lace * 255.0f + 0.5f);
+        out[i * 4 + 3] = (unsigned char)(fminf(fmaxf(h, 0.0f), 1.0f) * 255.0f + 0.5f);
+    }
+    free(hr); free(hi); free(xr); free(xi); free(zr); free(zi);
+    return out;
+}
+/* exposed for tests/tools: writes N*N*4 bytes, returns N (0 on failure); caller frees */
+unsigned char *g3d_water_detail_pixels(int *n) {
+    unsigned char *p = wd_build();
+    if (n) *n = p ? WD_N : 0;
+    return p;
+}
+static int wr_ensure_detail_texture(void) {
+    if (R.detail_rt) return 1;
+    if (R.detail_failed) return 0;
+    unsigned char *px = wd_build();
+    if (!px) { R.detail_failed = 1; return 0; }
+    rhi_texture_desc d = {0};
+    d.format = RHI_FMT_RGBA8; d.width = d.height = WD_N; d.mip_levels = 0;
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.mip_mode = RHI_MIP_LINEAR;
+    d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_REPEAT;
+    R.detail_rt = rhi_texture_create(&d);
+    if (R.detail_rt) {
+        rhi_texture_upload_level(R.detail_rt, 0, WD_N, WD_N, px, (size_t)WD_N * WD_N * 4);
+        rhi_texture_generate_mips(R.detail_rt);
+    } else R.detail_failed = 1;
+    free(px);
+    return R.detail_rt != NULL;
+}
 
 static int wr_ensure_foam_textures(int S) {
     if (R.foam_tex[0] && R.foam_side == S) return 1;
@@ -1274,6 +1419,9 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec4(sh, "uWake", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
     }
     g3d_shader_set_int(sh, "uWakeTex", 9);
+    if (wr_ensure_detail_texture()) rhi_texture_bind(R.detail_rt, 10);
+    else rhi_texture_bind(R.field_rt, 10);
+    g3d_shader_set_int(sh, "uDetailTex", 10);
 
     if (tess) {
         g3d_shader_set_float(sh, "uTessNear", 24.0f);
@@ -1477,6 +1625,8 @@ void g3d_water_render_shutdown(void) {
     R.prog_flat = NULL;
     if (R.prog) { g3d_shader_free(R.prog); R.prog = NULL; }
     if (R.wake_rt) { rhi_texture_destroy(R.wake_rt); R.wake_rt = NULL; R.wake_n = 0; }
+    if (R.detail_rt) { rhi_texture_destroy(R.detail_rt); R.detail_rt = NULL; }
+    R.detail_failed = 0;
     rhi_geometry_destroy(R.wgeo); rhi_buffer_destroy(R.wvb); rhi_buffer_destroy(R.wib); R.wgeo = NULL; R.wvb = R.wib = NULL; R.wgeo_res = 0;
     if (R.caustics_prog) { g3d_shader_free(R.caustics_prog); R.caustics_prog = NULL; }
     if (R.under_prog) { g3d_shader_free(R.under_prog); R.under_prog = NULL; }

@@ -847,6 +847,7 @@ static const char *g3d_water_glsl_frag =
     "uniform float uFoamAmount;\n"
     "uniform float uFoamMaxCover;\n"
     "uniform sampler2D uFoamTex;\n"
+    "uniform sampler2D uDetailTex;\n"   /* RG ripple slope, B foam lace, A ripple height (tileable) */
     "uniform float uOpacity;\n"
     "uniform float uFallFoam;\n"     /* aeration down a waterfall */
     "uniform float uFallMist;\n"     /* the glow where it lands   */
@@ -907,57 +908,44 @@ static const char *g3d_water_glsl_frag =
     "    return min(D * gv * gl * NdotL, 40.0);\n"
     "}\n"
     "\n"
-    /* Detail ripples. Two layers scrolled along the flow at different rates and
-       cross-faded, so a river's surface moves downstream without the texture
-       visibly stretching -- the standard flow-map trick. */
-    /* Several octaves, each rotated. A SINGLE octave of value noise is a grid of
-       rounded blobs -- its lattice is plainly visible once there are no larger
-       waves to hide it -- and simply scaling octaves without rotating them keeps
-       every lattice aligned, so the grid survives. Rotating each octave by an
-       irrational-ish angle breaks the alignment and the result reads as water. */
-    "float rippleFBM(vec2 p, float t) {\n"
-    "    const mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);\n"
-    "    float sum = 0.0, amp = 0.5, norm = 0.0;\n"
-    "    vec2 q = p;\n"
-    "    for (int i = 0; i < 3; i++) {\n"
-    "        sum  += amp * valueNoise(q + vec2(t * (0.13 + 0.07 * float(i)),\n"
-    "                                          t * (-0.11 + 0.05 * float(i))));\n"
-    "        norm += amp;\n"
-    "        q = rot * q * 2.03;\n"
-    "        amp *= 0.5;\n"
-    "    }\n"
-    "    return sum / norm;\n"
+    /* Detail ripples, from uDetailTex (built by the renderer: RG = slope of an FFT ripple spectrum, B = foam
+       lace). Two copies are carried downstream at the speed of the water and cross-faded, each reset while it is
+       invisible -- the flow-map trick, so the surface travels without stretching. A second, finer and rotated
+       scale breaks the tile, and a slow drift keeps still water alive. Being a texture it is filtered by its
+       mips: distant water calms down instead of shimmering. */
+    "const mat2 kDetailRot = mat2(0.80, -0.60, 0.60, 0.80);\n"
+    "vec2 detailSample(vec2 q, vec2 jit) {\n"
+    "    vec2 d = uTime * vec2(0.021, 0.013);\n"
+    "    vec2 a = texture(uDetailTex, q * (1.0 / 6.0) + jit + d).rg - 0.5;\n"
+    "    vec2 b = texture(uDetailTex, kDetailRot * q * (1.0 / 2.3) - jit - d * 1.7).rg - 0.5;\n"
+    "    return (a + 0.65 * (kDetailRot * b)) * (1.0 / 0.14);\n"   /* 0.14 = one sigma of slope in the texture */
     "}\n"
-    "\n"
     "vec3 detailNormal(vec2 p, vec2 flow, float strength) {\n"
     "    float t = uTime * 0.5;\n"
-    "    float phase0 = fract(t);\n"
-    "    float phase1 = fract(t + 0.5);\n"
-    "    vec2 fdir = flow * 0.35;\n"
-    /* the layers move at the speed of the water: offset = flow x time (the phase runs at 0.5 per second) */
-    "    vec2 uv0 = p * 0.35 - fdir * phase0 * 2.0;\n"
-    "    vec2 uv1 = p * 0.35 - fdir * phase1 * 2.0;\n"
-    "    float w = abs(0.5 - phase0) * 2.0;\n"
-    "    vec2 e = vec2(0.06, 0.0);\n"
-    "    float n0 = mix(rippleFBM(uv0, uTime), rippleFBM(uv1, uTime), w);\n"
-    "    float nx = mix(rippleFBM(uv0 + e.xy, uTime), rippleFBM(uv1 + e.xy, uTime), w);\n"
-    "    float nz = mix(rippleFBM(uv0 + e.yx, uTime), rippleFBM(uv1 + e.yx, uTime), w);\n"
-    "    return normalize(vec3((n0 - nx) * strength, 0.12, (n0 - nz) * strength));\n"
+    "    float ph0 = fract(t), ph1 = fract(t + 0.5);\n"
+    "    float w = abs(0.5 - ph0) * 2.0;\n"                          /* weight of layer 1: 1 when layer 0 resets */
+    "    vec2 j0 = vec2(0.31, 0.17) * floor(t), j1 = vec2(0.23, 0.41) * floor(t + 0.5) + 0.5;\n"
+    "    vec2 s0 = detailSample(p - flow * ph0 * 2.0, j0);\n"
+    "    vec2 s1 = detailSample(p - flow * ph1 * 2.0, j1);\n"
+    "    vec2 sl = (s0 * (1.0 - w) + s1 * w) * inversesqrt((1.0 - w) * (1.0 - w) + w * w);\n"   /* blending two fields flattens them */
+    "    sl *= 0.11 * strength;\n"
+    "    return normalize(vec3(-sl.x, 1.0, -sl.y));\n"
     "}\n"
     "\n"
-    /* The texture of white water: a lace of foam carried by the current at its own speed (same two-phase trick as the
-       ripples, so it never stretches), stirred a little in place so it also boils where the water is slow. */
+    /* The texture of white water: the foam lace of uDetailTex carried by the current (same two-phase trick, its
+       own period so it never pulses with the ripples), plus a finer pass of it for the bubbles. */
     "float flowLace(vec2 p, vec2 flow) {\n"
     "    float t = uTime * 0.6;\n"
     "    float ph0 = fract(t), ph1 = fract(t + 0.5);\n"
     "    float w = abs(0.5 - ph0) * 2.0;\n"
-    "    vec2 o0 = flow * ph0 / 0.6, o1 = flow * ph1 / 0.6;\n"
-    "    float a = rippleFBM((p - o0) * 1.3, uTime * 0.8);\n"
-    "    float b = rippleFBM((p - o1) * 1.3 + vec2(17.3, 5.1), uTime * 0.8);\n"
-    "    float n = mix(a, b, w);\n"
-    "    n = (n - 0.5) * (1.0 + 0.8 * (1.0 - abs(w * 2.0 - 1.0))) + 0.5;\n"   /* the cross-fade flattens contrast: give it back */
-    "    float fine = rippleFBM((p - mix(o0, o1, w)) * 4.1 + vec2(3.7, 9.2), uTime * 1.6);\n"
-    "    return clamp(n * 0.7 + fine * 0.3, 0.0, 1.0);\n"
+    "    vec2 j0 = vec2(0.37, 0.13) * floor(t), j1 = vec2(0.19, 0.29) * floor(t + 0.5) + 0.5;\n"
+    "    vec2 q0 = p - flow * ph0 / 0.6, q1 = p - flow * ph1 / 0.6;\n"
+    "    float a = texture(uDetailTex, q0 * (1.0 / 3.5) + j0).b;\n"
+    "    float b = texture(uDetailTex, q1 * (1.0 / 3.5) + j1).b;\n"
+    "    float fa = texture(uDetailTex, kDetailRot * q0 * (1.0 / 1.3) - j0).b;\n"
+    "    float fb = texture(uDetailTex, kDetailRot * q1 * (1.0 / 1.3) - j1).b;\n"
+    "    float n = max(a, 0.6 * fa) * (1.0 - w) + max(b, 0.6 * fb) * w;\n"
+    "    return clamp(n * (1.0 + 0.6 * (1.0 - abs(w * 2.0 - 1.0))), 0.0, 1.0);\n"   /* the cross-fade dims it: give it back */
     "}\n"
     "\n"
     /* ---- Impact of the waterfalls (G3D_CASCADE_*) with the pool ----------------
@@ -1176,7 +1164,7 @@ static const char *g3d_water_glsl_frag =
     "        fCrest = clamp(hS * 2.6, -1.0, 1.0);\n"
     "    }\n"
     "#endif\n"
-    "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z));\n"
+    "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z) / dn.y);\n"
     "    vec2 impSlope; float impFoam, impChurn;\n"
     "    waterImpacts(vWorldPos.xz, vBaseY, impSlope, impFoam, impChurn);\n"
     "    impFoam *= 1.0 - vFall; impChurn *= 1.0 - vFall;\n"
@@ -1201,7 +1189,7 @@ static const char *g3d_water_glsl_frag =
     "    float lace = flowLace(vWorldPos.xz, vFlow);\n"
     "    float thr = 0.92 - 0.72 * lace;\n"
     "    float whiteWater = smoothstep(thr - 0.10, thr + 0.06, persist) * inland * detailFade;\n"
-    "    float aerate = clamp(persist * 1.4, 0.0, 1.0) * inland;\n"
+    "    float aerate = smoothstep(0.35, 0.85, persist) * inland;\n"
     "\n"
     /* --- how much water the view ray travels through ---------------------- */
     "    float column = vDepth;\n"
@@ -1244,7 +1232,7 @@ static const char *g3d_water_glsl_frag =
     "    vec3 body = refracted * T + uScatterColor * (1.0 - T);\n"
     /* Water full of bubbles at the foot of a waterfall: light bounces off the air and
        comes out clear and turquoise, the bottom is less visible. */
-    "    vec3 aerated = (uScatterColor * 2.6 + vec3(0.10, 0.16, 0.16)) * (uSunColor * 0.55 + uAmbient * 1.2);\n"
+    "    vec3 aerated = (uScatterColor * 2.0 + vec3(0.08, 0.11, 0.11)) * (uSunColor * 0.35 + uAmbient * 1.0);\n"
     "    body = mix(body, aerated, clamp(max(impChurn, aerate * 0.8) * 0.75, 0.0, 0.85));\n"
     "\n"
     /* --- reflection -------------------------------------------------------- */
@@ -1273,7 +1261,9 @@ static const char *g3d_water_glsl_frag =
     /* --- sun specular + subsurface scattering ------------------------------ */
     "    vec3 L = normalize(uSunDir);\n"
     "    float spec = specGGX(N, V, L, max(roughDist, 0.02));\n"
-    "    vec3 specular = uSunColor * spec * 2.0;\n"
+    /* x2 is the sea's sun path; on a river the ripples tilt so many facets toward the sun that the same gain
+       burns the rapids into one white smear, and white water scatters instead of mirroring */
+    "    vec3 specular = uSunColor * spec * mix(2.0, 0.7, inland) * (1.0 - 0.8 * whiteWater);\n"
     "\n"
     /* Light that entered the wave, bounced around inside and came back out
        toward the viewer. Strongest looking INTO the sun through a raised crest,

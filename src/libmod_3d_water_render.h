@@ -52,6 +52,9 @@ void g3d_water_render_set_falls(float slope, float drop, float foam, float mist)
 /* White water of rivers and streams: foam born where the current is fast and shallow, piles up against rocks, shears
    round them or runs down a steep stretch, then carried downstream by the flow. 1 = default, 0 = none. */
 void g3d_water_render_set_river_foam(float amount);
+/* The tileable surface detail the water uses (RG ripple slope, B foam lace, A ripple height): *n = side, n*n*4
+   bytes, caller frees. Generated on the CPU, the same pixels the renderer uploads. */
+unsigned char *g3d_water_detail_pixels(int *n);
 
 /* Caustics: the net of light the surface casts on everything beneath it.
    0 disables the pass entirely; 1 is the default strength. */
