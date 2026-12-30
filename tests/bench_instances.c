@@ -5,6 +5,7 @@
    first, as games do); without it, a two-piece synthetic tree.
    BENCH_ENTITIES=N adds N scene entities (a box root with three box children each, like small vehicles): the CPU load
    of the entity passes (world matrices, culling, shadows), to measure the job system (G3D_JOBS=0 serial).
+   BENCH_NOWIND=1 stops the wind (identical frames to compare captures).
    G3D_INST_GPU=0 forces the CPU culling path (to compare). Vulkan needs G3D_SPV_DIR + G3D_GLSL2SPV. */
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
@@ -105,7 +106,7 @@ int main(int argc, char **argv) {
         float yaw = (float)rand() / RAND_MAX * 360.0f, s = base * (0.8f + 0.5f * (float)rand() / RAND_MAX);
         for (int k = 0; k < ng; k++) g3d_instances_add(grp[k], x, 0, z, yaw, s);
     }
-    for (int k = 0; k < ng; k++) { g3d_instances_set_distance(grp[k], 900); g3d_instances_set_wind(grp[k], 0.3f); }
+    for (int k = 0; k < ng; k++) { g3d_instances_set_distance(grp[k], 900); g3d_instances_set_wind(grp[k], getenv("BENCH_NOWIND") ? 0.0f : 0.3f); }
     g3d_instances_set_lod_distance(60);
     if (getenv("BENCH_ENTITIES")) {   /* N "vehicles": a box root and three box children, scattered over the same area */
         int ne = atoi(getenv("BENCH_ENTITIES")), mat = g3d_material_impl_create();

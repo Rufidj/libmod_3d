@@ -426,8 +426,13 @@ static void end_pass(void);
 static VkCommandBuffer rec_begin(void) { open_cb(); end_pass(); return cmd(); }
 
 /* ============================ Transiciones ============================ */
+/* Generations for the per-draw memos of do_draw_ / get_pipeline: g_txgen moves when anything a draw's textures depend on
+   changes (a binding, a sampler unit, a layout, an image or sampler of a texture, a texture freed); g_objgen when a
+   geometry, target or program is destroyed (a new one may get its address) or the swapchain changes. */
+static uint32_t g_txgen = 1, g_objgen = 1;
 static void tex_transition_cb(VkCommandBuffer cb, rhi_texture *t, VkImageLayout nl) {
     if (t->layout == nl) return;
+    g_txgen++;
     VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0,
         VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, t->layout, nl,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->img, { t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS } };
@@ -546,7 +551,7 @@ static rhi_geometry *vk_geometry_create_multi(const rhi_vertex_layout *l, rhi_bu
     return g;
 }
 static rhi_geometry *vk_geometry_create(const rhi_vertex_layout *l, rhi_buffer *v, rhi_buffer *i, rhi_index_type t) { rhi_buffer *vs[1] = { v }; return vk_geometry_create_multi(l, vs, 1, i, t); }
-static void vk_geometry_destroy(rhi_geometry *g) { free(g); }
+static void vk_geometry_destroy(rhi_geometry *g) { g_objgen++; free(g); }
 static void vk_geometry_unbind(void) {}
 
 /* ============================ Texturas ============================ */
@@ -578,7 +583,7 @@ static void smp_cache_free(void) { for (int i = 0; i < n_smp_cache; i++) vkDestr
 static rhi_texture *tex_alloc(rhi_format fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, int cube, VkImageUsageFlags usage, const rhi_sampler_desc *sd) {
     rhi_texture *t = calloc(1, sizeof(*t));
     t->fmt = fmt; t->vkfmt = vk_format(fmt); t->w = w; t->h = h; t->levels = levels ? levels : 1; t->layers = cube ? 6 : (layers ? layers : 1); t->cube = cube; t->owned = 1;
-    t->depth = fmt == RHI_FMT_D32F; t->aspect = t->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT; t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    t->depth = fmt == RHI_FMT_D32F; t->aspect = t->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT; t->layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++;
     if (sd) t->sd = *sd;
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ci.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0; ci.imageType = VK_IMAGE_TYPE_2D; ci.format = t->vkfmt;
@@ -656,7 +661,7 @@ static void vk_texture_generate_mips(rhi_texture *t) {
             t->levels == 1 ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : old, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->img, { t->aspect, l, 1, 0, t->layers } };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     }
-    t->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    t->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; g_txgen++;
 }
 static void vk_texture_update(rhi_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data) {
     if (!data) return;
@@ -670,7 +675,7 @@ static void vk_texture_update(rhi_texture *t, uint32_t level, uint32_t layer, ui
     }
     tex_copy_in(t, level, layer, (int32_t)x, (int32_t)y, w, h, data, n * bpp(t->fmt));
 }
-static void vk_texture_bind(rhi_texture *t, int unit) { if (unit >= 0 && unit < MAX_BIND_UNITS) V.bound[unit] = t; }
+static void vk_texture_bind(rhi_texture *t, int unit) { if (unit >= 0 && unit < MAX_BIND_UNITS && V.bound[unit] != t) { V.bound[unit] = t; g_txgen++; } }
 static void vk_texture_bind_image(rhi_texture *t, int unit, rhi_access a, uint32_t level, int layered) {
     (void)a; if (unit < 0 || unit >= 8) return; V.bimg[unit].t = t; V.bimg[unit].level = level; V.bimg[unit].layered = layered;
 }
@@ -693,6 +698,7 @@ static VkImageView storage_view(rhi_texture *t, uint32_t level, int layered) {
     return t->sview;
 }
 static void tex_free(rhi_texture *t) {
+    g_txgen++; g_objgen++;
     idreg_del(&g_ids_tex, t->id);
     rt_tex_forget(t);
     if (!t->owned) return;
@@ -722,6 +728,7 @@ static rhi_target *vk_target_create(const rhi_target_desc *d) {
     return t;
 }
 static void vk_target_destroy(rhi_target *t) {
+    g_objgen++; g_txgen++;
     idreg_del(&g_ids_tgt, t->id);
     if (V.tgt == t) { V.tgt = NULL; V.pass_open = 0; }
     if (t->own_color) { tex_free(t->color); free(t->color); }
@@ -762,7 +769,7 @@ static void begin_pass(void) {
     if (hasc) {
         rhi_texture *c = t->color; if (t->is_view) {}
         /* fully cleared: the old content is not needed (from UNDEFINED the GPU neither keeps nor decompresses it) */
-        if ((t->pend_clear & RHI_CLEAR_COLOR) && whole_image(t, c)) c->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if ((t->pend_clear & RHI_CLEAR_COLOR) && whole_image(t, c)) { c->layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++; }
         tex_transition_cb(cmd(), c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         ca.imageView = t->is_view ? att_view_of(t->vtex, t->vlevel, t->vlayer) : (t->is_screen ? V.scview[V.scidx] : c->view);
         ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -771,7 +778,7 @@ static void begin_pass(void) {
     }
     if (hasd) {
         rhi_texture *d = t->depth;
-        if ((t->pend_clear & RHI_CLEAR_DEPTH) && whole_image(t, d)) d->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if ((t->pend_clear & RHI_CLEAR_DEPTH) && whole_image(t, d)) { d->layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++; }
         tex_transition_cb(cmd(), d, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
         da.imageView = t->is_view ? att_view_of(t->vtex, t->vlevel, t->vlayer) : d->view; da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         da.loadOp = (t->pend_clear & RHI_CLEAR_DEPTH) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1025,6 +1032,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     p->dirty = 1; return p;
 }
 static void vk_program_destroy(rhi_program *p) {
+    g_objgen++; g_txgen++;
     if (V.prog == p) V.prog = NULL;
     if (p->none) { free(p->blk); free(p); return; }
     vkDeviceWaitIdle(V.dev);
@@ -1080,7 +1088,7 @@ static void vk_uniform_mat3(rhi_program *p, const char *name, const float *m) {
 }
 static void vk_uniform_i(rhi_program *p, const char *name, int v) {
     int idx, e = name_lookup(p, name, &idx);
-    if (e <= -2) { const sentry *sn = &p->s[-e - 2]; if (sn->binding < MAX_SAMP && idx < 8) p->sunit[sn->binding][idx] = v; return; }
+    if (e <= -2) { const sentry *sn = &p->s[-e - 2]; if (sn->binding < MAX_SAMP && idx < 8 && p->sunit[sn->binding][idx] != v) { p->sunit[sn->binding][idx] = v; g_txgen++; } return; }
     if (e >= 0) put(p, &p->u[e], idx, 1, (const float *)&v);
 }
 static void vk_dispatch(rhi_program *p, int x, int y, int z);
@@ -1114,7 +1122,21 @@ typedef struct {   /* pipeline key: all plain values, comparable with memcmp */
 } pkey;
 _Static_assert(sizeof(pkey) <= 512, "pipe_entry.key demasiado pequeno para pkey");
 _Static_assert(sizeof(pkey) % 8 == 0, "pkey is hashed 8 bytes at a time");
+static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *t);
+/* the previous draw's answer, while nothing that goes into the key can have changed: building and hashing the key
+   (~0.4k cycles) was paid at every draw though consecutive draws almost always use the same pipeline */
+static struct { int ok; rhi_program *p; rhi_geometry *g; rhi_topology topo; rhi_target *t; rhi_texture *c, *d; int dep, wire; VkFormat sf;
+                uint32_t gen; rhi_state st; VkPipeline pipe; } g_pm;
 static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t) {
+    if (g_pm.ok && g_pm.p == V.prog && g_pm.g == g && g_pm.topo == topo && g_pm.t == t && g_pm.c == t->color && g_pm.d == t->depth
+        && g_pm.dep == t->depth_only && g_pm.wire == V.has_wire && g_pm.sf == V.scfmt && g_pm.gen == g_objgen && !memcmp(&g_pm.st, &V.st, sizeof V.st))
+        return g_pm.pipe;
+    VkPipeline pp = get_pipeline_(g, topo, t);
+    g_pm.ok = pp != VK_NULL_HANDLE; g_pm.p = V.prog; g_pm.g = g; g_pm.topo = topo; g_pm.t = t; g_pm.c = t->color; g_pm.d = t->depth;
+    g_pm.dep = t->depth_only; g_pm.wire = V.has_wire; g_pm.sf = V.scfmt; g_pm.gen = g_objgen; g_pm.st = V.st; g_pm.pipe = pp;
+    return pp;
+}
+static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *t) {
     pkey k; memset(&k, 0, sizeof(k));
     k.prog = V.prog; k.topo = (uint8_t)topo; k.depth_test = V.st.depth_test; k.depth_write_off = V.st.depth_write_off; k.depth_func = V.st.depth_func; k.cull = V.st.cull; k.front_cw = V.st.front_cw;
     k.blend = V.st.blend; memcpy(k.bf, V.st.bf, 4); memcpy(k.bop, V.st.bop, 2); k.color_write_off = V.st.color_write_off; k.wireframe = V.has_wire ? V.st.wireframe : 0;
@@ -1215,9 +1237,13 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     if (!V.prog || V.prog->compute || V.prog->none) return;
     open_cb();
     rhi_program *p = V.prog; rhi_target *t = cur_target();
+    /* same program, same target and nothing about textures changed since the previous draw (g_txgen): its textures are
+       already in the right layout and its set 1 is still bound; the loops over the ~20 samplers are skipped */
+    static rhi_program *mp; static rhi_target *mt; static uint32_t mgen;
+    int tx_memo = p == mp && t == mt && g_txgen == mgen && V.pass_open && V.lst.ok && V.lst.s1 && V.lst.s1p == p && !p->nsb && !p->nimg && (p->ns || p->as_b1);
     /* 1. textures in the right layout (may close the pass) */
     rhi_texture *tx[MAX_SAMP][8];   /* only the [binding][index] of the program's samplers are written and read (no 2 KB memset per draw) */
-    for (int i = 0; i < p->ns; i++) {
+    for (int i = 0; !tx_memo && i < p->ns; i++) {
         int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *x = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
@@ -1228,6 +1254,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         }
     }
     begin_pass();
+    mp = p; mt = t; mgen = g_txgen;   /* after the transitions and the pass (they move g_txgen) */
     VkCommandBuffer cb = cmd();
     double tp0 = dbg_now(); VkPipeline pipe = get_pipeline(g, topo, t); dbg_ms_pipe += dbg_now() - tp0; dbg_draws++;
     if (vk_trace()) fprintf(stderr, "VK draw prog=%p n=%u vp=%d,%d,%d,%d\n", (void *)p, count, V.vp[0], V.vp[1], V.vp[2], V.vp[3]);
@@ -1249,8 +1276,11 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     VkDescriptorSet s1 = VK_NULL_HANDLE;
     /* same textures and same program as the previous draw: the same set (already bound) */
     rhi_texture *sig[48]; int nsig = 0;
-    for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue; for (int k = 0; k < n && k < 8 && nsig < 48; k++) sig[nsig++] = tx[b][k]; }
-    int same_s1 = (p->ns || p->as_b1) && !p->nsb && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
+    int same_s1 = tx_memo;
+    if (!tx_memo) {
+        for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue; for (int k = 0; k < n && k < 8 && nsig < 48; k++) sig[nsig++] = tx[b][k]; }
+        same_s1 = (p->ns || p->as_b1) && !p->nsb && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
+    }
     if (same_s1) s1 = V.lst.s1;
     else if (p->ns || p->as_b1 || p->nsb) {
         uint32_t nsamp = 0; for (int i = 0; i < p->ns; i++) nsamp += p->s[i].count ? (uint32_t)p->s[i].count : 1u;
@@ -1419,7 +1449,7 @@ static int create_swapchain(void) {
     VkSurfaceFormatKHR pick = fm[0];
     for (uint32_t i = 0; i < nf; i++) if (fm[i].format == VK_FORMAT_B8G8R8A8_UNORM) pick = fm[i];
     for (uint32_t i = 0; i < nf; i++) rhi_log(4, "VK: format %u: fmt=%d colorspace=%d%s\n", i, (int)fm[i].format, (int)fm[i].colorSpace, fm[i].format == pick.format && fm[i].colorSpace == pick.colorSpace ? " <- chosen" : "");
-    V.scfmt = pick.format;
+    V.scfmt = pick.format; g_objgen++; g_txgen++;
     /* vertical sync as in GL (bggpu_set_vsync): 1 = FIFO (at the display rate), 0 = no wait (MAILBOX or, if
        unavailable, IMMEDIATE), -1 = adaptive (FIFO_RELAXED: does not wait if already late). FIFO always exists. */
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
@@ -1688,7 +1718,7 @@ static void host_screen_create(uint32_t w, uint32_t h) {
     V.screen_tex[0] = *c; free(c);
     rhi_texture *d = tex_alloc(RHI_FMT_D32F, w, h, 1, 1, 0, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &sd);
     V.screen_depth = *d; free(d);
-    V.scfmt = V.screen_tex[0].vkfmt; V.scn = 1; V.scidx = 0; V.scw = w; V.sch = h;
+    V.scfmt = V.screen_tex[0].vkfmt; g_objgen++; g_txgen++; V.scn = 1; V.scidx = 0; V.scw = w; V.sch = h;
     V.scview[0] = V.screen_tex[0].view;   /* passes over the screen use the "swapchain" view */
     V.screen.w = w; V.screen.h = h; V.screen.is_screen = 1; V.screen.depth = &V.screen_depth; V.screen.color = &V.screen_tex[0];
 }
@@ -1803,7 +1833,7 @@ void rhi_vk_begin_frame(void) {
     if (V.host) {   /* our own image: nothing to acquire and no semaphore to wait for */
         open_cb(); V.fr[V.cur].avail_used = 1; V.scidx = 0;
         V.screen.color = &V.screen_tex[0];
-        end_pass(); V.tgt = NULL; V.screen_tex[0].layout = VK_IMAGE_LAYOUT_UNDEFINED;   /* previous content is not kept */
+        end_pass(); V.tgt = NULL; V.screen_tex[0].layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++;   /* previous content is not kept */
         V.vp[0] = 0; V.vp[1] = 0; V.vp[2] = (int)V.scw; V.vp[3] = (int)V.sch;
         return;
     }
@@ -1818,7 +1848,7 @@ void rhi_vk_begin_frame(void) {
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { recreate_swapchain(); r = vkAcquireNextImageKHR(V.dev, V.sc, UINT64_MAX, V.fr[V.cur].avail, VK_NULL_HANDLE, &V.scidx); }
     (void)r; V.fr[V.cur].avail_used = 0;
     V.screen.color = &V.screen_tex[V.scidx];
-    end_pass(); V.tgt = NULL; V.screen_tex[V.scidx].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    end_pass(); V.tgt = NULL; V.screen_tex[V.scidx].layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++;
     V.vp[0] = 0; V.vp[1] = 0; V.vp[2] = (int)V.scw; V.vp[3] = (int)V.sch;
 }
 
@@ -1920,7 +1950,7 @@ static void vk_bind_tex_id(uint32_t id, int unit) { vk_texture_bind((rhi_texture
 static uint32_t vk_buffer_id(const rhi_buffer *b) { return b->id; }
 static uint32_t vk_geometry_vao(const rhi_geometry *g) { return g->id; }
 static void vk_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) {
-    t->sd = *sd; t->smp = make_sampler(sd, t->levels);   /* compartido (ver make_sampler) */
+    t->sd = *sd; t->smp = make_sampler(sd, t->levels); g_txgen++;   /* compartido (ver make_sampler) */
 }
 static rhi_texture *vk_target_color(rhi_target *t) { return t->color; }
 static rhi_texture *vk_target_depth(rhi_target *t) { return t->depth; }
