@@ -238,6 +238,7 @@ typedef struct {
     int   *cell_start;   /* cside*cside + 1 */
     float *cell_y;       /* 2 per cell: minimum and maximum y */
     float  cmin[2], ccell;
+    float  cscale;       /* largest scale of its instances (pads the cells' boxes) */
     int    cside;
     int    grid_dirty;
     /* All the pieces of the same model (trunk, leaves...) are IN THE SAME PLACE,
@@ -464,8 +465,10 @@ static void group_build_grid(Group *gr) {
     if (gr->count < 64) return;      /* with few of them, the grid costs more than it saves */
 
     float mnx=1e30f, mnz=1e30f, mxx=-1e30f, mxz=-1e30f;
+    gr->cscale = 1.0f;
     for (int n = 0; n < gr->count; n++) {
         float *m = &gr->mats[n*16];
+        float sc = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]); if (sc > gr->cscale) gr->cscale = sc;
         if (m[12]<mnx) mnx=m[12]; if (m[12]>mxx) mxx=m[12];
         if (m[14]<mnz) mnz=m[14]; if (m[14]>mxz) mxz=m[14];
     }
@@ -752,7 +755,28 @@ void g3d_instances_render_depth(Mat4 light_space) {
             float gl = (gr->lod_dist > 0.0f && gr->lod_dist < shlod) ? gr->lod_dist : shlod;
             float glod2 = gl * gl, glod3 = glod2 * 6.25f;
             int nn = 0, nf = 0, nff = 0, use_lod = (gr->vao_shf[c] != NULL), use_ff = (gr->vao_shff[c] != NULL);
-            for (int n = 0; n < gr->count; n++) {
+            /* By cells of the group's grid, as the camera pass: a cell outside the cascade is skipped whole. Walking
+               every instance of every group in each cascade was ~9 % of the frame's CPU in a big world. */
+            if (gr->grid_dirty) group_build_grid(gr);
+            int ncells = gr->cside ? gr->cside * gr->cside : 1;
+            for (int cc = 0; cc < ncells; cc++) {
+            int t0 = 0, t1 = gr->count;
+            if (gr->cside) {
+                t0 = gr->cell_start[cc]; t1 = gr->cell_start[cc + 1];
+                if (t0 >= t1) continue;
+                int ci = cc % gr->cside, cj = cc / gr->cside;
+                /* the cell's box, padded with the size of the model itself (as the camera pass) */
+                float ps = gr->cscale > 1.0f ? gr->cscale : 1.0f;
+                float hx = 0.5f * gr->ccell + ex * ps, hz = 0.5f * gr->ccell + ez * ps;
+                float bx = gr->cmin[0] + (ci + 0.5f) * gr->ccell, bz = gr->cmin[1] + (cj + 0.5f) * gr->ccell;
+                float y0 = gr->cell_y[cc * 2] - (fabsf(gr->mesh->aabb_min[1]) + ey) * ps, y1 = gr->cell_y[cc * 2 + 1] + (fabsf(gr->mesh->aabb_max[1]) + ey) * ps;
+                float by = 0.5f * (y0 + y1), hy = 0.5f * (y1 - y0);
+                float ccx = L[0]*bx + L[4]*by + L[8]*bz + L[12], ccy = L[1]*bx + L[5]*by + L[9]*bz + L[13];
+                float rx = fabsf(L[0])*hx + fabsf(L[4])*hy + fabsf(L[8])*hz, ry = fabsf(L[1])*hx + fabsf(L[5])*hy + fabsf(L[9])*hz;
+                if (ccx + rx < -1.0f || ccx - rx > 1.0f || ccy + ry < -1.0f || ccy - ry > 1.0f) continue;
+            }
+            for (int t = t0; t < t1; t++) {
+                int n = gr->cside ? gr->cells[t] : t;
                 const float *m = &gr->mats[n * 16];
                 float s = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
                 float wx = m[12], wy = m[13] + cyo * s, wz = m[14];
@@ -766,6 +790,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
                 else if (use_lod && d2 >= glod2) memcpy(&gr->sh_far[nf++ * 16], m, 64);
                 else memcpy(&gr->sh_near[nn++ * 16], m, 64);
             }
+            }   /* end of the cell loop */
             g3d_shader_use(g_inst.depth_shader);
             g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
             if (nn > 0) {

@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <SDL.h>
 
 #ifndef VITA
 #ifdef _WIN32
@@ -283,8 +284,12 @@ static void falls_build_if_needed(void) {
     /* It also has to be rebuilt if the rocks moved: the curtain is split
        according to where they are, so a change there changes the geometry just like a
        change of the field. */
-    if (rev != F.field_rev || F.obst_rev != F.built_obst_rev) {
-        F.field_rev = rev; F.built_obst_rev = F.obst_rev; falls_build();
+    /* The flow changes the field ~30 times a second, but a curtain's shape changes slowly: rebuilt at most ten times a
+       second (it scanned the whole wet part of the map every time, ~5 % of the frame's CPU). The rocks, at once. */
+    static unsigned int last_ms;
+    unsigned int now = SDL_GetTicks();
+    if (F.obst_rev != F.built_obst_rev || (rev != F.field_rev && (now - last_ms >= 100 || F.field_rev == 0))) {
+        F.field_rev = rev; F.built_obst_rev = F.obst_rev; last_ms = now; falls_build();
     }
 }
 

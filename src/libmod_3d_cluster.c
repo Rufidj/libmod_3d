@@ -218,10 +218,19 @@ int g3d_cluster_matches(const Mat4 *view, const Mat4 *proj) {
     return C.valid && memcmp(view, &C.view, sizeof(Mat4)) == 0 && memcmp(proj, &C.proj, sizeof(Mat4)) == 0;
 }
 
-void g3d_cluster_bind(void *shader_program) {
-    G3DShaderProgram *sh = (G3DShaderProgram *)shader_program;
+void g3d_cluster_bind_textures(void) {
     rhi_texture_bind(C.grid, G3D_CL_UNIT_GRID);
     rhi_texture_bind(C.lights, G3D_CL_UNIT_LIGHTS);
+}
+void g3d_cluster_values(float out[36]) {
+    memcpy(out, C.vp.m, 16 * sizeof(float)); memcpy(out + 16, C.view.m, 16 * sizeof(float)); memcpy(out + 32, C.z, 4 * sizeof(float));
+}
+void g3d_cluster_bind(void *shader_program) {
+    g3d_cluster_bind_textures();
+    g3d_cluster_bind_uniforms(shader_program);
+}
+void g3d_cluster_bind_uniforms(void *shader_program) {
+    G3DShaderProgram *sh = (G3DShaderProgram *)shader_program;
     g3d_shader_set_sampler2d(sh, "uClusterTex", G3D_CL_UNIT_GRID);
     g3d_shader_set_sampler2d(sh, "uLightTex", G3D_CL_UNIT_LIGHTS);
     g3d_shader_set_mat4(sh, "uClusterVP", C.vp);

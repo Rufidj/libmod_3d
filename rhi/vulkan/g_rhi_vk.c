@@ -156,7 +156,7 @@ struct rhi_program {
     int tess; int compute; int none;   /* none: no SPIR-V (only in G3D_DUMP_SHADERS dump mode: lets the engine start to dump all shaders) */
 };
 
-typedef struct { uint8_t key[512]; int klen; VkPipeline pipe; } pipe_entry;
+typedef struct { uint8_t key[512]; int klen; uint64_t h; VkPipeline pipe; } pipe_entry;   /* h: hash of the key, compared first */
 
 /* ============================ Estado global ============================ */
 static struct {
@@ -1074,6 +1074,7 @@ typedef struct {   /* pipeline key: all plain values, comparable with memcmp */
     int cfmt, dfmt; int nvb; rhi_vertex_layout vl[RHI_MAX_VERTEX_BUFFERS];
 } pkey;
 _Static_assert(sizeof(pkey) <= 512, "pipe_entry.key demasiado pequeno para pkey");
+_Static_assert(sizeof(pkey) % 8 == 0, "pkey is hashed 8 bytes at a time");
 static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t) {
     pkey k; memset(&k, 0, sizeof(k));
     k.prog = V.prog; k.topo = (uint8_t)topo; k.depth_test = V.st.depth_test; k.depth_write_off = V.st.depth_write_off; k.depth_func = V.st.depth_func; k.cull = V.st.cull; k.front_cw = V.st.front_cw;
@@ -1085,7 +1086,12 @@ static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t
     if (g) { k.nvb = g->nvb; for (int i = 0; i < g->nvb; i++) {   /* field by field: padding and unused source attributes are garbage and would break the memcmp */
         const rhi_vertex_layout *s = &g->layouts[i]; k.vl[i].stride = s->stride; k.vl[i].attr_count = s->attr_count; k.vl[i].per_instance = s->per_instance;
         for (int a = 0; a < s->attr_count; a++) k.vl[i].attrs[a] = s->attrs[a]; } }
-    for (int i = 0; i < V.npipes; i++) if (V.pipes[i].klen == (int)sizeof(k) && !memcmp(V.pipes[i].key, &k, sizeof(k))) return V.pipes[i].pipe;
+    /* found by the hash of its key (the whole key is compared only when it matches): every draw asks for one, and comparing
+       whole keys against the whole list cost more than the draw. The last one found is tried first. */
+    uint64_t h = 1469598103934665603ull; { const uint64_t *w = (const uint64_t *)&k; for (size_t i = 0; i < sizeof(k) / 8; i++) { h ^= w[i]; h *= 1099511628211ull; h ^= h >> 29; } }
+    static int last = -1;
+    if (last >= 0 && last < V.npipes && V.pipes[last].h == h && !memcmp(V.pipes[last].key, &k, sizeof(k))) return V.pipes[last].pipe;
+    for (int i = 0; i < V.npipes; i++) if (V.pipes[i].h == h && V.pipes[i].klen == (int)sizeof(k) && !memcmp(V.pipes[i].key, &k, sizeof(k))) { last = i; return V.pipes[i].pipe; }
     /* crear */
     VkPipelineShaderStageCreateInfo ss[4]; int ns = 0; static const VkShaderStageFlagBits fl[5] = { VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_COMPUTE_BIT };
     for (int i = 0; i < 4; i++) if (V.prog->has[i]) { ss[ns] = (VkPipelineShaderStageCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, fl[i], V.prog->mod[i], "main", NULL }; ns++; }
@@ -1143,7 +1149,7 @@ static VkPipeline get_pipeline(rhi_geometry *g, rhi_topology topo, rhi_target *t
     VkPipelineRenderingCreateInfo pr = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, 0, 0, k.has_c ? 1u : 0u, &cf, (VkFormat)k.dfmt, VK_FORMAT_UNDEFINED };
     VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &pr, 0, (uint32_t)ns, ss, &vi, &ia, V.prog->tess ? &ts : NULL, &vp, &rs, &ms, k.has_d ? &dss : NULL, &cb, &ds, V.prog->pl, VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0 };
     dbg_pipes_new++; VkPipeline pipe = VK_NULL_HANDLE; VKC(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &pipe));
-    if (V.npipes < MAX_PIPES) { memcpy(V.pipes[V.npipes].key, &k, sizeof(k)); V.pipes[V.npipes].klen = (int)sizeof(k); V.pipes[V.npipes].pipe = pipe; V.npipes++; }
+    if (V.npipes < MAX_PIPES) { memcpy(V.pipes[V.npipes].key, &k, sizeof(k)); V.pipes[V.npipes].klen = (int)sizeof(k); V.pipes[V.npipes].h = h; V.pipes[V.npipes].pipe = pipe; V.npipes++; }
     return pipe;
 }
 static rhi_texture *dummy_for(const char *type) { return strstr(type, "Cube") ? V.dummycube : strstr(type, "Array") ? V.dummyarr : V.dummy2d; }
