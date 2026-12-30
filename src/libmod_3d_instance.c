@@ -807,6 +807,46 @@ void g3d_instances_render_depth(Mat4 light_space) {
             }
             continue;
         }
+        if (gr->skinned && gr->skin_model && gr->skin_vbo) {
+            /* animated crowd: only the copies inside this cascade's window (they were all drawn into every cascade:
+               a whole circuit's public in the 60 m one, ~1 ms of GPU in DemoRuta) */
+            if (gr->sh_cap < gr->count) {
+                size_t nb = (size_t)gr->cap * 64;
+                float *a = (float *)realloc(gr->sh_near, nb); if (a) gr->sh_near = a;
+                float *b = a ? (float *)realloc(gr->sh_far, nb) : NULL; if (b) gr->sh_far = b;
+                float *d = b ? (float *)realloc(gr->sh_ffar, nb) : NULL; if (d) gr->sh_ffar = d;
+                if (!d) continue;
+                gr->sh_cap = gr->cap;
+            }
+            if (!gr->vao_sh[c]) {
+                gr->sh_vbo[c] = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_DYNAMIC, 0, NULL);
+                gr->vao_sh[c] = inst_geometry(&LAY_SKIN_SHADOW, gr->skin_vbo, gr->sh_vbo[c], gr->mesh->rhi_ib);
+            }
+            float ex = gr->mesh->aabb_max[0] - gr->mesh->aabb_min[0];
+            float ey = gr->mesh->aabb_max[1] - gr->mesh->aabb_min[1];
+            float ez = gr->mesh->aabb_max[2] - gr->mesh->aabb_min[2];
+            float rad = 0.75f * sqrtf(ex*ex + ey*ey + ez*ez);          /* 1.5 times the rest pose's: arms move */
+            float cyo = 0.5f * (gr->mesh->aabb_max[1] + gr->mesh->aabb_min[1]);
+            int nn = 0;
+            for (int n = 0; n < gr->count; n++) {
+                const float *m = &gr->mats[n * 16];
+                float sc = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
+                float wx = m[12], wy = m[13] + cyo * sc, wz = m[14];
+                float cx = L[0]*wx + L[4]*wy + L[8]*wz + L[12];
+                float cy = L[1]*wx + L[5]*wy + L[9]*wz + L[13];
+                float r = rad * sc * lsxy;
+                if (cx < -1.0f - r || cx > 1.0f + r || cy < -1.0f - r || cy > 1.0f + r) continue;
+                memcpy(&gr->sh_near[nn++ * 16], m, 64);
+            }
+            if (nn == 0) continue;
+            g3d_shader_use(g_inst.skin_depth_shader);
+            g3d_shader_set_mat4_array(g_inst.skin_depth_shader, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
+            g3d_shader_set_vec3(g_inst.skin_depth_shader, "uSkinOffset", vec3_make(gr->skin_model->skin_offset[0], gr->skin_model->skin_offset[1], gr->skin_model->skin_offset[2]));
+            g3d_shader_set_int(g_inst.skin_depth_shader, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
+            rhi_buffer_respecify(gr->sh_vbo[c], (size_t)nn * 64, gr->sh_near);
+            rhi_draw_indexed_instanced(gr->vao_sh[c], RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)nn);
+            continue;
+        }
         ensure_all_uploaded(gr);
         if (gr->skinned && gr->skin_model) {
             g3d_shader_use(g_inst.skin_depth_shader);

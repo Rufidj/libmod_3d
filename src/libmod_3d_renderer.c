@@ -995,6 +995,9 @@ void g3d_renderer_shadow_pass(void) {
     rhi_gl_target_bind_raw((uint32_t)(0));
     return;                                           /* a single cascade */
 #endif
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_gpu_mark("r_shadow_near");   /* GPU cost: near cascade / far one */
+#endif
     static unsigned int far_n = 0;
     if (g3d_dev_cfg("far_every", 2) <= 1 || (far_n++ & 1) == 0 || far_n < 4)              /* the far one, every 2 frames (and the first times, so it exists) */
         g_renderer.light_space_matrix2 = shadow_render_cascade(dir, center, SHADOW_FAR_EXTENT, SHADOW_FAR_DIST, W, 0, W / 2, H / 2);

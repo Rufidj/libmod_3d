@@ -903,6 +903,11 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     static const char *ext[5] = { "vert", "tesc", "tese", "frag", "comp" };
     char key[128]; int o = 0;
     for (int i = 0; i < 5; i++) o += snprintf(key + o, sizeof(key) - (size_t)o, "%s%016llx", i ? "_" : "", (unsigned long long)(src[i] ? rhi_shader_hash(src[i]) : 0));
+    /* a program whose SPIR-V is missing is not looked for again: a pass that retries its shader every frame
+       (underwater, post) re-read the folder each time; it is said once */
+    static char missing[64][128]; static int nmissing;
+    for (int i = 0; i < nmissing; i++)
+        if (!strcmp(missing[i], key)) { snprintf(err, errn, "RHI-VK: program %s has no SPIR-V", key); return NULL; }
     rhi_program *p = calloc(1, sizeof(*p));
     char path[600];
     for (int i = 0; i < 5; i++) {
@@ -917,7 +922,11 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
 #endif
         if (!code) {
             if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: %s is missing (dump mode: empty program)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
-            snprintf(err, errn, "RHI-VK: missing %s (build it with tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
+            snprintf(err, errn, "RHI-VK: missing %s (build it with tools/rhi_vk/glsl2spv.py)", path);
+            rhi_log(1, "%s\n", err);
+            for (int j = 0; j < i; j++) if (p->has[j]) vkDestroyShaderModule(V.dev, p->mod[j], NULL);   /* the stages already made */
+            if (nmissing < 64) snprintf(missing[nmissing++], sizeof(missing[0]), "%s", key);
+            free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
         if (i == 0) {   /* vertex inputs: OpDecorate Location + OpVariable with Input class */
             const uint32_t *w = (const uint32_t *)code; size_t nw = n / 4; uint32_t loc_of[4096]; memset(loc_of, 0xff, sizeof(loc_of));
