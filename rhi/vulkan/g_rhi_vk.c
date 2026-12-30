@@ -232,7 +232,12 @@ static void defer_destroy(int kind, uint64_t h1, uint64_t h2) {
 static void run_deferred(int all) {
     int j = 0;
     for (int i = 0; i < V.ndefer; i++) {
-        if (!all && V.defer[i].stamp + FRAMES > V.frame_no) { V.defer[j++] = V.defer[i]; continue; }
+        /* all = 1 (after vkDeviceWaitIdle: the swapchain is rebuilt mid-frame) frees what the GPU finished with, but NOT
+           what was retired in the frame being recorded: its open command buffer still uses it (a buffer resized in
+           that frame -- hundreds of instance groups growing on the first frame -- was destroyed under it: invalid
+           command buffer, device lost). all = 2: everything (shutdown). */
+        if ((all == 0 && V.defer[i].stamp + FRAMES > V.frame_no) ||
+            (all == 1 && V.fr[V.cur].open && V.defer[i].stamp >= V.frame_no)) { V.defer[j++] = V.defer[i]; continue; }
         switch (V.defer[i].kind) {
             case D_BUFFER: vkDestroyBuffer(V.dev, (VkBuffer)V.defer[i].h1, NULL); vkFreeMemory(V.dev, (VkDeviceMemory)V.defer[i].h2, NULL); break;
             case D_IMAGE: vkDestroyImage(V.dev, (VkImage)V.defer[i].h1, NULL); vkFreeMemory(V.dev, (VkDeviceMemory)V.defer[i].h2, NULL); break;
@@ -1940,7 +1945,7 @@ void rhi_vk_present(void) {
     V.fr[V.cur].open = 0; V.frame_no++; V.cur = (int)(V.frame_no % FRAMES);
     vk_fps_stats();
 }
-void rhi_vk_shutdown(void) { if (!V.ready) return; vkDeviceWaitIdle(V.dev); run_deferred(1); V.ready = 0; }
+void rhi_vk_shutdown(void) { if (!V.ready) return; vkDeviceWaitIdle(V.dev); run_deferred(2); V.ready = 0; }
 
 static uint32_t vk_texture_id(const rhi_texture *t) { rhi_texture *m = (rhi_texture *)t; if (!m->id) m->id = idreg_add(&g_ids_tex, m); return m->id; }
 static uint32_t vk_target_fbo(const rhi_target *t) { rhi_target *m = (rhi_target *)t; if (m == &V.screen) return 0; if (!m->id) m->id = idreg_add(&g_ids_tgt, m); return m->id; }

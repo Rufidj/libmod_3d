@@ -32,6 +32,11 @@ G3DMesh *g3d_primitive_create_plane(void);
 G3DMesh *g3d_primitive_create_terrain(int grid, float world_size, float height,
                                       float tiling, unsigned int seed);
 
+/* A tuft of grass for instancing: `blades` curved, tapering blades (3 segments each, ~5 triangles) of about `height`
+   metres, leaning out from a base of `radius`. UV v runs 0 at the root to 1 at the tip (a 1-D gradient texture colours
+   them); normals lean up, so a meadow of thousands is lit softly instead of speckled. Different seeds, different tufts. */
+G3DMesh *g3d_primitive_grass_tuft(int blades, float height, float radius, unsigned int seed);
+
 /* Build a terrain mesh from an explicit (side x side) height array (row-major,
    index j*side+i). Computes normals + tiled texcoords and sets terrain metadata.
    Used to rebuild sculpted/saved terrains. */

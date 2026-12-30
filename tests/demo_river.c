@@ -95,11 +95,13 @@ static float slope_at(float x, float z) {
     float gx = (terr_at(x + e, z) - terr_at(x - e, z)) / (2 * e), gz = (terr_at(x, z + e) - terr_at(x, z - e)) / (2 * e);
     return sqrtf(gx * gx + gz * gz);
 }
-typedef struct { int grp[32], ng; float y0, y1, ext; } Kind;
+typedef struct { int grp[32], ng, skip; float y0, y1, ext; } Kind;
 /* every piece of the model is one instance group; they share the culling of the first (they stand in the same place) */
 static int kind_load(Kind *k, const char *dir, const char *name, int alpha, float wind, float dist) {
     char path[600]; snprintf(path, sizeof path, "%s/glb/%s.glb", dir, name);
     memset(k, 0, sizeof *k);
+    {   const char *sk = getenv("DEMO_SKIP");   /* to measure: DEMO_SKIP=grass_medium,fern_02,... (substrings) */
+        if (sk) { char tmp[256]; snprintf(tmp, sizeof tmp, "%s", sk); for (char *t = strtok(tmp, ","); t; t = strtok(NULL, ",")) if (strstr(name, t)) { k->skip = 1; return 0; } } }
     G3DModel *m = g3d_gltf_load_shared(path);
     if (!m) { fprintf(stderr, "scenery: cannot load %s\n", path); return 0; }
     float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
@@ -122,7 +124,30 @@ static int wet_near(float x, float z, float r) {
     for (int k = 0; k < 5; k++) if (g3d_waterfield_depth_at(x + o[k][0] * r, z + o[k][1] * r) > 0.01f) return 1;
     return 0;
 }
+/* procedural grass: a tuft mesh and a root-to-tip gradient (rgb at the root, the middle and the tip) */
+static int kind_grass(Kind *k, unsigned int seed, const float c[9]) {
+    memset(k, 0, sizeof *k);
+    {   const char *sk = getenv("DEMO_SKIP"); if (sk && strstr(sk, "grass")) { k->skip = 1; return 0; } }
+    G3DMesh *m = g3d_primitive_grass_tuft(14, 0.45f, 0.16f, seed);
+    if (!m) return 0;
+    g3d_mesh_upload_gpu(m);
+    unsigned char px[64 * 4 * 4];
+    for (int y = 0; y < 64; y++) {
+        float t = y / 63.0f, a = t < 0.5f ? t * 2 : (t - 0.5f) * 2;
+        const float *p0 = t < 0.5f ? c : c + 3, *p1 = t < 0.5f ? c + 3 : c + 6;
+        for (int x = 0; x < 4; x++) for (int ch = 0; ch < 3; ch++) px[(y * 4 + x) * 4 + ch] = (unsigned char)(255 * (p0[ch] + (p1[ch] - p0[ch]) * a));
+        for (int x = 0; x < 4; x++) px[(y * 4 + x) * 4 + 3] = 255;
+    }
+    G3DTexture *tx = g3d_texture_create_from_data("grass_grad", 4, 64, 4, px);
+    if (tx) g3d_texture_upload_gpu(tx);
+    int g = g3d_instances_create(m, tx);
+    if (g < 0) return 0;
+    g3d_instances_set_alpha_cut(g, 0); g3d_instances_set_wind(g, 1.0f); g3d_instances_set_distance(g, 45);
+    k->grp[0] = g; k->ng = 1; k->y0 = 0; k->y1 = 0.45f; k->ext = 0.5f;
+    return 1;
+}
 static void kind_put(Kind *k, float x, float z, float yaw, float sc, float sink) {
+    if (k->skip) return;
     float half = 0.5f * k->ext * sc;                  /* some "plants" are whole patches several metres wide */
     if (wet_near(x, z, half + 0.2f) || !far_from_eyes(x, z, half + 1.5f)) return;
     float y = terr_at(x, z) - k->y0 * sc - sink;
@@ -179,7 +204,14 @@ static void scenery(int material) {
     /* plants: ferns and nettles by the water and under the trees, shrubs, and grass over the meadow */
     Kind fern, nettle, shrub, g1, g2;
     kind_load(&fern, dir, "fern_02", 1, 0.5f, 70); kind_load(&nettle, dir, "nettle_plant", 1, 0.5f, 60);
-    kind_load(&shrub, dir, "shrub_02", 1, 0.4f, 110); kind_load(&g1, dir, "grass_medium_01", 1, 0.7f, 40); kind_load(&g2, dir, "grass_medium_02", 1, 0.7f, 50);
+    kind_load(&shrub, dir, "shrub_02", 1, 0.4f, 110); /* the meadow: thousands of procedural tufts (~60 triangles each); the scanned grass patches are ~8000 triangles a
+       piece and drawing tens of thousands of them cost 160 ms of GPU per frame */
+    Kind gg[3];
+    const float gc[3][9] = { { 0.05f, 0.10f, 0.03f, 0.16f, 0.30f, 0.07f, 0.42f, 0.52f, 0.17f },
+                             { 0.06f, 0.11f, 0.03f, 0.22f, 0.32f, 0.08f, 0.58f, 0.58f, 0.24f },
+                             { 0.04f, 0.09f, 0.03f, 0.12f, 0.25f, 0.06f, 0.30f, 0.44f, 0.12f } };
+    for (int k = 0; k < 3; k++) kind_grass(&gg[k], 17 + k * 31, gc[k]);
+    (void)g1; (void)g2;
     for (int n = 0; n < 1600; n++) {
         float x = (urand() - 0.5f) * 92, z;
         if (n < 1000) z = centre(x) + (urand() < 0.5f ? -1 : 1) * (4.3f + urand() * 4.5f);
@@ -193,11 +225,10 @@ static void scenery(int material) {
         kind_put(&shrub, x, z, urand() * 360, 0.4f + 0.4f * urand(), 0.05f);
     }
     int ng = 0;
-    for (int n = 0; n < 140000; n++) {
+    for (int n = 0; n < 220000; n++) {
         float x = (urand() - 0.5f) * 94, z = (urand() - 0.5f) * 94;
         if (fabsf(z - centre(x)) < 4.6f + urand() * 1.5f || slope_at(x, z) > 0.8f || !far_from_eyes(x, z, 0.8f)) continue;
-        if (urand() < 0.9f) kind_put(&g2, x, z, urand() * 360, 1.4f + 1.2f * urand(), 0.03f);
-        else kind_put(&g1, x, z, urand() * 360, 0.5f + 0.4f * urand(), 0.03f);
+        kind_put(&gg[rand() % 3], x, z, urand() * 360, 0.7f + 0.8f * urand(), 0.02f);
         ng++;
     }
     g3d_instances_set_lod_distance(30);
@@ -258,7 +289,7 @@ int main(int argc, char **argv) {
     SDL_Window *win = SDL_CreateWindow("demo_river", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, SDL_WINDOW_VULKAN);
 #ifdef G3D_HAVE_VULKAN
     if (rhi_vk_init(win)) return 2;
-    rhi_select_backend(RHI_BACKEND_VULKAN); rhi_vk_set_vsync(frames <= 0);
+    rhi_select_backend(RHI_BACKEND_VULKAN); rhi_vk_set_vsync(frames <= 0 && !getenv("DEMO_NOVSYNC"));
 #else
     return 2;
 #endif
