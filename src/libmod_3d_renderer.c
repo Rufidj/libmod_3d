@@ -67,6 +67,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_clouds.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
+#include "libmod_3d_softocc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2626,6 +2627,8 @@ static int prepared_cull_valid(G3DCamera *camera) {
         && camera->fov == g_pc.fov && g_detail_cull_px == g_pc.detail;
 }
 
+/* 1 while the opaque entities of the main camera are drawn with this frame's software occlusion (libmod_3d_softocc.c) */
+static int g_soft_now;
 static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_count,
                                 int want_transparent) {
     int pc_ok = g3d_entity_world_stamp && prepared_cull_valid(camera);
@@ -2768,7 +2771,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
         /* Hidden behind other geometry last frame (see libmod_3d_occlusion.c). Not for screens: they sit just in front of
            the model's own panel, which would show through for the frames the answer lags behind. */
         G3DMaterial *occ_m = entity->material_id >= 0 ? g3d_material_impl_get(entity->material_id) : NULL;
-        if (!(occ_m && occ_m->screen) && !g3d_occlusion_visible(entity)) {
+        if (!(occ_m && occ_m->screen) && (g_soft_now ? !entity->occ_visible : !g3d_occlusion_visible(entity))) {
             g_renderer.entities_culled++;
             continue;
         }
@@ -2872,9 +2875,17 @@ void g3d_renderer_forward_pass(void) {
     if (!entities || entity_count == 0)
         return;
 
+    /* Where there are no occlusion queries (Vulkan), the entities hidden behind the big occluders of this very frame
+       (terrain, buildings, rocks) are found on the CPU. G3D_SOFTOCC=1 forces it (GL too), 0 turns it off. */
+    {   static int so_env = -2;
+        if (so_env == -2) { const char *e = getenv("G3D_SOFTOCC"); so_env = e ? atoi(e) : -1; }
+        int want = so_env >= 0 ? so_env : (rhi_backend_current() == RHI_BACKEND_VULKAN);
+        g_soft_now = want && g3d_occlusion_enabled() && g3d_softocc_frame(camera, entities, entity_count);
+    }
     /* Opaque only. Transparent entities are drawn later (after the sky) so the
        sky doesn't repaint them where there's no opaque geometry behind. */
     draw_scene_entities(camera, entities, entity_count, 0);
+    g_soft_now = 0;
     g_draw_opacity = 1.0f; g_draw_snow = 1.0f;
     g_draw_tint[0] = g_draw_tint[1] = g_draw_tint[2] = 1.0f;
 }
