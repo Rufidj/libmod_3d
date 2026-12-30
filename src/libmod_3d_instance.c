@@ -235,6 +235,7 @@ typedef struct {
     float wind;
     float lod_dist;           /* G3D_INSTANCES_SET_LOD: simplified mesh from here on (0 = the global one of G3D_SET_LOD) */
     float max_dist;
+    float shadow_dist;        /* G3D_INSTANCES_SET_SHADOW: casts only this close to the camera; 0 = never; <0 = as max_dist */
     rhi_geometry *vao; rhi_buffer *inst_vbo;       /* camera pass: geometria + matrices visibles */
     rhi_geometry *vao_shadow; rhi_buffer *all_vbo; /* shadow pass: geometry + ALL matrices */
     int gpu_cap;            /* allocated visible VBO capacity (matrices) */
@@ -285,6 +286,7 @@ typedef struct {
     int gd_off;               /* master: its first command inside each pass of g_gd_args (gd_np pieces x 3 lists) */
     int gd_master, gd_piece;  /* this frame: group whose lists this one draws (itself or the one it shares culling with; 0 = none: groups start at 1), index among its pieces */
     float gd_c[3], gd_r;      /* master: bounding sphere (mesh space) of all its pieces */
+    float gd_shmax;           /* master: farthest any of its pieces casts a shadow (0 = none casts) */
     int gd_lod, gd_shlod;     /* master: some piece has a low-poly mesh / a shadow-only one */
     rhi_geometry *gd_geo[2], *gd_geo_sh[3]; int gd_geo_src;   /* this piece's meshes over the lists of group gd_geo_src (0 = none yet) */
 } Group;
@@ -304,6 +306,19 @@ static struct {
 static float g_lod_dist = 0.0f;
 void g3d_instances_set_lod_distance(float d) { g_lod_dist = (d > 0.0f) ? d : 0.0f; }
 float g3d_instances_get_lod_distance(void) { return g_lod_dist; }
+/* LOD by size on screen: an instance switches to the simplified mesh once its bounding sphere covers less than this
+   fraction of the screen height (0 = off). A 1 m weed drops its detail a few metres away, a 10 m tree tens of metres
+   away; with only a distance both switched at the same place, and small dense meshes were drawn whole at a few
+   pixels. G3D_SET_LOD still caps it; a group's own G3D_INSTANCES_SET_LOD replaces it. */
+static float g_lod_screen = 0.0f;
+void g3d_instances_set_lod_screen(float fraction) { g_lod_screen = fraction > 0.0f ? fraction : 0.0f; }
+float g3d_instances_get_lod_screen(void) { return g_lod_screen; }
+/* switch distance per unit of world radius: d = r * k */
+static float lod_screen_k(const G3DCamera *cam) {
+    if (g_lod_screen <= 0.0f || !cam) return 0.0f;
+    float th = tanf(0.5f * (cam->fov > 1.0f ? cam->fov : 60.0f) * 3.14159265f / 180.0f);
+    return 2.0f / (g_lod_screen * 2.0f * th);   /* diameter 2r covers frac * (2 d tan) */
+}
 
 /* Vulkan: the visible instances are rewritten whole every frame. With update, the backend first copied the whole old
    buffer (to keep what is not written) reading from mapped GPU memory, very slow to read from the CPU: several ms in a
@@ -441,6 +456,9 @@ static const char *gd_cull_comp =
     "uniform vec4 uDist;\n"         /* camera: LOD distance (0 = none), crossfade band, draw distance, fade-out band; shadow: LOD 1 and LOD 2 distances, has LOD 1, has LOD 2 */
     "uniform mat4 uLight;\n"
     "uniform float uLsxy;\n"
+    "uniform float uShMax;\n"      /* shadow: casts only this close to the camera */
+    "uniform float uShMinR;\n"
+    "uniform float uLodK;\n"       /* LOD by screen size: switch distance = radius * uLodK (0 = only uDist) */     /* shadow: smallest radius (light clip space) worth drawing: ~2 texels across */
     "void emit(int k, uint i, float lo, float hi) {\n"
     "    uint n = atomicAdd(cmds[uFirst + k].inst, 1u);\n"
     "    refs[cmds[uFirst + k].base + n] = vec4(float(i), lo, hi, 0.0);\n"
@@ -458,16 +476,22 @@ static const char *gd_cull_comp =
     "        for (int p = 0; p < 6; p++) if (dot(uPlanes[p].xyz, c) + uPlanes[p].w < -r) return;\n"
     "        float v = uDist.w > 0.0 ? clamp((uDist.z - d) / uDist.w, 0.0, 1.0) : 1.0;\n"
     "        float hi = v >= 1.0 ? 2.0 : v;\n"
-    "        if (uDist.x <= 0.0) { emit(0, i, 0.0, hi); return; }\n"
-    "        float t = clamp((d - (uDist.x - 0.5 * uDist.y)) / max(uDist.y, 0.001), 0.0, 1.0);\n"
+    "        float L = uDist.x, band = uDist.y;\n"
+    "        if (L > 0.0 && uLodK > 0.0) { L = min(L, r * uLodK); band = max(L * 0.1, 0.3); }\n"
+    "        if (L <= 0.0) { emit(0, i, 0.0, hi); return; }\n"
+    "        float t = clamp((d - (L - 0.5 * band)) / max(band, 0.001), 0.0, 1.0);\n"
     "        if (t <= 0.0) emit(0, i, 0.0, hi);\n"
     "        else if (t >= 1.0) emit(1, i, 0.0, hi);\n"
     "        else { emit(0, i, t, hi); emit(1, i, 0.0, min(t, hi)); }\n"
     "    } else {\n"
+    "        if (d > uShMax) return;\n"
     "        vec4 l = uLight * vec4(c, 1.0);\n"
     "        float rr = r * uLsxy;\n"
+    "        if (rr < uShMinR) return;\n"   /* smaller than a couple of texels of this cascade: invisible in it */
     "        if (l.x < -1.0 - rr || l.x > 1.0 + rr || l.y < -1.0 - rr || l.y > 1.0 + rr) return;\n"
-    "        int k = (uDist.w > 0.0 && d >= uDist.y) ? 2 : (uDist.z > 0.0 && d >= uDist.x) ? 1 : 0;\n"
+    "        float L1 = uDist.x, L2 = uDist.y;\n"
+    "        if (uLodK > 0.0) { L1 = min(L1, r * uLodK); L2 = min(L2, L1 * 2.5); }\n"
+    "        int k = (uDist.w > 0.0 && d >= L2) ? 2 : (uDist.z > 0.0 && d >= L1) ? 1 : 0;\n"
     "        emit(k, i, 0.0, 2.0);\n"
     "    }\n"
     "}\n";
@@ -533,6 +557,17 @@ static const char *gd_depth_frag =
     "void main() {}\n";
 /* the camera fragment shader is inst_frag plus the dither of the crossfade (interleaved gradient noise per pixel: the
    two meshes of an instance keep complementary pixels, and TAA blends them) */
+/* Shadow casters smaller than about two texels of the cascade they are drawn into leave nothing visible there: a fern
+   matters in the near cascade and is noise in the far one. Radius in light clip space (which spans 2 per side). */
+static float sh_min_r(void) {
+    uint32_t res = g3d_renderer_get_shadow_resolution();
+    return res ? 1.0f / (float)res : 0.0f;
+}
+/* how far from the camera a group casts shadows: never past where it is drawn, and its own limit if it has one */
+static float group_shadow_dist(const Group *g) {
+    if (g->shadow_dist < 0.0f) return g->max_dist;
+    return g->shadow_dist < g->max_dist ? g->shadow_dist : g->max_dist;
+}
 static char *gd_frag_src(void) {
     const char *a = "out vec4 FragColor;\n", *b = "void main() {\n";
     const char *pa = strstr(inst_frag, a), *pb = strstr(inst_frag, b), *pv = strstr(inst_frag, "\n");
@@ -605,8 +640,9 @@ static void gd_assign(void) {
         }
         Group *ms = &g_inst.g[m];
         if (!ms->gd_np) {   /* first piece seen of this model: sphere and LOD flags start from scratch */
-            ms->gd_c[0] = ms->gd_c[1] = ms->gd_c[2] = 0; ms->gd_r = -1; ms->gd_lod = ms->gd_shlod = 0;
+            ms->gd_c[0] = ms->gd_c[1] = ms->gd_c[2] = 0; ms->gd_r = -1; ms->gd_lod = ms->gd_shlod = 0; ms->gd_shmax = 0.0f;
         }
+        { float sd = group_shadow_dist(g); if (sd > ms->gd_shmax) ms->gd_shmax = sd; }
         g->gd_master = m; g->gd_piece = ms->gd_np++;
         /* the master's sphere grows to hold this piece's box */
         float c[3], r = 0;
@@ -655,6 +691,7 @@ static void gd_assign(void) {
    dispatches back to back (each writes its own lists and commands) and a single barrier; the same for the other pieces. */
 static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, const Mat4 *light, float lsxy, float shlod) {
     if (!g_gd_ncmd) return;
+    float lodk = lod_screen_k(g3d_renderer_get_camera());
     static rhi_indexed_indirect *cmd; static int ncmd;
     if (g_gd_ncmd > ncmd) { rhi_indexed_indirect *c = (rhi_indexed_indirect *)realloc(cmd, (size_t)g_gd_ncmd * GD_CMD); if (!c) return; cmd = c; ncmd = g_gd_ncmd; }
     int fixes = 0;
@@ -687,11 +724,16 @@ static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, cons
             dist[0] = gl; dist[1] = gl * 2.5f; dist[2] = m->gd_lod ? 1.0f : 0.0f; dist[3] = m->gd_shlod ? 1.0f : 0.0f;
         } else {
             float gld = m->lod_dist > 0.0f ? m->lod_dist : g_lod_dist;
+            if (gld <= 0.0f && lodk > 0.0f && m->lod_dist <= 0.0f) gld = 1.0e30f;   /* screen size alone decides */
             float lod = (gld > 0.0f && m->gd_lod) ? gld : 0.0f;
             dist[0] = lod; dist[1] = lod * 0.1f > 2.0f ? lod * 0.1f : 2.0f;
             dist[2] = m->max_dist; dist[3] = m->max_dist * 0.08f > 2.0f ? m->max_dist * 0.08f : 2.0f;
         }
+        if (shadow && m->gd_shmax <= 0.0f) continue;   /* casts no shadow: its commands stay at 0 instances */
         rhi_buffer_bind_storage(m->gd_mats, 0); rhi_buffer_bind_storage(m->gd_refs, 1);
+        g3d_shader_set_float(gd_cull, "uShMax", shadow ? m->gd_shmax : 1.0e30f);
+        g3d_shader_set_float(gd_cull, "uShMinR", shadow ? sh_min_r() : 0.0f);
+        g3d_shader_set_float(gd_cull, "uLodK", m->lod_dist > 0.0f ? 0.0f : lodk);
         g3d_shader_set_int(gd_cull, "uCount", m->count);
         g3d_shader_set_int(gd_cull, "uFirst", slot * g_gd_cap + m->gd_off);
         rhi_uniform_vec4(gd_cull->rhi, "uSphere", m->gd_c[0], m->gd_c[1], m->gd_c[2], m->gd_r);
@@ -746,7 +788,7 @@ int g3d_instances_create(void *mesh, void *texture) {
     gr->count = 0;
     gr->wind = 0.0f;
     gr->lod_dist = 0.0f;
-    gr->max_dist = 250.0f;
+    gr->max_dist = 250.0f; gr->shadow_dist = -1.0f;
     gr->cull_src = -1;
     gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
     gr->cside = 0; gr->grid_dirty = 1;
@@ -777,7 +819,7 @@ int g3d_instances_create_skinned(void *mesh, void *texture, void *model) {
     gr->cap = 256;
     gr->mats = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
     gr->visible = (float *)malloc((size_t)gr->cap * 16 * sizeof(float));
-    gr->max_dist = 250.0f;
+    gr->max_dist = 250.0f; gr->shadow_dist = -1.0f;
     gr->cull_src = -1;
     gr->cells = NULL; gr->cell_start = NULL; gr->cell_y = NULL;
     gr->cside = 0; gr->grid_dirty = 1;
@@ -930,6 +972,9 @@ void g3d_instances_set_distance(int group, float dist) {
 }
 /* Distance from which this group is drawn with its simplified mesh, without touching the global one (G3D_SET_LOD also
    simplifies the whole models of the scene). 0 = back to the global one. */
+void g3d_instances_set_shadow(int group, float dist) {
+    if (group > 0 && group < MAX_GROUPS && g_inst.g[group].active) g_inst.g[group].shadow_dist = dist;
+}
 void g3d_instances_set_lod(int group, float dist) {
     if (group >= 0 && group < MAX_GROUPS && g_inst.g[group].active)
         g_inst.g[group].lod_dist = (dist > 0.0f) ? dist : 0.0f;
@@ -1058,6 +1103,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
     if (esc0 <= 0.0f) esc0 = lsxy;
     int c = fabsf(lsxy - esc0) <= esc0 * 0.01f ? 0 : 1;
 
+    float minr = sh_min_r();
     int gd = gd_on();
     if (gd) {   /* static groups: culled and LOD-picked on the GPU, indirect draws */
         gd_assign();
@@ -1069,6 +1115,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
             Group *p = &g_inst.g[i];
             if (!p->gd_master) continue;
             Group *m = &g_inst.g[p->gd_master];
+            if (m->gd_shmax <= 0.0f) continue;
             g3d_shader_set_float(gd_depth, "uWind", p->wind);
             rhi_buffer_bind_storage(m->gd_mats, 0);
             int nk = m->gd_shlod ? 3 : m->gd_lod ? 2 : 1;
@@ -1080,6 +1127,8 @@ void g3d_instances_render_depth(Mat4 light_space) {
         Group *gr = &g_inst.g[i];
         if (!gr->active || gr->count == 0) continue;
         if (gd && gr->gd_master) continue;
+        float shd = group_shadow_dist(gr), shd2 = shd * shd;
+        if (shd <= 0.0f) continue;
         if (!gr->skinned) {
             if (gr->sh_cap < gr->count) {
                 /* as when adding: sh_cap only rises if the three grow; otherwise this group casts no shadow this
@@ -1112,6 +1161,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
             float cyo = 0.5f * (gr->mesh->aabb_max[1] + gr->mesh->aabb_min[1]);
             float gl = (gr->lod_dist > 0.0f && gr->lod_dist < shlod) ? gr->lod_dist : shlod;
             float glod2 = gl * gl, glod3 = glod2 * 6.25f;
+            float lk = gr->lod_dist > 0.0f ? 0.0f : lod_screen_k(cam);
             int nn = 0, nf = 0, nff = 0, use_lod = (gr->vao_shf[c] != NULL), use_ff = (gr->vao_shff[c] != NULL);
             /* By cells of the group's grid, as the camera pass: a cell outside the cascade is skipped whole. Walking
                every instance of every group in each cascade was ~9 % of the frame's CPU in a big world. */
@@ -1141,9 +1191,15 @@ void g3d_instances_render_depth(Mat4 light_space) {
                 float cx = L[0]*wx + L[4]*wy + L[8]*wz + L[12];
                 float cy = L[1]*wx + L[5]*wy + L[9]*wz + L[13];
                 float r = rad * s * lsxy;
+                if (r < minr) continue;
                 if (cx < -1.0f - r || cx > 1.0f + r || cy < -1.0f - r || cy > 1.0f + r) continue;
                 float dx = m[12] - cp.x, dy = m[13] - cp.y, dz = m[14] - cp.z;
                 float d2 = dx*dx + dy*dy + dz*dz;
+                if (d2 > shd2) continue;
+                if (lk > 0.0f) {   /* LOD by size on screen, per instance */
+                    float L1 = rad * s * lk; if (L1 > gl) L1 = gl;
+                    glod2 = L1 * L1; glod3 = glod2 * 6.25f;
+                }
                 if (use_ff && d2 >= glod3) memcpy(&gr->sh_ffar[nff++ * 16], m, 64);
                 else if (use_lod && d2 >= glod2) memcpy(&gr->sh_far[nf++ * 16], m, 64);
                 else memcpy(&gr->sh_near[nn++ * 16], m, 64);
@@ -1194,6 +1250,8 @@ void g3d_instances_render_depth(Mat4 light_space) {
                 float cy = L[1]*wx + L[5]*wy + L[9]*wz + L[13];
                 float r = rad * sc * lsxy;
                 if (cx < -1.0f - r || cx > 1.0f + r || cy < -1.0f - r || cy > 1.0f + r) continue;
+                float dx = m[12] - cp.x, dy = m[13] - cp.y, dz = m[14] - cp.z;
+                if (dx*dx + dy*dy + dz*dz > shd2) continue;
                 memcpy(&gr->sh_near[nn++ * 16], m, 64);
             }
             if (nn == 0) continue;
@@ -1346,8 +1404,11 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         }
         /* Bin visible instances into NEAR (full/LOD0) and FAR (auto low-poly). */
         float gld = gr->lod_dist > 0.0f ? gr->lod_dist : g_lod_dist;
+        float lk = gr->lod_dist > 0.0f ? 0.0f : lod_screen_k(camera);
+        if (gld <= 0.0f && lk > 0.0f) gld = 1.0e30f;   /* screen size alone decides */
         int use_lod = (gld > 0.0f && gr->lod_mesh && gr->lod_visible);
         float lod2 = gld * gld;
+        float lrad = 0.5f * sqrtf((amx.x-amn.x)*(amx.x-amn.x) + (amx.y-amn.y)*(amx.y-amn.y) + (amx.z-amn.z)*(amx.z-amn.z)) / 1.8f;   /* the box was padded 1.8x above */
         int vis = 0, visf = 0;
         /* Sibling pieces: the culling already done by the first one is copied. */
         /* Only shared if this piece can draw EXACTLY the same as the master. A tiny
@@ -1404,7 +1465,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             Vec3 wmn = vec3_make(ix + amn.x*s, iy + amn.y*s, iz + amn.z*s);
             Vec3 wmx = vec3_make(ix + amx.x*s, iy + amx.y*s, iz + amx.z*s);
             if (!g3d_camera_frustum_contains_aabb(camera, wmn, wmx)) continue;
-            if (use_lod && d2 >= lod2) {
+            float il2 = lod2;
+            if (lk > 0.0f) { float L = lrad * s * lk; if (L * L < il2) il2 = L * L; }
+            if (use_lod && d2 >= il2) {
                 for (int k = 0; k < 16; k++) gr->lod_visible[visf * 16 + k] = m[k];
                 visf++;
             } else {

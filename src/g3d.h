@@ -271,6 +271,7 @@ int64_t g3d_fluid_kind(int64_t kind);
 int64_t g3d_fluid_style(float amp, float len, float speed, float dr, float dg, float db, float sr, float sg, float sb, float opacity);
 int64_t g3d_mirror_set_distance(float dist);
 int64_t g3d_set_lod(float d);
+int64_t g3d_set_lod_screen(float fraction);
 int64_t g3d_set_culling(int64_t enabled);
 int64_t g3d_set_backface_cull(int64_t enabled);
 int64_t g3d_world_rebase(float dx, float dy, float dz);

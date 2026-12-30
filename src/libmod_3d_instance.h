@@ -42,8 +42,15 @@ void g3d_instances_set_alpha_cut(int group, int enabled);
    no per-object code. */
 void g3d_instances_set_lod_distance(float d);
 float g3d_instances_get_lod_distance(void);   /* 0 = off */
+/* LOD by size on screen: the simplified mesh once an instance covers less than `fraction` of the screen height
+   (0 = off; ~0.1 is a good start). G3D_SET_LOD still caps it; a group's own distance replaces it. */
+void g3d_instances_set_lod_screen(float fraction);
+float g3d_instances_get_lod_screen(void);
 void g3d_instances_set_distance(int group, float dist);
 void g3d_instances_set_lod(int group, float dist);
+/* How far from the camera the group casts shadows: 0 = never (grass: the shadow map is the costliest thing it draws,
+   and the eye does not miss it), < 0 = as far as it is drawn (default). It still receives shadows. */
+void g3d_instances_set_shadow(int group, float dist);
 
 /* Reuses the culling of `src` instead of computing its own. Only valid when both
    groups have the SAME transforms -- the case of the pieces of an instanced model,

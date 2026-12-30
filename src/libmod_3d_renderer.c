@@ -569,6 +569,7 @@ void g3d_renderer_set_shadows(int enabled) {
    shadow covers a lot of terrain); raising it to 2048/4096 sharpens them. The
    texture is already mutable storage (created with glTexImage2D), so reallocating
    it at the new size is enough; the framebuffer keeps pointing to the same id. */
+uint32_t g3d_renderer_get_shadow_resolution(void) { return g_renderer.shadow_map_width; }
 void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
 #ifdef __PROSPERO__

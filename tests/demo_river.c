@@ -143,6 +143,9 @@ static int kind_grass(Kind *k, unsigned int seed, const float c[9]) {
     int g = g3d_instances_create(m, tx);
     if (g < 0) return 0;
     g3d_instances_set_alpha_cut(g, 0); g3d_instances_set_wind(g, 1.0f); g3d_instances_set_distance(g, 45);
+    /* grass casts no shadow: in the shadow map it cost more than drawing it (4 of 15 ms), and nobody misses it; it
+       still receives the shadow of the trees */
+    g3d_instances_set_shadow(g, getenv("DEMO_GRASS_SHADOW") ? (float)atof(getenv("DEMO_GRASS_SHADOW")) : 0.0f);
     k->grp[0] = g; k->ng = 1; k->y0 = 0; k->y1 = 0.45f; k->ext = 0.5f;
     return 1;
 }
@@ -232,6 +235,8 @@ static void scenery(int material) {
         ng++;
     }
     g3d_instances_set_lod_distance(30);
+    /* and by size on screen: a weed drops to its simplified mesh a few metres away, a tree much farther */
+    g3d_instances_set_lod_screen(getenv("DEMO_LODSCREEN") ? (float)atof(getenv("DEMO_LODSCREEN")) : 0.1f);
     printf("scenery: %d trees, %d tufts of grass\n", ntree, ng);
 
     /* the ground: photo textures blended by a map -- R river stones, G grass, B mossy rock, A (stored as 1 - w) forest

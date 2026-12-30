@@ -532,6 +532,7 @@ int64_t g3d_model_submesh_lod_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_wind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_alpha_cut_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lod_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_lod_screen_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_world_rebase_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_stream_init_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_stream_update_bgd(INSTANCE *my, int64_t *params);
@@ -547,6 +548,7 @@ int64_t g3d_worldgen_height_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_worldgen_tile_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_worldgen_tile_free_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_distance_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_instances_set_shadow_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_lod_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_count_bgd(INSTANCE *my, int64_t *params);
@@ -1350,6 +1352,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_INSTANCES_SET_WIND", "IF", TYPE_INT, g3d_instances_set_wind_bgd),
     FUNC("G3D_INSTANCES_SET_ALPHA_CUT", "II", TYPE_INT, g3d_instances_set_alpha_cut_bgd),
     FUNC("G3D_SET_LOD", "F", TYPE_INT, g3d_set_lod_bgd),
+    FUNC("G3D_SET_LOD_SCREEN", "F", TYPE_INT, g3d_set_lod_screen_bgd),
     FUNC("G3D_SET_CULLING", "I", TYPE_INT, g3d_set_culling_bgd),
     FUNC("G3D_SET_BACKFACE_CULL", "I", TYPE_INT, g3d_set_backface_cull_bgd),
     FUNC("G3D_WORLD_REBASE", "FFF", TYPE_INT, g3d_world_rebase_bgd),
@@ -1369,6 +1372,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WORLDGEN_SET_WATER_DEPTH", "F", TYPE_INT, g3d_worldgen_set_water_depth_bgd),
     FUNC("G3D_WORLDGEN_SET_BIOME_TEXTURES", "IIIIF", TYPE_INT, g3d_worldgen_set_biome_textures_bgd),
     FUNC("G3D_INSTANCES_SET_DISTANCE", "IF", TYPE_INT, g3d_instances_set_distance_bgd),
+    FUNC("G3D_INSTANCES_SET_SHADOW", "IF", TYPE_INT, g3d_instances_set_shadow_bgd),
     FUNC("G3D_INSTANCES_SET_LOD", "IF", TYPE_INT, g3d_instances_set_lod_bgd),
     FUNC("G3D_INSTANCES_CLEAR", "I", TYPE_INT, g3d_instances_clear_bgd),
     FUNC("G3D_INSTANCES_COUNT", "I", TYPE_INT, g3d_instances_count_bgd),

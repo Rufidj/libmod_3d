@@ -446,6 +446,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, escala_de_render, nitidez)` — reescalado espacial (escala < 1 = renderiza a menos y sube). |
 | `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configura FSR por altura de render. |
 | `G3D_SET_LOD` | `F`→I | Distancia base de LOD. |
+| `G3D_SET_LOD_SCREEN` | `F`→I | LOD por tamaño en pantalla: cada instancia pasa a su malla simplificada cuando ocupa menos de esa fracción de la altura de la pantalla (0 = apagado; 0.1 va bien). Lo pequeño baja de detalle antes que lo grande. `G3D_SET_LOD` sigue siendo el tope; la distancia propia de un grupo (`G3D_INSTANCES_SET_LOD`) manda sobre esto. También elige el LOD de las sombras. |
 | `G3D_SET_CULLING` | `I`→I | Frustum culling on/off. |
 | `G3D_SET_BACKFACE_CULL` | `I`→I | Descarte de caras traseras on/off. |
 | `G3D_SET_UNDERWATER` | `IFFFF`→I | Efecto submarino `(on, r, g, b, densidad)`. |
@@ -630,6 +631,7 @@ G3D_WATER_STYLE_ZONE(barro, 30, 0, 9, 4);                                      /
 | `G3D_INSTANCES_SET_WIND` | `IF`→I | Balanceo por viento del grupo. |
 | `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (follaje). |
 | `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Distancia de culling/LOD del grupo. |
+| `G3D_INSTANCES_SET_SHADOW` | `IF`→I | Hasta qué distancia de la cámara proyecta sombra el grupo: 0 = nunca (la hierba: en el mapa de sombras costaba más que dibujarla), < 0 = hasta donde se dibuja (por defecto). Sigue recibiendo sombras. Además, en cada cascada se descartan solas las instancias de menos de ~2 texels. |
 | `G3D_INSTANCES_CLEAR` | `I`→I | Vacía el grupo. |
 | `G3D_INSTANCES_COUNT` | `I`→I | Nº de instancias. |
 | `G3D_SCATTER_MODEL` | `IIIFFFFI`→I | Esparce un modelo `(model, terrain, nº, área, altura_objetivo, var_escala, viento, semilla)`. |

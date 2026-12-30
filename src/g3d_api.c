@@ -1593,6 +1593,10 @@ int64_t g3d_set_lod(float d) {
     g3d_instances_set_lod_distance(d);
     return 1;
 }
+int64_t g3d_set_lod_screen(float fraction) {
+    g3d_instances_set_lod_screen(fraction);
+    return 1;
+}
 int64_t g3d_set_culling(int64_t enabled) {
     g3d_renderer_set_frustum_culling((int)enabled);
     return 1;

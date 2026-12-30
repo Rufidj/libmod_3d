@@ -2079,6 +2079,10 @@ int64_t g3d_set_lod_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_lod(*(float *)&params[0]);
     return __r;
 }
+int64_t g3d_set_lod_screen_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_set_lod_screen(*(float *)&params[0]);
+    return __r;
+}
 int64_t g3d_set_culling_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_culling(params[0]);
     return __r;
@@ -2132,6 +2136,10 @@ int64_t g3d_worldgen_set_biome_textures_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_instances_set_distance_bgd(INSTANCE *my, int64_t *params) {
     g3d_instances_set_distance((int)params[0], *(float *)&params[1]);
+    return 1;
+}
+int64_t g3d_instances_set_shadow_bgd(INSTANCE *my, int64_t *params) {
+    g3d_instances_set_shadow((int)params[0], *(float *)&params[1]);
     return 1;
 }
 int64_t g3d_instances_set_lod_bgd(INSTANCE *my, int64_t *params) {
