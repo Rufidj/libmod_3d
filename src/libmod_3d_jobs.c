@@ -12,6 +12,7 @@ static int g_nw = -1;                       /* -1 = not started yet */
 static SDL_Thread *g_thr[G3D_JOBS_MAX];
 static SDL_sem *g_go;
 static SDL_atomic_t g_next, g_done, g_inside, g_quit;
+static SDL_atomic_t g_busy;                 /* a loop is running: a caller on another thread runs its own alone */
 static struct { g3d_job_fn fn; void *ud; int n, grain, nchunks; } g_job;
 
 static void run_chunks(void) {
@@ -77,6 +78,9 @@ void g3d_jobs_parallel_for(int n, int grain, g3d_job_fn fn, void *ud) {
     if (g_nw < 0) start();
     int nchunks = (n + grain - 1) / grain;
     if (g_nw == 0 || nchunks < 2) { fn(ud, 0, n); return; }
+    /* one loop at a time: the water's thread (or any other) may ask while the main one is in a loop; it then does
+       its work by itself rather than waiting or mixing the two loops' chunks */
+    if (!SDL_AtomicCAS(&g_busy, 0, 1)) { fn(ud, 0, n); return; }
     g_job.fn = fn; g_job.ud = ud; g_job.n = n; g_job.grain = grain; g_job.nchunks = nchunks;
     int wake = nchunks - 1 < g_nw ? nchunks - 1 : g_nw;
     SDL_AtomicSet(&g_done, 0);
@@ -88,6 +92,7 @@ void g3d_jobs_parallel_for(int n, int grain, g3d_job_fn fn, void *ud) {
     while (SDL_AtomicGet(&g_done) < nchunks || SDL_AtomicGet(&g_inside) > 0) {
         if (++spins < 4096) cpu_relax(); else { SDL_Delay(0); spins = 0; }
     }
+    SDL_AtomicSet(&g_busy, 0);
 }
 
 void g3d_jobs_shutdown(void) {

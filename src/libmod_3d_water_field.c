@@ -22,6 +22,8 @@
  */
 
 #include "libmod_3d_water_field.h"
+#include "libmod_3d_jobs.h"
+#include <SDL.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -46,6 +48,12 @@ static struct {
     float *vx, *vz;   /* horizontal velocity, units/second                    */
     float *hold;      /* surface each cell must keep (placed water); NULL = none  */
     unsigned char *obst;  /* 1 = solid: a rock stands here and water goes round it */
+    /* momentum solver (G3D_WATER_SOLVER_SWE): momentum per cell (depth x velocity), the state at the start of the
+       sub-step (h0, qx0, qz0) and the bed it runs on (zb). NULL until first used. */
+    float *qx, *qz, *h0, *qx0, *qz0, *zb;
+    float *ux, *uz, *slx, *slz;   /* per stage: velocities, and the limited slopes along x and z (4 per cell) */
+    float manning;        /* bed roughness (Manning's n): what slows a river down */
+    float maxv;           /* fastest water of the last sub-step, for the stable step */
 
     WFSpring springs[WF_MAX_SPRINGS];
     int   nspring;
@@ -173,10 +181,18 @@ static void wf_rebuild_routing(void) {
     }
 }
 
+static void wf_swe_free_rows(void);
+static int wf_solver(void);
+static void wf_wake_all(void);
+static void wf_wake_cell(int i, int j);
 static void wf_free_arrays(void) {
+    wf_swe_free_rows();
     free(W.terr); free(W.route); free(W.d);
     free(W.fL); free(W.fR); free(W.fT); free(W.fB);
     free(W.vx); free(W.vz); free(W.hold); free(W.obst);
+    free(W.qx); free(W.qz); free(W.h0); free(W.qx0); free(W.qz0); free(W.zb);
+    free(W.ux); free(W.uz); free(W.slx); free(W.slz);
+    W.qx = W.qz = W.h0 = W.qx0 = W.qz0 = W.zb = W.ux = W.uz = W.slx = W.slz = NULL;
     W.hold = NULL; W.obst = NULL;
     W.terr = W.route = W.d = NULL;
     W.fL = W.fR = W.fT = W.fB = NULL;
@@ -246,12 +262,13 @@ int g3d_waterfield_init(const float *terrain, int side, float world_size) { wf_j
        and river; with none, water spreads until it reaches a map edge. */
     W.evap = 0.04f;
     W.visc = 1.0f;
+    W.manning = 0.03f;
     W.route_smooth = 1;
     W.route_tol = 0.25f;
     wf_rebuild_routing();
 
     W.any_wet = 0;
-    W.sea_dirty = 1;
+    W.sea_dirty = 1; wf_wake_all();
     W.bi0 = W.bj0 = 0;
     W.bi1 = W.bj1 = side - 1;
     W.revision = ++g_wf_revision_seq;
@@ -272,7 +289,7 @@ void g3d_waterfield_set_terrain(const float *terrain) { wf_join();
     } else
         memcpy(W.terr, terrain, (size_t)(W.side * W.side) * sizeof(float));
     wf_rebuild_routing();
-    W.sea_dirty = 1;   /* the sea must re-claim cells the edit lowered */
+    W.sea_dirty = 1; wf_wake_all();   /* the sea must re-claim cells the edit lowered */
     W.revision = ++g_wf_revision_seq;
     g_wf_terrain_rev++;
 }
@@ -329,7 +346,7 @@ void g3d_waterfield_clear_springs_tagged(int tag) { wf_join();
     W.nspring = n;
 }
 
-void g3d_waterfield_clear_springs(void) { wf_join(); W.nspring = 0; }
+void g3d_waterfield_clear_springs(void) { wf_join(); wf_wake_all(); W.nspring = 0; }
 int  g3d_waterfield_spring_count(void)  { return W.nspring; }
 
 int g3d_waterfield_get_spring(int i, float *x, float *z, float *rate) {
@@ -347,7 +364,7 @@ void g3d_waterfield_set_sea_level(float y) { wf_join();
     if (y == W.sea) return;
     float old = W.sea;
     W.sea = y;
-    W.sea_dirty = 1;
+    W.sea_dirty = 1; wf_wake_all();
 
     /* Tide going out: take back the water the sea itself had placed on ground
        that it no longer covers.
@@ -367,8 +384,8 @@ void g3d_waterfield_set_sea_level(float y) { wf_join();
     W.revision = ++g_wf_revision_seq;
 }
 float g3d_waterfield_get_sea_level(void)      { return W.sea; }
-void g3d_waterfield_set_rain(float rate)      { wf_join(); W.rain = rate > 0.0f ? rate : 0.0f; }
-void g3d_waterfield_set_evaporation(float r)  { wf_join(); W.evap = r > 0.0f ? r : 0.0f; }
+void g3d_waterfield_set_rain(float rate)      { wf_join(); W.rain = rate > 0.0f ? rate : 0.0f; wf_wake_all(); }
+void g3d_waterfield_set_evaporation(float r)  { wf_join(); wf_wake_all(); W.evap = r > 0.0f ? r : 0.0f; }
 void g3d_waterfield_set_viscosity(float s)    { wf_join(); W.visc = s < 0.0f ? 0.0f : s; }
 
 void g3d_waterfield_set_routing(int passes, float tolerance) { wf_join();
@@ -394,6 +411,7 @@ void g3d_waterfield_get_params(float *rain, float *sea, float *evap, float *visc
 
 /* Mark every cell as wet so the next sub-step sees the newly placed water. */
 static void wf_touch_bounds(int i, int j) {
+    wf_wake_cell(i, j);
     if (!W.any_wet) { W.bi0 = W.bi1 = i; W.bj0 = W.bj1 = j; W.any_wet = 1; return; }
     if (i < W.bi0) W.bi0 = i;
     if (i > W.bi1) W.bi1 = i;
@@ -405,7 +423,7 @@ static void wf_touch_bounds(int i, int j) {
    (the editor when moving a lake, deleting it, or previewing) could only
    ADD: the water of the previous version stayed on top and the map
    flooded just by moving the mouse. */
-void g3d_waterfield_clear_water(void) { wf_join();
+void g3d_waterfield_clear_water(void) { wf_join(); wf_wake_all();
     if (!W.active) return;
     int N = W.side * W.side;
     if (W.d)  memset(W.d,  0, (size_t)N * sizeof(float));
@@ -418,11 +436,11 @@ void g3d_waterfield_clear_water(void) { wf_join();
     if (W.hold) { free(W.hold); W.hold = NULL; }
     W.any_wet = 0;
     W.bi0 = W.bj0 = 0; W.bi1 = W.bj1 = W.side - 1;
-    W.sea_dirty = 1;          /* the sea claims back what is its own */
+    W.sea_dirty = 1; wf_wake_all();          /* the sea claims back what is its own */
     W.revision = ++g_wf_revision_seq;
 }
 
-void g3d_waterfield_clear_holds(void) { wf_join();
+void g3d_waterfield_clear_holds(void) { wf_join(); wf_wake_all();
     if (W.hold) { free(W.hold); W.hold = NULL; W.revision = ++g_wf_revision_seq; }
 }
 
@@ -555,19 +573,41 @@ static void wf_expand_bounds(void) {
 
 /* One physical sub-step of `h` seconds over the active box. Returns the maximum
    depth seen, which sets the next step's CFL limit. */
-static float wf_substep(float h) {
+/* Springs, rain and the sea, minus evaporation, over the active box widened by one ring (they can wet new cells).
+   Shared by both solvers. */
+static void wf_sources(float h) {
     int S = W.side;
-    const float area = W.cell_w * W.cell_w;
-    const float damp = W.visc;
-
-    /* Sources first: springs, rain and the sea, minus evaporation. These can
-       wet new cells, so they run over the expanded box. */
     wf_expand_bounds();
 
+    int swe = wf_solver() == G3D_WATER_SOLVER_SWE;
     for (int k = 0; k < W.nspring; k++) {
         int c = W.springs[k].cell;
-        W.d[c] += W.springs[k].rate * h;
+        float rate = W.springs[k].rate;
+        /* With inertia, a strong spring poured into ONE cell is a column of water collapsing in every direction --
+           uphill too, like a burst dam. A real spring wells up over an area: the flow is spread over a disc so that
+           no cell rises faster than WF_SPRING_RISE metres a second. */
+#define WF_SPRING_RISE 0.5f
+        if (swe && rate > WF_SPRING_RISE) {
+            int r = (int)ceilf(sqrtf(rate / (WF_SPRING_RISE * 3.14159265f)));
+            int ci = c % S, cj = c / S, n = 0;
+            for (int pass = 0; pass < 2; pass++) {
+                for (int dj = -r; dj <= r; dj++)
+                    for (int di = -r; di <= r; di++) {
+                        int i = ci + di, j = cj + dj;
+                        if (i < 0 || j < 0 || i >= S || j >= S || di * di + dj * dj > r * r) continue;
+                        int cc = j * S + i;
+                        if (W.obst && W.obst[cc]) continue;
+                        if (pass == 0) { n++; continue; }
+                        W.d[cc] += rate * h / (float)n;
+                        wf_touch_bounds(i, j);
+                    }
+                if (!n) break;
+            }
+            if (n) continue;
+        }
+        W.d[c] += rate * h;
         if (W.d[c] < 0.0f) W.d[c] = 0.0f;
+        wf_wake_cell(c % S, c / S);
     }
     int has_sea = (W.sea > G3D_NO_WATER_TEST);
     if (W.rain > 0.0f || W.evap > 0.0f || has_sea || W.hold) {
@@ -631,6 +671,14 @@ static float wf_substep(float h) {
         }
         if (full) { W.bi0 = 0; W.bj0 = 0; W.bi1 = S - 1; W.bj1 = S - 1; }
     }
+}
+
+static float wf_substep(float h) {
+    int S = W.side;
+    const float area = W.cell_w * W.cell_w;
+    const float damp = W.visc;
+    int has_sea = (W.sea > G3D_NO_WATER_TEST);
+    wf_sources(h);
 
     /* Accelerate the four outflow pipes toward lower total-height neighbours.
        Total height uses the ROUTING terrain so noise pits do not trap water;
@@ -782,6 +830,441 @@ static float wf_stable_step(float maxd) {
     return dt;
 }
 
+/* --------------------------------------------------------------------------
+   Momentum solver: the shallow-water equations with inertia
+
+   The pipes above move water only down the slope of its surface: it has no memory of where it was going, so it creeps
+   round a rock, turns a bend without touching the outer bank and leaves nothing behind an obstacle. Here every cell
+   carries its MOMENTUM (depth x velocity), so all of that emerges: the flow piles up against a rock and splits round it
+   with a wake behind, overshoots a bend and climbs the outer bank, races down a slope and jumps where it slows down.
+
+   Finite volumes, the textbook scheme for rivers and floods:
+     - HLL fluxes of mass and momentum across every face. Conservative: a thin fast jet falling into a deep pool hands
+       its momentum to the whole pool (it barely stirs it) instead of dragging it along at its own speed;
+     - hydrostatic reconstruction (Audusse et al. 2004): a lake at rest over any bed stays exactly at rest, and depths
+       never go negative, so wet/dry fronts (a river advancing over dry ground) need no special cases;
+     - second order (MUSCL reconstruction with a minmod limiter, Heun steps), so eddies are not smeared out at once;
+       first order beside dry cells, rock and the map edge, where it must not overshoot;
+     - Manning's friction of the bed, solved implicitly, which is what limits how fast a river runs.
+   Rocks (obstacles) are walls that reflect the flow; the map edges are open (water leaves, never enters); the sea,
+   placed water (hold), springs, rain, evaporation and the routing ground mean the same as for the pipes, so the editor,
+   the scenes and the games need not know which solver runs.
+   -------------------------------------------------------------------------- */
+
+static int g_wf_solver = -1;    /* -1: not decided yet (environment), else G3D_WATER_SOLVER_* */
+static int wf_solver(void) {
+    if (g_wf_solver < 0) {
+        const char *e = getenv("G3D_WATER_SOLVER");
+        g_wf_solver = (e && (!strcmp(e, "pipes") || !strcmp(e, "0"))) ? G3D_WATER_SOLVER_PIPES : G3D_WATER_SOLVER_SWE;
+    }
+    return g_wf_solver;
+}
+void g3d_waterfield_set_solver(int solver) { wf_join(); g_wf_solver = solver == G3D_WATER_SOLVER_PIPES ? G3D_WATER_SOLVER_PIPES : G3D_WATER_SOLVER_SWE; }
+int  g3d_waterfield_get_solver(void) { return wf_solver(); }
+void g3d_waterfield_set_friction(float manning) { wf_join(); wf_wake_all(); W.manning = manning < 0.0f ? 0.0f : manning; }
+
+static void wf_tiles_free(void);
+static void wf_swe_free_rows(void) { wf_tiles_free(); }
+static int wf_swe_ensure(void) {
+    if (W.qx) return 1;
+    size_t n = (size_t)W.side * (size_t)W.side;
+    float **a[] = { &W.qx, &W.qz, &W.h0, &W.qx0, &W.qz0, &W.zb, &W.ux, &W.uz, &W.slx, &W.slz };
+    for (size_t k = 0; k < sizeof a / sizeof a[0]; k++) *a[k] = (float *)calloc(k >= 8 ? 4 * n : n, sizeof(float));
+    int ok = 1;
+    for (size_t k = 0; k < sizeof a / sizeof a[0]; k++) if (!*a[k]) ok = 0;
+    if (!ok) { for (size_t m = 0; m < sizeof a / sizeof a[0]; m++) { free(*a[m]); *a[m] = NULL; } wf_swe_free_rows(); return 0; }
+    return 1;
+}
+
+#define WF_DRY   1e-4f      /* below this the velocity of a cell is taken as zero (q / h would blow up) */
+static float wf_minmod(float a, float b) { return (a * b <= 0.0f) ? 0.0f : (fabsf(a) < fabsf(b) ? a : b); }
+
+/* HLL flux across a face between a left and a right state (n = normal velocity, t = tangential), after the
+   hydrostatic reconstruction: f[0] mass, f[1] normal momentum, f[2] tangential momentum (carried upwind). */
+static void wf_hll(float hL, float uL, float vL, float hR, float uR, float vR, float f[3]) {
+    const float g = WF_GRAVITY;
+    if (hL <= 0.0f && hR <= 0.0f) { f[0] = f[1] = f[2] = 0.0f; return; }
+    float cL = sqrtf(g * hL), cR = sqrtf(g * hR), sL, sR;
+    if (hL <= 0.0f) { uL = 0.0f; sL = uR - 2.0f * cR; sR = uR + cR; }
+    else if (hR <= 0.0f) { uR = 0.0f; sL = uL - cL; sR = uL + 2.0f * cL; }
+    else { sL = fminf(uL - cL, uR - cR); sR = fmaxf(uL + cL, uR + cR); }
+    float FL0 = hL * uL, FL1 = hL * uL * uL + 0.5f * g * hL * hL;
+    float FR0 = hR * uR, FR1 = hR * uR * uR + 0.5f * g * hR * hR;
+    if (sL >= 0.0f) { f[0] = FL0; f[1] = FL1; }
+    else if (sR <= 0.0f) { f[0] = FR0; f[1] = FR1; }
+    else {
+        float inv = 1.0f / (sR - sL);
+        f[0] = (sR * FL0 - sL * FR0 + sL * sR * (hR - hL)) * inv;
+        f[1] = (sR * FL1 - sL * FR1 + sL * sR * (hR * uR - hL * uL)) * inv;
+    }
+    f[2] = f[0] * (f[0] > 0.0f ? vL : vR);
+}
+
+/* A cell's state at its two faces along one axis comes from its value plus/minus half its slope (MUSCL). The slopes
+   (depth, surface, normal and tangential velocity) are computed once per cell and stage, minmod-limited, and only
+   where both neighbours are wet open water: beside dry ground, rock or the edge the cell stays first order. */
+static void wf_slopes(int c, int cm, int cp, const float *un, const float *ut, float *o) {
+    o[0] = o[1] = o[2] = o[3] = 0.0f;
+    float h = W.d[c];
+    if (cm < 0 || cp < 0 || h <= WF_WET_EPS || W.d[cm] <= WF_WET_EPS || W.d[cp] <= WF_WET_EPS) return;
+    if (W.obst && (W.obst[cm] || W.obst[cp])) return;
+    float hm = W.d[cm], hp = W.d[cp], z = W.zb[c];
+    float dh = wf_minmod(h - hm, hp - h);
+    if (h - 0.5f * fabsf(dh) < 0.0f) dh = 0.0f;
+    o[0] = dh;
+    o[1] = wf_minmod((h + z) - (hm + W.zb[cm]), (hp + W.zb[cp]) - (h + z));
+    o[2] = wf_minmod(un[c] - un[cm], un[cp] - un[c]);
+    o[3] = wf_minmod(ut[c] - ut[cm], ut[cp] - ut[c]);
+}
+
+/* One face between cell a (its upper side) and cell b (its lower side); either may be -1 (the open map edge) or -2
+   (rock: a mirror of the other side). sl are the slopes along this axis, un / ut the velocities normal and tangential
+   to it. Writes the face's fluxes: o[0] mass, o[1] normal momentum as seen by a, o[2] as seen by b (they differ by
+   the hydrostatic correction of each side), o[3] tangential momentum. */
+static void wf_face3(int a, int b, const float *sl, const float *un, const float *ut, float sea_ghost, float *o) {
+    const float g = WF_GRAVITY;
+    float hl = 0, ul = 0, vl = 0, zl = 0, hr = 0, ur = 0, vr = 0, zr = 0;
+    if (a >= 0) {
+        const float *s = sl + 4 * (size_t)a;
+        hl = W.d[a] + 0.5f * s[0]; zl = W.d[a] + W.zb[a] + 0.5f * s[1] - hl;
+        ul = un[a] + 0.5f * s[2]; vl = ut[a] + 0.5f * s[3];
+    }
+    if (b >= 0) {
+        const float *s = sl + 4 * (size_t)b;
+        hr = W.d[b] - 0.5f * s[0]; zr = W.d[b] + W.zb[b] - 0.5f * s[1] - hr;
+        ur = un[b] - 0.5f * s[2]; vr = ut[b] - 0.5f * s[3];
+    }
+    if (a < 0) {
+        zl = zr;
+        if (a == -2) { hl = hr; ul = -ur; vl = vr; }
+        else { hl = sea_ghost > zr ? sea_ghost - zr : 0.0f; ul = vl = 0.0f; }
+    }
+    if (b < 0) {
+        zr = zl;
+        if (b == -2) { hr = hl; ur = -ul; vr = vl; }
+        else { hr = sea_ghost > zl ? sea_ghost - zl : 0.0f; ur = vr = 0.0f; }
+    }
+    float zs = zl > zr ? zl : zr;
+    float hls = hl + zl - zs; if (hls < 0.0f) hls = 0.0f;
+    float hrs = hr + zr - zs; if (hrs < 0.0f) hrs = 0.0f;
+    float f[3];
+    wf_hll(hls, ul, vl, hrs, ur, vr, f);
+    if (a == -1 && f[0] > 0.0f) { f[0] = 0.0f; f[2] = 0.0f; }   /* open edges let water out, never in */
+    if (b == -1 && f[0] < 0.0f) { f[0] = 0.0f; f[2] = 0.0f; }
+    o[0] = f[0];
+    o[1] = f[1] + 0.5f * g * (hl * hl - hls * hls);
+    o[2] = f[1] + 0.5f * g * (hr * hr - hrs * hrs);
+    o[3] = f[2];
+}
+
+/* ---- the work, tile by tile ----
+   The field is cut into WF_TILE x WF_TILE tiles. Only the tiles where the water moved in the last sub-step (or that
+   something woke: a spring, an edit, the sea, rain) are computed, plus a ring of tiles around them; the rest is
+   water at rest -- a calm sea, a still lake, dry ground -- and costs nothing. A face between a computed cell and a
+   resting one carries nothing (both sides were still, and a closed face keeps the mass exact).
+   Each tile writes only its own cells and the faces it owns (the face on the low side of each of its cells, and the
+   map edge on its high side), so the tiles run on the job threads with no ordering between them. */
+#define WF_TILE 16
+static struct {
+    int ntx, nty;                /* tiles per axis */
+    unsigned char *act;          /* per tile: computed next sub-step (moving, or not quiet for long enough yet) */
+    unsigned short *quiet;       /* per tile: sub-steps in a row without movement */
+    unsigned char *proc;         /* per tile: computed this sub-step */
+    unsigned char *wet;          /* per tile: holds water (for the wet box) */
+    float *tdep, *tvel;          /* per tile: deepest and fastest water of its last sub-step */
+    int *list; int nlist;        /* the tiles computed this sub-step */
+    float *fx, *fz;              /* face fluxes, 4 per face: x faces (S+1) per row, z faces S per row, S+1 rows */
+    int wake_all;
+    float sea, k, h;
+    int stage;
+} WT;
+
+static void wf_tiles_free(void) {
+    free(WT.act); free(WT.quiet); free(WT.proc); free(WT.wet); free(WT.tdep); free(WT.tvel); free(WT.list); free(WT.fx); free(WT.fz);
+    memset(&WT, 0, sizeof WT);
+}
+static int wf_tiles_ensure(void) {
+    if (WT.act) return 1;
+    int S = W.side;
+    WT.ntx = WT.nty = (S + WF_TILE - 1) / WF_TILE;
+    size_t nt = (size_t)WT.ntx * WT.nty, nf = (size_t)(S + 1) * S * 4;
+    WT.act = (unsigned char *)calloc(nt, 1); WT.quiet = (unsigned short *)calloc(nt, sizeof(unsigned short)); WT.proc = (unsigned char *)calloc(nt, 1); WT.wet = (unsigned char *)calloc(nt, 1);
+    WT.tdep = (float *)calloc(nt, sizeof(float)); WT.tvel = (float *)calloc(nt, sizeof(float));
+    WT.list = (int *)malloc(nt * sizeof(int));
+    WT.fx = (float *)calloc(nf, sizeof(float)); WT.fz = (float *)calloc(nf, sizeof(float));
+    if (!WT.act || !WT.quiet || !WT.proc || !WT.wet || !WT.tdep || !WT.tvel || !WT.list || !WT.fx || !WT.fz) { wf_tiles_free(); return 0; }
+    WT.wake_all = 1;
+    return 1;
+}
+/* something changed the field from outside: everything is looked at again on the next sub-step */
+static void wf_wake_all(void) { WT.wake_all = 1; }
+static void wf_wake_cell(int i, int j) {
+    if (WT.act && i >= 0 && j >= 0 && i < W.side && j < W.side) {
+        int t = (j / WF_TILE) * WT.ntx + i / WF_TILE;
+        WT.act[t] = 1; WT.quiet[t] = 0;
+    }
+}
+#define WF_PROC(i, j) (WT.proc[((j) / WF_TILE) * WT.ntx + (i) / WF_TILE])
+
+/* the tile t's cell range */
+#define WF_TILE_RANGE(t) int tx_ = (t) % WT.ntx, ty_ = (t) / WT.ntx; \
+    int i0 = tx_ * WF_TILE, j0 = ty_ * WF_TILE, i1 = i0 + WF_TILE - 1, j1 = j0 + WF_TILE - 1; \
+    if (i1 > W.side - 1) i1 = W.side - 1; \
+    if (j1 > W.side - 1) j1 = W.side - 1;
+
+static void wf_job_prepare(void *ud, int b, int e) {   /* the bed (placed water is part of it) and the start state */
+    (void)ud; int S = W.side;
+    for (int n = b; n < e; n++) {
+        WF_TILE_RANGE(WT.list[n]);
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                /* the REAL ground, not the smoothed routing copy the pipes need: water with inertia runs over the
+                   little pits that would trap the pipes' water, and a lake's surface comes out exactly level */
+                W.zb[c] = W.terr[c];
+                /* Placed water (hold) is a body the author put there: it never drains below its level nor moves on
+                   its own, only what is poured on top of it flows. So for the solver it is part of the bed, and the
+                   cell's water is just the excess: the mass stays exact (refilling it afterwards made water). */
+                if (W.hold && W.hold[c] > G3D_NO_WATER_TEST) {
+                    float keep = W.hold[c] - W.terr[c];
+                    if (keep > 0.0f) {
+                        W.d[c] = W.d[c] > keep ? W.d[c] - keep : 0.0f;
+                        W.zb[c] += keep;
+                    }
+                }
+                W.h0[c] = W.d[c]; W.qx0[c] = W.qx[c]; W.qz0[c] = W.qz[c];
+            }
+    }
+}
+
+static void wf_job_vel(void *ud, int b, int e) {        /* velocities once per cell */
+    (void)ud; int S = W.side;
+    for (int n = b; n < e; n++) {
+        WF_TILE_RANGE(WT.list[n]);
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                float h = W.d[c];
+                if (h > WF_DRY && !(W.obst && W.obst[c])) { float ih = 1.0f / h; W.ux[c] = W.qx[c] * ih; W.uz[c] = W.qz[c] * ih; }
+                else W.ux[c] = W.uz[c] = 0.0f;
+            }
+    }
+}
+
+static void wf_job_slopes(void *ud, int b, int e) {     /* limited slopes along x and z */
+    (void)ud; int S = W.side;
+    for (int n = b; n < e; n++) {
+        WF_TILE_RANGE(WT.list[n]);
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                wf_slopes(c, i > 0 ? c - 1 : -1, i < S - 1 ? c + 1 : -1, W.ux, W.uz, W.slx + 4 * (size_t)c);
+                wf_slopes(c, j > 0 ? c - S : -1, j < S - 1 ? c + S : -1, W.uz, W.ux, W.slz + 4 * (size_t)c);
+            }
+    }
+}
+
+/* a face with no water on either side (and no sea beyond the edge) carries nothing */
+#define WF_EMPTY(a, b) (((a) < 0 || W.d[a] <= 0.0f) && ((b) < 0 || W.d[b] <= 0.0f) \
+                        && !((a) < 0 && (b) >= 0 && WT.sea > W.zb[b]) && !((b) < 0 && (a) >= 0 && WT.sea > W.zb[a]))
+#define WF_CELL(c) ((W.obst && W.obst[c]) ? -2 : (c))
+static void wf_one_face(int a, int b, int x_axis, float *o) {
+    if (WF_EMPTY(a, b)) { o[0] = o[1] = o[2] = o[3] = 0.0f; return; }
+    if (a >= 0) a = WF_CELL(a);
+    if (b >= 0) b = WF_CELL(b);
+    if (x_axis) wf_face3(a, b, W.slx, W.ux, W.uz, WT.sea, o);
+    else        wf_face3(a, b, W.slz, W.uz, W.ux, WT.sea, o);
+}
+static void wf_job_faces(void *ud, int b, int e) {
+    (void)ud; int S = W.side;
+    for (int n = b; n < e; n++) {
+        WF_TILE_RANGE(WT.list[n]);
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                /* x face on the low side of the cell, between (i-1, j) and (i, j); the map edge on the high side */
+                float *o = WT.fx + 4 * ((size_t)j * (S + 1) + i);
+                if (i == 0) wf_one_face(-1, c, 1, o);
+                else if (WF_PROC(i - 1, j)) wf_one_face(c - 1, c, 1, o);
+                else o[0] = o[1] = o[2] = o[3] = 0.0f;
+                if (i == S - 1) wf_one_face(c, -1, 1, WT.fx + 4 * ((size_t)j * (S + 1) + S));
+                o = WT.fz + 4 * ((size_t)j * S + i);
+                if (j == 0) wf_one_face(-1, c, 0, o);
+                else if (WF_PROC(i, j - 1)) wf_one_face(c - S, c, 0, o);
+                else o[0] = o[1] = o[2] = o[3] = 0.0f;
+                if (j == S - 1) wf_one_face(c, -1, 0, WT.fz + 4 * ((size_t)S * S + i));
+            }
+    }
+}
+#undef WF_EMPTY
+#undef WF_CELL
+
+/* each cell gathers its four faces (a face towards a resting tile is closed), adds the bed's slope inside it (second
+   order: -g h dz/dx with dz the difference of its reconstructed beds; zero where the reconstruction is flat) and takes
+   the stage's Euler step (Heun: the second stage averages with the start) */
+static void wf_job_update(void *ud, int b, int e) {
+    (void)ud; int S = W.side;
+    const float g = WF_GRAVITY, k = WT.k;
+    for (int n = b; n < e; n++) {
+        WF_TILE_RANGE(WT.list[n]);
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                if (W.obst && W.obst[c]) continue;
+                const float *L = WT.fx + 4 * ((size_t)j * (S + 1) + i), *R = L + 4;
+                const float *T = WT.fz + 4 * ((size_t)j * S + i), *B = WT.fz + 4 * ((size_t)(j + 1) * S + i);
+                int rOK = i == S - 1 || WF_PROC(i + 1, j), bOK = j == S - 1 || WF_PROC(i, j + 1);
+                float rh = L[0], rqx = L[2], rqz = L[3];          /* the low faces: this cell is their b side */
+                if (rOK) { rh -= R[0]; rqx -= R[1]; rqz -= R[3]; } /* the high faces: its a side */
+                rh += T[0]; rqz += T[2]; rqx += T[3];
+                if (bOK) { rh -= B[0]; rqz -= B[1]; rqx -= B[3]; }
+                const float *sx = W.slx + 4 * (size_t)c, *sz = W.slz + 4 * (size_t)c;
+                rqx -= g * W.d[c] * (sx[1] - sx[0]);
+                rqz -= g * W.d[c] * (sz[1] - sz[0]);
+                float hn = W.d[c] + k * rh, qxn = W.qx[c] + k * rqx, qzn = W.qz[c] + k * rqz;
+                if (WT.stage == 1) { hn = 0.5f * (W.h0[c] + hn); qxn = 0.5f * (W.qx0[c] + qxn); qzn = 0.5f * (W.qz0[c] + qzn); }
+                if (hn < 0.0f) hn = 0.0f;
+                W.d[c] = hn; W.qx[c] = qxn; W.qz[c] = qzn;
+            }
+    }
+}
+
+/* the bed's friction (implicit, so it can stop a thin film dead without overshooting), placed water back on top, the
+   cells' velocities, and per tile: wet or not, the deepest and fastest water, and whether anything moved */
+#define WF_MOVING_V  0.0005f    /* m/s: slower water is at rest */
+#define WF_MOVING_D  2e-6f      /* m per sub-step: a smaller change of depth is no change */
+#define WF_QUIET_STEPS 64       /* sub-steps at rest before a tile sleeps */
+static void wf_job_finish(void *ud, int b, int e) {
+    (void)ud; int S = W.side;
+    const float g = WF_GRAVITY, n2 = W.manning * W.manning, h = WT.h;
+    for (int n = b; n < e; n++) {
+        int t = WT.list[n];
+        WF_TILE_RANGE(t);
+        float maxd = 0.0f, maxv = 0.0f, moved = 0.0f;
+        int wet = 0;
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int c = j * S + i;
+                float mv = W.d[c];                       /* the water that moves (above placed water) */
+                float dd = fabsf(mv - W.h0[c]);
+                if (dd > moved) moved = dd;
+                if (W.hold && W.hold[c] > G3D_NO_WATER_TEST) {
+                    float keep = W.hold[c] - W.terr[c];
+                    if (keep > 0.0f) W.d[c] = mv + keep;
+                }
+                float dep = W.d[c];
+                float ux = 0.0f, uz = 0.0f;
+                if (mv > WF_DRY) {
+                    ux = W.qx[c] / mv; uz = W.qz[c] / mv;
+                    float sp = sqrtf(ux * ux + uz * uz);
+                    float hf = mv > 0.01f ? mv : 0.01f;
+                    float fr = 1.0f + h * g * n2 * sp / (hf * cbrtf(hf));   /* Manning: h^(4/3) */
+                    ux /= fr; uz /= fr;
+                    W.qx[c] = ux * mv; W.qz[c] = uz * mv;
+                } else W.qx[c] = W.qz[c] = 0.0f;
+                if (dep > WF_WET_EPS) {
+                    wet = 1;
+                    if (dep > maxd) maxd = dep;
+                    W.vx[c] = ux; W.vz[c] = uz;
+                    float a = fabsf(ux) > fabsf(uz) ? fabsf(ux) : fabsf(uz);
+                    if (a > maxv) maxv = a;
+                } else W.vx[c] = W.vz[c] = 0.0f;
+            }
+        WT.wet[t] = (unsigned char)wet; WT.tdep[t] = maxd; WT.tvel[t] = maxv;
+        /* A tile only rests after a while without movement: water sloshing stops for an instant at each turn
+           (with its surface still tilted), and freezing it there would leave the tilt standing for good. */
+        if (maxv > WF_MOVING_V || moved > WF_MOVING_D) { WT.quiet[t] = 0; WT.act[t] = 1; }
+        else { if (WT.quiet[t] < 65535) WT.quiet[t]++; WT.act[t] = WT.quiet[t] < WF_QUIET_STEPS; }
+    }
+}
+
+static float wf_substep_swe(float h) {
+    int S = W.side;
+    if (!wf_tiles_ensure()) return 0.0f;
+    wf_sources(h);
+    WT.sea = (W.sea > G3D_NO_WATER_TEST) ? W.sea : -1e30f;
+    WT.k = h / W.cell_w; WT.h = h;
+    int nt = WT.ntx * WT.nty;
+    if (WT.wake_all || W.rain > 0.0f) {           /* rain falls everywhere: nothing rests */
+        WT.wake_all = 0;
+        for (int t = 0; t < nt; t++) { WT.act[t] = 1; WT.quiet[t] = 0; }
+    }
+    /* the tiles computed: the moving ones and a ring of tiles round them (the water may spill into them) */
+    if (nt <= 0) return 0.0f;
+    memset(WT.proc, 0, (size_t)nt);
+    for (int ty = 0; ty < WT.nty; ty++)
+        for (int tx = 0; tx < WT.ntx; tx++) {
+            if (!WT.act[ty * WT.ntx + tx]) continue;
+            for (int y = ty - 1; y <= ty + 1; y++)
+                for (int x = tx - 1; x <= tx + 1; x++)
+                    if (x >= 0 && y >= 0 && x < WT.ntx && y < WT.nty) WT.proc[y * WT.ntx + x] = 1;
+        }
+    WT.nlist = 0;
+    for (int t = 0; t < nt; t++) if (WT.proc[t]) WT.list[WT.nlist++] = t;
+    if (WT.nlist) {
+        /* a few tiles per chunk; a handful in all is not worth waking the threads for */
+        int grain = WT.nlist < 16 ? WT.nlist : 2;
+        g3d_jobs_parallel_for(WT.nlist, grain, wf_job_prepare, NULL);
+        for (int stage = 0; stage < 2; stage++) {   /* Heun: an Euler step, another from there, the average */
+            WT.stage = stage;
+            g3d_jobs_parallel_for(WT.nlist, grain, wf_job_vel, NULL);
+            g3d_jobs_parallel_for(WT.nlist, grain, wf_job_slopes, NULL);
+            g3d_jobs_parallel_for(WT.nlist, grain, wf_job_faces, NULL);
+            g3d_jobs_parallel_for(WT.nlist, grain, wf_job_update, NULL);
+        }
+        g3d_jobs_parallel_for(WT.nlist, grain, wf_job_finish, NULL);
+    }
+
+    /* the deepest and fastest water of what was computed (for the next step's length), and the wet box over every
+       wet tile (resting ones keep what they had) */
+    float maxd = 0.0f, maxv = 0.0f;
+    for (int n = 0; n < WT.nlist; n++) {
+        int t = WT.list[n];
+        if (WT.tdep[t] > maxd) maxd = WT.tdep[t];
+        if (WT.tvel[t] > maxv) maxv = WT.tvel[t];
+    }
+    int tx0 = WT.ntx, ty0 = WT.nty, tx1 = -1, ty1 = -1;
+    for (int ty = 0; ty < WT.nty; ty++)
+        for (int tx = 0; tx < WT.ntx; tx++)
+            if (WT.wet[ty * WT.ntx + tx]) {
+                if (tx < tx0) tx0 = tx;
+                if (tx > tx1) tx1 = tx;
+                if (ty < ty0) ty0 = ty;
+                if (ty > ty1) ty1 = ty;
+            }
+    W.maxv = maxv;
+    if (tx1 < 0) {
+        W.any_wet = 0;
+        W.bi0 = W.bj0 = 0;
+        W.bi1 = W.bj1 = S - 1;
+    } else {
+        W.any_wet = 1;
+        W.bi0 = tx0 * WF_TILE; W.bj0 = ty0 * WF_TILE;
+        W.bi1 = (tx1 + 1) * WF_TILE - 1; W.bj1 = (ty1 + 1) * WF_TILE - 1;
+        if (W.bi1 > S - 1) W.bi1 = S - 1;
+        if (W.bj1 > S - 1) W.bj1 = S - 1;
+    }
+    return maxd;
+}
+#undef WF_TILE_RANGE
+#undef WF_PROC
+
+/* one sub-step of whichever solver runs, and its stable length (the SWE one limited by the speed of the water too:
+   CFL 0.4 over the fastest wave, |u| + sqrt(g h)) */
+static float wf_step_any(float h) {
+    if (wf_solver() == G3D_WATER_SOLVER_SWE && wf_swe_ensure()) return wf_substep_swe(h);
+    return wf_substep(h);
+}
+static float wf_stable_any(float maxd) {
+    float dt = wf_stable_step(maxd);
+    if (wf_solver() == G3D_WATER_SOLVER_SWE && W.qx) {
+        if (maxd < 0.01f) maxd = 0.01f;
+        float d2 = 0.4f * W.cell_w / (sqrtf(WF_GRAVITY * maxd) + W.maxv);
+        if (d2 < dt) dt = d2 < 0.0005f ? 0.0005f : d2;
+    }
+    return dt;
+}
+
 /* Solid things standing in the water. Replaces the WHOLE set every call rather
    than adding to it: the caller rescans the scene periodically, and an additive
    API would pile duplicate rocks up forever -- the same bug the springs had.
@@ -805,6 +1288,15 @@ static void wf_refill_freed(const unsigned char *old_mask, const unsigned char *
     }
 }
 
+/* the water next to cells that became or stopped being rock has somewhere new to go (or must leave): wake it there */
+static void wf_wake_mask_changes(const unsigned char *old_mask, const unsigned char *new_mask) {
+    int S = W.side;
+    for (int c = 0, N = S * S; c < N; c++)
+        if ((old_mask ? old_mask[c] : 0) != (new_mask ? new_mask[c] : 0)) wf_wake_cell(c % S, c / S);
+}
+
+/* Games call this every frame (the splash system passes the boxes of the moving objects), so an unchanged mask must
+   cost nothing and must not wake the resting water. */
 int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
     if (!W.active) return 0;
     int S = W.side, N = S * S;
@@ -813,6 +1305,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
 
     if (n <= 0 || !boxes) {
         if (!W.obst) return 0;
+        wf_wake_mask_changes(W.obst, NULL);
         wf_refill_freed(W.obst, NULL);
         free(W.obst); W.obst = NULL;
         W.revision = ++g_wf_revision_seq;
@@ -858,6 +1351,7 @@ int g3d_waterfield_set_obstacles(const float *boxes, int n) { wf_join();
             }
     }
 
+    wf_wake_mask_changes(W.obst, mask);
     if (W.obst) wf_refill_freed(W.obst, mask);
     free(W.obst);
     W.obst = mask;
@@ -879,7 +1373,7 @@ static void wf_step_sync(float dt) {
     if (!W.active || dt <= 0.0f) return;
     if (dt > 0.25f) dt = 0.25f;          /* ignore hitches / breakpoints */
 
-    const int MAX_SUB = 8;
+    const int MAX_SUB = wf_solver() == G3D_WATER_SOLVER_SWE ? 16 : 8;
     float maxd = 0.0f;
     for (int j = W.bj0; j <= W.bj1; j++)
         for (int i = W.bi0; i <= W.bi1; i++) {
@@ -890,9 +1384,9 @@ static void wf_step_sync(float dt) {
     W.accum += dt;
     int n = 0;
     while (n < MAX_SUB) {
-        float h = wf_stable_step(maxd);
+        float h = wf_stable_any(maxd);
         if (W.accum < h) break;
-        maxd = wf_substep(h);
+        maxd = wf_step_any(h);
         W.accum -= h;
         n++;
     }
@@ -958,11 +1452,11 @@ void g3d_waterfield_settle(float seconds) { wf_join();
        sub-steps: with the stable step of a full field that is about 60 s, so
        asking for 600 was the same as asking for 60 -- the river never finished
        filling however much you turned the knob up. */
-    int limite = (int)(seconds / 0.002f) + 1000;   /* 0.002 = paso minimo */
+    int limite = (int)(seconds / 0.001f) + 1000;   /* 0.001 = paso minimo */
     if (limite < 8000) limite = 8000;
     while (t < seconds && guard < limite) {
-        float h = wf_stable_step(maxd);
-        maxd = wf_substep(h);
+        float h = wf_stable_any(maxd);
+        maxd = wf_step_any(h);
         t += h;
         guard++;
     }

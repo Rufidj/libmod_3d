@@ -151,7 +151,10 @@ int main(void) {
     const float FALL_X = -4.5f, FALL_TOP = 20.4f, FALL_BOT = 2.0f;
 
     g3d_waterfield_init(cliff, S, WS);
-    g3d_waterfield_set_evaporation(0.01f);
+    /* With the momentum solver the water fills the plateau as a real sheet does, much wider than the pipes' thread,
+       and 1 cm/s of evaporation (36 m an hour, a game knob, not physics) dries it before the edge: less of it, so
+       the river reaches the fall this test is about. */
+    g3d_waterfield_set_evaporation(g3d_waterfield_get_solver() == G3D_WATER_SOLVER_SWE ? 0.002f : 0.01f);
     g3d_waterfield_add_spring(-WS * 0.35f, 0.0f, 8.0f);
     g3d_waterfield_settle(60.0f);
 

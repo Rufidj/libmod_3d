@@ -6,7 +6,8 @@
    PS Vita, whose cores are already taken). */
 
 /* fn(ud, begin, end) handles items [begin, end). It runs on several threads at once: it may only write what belongs to
-   its own items. grain = items per chunk (the loop is not split when n <= grain). */
+   its own items. grain = items per chunk (the loop is not split when n <= grain). One loop at a time: called from another
+   thread while a loop is running, it does its own loop alone on that thread (the water simulation's thread uses it). */
 typedef void (*g3d_job_fn)(void *ud, int begin, int end);
 void g3d_jobs_parallel_for(int n, int grain, g3d_job_fn fn, void *ud);
 
