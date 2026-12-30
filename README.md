@@ -135,6 +135,9 @@ The sources are in `tests/`. `tools/validate_water_glsl.py` checks the water sha
   `tools/gen_api_doc.py`; run it after changing `src/libmod_3d_exports.h`).
 - [docs/GUIDE.md](docs/GUIDE.md): the guide: architecture, building with BennuGD2 and BennuGD3, source
   map and the API by subsystem. The original Spanish version is [DOCUMENTACION_MOTOR_3D.md](DOCUMENTACION_MOTOR_3D.md).
+- [docs/MAPS.md](docs/MAPS.md) / [docs/MAPAS.md](docs/MAPAS.md) (español): maps — your own `.wld`, DIV2, Doom,
+  Duke Nukem 3D, Quake, Half-Life and `.map` sources (TrenchBroom): how to load them, what moves, changing map,
+  the sizes of each game and making your own.
 - [docs/RHI_PLAN.md](docs/RHI_PLAN.md): the rendering abstraction. [docs/history/](docs/history/): early
   plans, kept as a record.
 

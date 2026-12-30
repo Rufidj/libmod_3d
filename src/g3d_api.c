@@ -814,7 +814,7 @@ int g3d_physics_submesh_count(void *mp) {
 int g3d_physics_submesh_animated(void *mp, int i) {
     G3DModel *m = (G3DModel *)mp;
     if (!m || i < 0 || i >= (int)m->mesh_count) return 0;
-    return m->meshes[i].anim_node >= 0;
+    return m->meshes[i].anim_node >= 0 || m->meshes[i].wld_dynamic;   /* a .wld door or lift: its own collision boxes */
 }
 
 int g3d_physics_submesh_geom(void *mp, int i, const float **pos, int *stride_floats,

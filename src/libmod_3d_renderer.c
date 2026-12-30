@@ -30,6 +30,7 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include "libmod_3d_material.h"
 #include "libmod_3d_texture.h"
 #include "libmod_3d_light.h"
+#include "libmod_3d_wld.h"
 #include "libmod_3d_water.h"
 #include "libmod_3d_watersim.h"
 #include "libmod_3d_water_field.h"
@@ -95,6 +96,10 @@ static G3DRenderer g_renderer = {0};
 /* GPU skinning (libmod_3d_anim.c): PBR and shadows with the mesh deformed by the bones. Created on the first frame
    (with the device ready); until then, or if they cannot be created, skinned meshes move on the CPU. */
 static G3DShaderProgram *g_skin_phong, *g_skin_shadow;
+/* the PBR of meshes with baked light (lightmaps): one for each ray tracing mode (0 none, 1 shadows, 2 and
+   reflections), made the first time one is drawn; g_lm_fail: it could not be made (they are drawn without it) */
+static G3DShaderProgram *g_lm_phong[3]; static int g_lm_fail[3];
+#define G3D_LM_UNIT 24
 static G3DShaderProgram *g_skin_phong_rt;   /* the ray traced PBR for skinned meshes (the mode of g_renderer_phong_rt) */
 static int g_skin_phong_rt_modo;
 static int g_skin_state = -1;      /* -1 not tried, 0 none, 1 ready */
@@ -388,6 +393,7 @@ void g3d_renderer_shutdown(void) {
     if (g_renderer.shadow_shader) {
         g3d_shader_free((G3DShaderProgram *)g_renderer.shadow_shader);
     }
+    for (int k = 0; k < 3; k++) { if (g_lm_phong[k]) g3d_shader_free(g_lm_phong[k]); g_lm_phong[k] = NULL; g_lm_fail[k] = 0; }
     if (g_skin_phong) g3d_shader_free(g_skin_phong);
     if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
     if (g_skin_phong_rt) g3d_shader_free(g_skin_phong_rt);
@@ -884,6 +890,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
         G3DEntity *e = g3d_entity_impl_get(entities[i]);
         if (!e || !e->active || !e->mesh)
             continue;
+        if (((G3DMesh *)e->mesh)->blend_alpha > 0.0f) continue;      /* glass casts no shadow */
 #ifdef __vita__
         if (solo_marcadas && !e->sombra_marcada) {
             G3DEntity *padre = e->parent_id >= 0 ? g3d_entity_impl_get(e->parent_id) : NULL;
@@ -2421,9 +2428,10 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
 
         /* Route to the matching pass and carry the opacity/tint to the shader.
            Special blend modes (add/multiply/subtract) always need the blend pass. */
-        int is_transparent = (entity->opacity < 0.996f) || blend_is_special(entity->blend_mode);
+        float mesh_alpha = (entity->mesh && ((G3DMesh *)entity->mesh)->blend_alpha > 0.0f) ? ((G3DMesh *)entity->mesh)->blend_alpha : 1.0f;
+        int is_transparent = (entity->opacity * mesh_alpha < 0.996f) || blend_is_special(entity->blend_mode);
         if (is_transparent != want_transparent) continue;
-        g_draw_opacity = entity->opacity;
+        g_draw_opacity = entity->opacity * mesh_alpha;
         g_draw_snow = entity->snow_set ? entity->snow_mul : 1.0f;
         g_draw_tint[0] = entity->tint[0];
         g_draw_tint[1] = entity->tint[1];
@@ -2605,7 +2613,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             float dist = sqrtf(ex*ex + ey*ey + ez*ez) - rad;
             /* BIG meshes (a track or map chunk) are never simplified: the low-poly version (12-cell grid) turns them into hulls
                of huge triangles and, for their size, the saving is small. */
-            if (dist > lodd && rad <= lodd * 0.25f && !em->sector && !em->skin_gpu)
+            if (dist > lodd && rad <= lodd * 0.25f && !em->sector && !em->skin_gpu && !em->lm_uv)
                 drawmesh = g3d_mesh_lod((G3DMesh *)entity->mesh);
         }
 
@@ -2903,6 +2911,12 @@ void g3d_renderer_render(void) {
     g3d_renderer_spot_shadow_pass();
     G3D_STG("r_spot_shadow_pass");
     if (g_renderer.active_camera) g3d_frame_lights_build(g_renderer.active_camera->position);   /* faros + luces automaticas */
+    if (g_renderer.active_camera) {   /* the ear of the sounds of a .wld map: the camera */
+        G3DCamera *cm = g_renderer.active_camera;
+        Mat4 vw = g3d_camera_get_view(cm);
+        float lp[3] = { cm->position.x, cm->position.y, cm->position.z }, lr[3] = { vw.m[0], vw.m[4], vw.m[8] };
+        g3d_wld_set_listener(lp, lr);
+    }
     G3D_STG("r_frame_lights");
 #ifndef __vita__
     if (g_renderer.active_camera) {   /* clustered lights: the grid of the main camera (the rasterization view and projection) */
@@ -3208,11 +3222,21 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     G3DModel *skin_mo = skin_gpu_model(g3d_mesh);
     rhi_geometry *draw_geo = g3d_mesh->rhi_geo;
+    G3DTexture *lightmap = NULL;
 #ifndef VITA
     if (skin_mo) {
         rhi_geometry *sg = g3d_mesh_skin_geometry(g3d_mesh, 0);
         if (sg) { shader = g_renderer_phong_rt ? g_skin_phong_rt : g_skin_phong; draw_geo = sg; }
         else skin_mo = NULL;
+    }
+    if (!skin_mo && g3d_mesh->lm_uv && g3d_mesh->lightmap && !g_lm_fail[g_renderer_phong_rt]) {   /* baked light */
+        int k = g_renderer_phong_rt;
+        if (!g_lm_phong[k]) {
+            g_lm_phong[k] = g3d_shader_load_phong_lm(k);
+            if (!g_lm_phong[k]) { g_lm_fail[k] = 1; g3d_log(G3D_LOG_WARN, "no PBR with lightmaps: baked light is not drawn\n"); }
+        }
+        rhi_geometry *lg = g_lm_phong[k] ? g3d_mesh_lm_geometry(g3d_mesh) : NULL;
+        if (lg) { shader = g_lm_phong[k]; draw_geo = lg; lightmap = (G3DTexture *)g3d_mesh->lightmap; }
     }
 #endif
 
@@ -3250,6 +3274,15 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     g3d_shader_set_mat4(shader, "uView", view);
     g3d_shader_set_mat4(shader, "uProjection", proj);
     if (skin_mo) skin_set_bones(shader, skin_mo);
+    /* baked light: its lightmap, or white (an unset sampler would point to another unit's texture) */
+    g3d_shader_set_int(shader, "uHasLightmap", lightmap != NULL);
+    g3d_shader_set_int(shader, "uTurb", g3d_mesh->turb);
+    if (lightmap) {
+        g3d_texture_bind(lightmap, G3D_LM_UNIT);
+        g3d_shader_set_float(shader, "uLightmapScale", g3d_mesh->lm_scale > 0.0f ? g3d_mesh->lm_scale : 1.0f);
+    } else rhi_texture_bind(g_renderer.white_rhi, G3D_LM_UNIT);
+    g3d_shader_set_sampler2d(shader, "uLightmap", G3D_LM_UNIT);
+    glActiveTexture(GL_TEXTURE0);
 
     /* Normal matrix (inverse transpose of model matrix) */
     Mat4 normal_mat = mat4_inverse(mat4_transpose(model_matrix));

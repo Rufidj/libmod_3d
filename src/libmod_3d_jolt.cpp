@@ -446,6 +446,13 @@ unsigned int g3d_jolt_static_mesh_add(const float *xyz, int nverts, const unsign
     g_ps->OptimizeBroadPhase();
     return bid.GetIndexAndSequenceNumber();
 }
+/* Moves a mesh collider (g3d_collider_add_model) to (x,y,z), turned yaw radians round Y: a map's train. The character
+   queries see it there at once */
+void g3d_jolt_body_place(int id, float x, float y, float z, float yaw) {
+    if (!jrb_ok(id)) return;
+    g_ps->GetBodyInterface().SetPositionAndRotation(g_rb[id].id, RVec3(x, y, z), Quat::sRotation(Vec3::sAxisY(), yaw),
+                                                    EActivation::DontActivate);
+}
 void g3d_jolt_static_mesh_remove(unsigned int handle) {
     if (handle == 0xFFFFFFFFu || !g_ps) return;
     BodyID bid(handle);

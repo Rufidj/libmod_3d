@@ -63,6 +63,16 @@ int g3d_char_create(float x, float y, float z, float radius, float height) {
     return -1;
 }
 
+/* For what moves with the characters in it (the doors and lifts of a .wld map): 1 and its capsule if id is a live
+   character. ids go from 1 to g3d_char_max() - 1. */
+int g3d_char_max(void) { return MAX_CHARS; }
+int g3d_char_info(int id, float *x, float *y, float *z, float *radius, float *height) {
+    if (id < 0 || id >= MAX_CHARS || !g_chars[id].active) return 0;
+    const G3DChar *c = &g_chars[id];
+    *x = c->px; *y = c->py; *z = c->pz; *radius = c->radius; *height = c->height;
+    return 1;
+}
+
 void g3d_char_destroy(int id) {
     if (id >= 0 && id < MAX_CHARS) g_chars[id].active = 0;
 }
@@ -89,6 +99,10 @@ void g3d_char_set_water(int id, int in_water, float surface_y) {
     if (id < 0 || id >= MAX_CHARS || !g_chars[id].active) return;
     g_chars[id].in_water = in_water ? 1 : 0;
     g_chars[id].water_y = surface_y;
+}
+
+int g3d_char_in_water(int id) {
+    return id >= 0 && id < MAX_CHARS && g_chars[id].active && g_chars[id].in_water;
 }
 
 /* Maximum force with which the character pushes rigid bodies. The heavier the
@@ -343,10 +357,8 @@ static int resolve_xz(const G3DBox *b, float *cx, float *cz, float r,
     return 1;
 }
 
-/* Ground height under a cylinder footprint: terrain + tops of boxes we can stand
-   on (top no higher than feet+step). */
-static float ground_under(float cx, float cz, float r, float feet, float step) {
-    float g = g3d_scene_terrain_height(cx, cz);
+/* The highest top of a box under a cylinder footprint that we can stand on (top no higher than feet+step), or g. */
+static float box_ground(float cx, float cz, float r, float feet, float step, float g) {
     for (int i = 0; i < MAX_BOXES; i++) {
         const G3DBox *b = &g_boxes[i];
         if (!b->active) continue;
@@ -359,6 +371,10 @@ static float ground_under(float cx, float cz, float r, float feet, float step) {
         if (b->mx[1] > g) g = b->mx[1];
     }
     return g;
+}
+/* Ground height under a cylinder footprint: terrain + tops of boxes we can stand on. */
+static float ground_under(float cx, float cz, float r, float feet, float step) {
+    return box_ground(cx, cz, r, feet, step, g3d_scene_terrain_height(cx, cz));
 }
 
 void g3d_char_update(int id, float dt) {
@@ -406,7 +422,7 @@ void g3d_char_update(int id, float dt) {
 #ifdef USE_JOLT
         if (g3d_jolt_mesh_count() > 0) {
             float gj = g3d_jolt_ground_below(c->px, c->pz, c->py + c->height, c->py - 4096.0f);
-            if (gj > -1.0e29f) ground = gj;
+            if (gj > -1.0e29f) ground = box_ground(c->px, c->pz, c->radius, c->py, c->step, gj);
         }
 #endif
         if (ny_new < ground) { ny_new = ground; if (c->vy < 0.0f) c->vy = 0.0f; }
@@ -482,7 +498,8 @@ void g3d_char_update(int id, float dt) {
        straight down from the head finds the room floor under the character. */
     if (g3d_jolt_mesh_count() > 0) {
         float gj = g3d_jolt_ground_below(c->px, c->pz, c->py + c->height, c->py - 4096.0f);
-        if (gj > -1.0e29f) ground = gj;
+        /* a box over the level floor (a lift of a .wld map, a platform) is still stood on */
+        if (gj > -1.0e29f) ground = box_ground(c->px, c->pz, c->radius, c->py, c->step, gj);
     }
 #endif
     float ny_new = c->py + c->vy * dt;

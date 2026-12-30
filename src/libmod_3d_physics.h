@@ -23,6 +23,8 @@ extern "C" {
    Returns a handle >= 0, or -1 if full. */
 int  g3d_char_create(float x, float y, float z, float radius, float height);
 void g3d_char_destroy(int id);
+int  g3d_char_max(void);
+int  g3d_char_info(int id, float *x, float *y, float *z, float *radius, float *height);
 void g3d_char_clear_all(void);
 
 /* Desired horizontal velocity this frame (world units/sec). Call every frame
@@ -32,6 +34,7 @@ void g3d_char_move(int id, float vx, float vz);
 /* Jump: if grounded, launch upward at `speed` units/sec. */
 void g3d_char_jump(int id, float speed);
 void g3d_char_set_water(int id, int in_water, float surface_y);
+int  g3d_char_in_water(int id);   /* 1 while it swims */
 
 /* Advance one step: gravity + integrate + collide against terrain and boxes. */
 void g3d_char_update(int id, float dt);

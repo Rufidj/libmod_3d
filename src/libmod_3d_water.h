@@ -96,6 +96,14 @@ void g3d_fluid_set_style(float amp, float len, float speed,
 /* Add a fluid zone from a caller-built world-space mesh (e.g. a flood-filled
    lake). Engine takes ownership of the mesh. depth deepens the colour. */
 int g3d_fluid_add_mesh(G3DMesh *mesh, float depth);
+/* What a placed zone (an id g3d_fluid_add* returned) is: kind 0 water / 1 lava (-1: the global kind), who placed it
+   (owner; 0 = the game), its deep and shallow colours, waves, opacity, and the lowest y it fills (-1e30: no bottom).
+   Zones with an owner are tested by their triangles, not their box. */
+void g3d_fluid_zone_set(int id, int kind, int owner, const float deep[3], const float shallow[3],
+                        float amp, float len, float speed, float opacity, float bottom);
+/* Take away the zones an owner placed. */
+void g3d_fluid_clear_owner(int owner);
+#define G3D_FLUID_OWNER_WLD 1
 /* Fluid zone from a binary mesh file (shore fitted to the terrain); see libmod_3d_water.c. */
 int g3d_fluid_add_file(const char *path, float depth);
 /* Water level (sea/lake/river) at a point, or very negative if there is none. */

@@ -72,6 +72,30 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"G3D_SPRITE_UPRIGHT",      TYPE_QWORD, 0},   /* upright (characters) */
     {"G3D_SPRITE_FACING",       TYPE_QWORD, 1},   /* fully facing (items, effects) */
 
+    {"G3D_WLD_USABLE_OPEN",     TYPE_INT,   1},   /* G3D_WLD_USABLE: a door that opens */
+    {"G3D_WLD_USABLE_CLOSE",    TYPE_INT,   2},   /* a door that shuts */
+    {"G3D_WLD_USABLE_LIFT",     TYPE_INT,   3},   /* a platform */
+    {"G3D_WLD_USABLE_CALL",     TYPE_INT,   4},   /* a landing door: calls the lift */
+    {"G3D_WLD_USABLE_CABIN",    TYPE_INT,   5},   /* inside a lift */
+    {"G3D_WLD_USABLE_SWITCH",   TYPE_INT,   6},   /* a switch */
+    {"G3D_WLD_USABLE_LOCKED",   TYPE_INT,   7},   /* a door that needs a key the player lacks (G3D_MAP_LOCKED) */
+    {"G3D_KEY_BLUE",            TYPE_INT,   1},   /* G3D_MAP_KEYS: the blue key (Quake's silver one) */
+    {"G3D_KEY_YELLOW",          TYPE_INT,   2},   /* the yellow key (Quake's gold one) */
+    {"G3D_KEY_RED",             TYPE_INT,   4},   /* the red key */
+    {"G3D_WLD_OBJ_MODEL",       TYPE_INT,   1},   /* G3D_WLD_OBJECT_KIND: a model */
+    {"G3D_WLD_OBJ_LIGHT",       TYPE_INT,   2},   /* a light */
+    {"G3D_WLD_OBJ_FIRE",        TYPE_INT,   3},   /* a fire */
+    {"G3D_WLD_OBJ_SMOKE",       TYPE_INT,   4},   /* a column of smoke */
+    {"G3D_WLD_OBJ_ZONE",        TYPE_INT,   5},   /* a zone (G3D_WLD_ZONE_AT) */
+    {"G3D_WLD_OBJ_DOOR",        TYPE_INT,   6},   /* a door made of a model, on a hinge */
+    {"G3D_WLD_OBJ_SOUND",       TYPE_INT,   7},   /* a sound (G3D_WLD_SOUND_GAIN) */
+    {"G3D_WLD_LIQUID_WATER",    TYPE_INT,   1},   /* G3D_WLD_LIQUID_AT: water */
+    {"G3D_WLD_LIQUID_LAVA",     TYPE_INT,   2},   /* lava */
+    {"G3D_WLD_LIQUID_ACID",     TYPE_INT,   3},   /* acid */
+    {"G3D_WLD_ZONE_START",      TYPE_INT,   1},   /* what a zone does (G3D_WLD_OBJECT_ACTION): starts a tag */
+    {"G3D_WLD_ZONE_MESSAGE",    TYPE_INT,   2},   /* shows its text (G3D_WLD_OBJECT_TEXT) */
+    {"G3D_WLD_ZONE_TELEPORT",   TYPE_INT,   3},   /* sends to a flag */
+    {"G3D_WLD_ZONE_EXIT",       TYPE_INT,   4},   /* leaves for another map (G3D_WLD_NEXT_MAP) */
     {NULL, 0, 0}
 };
 
@@ -167,6 +191,54 @@ int64_t g3d_gltf_set_chunking_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_gltf_fractured_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_obj_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_load_wld_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_wad_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wad_map_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wad_map_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wad_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_build_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_map_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_map_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_build_convert_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_bsp_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_liquids_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_sky_texture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_map_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_map_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_find_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_value_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_entity_yaw_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_lights_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_load_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_feet_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_unload_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_liquid_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_liquid_surface_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_next_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_arrive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_ride_turn_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_lightmaps_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_movers_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_movers_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_bsp_fire_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_floor_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_ceil_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_tag_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_use_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_mover_start_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_call_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_stop_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_stops_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_floor_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_dir_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_calls_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_lift_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_usable_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_check_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_x_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_y_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_flag_z_bgd(INSTANCE *my, int64_t *params);
@@ -175,6 +247,35 @@ int64_t g3d_wld_ceil_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_sky_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_lights_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_wld_light_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_objects_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_objects_clear_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_count_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_find_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_kind_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_tag_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_handle_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_name_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_text_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_action_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_path_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_liquid_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_next_map_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_leaving_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_dir_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_map_keys_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_map_locked_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_arrive_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_unload_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_liquid_surface_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_sound_gain_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_sound_pan_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_sound_active_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_sound_next_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_sound_play_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_object_z_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_wld_zone_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_mesh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_texture_bgd(INSTANCE *my, int64_t *params);
@@ -772,14 +873,91 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_LOAD_GLTF_FRACTURED", "S", TYPE_INT, g3d_model_load_gltf_fractured_bgd),
     FUNC("G3D_LOAD_OBJ", "S", TYPE_INT, g3d_model_load_obj_bgd),
     FUNC("G3D_LOAD_WLD", "SIF", TYPE_INT, g3d_load_wld_bgd),
+    FUNC("G3D_WLD_CONVERT", "SSF", TYPE_INT, g3d_wld_convert_bgd),
+    FUNC("G3D_LOAD_WAD", "SSS", TYPE_INT, g3d_load_wad_bgd),
+    FUNC("G3D_WAD_MAP_COUNT", "SS", TYPE_INT, g3d_wad_map_count_bgd),
+    FUNC("G3D_WAD_MAP_NAME", "SSI", TYPE_STRING, g3d_wad_map_name_bgd),
+    FUNC("G3D_WAD_CONVERT", "SSSS", TYPE_INT, g3d_wad_convert_bgd),
+    FUNC("G3D_LOAD_BUILD", "SS", TYPE_INT, g3d_load_build_bgd),
+    FUNC("G3D_BUILD_MAP_COUNT", "S", TYPE_INT, g3d_build_map_count_bgd),
+    FUNC("G3D_BUILD_MAP_NAME", "SI", TYPE_STRING, g3d_build_map_name_bgd),
+    FUNC("G3D_BUILD_CONVERT", "SSS", TYPE_INT, g3d_build_convert_bgd),
+    FUNC("G3D_LOAD_BSP", "SS", TYPE_INT, g3d_load_bsp_bgd),
+    FUNC("G3D_BSP_LIQUIDS", "", TYPE_INT, g3d_bsp_liquids_bgd),
+    FUNC("G3D_BSP_SKY_TEXTURE", "", TYPE_INT, g3d_bsp_sky_texture_bgd),
+    FUNC("G3D_BSP_MAP_COUNT", "S", TYPE_INT, g3d_bsp_map_count_bgd),
+    FUNC("G3D_BSP_MAP_NAME", "SI", TYPE_STRING, g3d_bsp_map_name_bgd),
+    FUNC("G3D_BSP_ENTITY_COUNT", "", TYPE_INT, g3d_bsp_entity_count_bgd),
+    FUNC("G3D_BSP_ENTITY_FIND", "SI", TYPE_INT, g3d_bsp_entity_find_bgd),
+    FUNC("G3D_BSP_ENTITY_VALUE", "IS", TYPE_STRING, g3d_bsp_entity_value_bgd),
+    FUNC("G3D_BSP_ENTITY_X", "I", TYPE_FLOAT, g3d_bsp_entity_x_bgd),
+    FUNC("G3D_BSP_ENTITY_Y", "I", TYPE_FLOAT, g3d_bsp_entity_y_bgd),
+    FUNC("G3D_BSP_ENTITY_Z", "I", TYPE_FLOAT, g3d_bsp_entity_z_bgd),
+    FUNC("G3D_BSP_ENTITY_YAW", "I", TYPE_FLOAT, g3d_bsp_entity_yaw_bgd),
+    FUNC("G3D_BSP_LIGHTS", "F", TYPE_INT, g3d_bsp_lights_bgd),
+    FUNC("G3D_BSP_MOVERS", "I", TYPE_INT, g3d_bsp_movers_bgd),
+    FUNC("G3D_BSP_MOVERS_CLEAR", "", TYPE_INT, g3d_bsp_movers_clear_bgd),
+    FUNC("G3D_BSP_FIRE", "S", TYPE_INT, g3d_bsp_fire_bgd),
+    FUNC("G3D_LOAD_MAP", "SS", TYPE_INT, g3d_load_map_bgd),
+    FUNC("G3D_BSP_FEET", "", TYPE_FLOAT, g3d_bsp_feet_bgd),
+    FUNC("G3D_BSP_UNLOAD", "", TYPE_INT, g3d_bsp_unload_bgd),
+    FUNC("G3D_BSP_LIQUID_AT", "FFF", TYPE_INT, g3d_bsp_liquid_at_bgd),
+    FUNC("G3D_BSP_LIQUID_SURFACE", "FFF", TYPE_FLOAT, g3d_bsp_liquid_surface_bgd),
+    FUNC("G3D_BSP_NEXT_MAP", "", TYPE_STRING, g3d_bsp_next_map_bgd),
+    FUNC("G3D_BSP_ARRIVE", "I", TYPE_INT, g3d_bsp_arrive_bgd),
+    FUNC("G3D_BSP_RIDE_TURN", "I", TYPE_FLOAT, g3d_bsp_ride_turn_bgd),
+    FUNC("G3D_BSP_LIGHTMAPS", "F", TYPE_INT, g3d_bsp_lightmaps_bgd),
     FUNC("G3D_WLD_FLAG_X", "I", TYPE_FLOAT, g3d_wld_flag_x_bgd),
     FUNC("G3D_WLD_FLAG_Y", "I", TYPE_FLOAT, g3d_wld_flag_y_bgd),
     FUNC("G3D_WLD_FLAG_Z", "I", TYPE_FLOAT, g3d_wld_flag_z_bgd),
     FUNC("G3D_WLD_FLOOR", "FF", TYPE_FLOAT, g3d_wld_floor_bgd),
     FUNC("G3D_WLD_CEIL", "FF", TYPE_FLOAT, g3d_wld_ceil_bgd),
+    FUNC("G3D_WLD_FLOOR_AT", "FFF", TYPE_FLOAT, g3d_wld_floor_at_bgd),
+    FUNC("G3D_WLD_CEIL_AT", "FFF", TYPE_FLOAT, g3d_wld_ceil_at_bgd),
+    FUNC("G3D_WLD_TAG_AT", "FFF", TYPE_INT, g3d_wld_tag_at_bgd),
+    FUNC("G3D_WLD_USE", "FFFF", TYPE_INT, g3d_wld_use_bgd),
+    FUNC("G3D_WLD_MOVER_START", "I", TYPE_INT, g3d_wld_mover_start_bgd),
+    FUNC("G3D_WLD_LIFT_CALL", "II", TYPE_INT, g3d_wld_lift_call_bgd),
+    FUNC("G3D_WLD_LIFT_STOP", "I", TYPE_INT, g3d_wld_lift_stop_bgd),
+    FUNC("G3D_WLD_LIFT_STOPS", "I", TYPE_INT, g3d_wld_lift_stops_bgd),
+    FUNC("G3D_WLD_LIFT_FLOOR", "I", TYPE_INT, g3d_wld_lift_floor_bgd),
+    FUNC("G3D_WLD_LIFT_DIR", "I", TYPE_INT, g3d_wld_lift_dir_bgd),
+    FUNC("G3D_WLD_LIFT_CALLS", "I", TYPE_INT, g3d_wld_lift_calls_bgd),
+    FUNC("G3D_WLD_LIFT_AT", "FFF", TYPE_INT, g3d_wld_lift_at_bgd),
+    FUNC("G3D_WLD_USABLE", "FFFF", TYPE_INT, g3d_wld_usable_bgd),
+    FUNC("G3D_WLD_CHECK", "SF", TYPE_INT, g3d_wld_check_bgd),
     FUNC("G3D_WLD_SKY_TEXTURE", "I", TYPE_INT, g3d_wld_sky_texture_bgd),
     FUNC("G3D_WLD_LIGHTS", "FFFF", TYPE_INT, g3d_wld_lights_bgd),
     FUNC("G3D_WLD_LIGHT_COUNT", "", TYPE_INT, g3d_wld_light_count_bgd),
+    FUNC("G3D_WLD_OBJECTS", "I", TYPE_INT, g3d_wld_objects_bgd),
+    FUNC("G3D_WLD_OBJECTS_CLEAR", "", TYPE_INT, g3d_wld_objects_clear_bgd),
+    FUNC("G3D_WLD_OBJECT_COUNT", "", TYPE_INT, g3d_wld_object_count_bgd),
+    FUNC("G3D_WLD_OBJECT_FIND", "S", TYPE_INT, g3d_wld_object_find_bgd),
+    FUNC("G3D_WLD_OBJECT_KIND", "I", TYPE_INT, g3d_wld_object_kind_bgd),
+    FUNC("G3D_WLD_OBJECT_TAG", "I", TYPE_INT, g3d_wld_object_tag_bgd),
+    FUNC("G3D_WLD_OBJECT_HANDLE", "I", TYPE_INT, g3d_wld_object_handle_bgd),
+    FUNC("G3D_WLD_OBJECT_NAME", "I", TYPE_STRING, g3d_wld_object_name_bgd),
+    FUNC("G3D_WLD_OBJECT_TEXT", "I", TYPE_STRING, g3d_wld_object_text_bgd),
+    FUNC("G3D_WLD_OBJECT_ACTION", "I", TYPE_INT, g3d_wld_object_action_bgd),
+    FUNC("G3D_WLD_OBJECT_PATH", "I", TYPE_STRING, g3d_wld_object_path_bgd),
+    FUNC("G3D_WLD_LIQUID_AT", "FFF", TYPE_INT, g3d_wld_liquid_at_bgd),
+    FUNC("G3D_WLD_NEXT_MAP", "", TYPE_STRING, g3d_wld_next_map_bgd),
+    FUNC("G3D_WLD_LEAVING", "", TYPE_INT, g3d_wld_leaving_bgd),
+    FUNC("G3D_WLD_DIR", "", TYPE_STRING, g3d_wld_dir_bgd),
+    FUNC("G3D_MAP_KEYS", "I", TYPE_INT, g3d_map_keys_bgd),
+    FUNC("G3D_MAP_LOCKED", "", TYPE_INT, g3d_map_locked_bgd),
+    FUNC("G3D_WLD_ARRIVE", "I", TYPE_INT, g3d_wld_arrive_bgd),
+    FUNC("G3D_WLD_UNLOAD", "I", TYPE_INT, g3d_wld_unload_bgd),
+    FUNC("G3D_WLD_LIQUID_SURFACE", "FFF", TYPE_FLOAT, g3d_wld_liquid_surface_bgd),
+    FUNC("G3D_WLD_SOUND_GAIN", "I", TYPE_FLOAT, g3d_wld_sound_gain_bgd),
+    FUNC("G3D_WLD_SOUND_PAN", "I", TYPE_FLOAT, g3d_wld_sound_pan_bgd),
+    FUNC("G3D_WLD_SOUND_ACTIVE", "I", TYPE_INT, g3d_wld_sound_active_bgd),
+    FUNC("G3D_WLD_SOUND_NEXT", "", TYPE_INT, g3d_wld_sound_next_bgd),
+    FUNC("G3D_WLD_SOUND_PLAY", "I", TYPE_INT, g3d_wld_sound_play_bgd),
+    FUNC("G3D_WLD_OBJECT_X", "I", TYPE_FLOAT, g3d_wld_object_x_bgd),
+    FUNC("G3D_WLD_OBJECT_Y", "I", TYPE_FLOAT, g3d_wld_object_y_bgd),
+    FUNC("G3D_WLD_OBJECT_Z", "I", TYPE_FLOAT, g3d_wld_object_z_bgd),
+    FUNC("G3D_WLD_ZONE_AT", "FFF", TYPE_INT, g3d_wld_zone_at_bgd),
     FUNC("G3D_LOAD_FBX", "S", TYPE_INT, g3d_model_load_fbx_bgd),
     FUNC("G3D_MODEL_MESH", "I", TYPE_INT, g3d_model_mesh_bgd),
     FUNC("G3D_MODEL_TEXTURE", "I", TYPE_INT, g3d_model_texture_bgd),

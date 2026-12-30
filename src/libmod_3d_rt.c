@@ -75,8 +75,11 @@ static rhi_blas *mesh_blas(G3DMesh *m, const Mat4 *w) {
     int gpu = m->skinned && m->skin_gpu;
     if (!m->rt_blas) {
         if (gpu) g3d_skin_rt_positions(m);
-        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned);
-        m->rt_stamp = g_rt_frame;
+        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned || m->wld_dynamic);
+        m->rt_stamp = g_rt_frame; m->rt_dirty = 0;
+    } else if (m->wld_dynamic && m->rt_dirty) {          /* a .wld door or lift that moved: refitted (same triangles) */
+        rhi_vk_blas_update((rhi_blas *)m->rt_blas, &m->vertices[0].position[0], sizeof(G3DVertex));
+        m->rt_stamp = g_rt_frame; m->rt_dirty = 0;
     } else if (m->skinned && m->rt_stamp != g_rt_frame) {
         if (gpu) {
             if (g_rt_piel_cada < 0) {
@@ -124,6 +127,7 @@ void g3d_rt_frame(void) {
         G3DEntity *e = g3d_entity_impl_get(ents[i]);
         if (!e || !e->active || !e->mesh) continue;
         if (e->opacity < 0.8f) continue;                 /* translucent things (decals, smoke, glass) cast no shadow */
+        if (e->mesh && ((G3DMesh *)e->mesh)->blend_alpha > 0.0f) continue;   /* glass: the sun goes through it */
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 w = g3d_entity_impl_get_world_matrix(ents[i]);
         if (m->anim_node >= 0 && e->anim_model) {        /* part with node animation: as in the main pass */
