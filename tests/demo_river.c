@@ -239,6 +239,7 @@ static void scenery(int material) {
     /* shadows take the simplified (pruned) vegetation from 8 m: the near cascade went 2.6 -> 0.9 ms */
     g3d_instances_set_shadow_lod(getenv("DEMO_SHLOD") ? (float)atof(getenv("DEMO_SHLOD")) : 8.0f);
     g3d_instances_set_lod_screen(getenv("DEMO_LODSCREEN") ? (float)atof(getenv("DEMO_LODSCREEN")) : 0.1f);
+    g3d_instances_set_impostor_screen(getenv("DEMO_IMP") ? (float)atof(getenv("DEMO_IMP")) : 0.0f);
     printf("scenery: %d trees, %d tufts of grass\n", ntree, ng);
 
     /* the ground: photo textures blended by a map -- R river stones, G grass, B mossy rock, A (stored as 1 - w) forest

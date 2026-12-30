@@ -533,6 +533,7 @@ int64_t g3d_instances_set_wind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_instances_set_alpha_cut_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lod_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lod_screen_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_impostor_screen_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_shadow_lod_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_world_rebase_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_stream_init_bgd(INSTANCE *my, int64_t *params);
@@ -1354,6 +1355,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_INSTANCES_SET_ALPHA_CUT", "II", TYPE_INT, g3d_instances_set_alpha_cut_bgd),
     FUNC("G3D_SET_LOD", "F", TYPE_INT, g3d_set_lod_bgd),
     FUNC("G3D_SET_LOD_SCREEN", "F", TYPE_INT, g3d_set_lod_screen_bgd),
+    FUNC("G3D_SET_IMPOSTOR_SCREEN", "F", TYPE_INT, g3d_set_impostor_screen_bgd),
     FUNC("G3D_SET_SHADOW_LOD", "F", TYPE_INT, g3d_set_shadow_lod_bgd),
     FUNC("G3D_SET_CULLING", "I", TYPE_INT, g3d_set_culling_bgd),
     FUNC("G3D_SET_BACKFACE_CULL", "I", TYPE_INT, g3d_set_backface_cull_bgd),

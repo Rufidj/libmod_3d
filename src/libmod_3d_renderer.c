@@ -3194,6 +3194,7 @@ void g3d_renderer_render(void) {
     /* Visible/near mirrors render the scene mirrored into their textures */
     g3d_mirror_render_reflections(g_renderer.active_camera);
     G3D_STG("g3d_mirror_render_reflections");
+    g3d_instances_prepare();      /* impostors still to bake: their own target, before the scene pass */
     g3d_renderer_forward_pass();
     G3D_STG("r_forward_pass");
     /* Instanced vegetation/props (opaque, one draw call per group) */

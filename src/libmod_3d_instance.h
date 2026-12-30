@@ -48,6 +48,12 @@ void g3d_instances_set_lod_screen(float fraction);
 /* Shadows use the simplified mesh from this distance on (0 = the same as the camera). */
 void g3d_instances_set_shadow_lod(float dist);
 float g3d_instances_get_lod_screen(void);
+/* Impostors: past where a model covers less than `fraction` of the screen height, each instance is one quad with the
+   model baked from 8 sides (0 = off; ~0.04 is a good start). GPU-driven path only (Vulkan, GL 4.3). */
+void g3d_instances_set_impostor_screen(float fraction);
+float g3d_instances_get_impostor_screen(void);
+/* Before the scene pass of each frame (the renderer calls it): bakes the impostors still missing. */
+void g3d_instances_prepare(void);
 void g3d_instances_set_distance(int group, float dist);
 void g3d_instances_set_lod(int group, float dist);
 /* How far from the camera the group casts shadows: 0 = never (grass: the shadow map is the costliest thing it draws,

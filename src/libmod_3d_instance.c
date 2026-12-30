@@ -290,6 +290,11 @@ typedef struct {
     float gd_shmax;           /* master: farthest any of its pieces casts a shadow (0 = none casts) */
     int gd_lod, gd_shlod;     /* master: some piece has a low-poly mesh / a shadow-only one */
     rhi_geometry *gd_geo[2], *gd_geo_sh[3]; int gd_geo_src;   /* this piece's meshes over the lists of group gd_geo_src (0 = none yet) */
+    /* IMPOSTOR (master only): the whole model (all its pieces) baked from 8 directions around it, color and normal,
+       drawn as one camera-facing quad per far instance (camera list 2). 0 = not baked yet, 1 = ready, -1 = failed. */
+    rhi_texture *imp_tex;     /* RGBA8 array: layers 0-7 albedo + coverage, 8-15 normal (model space) + foliage flag */
+    rhi_geometry *imp_geo;
+    int imp_state;
 } Group;
 
 static struct {
@@ -319,6 +324,11 @@ static float g_shadow_lod = 0.0f;
 void g3d_instances_set_shadow_lod(float dist) { g_shadow_lod = dist > 0.0f ? dist : 0.0f; }
 void g3d_instances_set_lod_screen(float fraction) { g_lod_screen = fraction > 0.0f ? fraction : 0.0f; }
 float g3d_instances_get_lod_screen(void) { return g_lod_screen; }
+/* IMPOSTORS: beyond the distance where a model's bounding sphere covers less than this fraction of the screen height,
+   each instance is one quad with the model baked from 8 sides (0 = off). Only on the GPU-driven path. */
+static float g_imp_screen = 0.0f;
+void g3d_instances_set_impostor_screen(float fraction) { g_imp_screen = fraction > 0.0f ? fraction : 0.0f; }
+float g3d_instances_get_impostor_screen(void) { return g_imp_screen; }
 /* switch distance per unit of world radius: d = r * k */
 static float lod_screen_k(const G3DCamera *cam) {
     if (g_lod_screen <= 0.0f || !cam) return 0.0f;
@@ -490,7 +500,8 @@ static const char *gd_cull_comp =
     "uniform float uLsxy;\n"
     "uniform float uShMax;\n"      /* shadow: casts only this close to the camera */
     "uniform float uShMinR;\n"
-    "uniform float uLodK;\n"       /* LOD by screen size: switch distance = radius * uLodK (0 = only uDist) */     /* shadow: smallest radius (light clip space) worth drawing: ~2 texels across */
+    "uniform float uLodK;\n"       /* LOD by screen size: switch distance = radius * uLodK (0 = only uDist) */
+    "uniform float uImpK;\n"       /* camera: impostor (list 2) from radius * uImpK on (0 = no impostor) */
     "void emit(int k, uint i, float lo, float hi) {\n"
     "    uint n = atomicAdd(cmds[uFirst + k].inst, 1u);\n"
     "    refs[cmds[uFirst + k].base + n] = vec4(float(i), lo, hi, 0.0);\n"
@@ -508,13 +519,21 @@ static const char *gd_cull_comp =
     "        for (int p = 0; p < 6; p++) if (dot(uPlanes[p].xyz, c) + uPlanes[p].w < -r) return;\n"
     "        float v = uDist.w > 0.0 ? clamp((uDist.z - d) / uDist.w, 0.0, 1.0) : 1.0;\n"
     "        float hi = v >= 1.0 ? 2.0 : v;\n"
+    /* impostor: its pixels are [0, ti) of the dither, the meshes keep [ti, hi) */
+    "        float ti = 0.0;\n"
+    "        if (uImpK > 0.0) {\n"
+    "            float I = r * uImpK, bi = max(I * 0.15, 1.0);\n"
+    "            ti = clamp((d - (I - 0.5 * bi)) / bi, 0.0, 1.0);\n"
+    "            if (ti > 0.0) emit(2, i, 0.0, min(ti, hi));\n"
+    "            if (ti >= 1.0 || ti >= hi) return;\n"
+    "        }\n"
     "        float L = uDist.x, band = uDist.y;\n"
     "        if (L > 0.0 && uLodK > 0.0) { L = min(L, r * uLodK); band = max(L * 0.1, 0.3); }\n"
-    "        if (L <= 0.0) { emit(0, i, 0.0, hi); return; }\n"
+    "        if (L <= 0.0) { emit(0, i, ti, hi); return; }\n"
     "        float t = clamp((d - (L - 0.5 * band)) / max(band, 0.001), 0.0, 1.0);\n"
-    "        if (t <= 0.0) emit(0, i, 0.0, hi);\n"
-    "        else if (t >= 1.0) emit(1, i, 0.0, hi);\n"
-    "        else { emit(0, i, t, hi); emit(1, i, 0.0, min(t, hi)); }\n"
+    "        if (t <= ti) emit(t >= 1.0 ? 1 : 0, i, ti, hi);\n"
+    "        else if (t >= 1.0) emit(1, i, ti, hi);\n"
+    "        else { emit(0, i, t, hi); if (min(t, hi) > ti) emit(1, i, ti, min(t, hi)); }\n"
     "    } else {\n"
     "        if (d > uShMax) return;\n"
     "        vec4 l = uLight * vec4(c, 1.0);\n"
@@ -724,6 +743,9 @@ static void gd_assign(void) {
 static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, const Mat4 *light, float lsxy, float shlod) {
     if (!g_gd_ncmd) return;
     float lodk = lod_screen_k(g3d_renderer_get_camera());
+    float impk = 0.0f;
+    {   G3DCamera *cam = g3d_renderer_get_camera();
+        if (g_imp_screen > 0.0f && cam) { float th = tanf(0.5f * (cam->fov > 1.0f ? cam->fov : 60.0f) * 3.14159265f / 180.0f); impk = 1.0f / (g_imp_screen * th); } }
     static rhi_indexed_indirect *cmd; static int ncmd;
     if (g_gd_ncmd > ncmd) { rhi_indexed_indirect *c = (rhi_indexed_indirect *)realloc(cmd, (size_t)g_gd_ncmd * GD_CMD); if (!c) return; cmd = c; ncmd = g_gd_ncmd; }
     int fixes = 0;
@@ -734,7 +756,8 @@ static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, cons
         if (m->gd_np > 1) fixes = 1;
         for (int k = 0; k < 3; k++) {
             rhi_indexed_indirect *c = &cmd[m->gd_off + p->gd_piece * 3 + k];
-            c->index_count = gd_mesh(p, k, shadow)->index_count; c->instance_count = 0; c->first_index = 0; c->vertex_offset = 0;
+            c->index_count = (!shadow && k == 2 && p == m && m->imp_state > 0) ? 6u : gd_mesh(p, k, shadow)->index_count;
+            c->instance_count = 0; c->first_index = 0; c->vertex_offset = 0;
             c->first_instance = (uint32_t)((slot * 3 + k) * m->gd_cap);
         }
     }
@@ -766,6 +789,7 @@ static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, cons
         g3d_shader_set_float(gd_cull, "uShMax", shadow ? m->gd_shmax : 1.0e30f);
         g3d_shader_set_float(gd_cull, "uShMinR", shadow ? sh_min_r() : 0.0f);
         g3d_shader_set_float(gd_cull, "uLodK", m->lod_dist > 0.0f ? 0.0f : lodk);
+        g3d_shader_set_float(gd_cull, "uImpK", (!shadow && m->imp_state > 0) ? impk : 0.0f);
         g3d_shader_set_int(gd_cull, "uCount", m->count);
         g3d_shader_set_int(gd_cull, "uFirst", slot * g_gd_cap + m->gd_off);
         rhi_uniform_vec4(gd_cull->rhi, "uSphere", m->gd_c[0], m->gd_c[1], m->gd_c[2], m->gd_r);
@@ -791,8 +815,274 @@ static void gd_free(Group *gr) {
     int me = gd_idx(gr);
     for (int i = 1; i < MAX_GROUPS; i++) if (g_inst.g[i].gd_geo_src == me) gd_free_geo(&g_inst.g[i]);   /* pieces drawing from these lists */
     gd_free_geo(gr);
+    rhi_geometry_destroy(gr->imp_geo); gr->imp_geo = NULL;
+    rhi_texture_destroy(gr->imp_tex); gr->imp_tex = NULL; gr->imp_state = 0;
     rhi_buffer_destroy(gr->gd_mats); rhi_buffer_destroy(gr->gd_refs);
     gr->gd_mats = gr->gd_refs = NULL; gr->gd_cap = gr->gd_np = 0; gr->gd_master = 0;
+}
+
+/* ============================ Impostors ============================
+   A far tree of a few thousand triangles still costs its vertices, and a forest of them is most of the frame. Past the
+   impostor distance an instance is drawn as ONE camera-facing quad that shows the model baked beforehand from 8 sides:
+   color with coverage, and its normals, so it keeps the same sun, shade, translucency and fog as the real mesh. The
+   view is picked per pixel between the two nearest baked directions (dither, TAA blends it), and the switch from the
+   meshes crossfades with the same dither as the LOD. The bake happens once per model, before the frame's scene pass;
+   the views are read back to the CPU once to bleed the colors past the silhouette (no dark fringe in the mipmaps). */
+#define IMP_FR 256          /* pixels per baked view */
+#define IMP_NV 8            /* views around the model (atlas 4 x 2 when baking) */
+static G3DShaderProgram *imp_bake, *imp_draw;
+static rhi_buffer *imp_vb, *imp_ib;
+static int imp_failed;
+static const rhi_vertex_layout LAY_QUAD = { 8, 1, { { 0, 2, RHI_ATTR_FLOAT, 0, 0 } }, 0 };
+static const char *imp_bake_vert =
+    "#version 430 core\n"
+    "layout(location=0) in vec3 position;\n"
+    "layout(location=1) in vec3 normal;\n"
+    "layout(location=2) in vec2 texcoord;\n"
+    "uniform mat4 uVP;\n"
+    "out vec3 vN;\n"
+    "out vec2 vUV;\n"
+    "void main() { gl_Position = uVP * vec4(position, 1.0); vN = normal; vUV = texcoord; }\n";
+static const char *imp_bake_frag =
+    "#version 430 core\n"
+    "in vec3 vN;\n"
+    "in vec2 vUV;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform int uHasTex;\n"
+    "uniform int uAlphaCut;\n"
+    "uniform int uMode;\n"          /* 0 color, 1 normal */
+    "uniform vec3 uViewDir;\n"      /* model space, toward the baking camera */
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "    vec4 t = uHasTex == 1 ? texture(uTex, vUV) : vec4(0.4, 0.6, 0.3, 1.0);\n"
+    "    if (uAlphaCut == 1 && uHasTex == 1 && t.a < 0.5) discard;\n"
+    "    if (uMode == 0) { FragColor = vec4(t.rgb, 1.0); return; }\n"
+    "    vec3 n = normalize(vN);\n"
+    "    if (dot(n, uViewDir) < 0.0) n = -n;\n"       /* the face seen, as the two-sided lighting does */
+    "    FragColor = vec4(n * 0.5 + 0.5, uAlphaCut == 1 ? 1.0 : 0.0);\n"
+    "}\n";
+static const char *imp_draw_vert =
+    "#version 430 core\n"
+    "layout(location=0) in vec2 corner;\n"
+    "layout(location=3) in vec4 iRef;\n"
+    "layout(std430, binding = 0) readonly buffer InstMats { mat4 mats[]; };\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform vec3 uCamPos;\n"
+    "uniform vec4 uSphere;\n"
+    "out vec2 vQ;\n"
+    "out vec3 vWP;\n"
+    "flat out vec2 vFade;\n"
+    "flat out float vFrame;\n"
+    "flat out vec3 vAx;\n"
+    "flat out vec3 vAy;\n"
+    "flat out vec3 vAz;\n"
+    "void main() {\n"
+    "    mat4 M = mats[int(iRef.x)];\n"
+    "    float s = max(length(M[0].xyz), max(length(M[1].xyz), length(M[2].xyz)));\n"
+    "    vec3 c = (M * vec4(uSphere.xyz, 1.0)).xyz;\n"
+    "    float r = uSphere.w * s;\n"
+    "    vAx = normalize(M[0].xyz); vAy = normalize(M[1].xyz); vAz = normalize(M[2].xyz);\n"
+    "    vec3 tc = uCamPos - c;\n"
+    "    vec3 f = vec3(-tc.x, 0.0, -tc.z);\n"
+    "    f = dot(f, f) > 1e-8 ? normalize(f) : vec3(0.0, 0.0, -1.0);\n"
+    "    vec3 right = normalize(cross(f, vec3(0.0, 1.0, 0.0)));\n"
+    "    vec3 wp = c + right * (corner.x * r) + vec3(0.0, corner.y * r, 0.0);\n"
+    "    vec3 l = vec3(dot(tc, vAx), dot(tc, vAy), dot(tc, vAz));\n"   /* the camera seen from the model */
+    "    float a = atan(l.x, l.z) / 6.28318530718 * 8.0;\n"
+    "    vFrame = a < 0.0 ? a + 8.0 : a;\n"
+    "    gl_Position = uProjection * uView * vec4(wp, 1.0);\n"
+    "    vQ = corner * 0.5 + 0.5;\n"
+    "    vWP = wp;\n"
+    "    vFade = iRef.yz;\n"
+    "}\n";
+/* the fragment shader: the same lighting as inst_frag, with the baked albedo and normal */
+static const char *imp_draw_frag_main =
+    "in vec2 vQ;\n"
+    "flat in vec2 vFade;\n"
+    "flat in float vFrame;\n"
+    "flat in vec3 vAx;\n"
+    "flat in vec3 vAy;\n"
+    "flat in vec3 vAz;\n"
+    "uniform sampler2DArray uImp;\n"
+    "void main() {\n"
+    "    float g3dn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+    "    if (g3dn < vFade.x || g3dn >= vFade.y) discard;\n"
+    "    float g2 = fract(g3dn * 7.31 + 0.37);\n"
+    "    int fr = int(floor(vFrame + g2)) % 8;\n"
+    "    vec4 a = texture(uImp, vec3(vQ, float(fr)));\n"
+    /* stochastic alpha test: a texel with coverage a is kept on a fraction a of the pixels. In the mipmaps a canopy
+       averages to partial coverage, and a fixed cut turned the distant forest into a solid dark band. */
+    "    if (a.a < 0.06 + 0.88 * fract(g3dn * 13.7 + 0.71)) discard;\n"
+    "    vec4 nn = texture(uImp, vec3(vQ, float(fr + 8)));\n"
+    "    vec3 albedo = a.rgb;\n"
+    "    vec3 nl = nn.xyz * 2.0 - 1.0;\n"
+    "    vec3 n = normalize(vAx * nl.x + vAy * nl.y + vAz * nl.z);\n"
+    "    if (uSnow > 0.001) { float up = smoothstep(0.25, 0.85, n.y);\n"
+    "        albedo = mix(albedo, vec3(0.86, 0.89, 0.95), up * clamp(uSnow * 1.3, 0.0, 1.0)); }\n"
+    "    vec3 L = normalize(-uLightDir);\n"
+    "    float d = max(dot(n, L), 0.0);\n"
+    "    float sh = shadowAt();\n"
+    "    float lit = 1.0 - sh * 0.7;\n"
+    "    vec3 col = albedo * (uAmbient * (0.8 + 0.2 * n.y) + uLightColor * d * lit);\n"
+    "    if (nn.a > 0.5) {\n"
+    "        vec3 V = normalize(uCamPos - vWP);\n"
+    "        float back = max(dot(-n, L), 0.0);\n"
+    "        float toward = pow(max(dot(-V, L), 0.0), 4.0);\n"
+    "        col += albedo * albedo * 2.2 * uLightColor * (0.25 * back + 0.9 * toward) * lit;\n"
+    "    }\n"
+    "    if (uFogEnabled != 0) {\n"
+    "        float t = clamp((distance(uCamPos, vWP) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
+    "        col = mix(col, uFogColor, t);\n"
+    "    }\n"
+    "    FragColor = vec4(col, 1.0);\n"
+    "}\n";
+/* inst_frag up to its main(), with its uniforms and shadowAt, then the impostor's main */
+static char *imp_frag_src(void) {
+    const char *pb = strstr(inst_frag, "void main() {\n"), *pv = strstr(inst_frag, "\n");
+    if (!pb || !pv) return NULL;
+    size_t n = strlen(inst_frag) + strlen(imp_draw_frag_main) + 64;
+    char *o = (char *)malloc(n); if (!o) return NULL;
+    snprintf(o, n, "#version 430 core%.*s%s", (int)(pb - pv), pv, imp_draw_frag_main);
+    return o;
+}
+static int imp_init(void) {
+    if (imp_failed) return 0;
+    if (imp_draw) return 1;
+    imp_bake = g3d_shader_create(imp_bake_vert, imp_bake_frag);
+    char *fs = imp_frag_src();
+    imp_draw = fs ? g3d_shader_create(imp_draw_vert, fs) : NULL; free(fs);
+    static const float q[8] = { -1, -1, 1, -1, 1, 1, -1, 1 };
+    static const uint32_t ix[6] = { 0, 1, 2, 0, 2, 3 };
+    imp_vb = rhi_buffer_create(RHI_BUFFER_VERTEX, RHI_USAGE_STATIC, sizeof(q), q);
+    imp_ib = rhi_buffer_create(RHI_BUFFER_INDEX, RHI_USAGE_STATIC, sizeof(ix), ix);
+    if (!imp_bake || !imp_draw || !imp_vb || !imp_ib) {
+        g3d_log(G3D_LOG_WARN, "instances: impostor shaders failed, impostors off\n");
+        imp_failed = 1; return 0;
+    }
+    return 1;
+}
+/* Reads a baked atlas back (RGBA8, rows in texture order). */
+static int imp_read(rhi_target *t, int w, int h, unsigned char *dst) {
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) return rhi_vk_read_pixels(rhi_target_color(t), 0, 0, w, h, dst) == 0;
+#endif
+#ifndef VITA
+    rhi_gl_target_bind_raw(rhi_gl_target_fbo(t));
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+    return 1;
+#else
+    (void)t; (void)w; (void)h; (void)dst; return 0;
+#endif
+}
+/* Pushes the colors of the covered texels outward into the empty ones (a few rings), so the mipmaps and the bilinear
+   filter at the silhouette blend with the right color instead of the black background. Coverage (alpha) is kept. */
+static void imp_dilate(unsigned char *px, int w, int h, int rings) {
+    unsigned char *mask = (unsigned char *)malloc((size_t)w * h), *nm = (unsigned char *)malloc((size_t)w * h);
+    unsigned char *tmp = (unsigned char *)malloc((size_t)w * h * 4);
+    if (!mask || !nm || !tmp) { free(mask); free(nm); free(tmp); return; }
+    for (int i = 0; i < w * h; i++) mask[i] = px[i * 4 + 3] > 0;
+    for (int it = 0; it < rings; it++) {
+        memcpy(tmp, px, (size_t)w * h * 4); memcpy(nm, mask, (size_t)w * h);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int i = y * w + x; if (mask[i]) continue;
+            int sum[3] = {0, 0, 0}, k = 0;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                int xx = x + dx, yy = y + dy;
+                if ((dx | dy) == 0 || xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                if ((xx / IMP_FR) != (x / IMP_FR) || (yy / IMP_FR) != (y / IMP_FR)) continue;   /* not across views */
+                int j = yy * w + xx; if (!mask[j]) continue;
+                sum[0] += px[j * 4]; sum[1] += px[j * 4 + 1]; sum[2] += px[j * 4 + 2]; k++;
+            }
+            if (!k) continue;
+            tmp[i * 4] = (unsigned char)(sum[0] / k); tmp[i * 4 + 1] = (unsigned char)(sum[1] / k); tmp[i * 4 + 2] = (unsigned char)(sum[2] / k);
+            nm[i] = 1;
+        }
+        memcpy(px, tmp, (size_t)w * h * 4); memcpy(mask, nm, (size_t)w * h);
+    }
+    free(mask); free(nm); free(tmp);
+}
+/* Bakes master m (all the pieces drawing from its lists). Returns 1 if the impostor is ready. */
+static int imp_bake_model(Group *m) {
+    const int W = IMP_FR * 4, H = IMP_FR * 2;
+    float r = m->gd_r; if (r <= 0.0f) return 0;
+    Vec3 c = vec3_make(m->gd_c[0], m->gd_c[1], m->gd_c[2]);
+    rhi_target_desc td = {0};
+    td.width = W; td.height = H; td.color_format = RHI_FMT_RGBA8; td.has_depth = 1;
+    td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_NEAREST; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+    rhi_target *t = rhi_target_create(&td);
+    if (!t) return 0;
+    unsigned char *px[2] = { (unsigned char *)malloc((size_t)W * H * 4), (unsigned char *)malloc((size_t)W * H * 4) };
+    int ok = px[0] && px[1];
+    rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE); rhi_set_color_write(1); rhi_set_depth_write(1);
+    rhi_set_depth_bias(0.0f, 0.0f); rhi_set_scissor(0, 0, 0, 0, 0);
+    for (int mode = 0; mode < 2 && ok; mode++) {
+        rhi_begin_pass(t, 0, 0, W, H, RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH, 0, 0, 0, 0);
+        rhi_set_depth_test(1); rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+        g3d_shader_use(imp_bake);
+        g3d_shader_set_int(imp_bake, "uMode", mode);
+        g3d_shader_set_int(imp_bake, "uTex", 0);
+        for (int v = 0; v < IMP_NV; v++) {
+            float a = (float)v * 6.28318530718f / IMP_NV;
+            Vec3 dir = vec3_make(sinf(a), 0.0f, cosf(a));
+            Mat4 view = mat4_look_at(vec3_add(c, vec3_scale(dir, 3.0f * r)), c, vec3_make(0, 1, 0));
+            Mat4 proj = mat4_ortho(-r, r, -r, r, 1.9f * r, 4.1f * r);
+            rhi_viewport((v % 4) * IMP_FR, (v / 4) * IMP_FR, IMP_FR, IMP_FR);
+            g3d_shader_set_mat4(imp_bake, "uVP", mat4_multiply(proj, view));
+            g3d_shader_set_vec3(imp_bake, "uViewDir", dir);
+            for (int i = 1; i < MAX_GROUPS; i++) {
+                Group *p = &g_inst.g[i];
+                if (p->gd_master != gd_idx(m) || !p->mesh || !p->mesh->rhi_geo) continue;
+                g3d_shader_set_int(imp_bake, "uAlphaCut", p->alpha_cut);
+                if (p->tex) { rhi_texture_bind_gl(p->tex, 0); g3d_shader_set_int(imp_bake, "uHasTex", 1); }
+                else g3d_shader_set_int(imp_bake, "uHasTex", 0);
+                rhi_draw_indexed(p->mesh->rhi_geo, RHI_TOPO_TRIANGLES, p->mesh->index_count, 0);
+            }
+        }
+        rhi_geometry_unbind();
+        ok = imp_read(t, W, H, px[mode]);
+    }
+    rhi_target_destroy(t);
+    if (ok) {
+        /* the normals' alpha is the foliage flag, not coverage: dilate them with the color's coverage */
+        for (int i = 0; i < W * H; i++) { unsigned char cov = px[0][i * 4 + 3]; px[1][i * 4 + 3] = cov ? (px[1][i * 4 + 3] > 127 ? 255 : 1) : 0; }
+        imp_dilate(px[0], W, H, 8); imp_dilate(px[1], W, H, 8);
+        for (int i = 0; i < W * H; i++) if (px[1][i * 4 + 3] == 1) px[1][i * 4 + 3] = 0;
+        rhi_texture_desc d = {0};
+        d.format = RHI_FMT_RGBA8; d.width = d.height = IMP_FR; d.mip_levels = 0; d.layers = IMP_NV * 2;
+        d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.mip_mode = RHI_MIP_LINEAR;
+        d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+        m->imp_tex = rhi_texture_create(&d);
+        unsigned char *lay = (unsigned char *)malloc((size_t)IMP_FR * IMP_FR * 4);
+        ok = m->imp_tex && lay;
+        for (int k = 0; k < 2 && ok; k++) for (int v = 0; v < IMP_NV; v++) {
+            int ox = (v % 4) * IMP_FR, oy = (v / 4) * IMP_FR;
+            for (int y = 0; y < IMP_FR; y++) memcpy(lay + (size_t)y * IMP_FR * 4, px[k] + ((size_t)(oy + y) * W + ox) * 4, (size_t)IMP_FR * 4);
+            rhi_texture_update(m->imp_tex, 0, (uint32_t)(k * IMP_NV + v), 0, 0, IMP_FR, IMP_FR, lay);
+        }
+        if (ok) rhi_texture_generate_mips(m->imp_tex);
+        free(lay);
+    }
+    free(px[0]); free(px[1]);
+    if (!ok) { rhi_texture_destroy(m->imp_tex); m->imp_tex = NULL; }
+    return ok;
+}
+/* Before the scene pass: bakes the impostors still missing (two models per frame at most: each one waits for the GPU once). */
+void g3d_instances_prepare(void) {
+#ifndef VITA
+    if (g_imp_screen <= 0.0f || !g_inst.initialized || !gd_on() || !imp_init()) return;
+    gd_assign();
+    int baked = 0;
+    for (int i = 1; i < MAX_GROUPS && baked < 2; i++) {
+        Group *m = &g_inst.g[i];
+        if (!m->gd_np || m->imp_state != 0) continue;
+        if (m->count < 8) continue;                     /* a handful of instances is not worth a bake */
+        m->imp_state = imp_bake_model(m) ? 1 : -1;
+        g3d_log(G3D_LOG_DEBUG, "instances: impostor of group %d (%d pieces, r %.2f) %s\n", i, m->gd_np, m->gd_r, m->imp_state > 0 ? "baked" : "failed");
+        baked++;
+    }
+#endif
 }
 
 /* Upload all instance matrices to all_vbo if they changed. */
@@ -1364,8 +1654,9 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     if (shadows) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
     Mat4 lspace = g3d_renderer_light_space();
     int gd = gd_on();
-    G3DShaderProgram *shaders2[3] = { g_inst.shader, g_inst.skin_shader, gd_shader };
-    for (int s = 0; s < (gd ? 3 : 2); s++) {
+    int imp = gd && g_imp_screen > 0.0f && imp_draw;
+    G3DShaderProgram *shaders2[4] = { g_inst.shader, g_inst.skin_shader, gd_shader, imp_draw };
+    for (int s = 0; s < (imp ? 4 : gd ? 3 : 2); s++) {
         G3DShaderProgram *sp = shaders2[s];
         g3d_shader_use(sp);
         g3d_shader_set_mat4(sp, "uView", view);
@@ -1429,6 +1720,25 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
                 rhi_draw_indexed_indirect(gd_geom(p, m, 1, 0), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 0, 1));
             }
             g3d_renderer_add_stats(m->gd_lod ? 2 : 1, 0);
+        }
+        if (imp) {   /* the far ones of the baked models: one quad each */
+            g3d_shader_use(imp_draw);
+            g3d_shader_set_int(imp_draw, "uImp", 0);
+            for (int i = 1; i < MAX_GROUPS; i++) {
+                Group *m = &g_inst.g[i];
+                if (!m->gd_np || m->imp_state <= 0 || !m->imp_tex) continue;
+                if (!m->imp_geo) {
+                    rhi_vertex_layout l[2] = { LAY_QUAD, LAY_REF };
+                    rhi_buffer *v[2] = { imp_vb, m->gd_refs };
+                    m->imp_geo = rhi_geometry_create_multi(l, v, 2, imp_ib, RHI_INDEX_U32);
+                    if (!m->imp_geo) { m->imp_state = -1; continue; }
+                }
+                rhi_texture_bind(m->imp_tex, 0);
+                rhi_buffer_bind_storage(m->gd_mats, 0);
+                rhi_uniform_vec4(imp_draw->rhi, "uSphere", m->gd_c[0], m->gd_c[1], m->gd_c[2], m->gd_r);
+                rhi_draw_indexed_indirect(m->imp_geo, RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(m, 0, 2));
+                g3d_renderer_add_stats(1, 0);
+            }
         }
     }
 
@@ -1576,6 +1886,10 @@ void g3d_instances_shutdown(void) {
     }
     if (g_inst.shader) g3d_shader_free(g_inst.shader);
     rhi_buffer_destroy(g_gd_args); g_gd_args = NULL; g_gd_cap = g_gd_ncmd = 0;
+    rhi_buffer_destroy(imp_vb); rhi_buffer_destroy(imp_ib); imp_vb = imp_ib = NULL;
+    if (imp_bake) g3d_shader_free(imp_bake);
+    if (imp_draw) g3d_shader_free(imp_draw);
+    imp_bake = imp_draw = NULL; imp_failed = 0;
 #endif
     g_inst.shader = NULL;
     g_inst.initialized = 0;

@@ -2083,6 +2083,10 @@ int64_t g3d_set_lod_screen_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_lod_screen(*(float *)&params[0]);
     return __r;
 }
+int64_t g3d_set_impostor_screen_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_set_impostor_screen(*(float *)&params[0]);
+    return __r;
+}
 int64_t g3d_set_shadow_lod_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_shadow_lod(*(float *)&params[0]);
     return __r;

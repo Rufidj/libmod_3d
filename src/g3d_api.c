@@ -1597,6 +1597,10 @@ int64_t g3d_set_lod_screen(float fraction) {
     g3d_instances_set_lod_screen(fraction);
     return 1;
 }
+int64_t g3d_set_impostor_screen(float fraction) {
+    g3d_instances_set_impostor_screen(fraction);
+    return 1;
+}
 int64_t g3d_set_shadow_lod(float dist) {
     g3d_instances_set_shadow_lod(dist);
     return 1;
