@@ -1669,18 +1669,33 @@ static const char *ssao_frag =
     "  }\n"
     "  occ = 1.0 - occ/32.0;\n"
     "  F = vec4(vec3(pow(clamp(occ,0.0,1.0), uPower)), 1.0); }\n";
+/* Depth-aware (bilateral) upsample + blur: each full-resolution pixel averages the 4x4 half-resolution AO texels
+   around it (the noise tile is 4x4), weighted by how close their view depth is to its own: the AO of the background
+   does not bleed onto the edge of what is in front (the old box blur left a dark halo around everything). */
 static const char *ssao_blur_frag =
     "#version 330 core\n"
-    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform float uTexelX; uniform float uTexelY;\n"
-    "void main(){ float r = 0.0; vec2 tx = vec2(uTexelX, uTexelY);\n"
-    "  for (int x=-2;x<2;x++) for (int y=-2;y<2;y++) r += texture(uTex, vUV + vec2(float(x),float(y))*tx).r;\n"
-    "  F = vec4(vec3(r/16.0), 1.0); }\n";
+    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform sampler2D uDepth; uniform mat4 uInvProj;\n"
+    "uniform float uTexelX; uniform float uTexelY;\n"
+    "float vz(vec2 uv){ float d = texture(uDepth, uv).r; vec4 v = uInvProj * vec4(uv*2.0-1.0, d*2.0-1.0, 1.0); return v.z / v.w; }\n"
+    "void main(){\n"
+    "  if (texture(uDepth, vUV).r >= 1.0) { F = vec4(1.0); return; }\n"
+    "  float z0 = vz(vUV), tol = 0.02 * abs(z0) + 0.05; vec2 tx = vec2(uTexelX, uTexelY);\n"
+    "  float r = 0.0, ws = 0.0;\n"
+    "  for (int x = -2; x < 2; x++) for (int y = -2; y < 2; y++) {\n"
+    "    vec2 uv = vUV + (vec2(float(x), float(y)) + 0.5) * tx;\n"
+    "    float w = exp(-abs(vz(uv) - z0) / tol);\n"
+    "    r += texture(uTex, uv).r * w; ws += w; }\n"
+    "  F = vec4(vec3(ws > 1e-4 ? r / ws : 1.0), 1.0); }\n";
 
 void g3d_renderer_ssao_pass(void) {
     if (!g_renderer.hdr_active || !g_renderer.ssao_enabled || !g_renderer.hdr_ready) return;
     if (!g_renderer.active_camera) return;
-    uint32_t sw = g_renderer.render_width, sh = g_renderer.render_height;   /* render res = sharp AO */
-    if (sw == 0 || sh == 0) return;
+    /* the occlusion at half resolution (a quarter of the pixels: ~4x cheaper, what matters at 4K on PS5) and the
+       bilateral upsample at full resolution keeps edges sharp; dev cfg ssao_full 1 = all at full resolution */
+    uint32_t fw = g_renderer.render_width, fh = g_renderer.render_height;
+    if (fw == 0 || fh == 0) return;
+    int half = !g3d_dev_cfg("ssao_full", 0);
+    uint32_t sw = half ? (fw + 1) / 2 : fw, sh = half ? (fh + 1) / 2 : fh;
 
     static float kernel[SSAO_KERNEL * 3]; static int kernel_built = 0;
     if (!g_renderer.ssao_shader) {
@@ -1715,7 +1730,9 @@ void g3d_renderer_ssao_pass(void) {
         rhi_target_desc td = {0};
         td.width = sw; td.height = sh; td.color_format = RHI_FMT_R8;
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
-        for (int i = 0; i < 2; i++) { rhi_target_destroy(g_renderer.ssao_rt[i]); g_renderer.ssao_rt[i] = rhi_target_create(&td); }
+        for (int i = 0; i < 2; i++) {
+            td.width = i ? fw : sw; td.height = i ? fh : sh;          /* [0] the raw AO, [1] the result at full resolution */
+            rhi_target_destroy(g_renderer.ssao_rt[i]); g_renderer.ssao_rt[i] = rhi_target_create(&td); }
         g_renderer.ssao_fbo = rhi_gl_target_fbo(g_renderer.ssao_rt[0]);
         g_renderer.ssao_tex = rhi_gl_texture_id(rhi_target_color(g_renderer.ssao_rt[0]));
         g_renderer.ssao_blur_fbo = rhi_gl_target_fbo(g_renderer.ssao_rt[1]);
@@ -1746,11 +1763,14 @@ void g3d_renderer_ssao_pass(void) {
     g3d_shader_set_float(sh_ao, "uNoiseScaleY", (float)sh / 4.0f);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
-    /* blur */
+    /* bilateral upsample + blur to full resolution */
     rhi_target_bind(g_renderer.ssao_rt[1]);
+    rhi_viewport(0, 0, fw, fh);
     G3DShaderProgram *sh_bl = (G3DShaderProgram *)g_renderer.ssao_blur_shader;
     g3d_shader_use(sh_bl);
     rhi_texture_bind(rhi_target_color(g_renderer.ssao_rt[0]), 0); g3d_shader_set_int(sh_bl, "uTex", 0);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh_bl, "uDepth", 1);
+    g3d_shader_set_mat4(sh_bl, "uInvProj", invproj);
     g3d_shader_set_float(sh_bl, "uTexelX", 1.0f / (float)sw);
     g3d_shader_set_float(sh_bl, "uTexelY", 1.0f / (float)sh);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
