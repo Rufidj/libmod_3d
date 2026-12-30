@@ -31,12 +31,20 @@ void g3d_sky_set_clouds(float amount, float speed);
    cover 0=off..1=overcast, base=altitude of the layer bottom, thick=vertical thickness. */
 void g3d_sky_set_low_clouds(float cover, float base, float thick, float speed);
 
+/* Volumetric clouds: type 0 stratus .. 0.5 cumulus .. 1 cumulonimbus; density 1 = normal. */
+void g3d_sky_set_cloud_type(float type, float density);
+/* The layer drawn (low clouds, or the sky's clouds at 1.5-4 km): cover base thick speed type density; 0 = none. */
+int  g3d_sky_cloud_layer(float out[6]);
+
+void g3d_sky_set_volumetric(int on);   /* renderer: it draws the volumetric clouds (the dome keeps them only for IBL) */
+
 /* Accessors used by the renderer's volumetric pass and the scene shader (cloud shadows). */
 int  g3d_sky_low_clouds(float *cover, float *base, float *thick, float *speed);
 /* A hole through the low clouds: a tube (x0,y0,z0)-(x1,y1,z1) of 'radius' (0 = none), 'heat' = glow of its edges.
    Slots 0 and 1. g3d_cloud_holes(): the 16 floats (per slot: x0 y0 z0 radius x1 y1 z1 heat) for the shaders. */
 void g3d_cloud_hole(int slot, float x0, float y0, float z0, float x1, float y1, float z1, float radius, float heat);
 const float *g3d_cloud_holes(void);
+int  g3d_sky_horizon_color(float out[3]);   /* color painted at the horizon (gradient sky); 0 = not a gradient */
 void g3d_sky_get_sun(float dir[3], float col[3]);
 void g3d_sky_get_ambient(float amb[3]);
 

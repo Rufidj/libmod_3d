@@ -649,8 +649,9 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradient `(zenith rgb, horizon rgb)`. |
-| `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage, speed)`. |
-| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Low volumetric clouds you can fly through `(coverage 0..1, base height, thickness, wind speed)`; they cast shadows on the ground. Need HDR. |
+| `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage 0..1, wind speed)`: a layer of real volumetric clouds between 1.5 and 4 km over a curved Earth, which shades the ground. Without HDR (or with a panoramic sky) they are the cheap clouds painted on the dome. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | The volumetric layer at your height `(coverage 0..1, base height, thickness, wind speed)`: you can fly through it; it replaces the layer of `G3D_SKY_SET_CLOUDS`. Need HDR. |
+| `G3D_SKY_SET_CLOUD_TYPE` | `FF`→I | Shape of the volumetric clouds `(type, density)`: type 0 = flat layers (stratus), 0.5 = cumulus (default), 1 = storm towers (cumulonimbus); density 1 = normal, more = darker and more solid. |
 | `G3D_CLOUD_HOLE` | `IFFFFFFFF`→I | `(slot, x0, y0, z0, x1, y1, z1, radius, heat)`: punches a tube through the low clouds from one point to the other (a comet, a plane, a missile going through), with a ragged edge; the sun shines through it onto the ground. `heat` > 0 makes its edges glow orange from inside. Two slots (0, 1); `radius` 0 closes it. Call it again every frame to make it grow or move. |
 | `G3D_SKY_SET_TEXTURE` | `I`→I | Uses a panoramic texture as the sky. |
 | `G3D_SKY_ENABLE` | `I`→I | Enables/disables the sky. |

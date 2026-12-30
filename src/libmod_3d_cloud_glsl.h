@@ -25,32 +25,47 @@
     "  if (uCloudHole0A.w>0.0 && uCloudHole0B.w>0.0) h+=uCloudHole0B.w*(1.0-smoothstep(uCloudHole0A.w*0.8,uCloudHole0A.w*2.2,holeDist(p,uCloudHole0A,uCloudHole0B)));\n" \
     "  if (uCloudHole1A.w>0.0 && uCloudHole1B.w>0.0) h+=uCloudHole1B.w*(1.0-smoothstep(uCloudHole1A.w*0.8,uCloudHole1A.w*2.2,holeDist(p,uCloudHole1A,uCloudHole1B)));\n" \
     "  return h; }\n" \
-    "float h13(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }\n" \
-    "float vn3(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*f*(f*(f*6.0-15.0)+10.0);\n" \
-    "  return mix(mix(mix(h13(i+vec3(0,0,0)),h13(i+vec3(1,0,0)),f.x), mix(h13(i+vec3(0,1,0)),h13(i+vec3(1,1,0)),f.x),f.y),\n" \
-    "             mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x), mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y), f.z); }\n" \
-    "float fbm3(vec3 p){ float s=0.0,a=0.5; for(int i=0;i<3;i++){ s+=a*vn3(p); p*=2.03; a*=0.5; } return s; }\n" \
-    "float lowCloudDensity(vec3 p){\n" \
-    "  /* slow fields per zone: base height, coverage and shape vary; 'col' says where cumulus towers grow\n" \
-    "     (up to ~3.6x the thickness, narrowing into rounded domes) and where it stays a flat layer */\n" \
-    "  vec2 wind = vec2(uTime*uCloudSpeed*0.03, uTime*uCloudSpeed*0.012);\n" \
-    "  vec2 q = p.xz*0.0021 + wind*0.04;\n" \
-    "  float r1=vn3(vec3(q,1.3)), r3=vn3(vec3(q*0.8+11.0,3.1));\n" \
-    "  float col=smoothstep(0.35,0.85,vn3(vec3(p.xz*0.009+wind*0.18,4.2)));\n" \
-    "  float yb=uCloudBase + (r1-0.5)*uCloudThick*0.6 + (vn3(vec3(p.xz*0.035,7.7))-0.5)*uCloudThick*0.7;\n" \
-    "  float hgt=uCloudThick*(0.45+3.4*col*col);\n" \
-    "  vec3 wp = vec3(p.x*0.010, p.y*0.0065, p.z*0.010) + vec3(wind.x, 0.0, wind.y) + vec3((r3-0.5)*6.0, 0.0, (r1-0.5)*6.0);\n" \
-    "  float base=fbm3(wp); float det=fbm3(wp*(4.5+2.0*r3)+2.7)*0.5;\n" \
-    "  det+=(1.0-abs(2.0*fbm3(wp*24.0+9.1)-1.0))*0.2;\n" \
-    "  float h=clamp((p.y-yb)/max(hgt,0.001),0.0,1.0);\n" \
-    "  float grad=smoothstep(0.0,0.14,h)*(1.0-smoothstep(0.75,1.0,h));\n" \
-    "  float cov=clamp(uCloudCover+(r3-0.5)*0.3+col*0.2,0.0,1.0)*(1.0-0.6*h*h*col);\n" \
-    "  float d0=base-(1.0-cov*0.9);\n" \
-    "  float d=(d0-det*(1.0-clamp(d0*2.5,0.0,1.0)))*grad*cloudHoles(p,base); return clamp(d*8.0,0.0,1.0); }\n" \
+    "/* cloud shadow on the scene: the transmittance map made by the cloud pass (g3d_renderer_cloud_shadow_pass),\n" \
+    "   looked up where the ray towards the sun from wp crosses height 0. uCloudShadowArea: centre x, z, 1/size, strength */\n" \
+    "uniform sampler2D uCloudShadowTex; uniform vec4 uCloudShadowArea;\n" \
     "float cloudShadow(vec3 wp){\n" \
-    "  if (uCloudCover<=0.0) return 1.0; vec3 s=normalize(uSunDir); if (s.y<0.05) return 1.0;\n" \
-    "  float t0=(uCloudBase-0.3*uCloudThick-wp.y)/s.y, t1=(uCloudBase+4.0*uCloudThick-wp.y)/s.y; if (t1<=0.0) return 1.0; t0=max(t0,0.0);\n" \
-    "  float acc=0.0; float dt=(t1-t0)/3.0; for(int i=0;i<3;i++) acc+=lowCloudDensity(wp+s*(t0+(float(i)+0.5)*dt));\n" \
-    "  return mix(1.0, exp(-acc*dt*0.06), 0.85); }\n"
+    "  if (uCloudShadowArea.w<=0.0) return 1.0; vec3 s=normalize(uSunDir); if (s.y<0.03) return 1.0;\n" \
+    "  vec2 g=wp.xz-s.xz*(wp.y/s.y); vec2 uv=(g-uCloudShadowArea.xy)*uCloudShadowArea.z+0.5;\n" \
+    "  if (uv.x<0.0||uv.y<0.0||uv.x>1.0||uv.y>1.0) return 1.0;\n" \
+    "  return mix(1.0, texture(uCloudShadowTex, uv).r, uCloudShadowArea.w); }\n"
+
+/* Density of the volumetric clouds (the cloud pass and its shadow map). Needs G3D_CLOUD_GLSL before (holes).
+   Shape and detail from libmod_3d_clouds.c as 2D arrays (one layer per slice; the weather map is a plain 2D): texture x,y = world x,z; layer = world y.
+   uClA: cover, base (m), thickness (m), density. uClB: type, 1/shape tile, 1/detail tile, 1/weather tile.
+   uClWind: shape offset xz, weather offset xz (m). uClCenter: centre of the planet (below the camera). */
+#define G3D_CLOUDVOL_GLSL \
+    "uniform sampler2DArray uCloudShape; uniform sampler2DArray uCloudDetail; uniform sampler2D uCloudWeather;\n" \
+    "uniform vec4 uClA; uniform vec4 uClB; uniform vec4 uClWind; uniform vec3 uClCenter;\n" \
+    "const float CL_R = 6360000.0; const float CL_EXT = 0.045;\n" \
+    "float clRemap(float v, float a, float b, float c, float d){ return c+(v-a)/(b-a)*(d-c); }\n" \
+    "vec4 clTex3(sampler2DArray s, vec3 p, float n){ float z=fract(p.z)*n-0.5; float z0=floor(z); float f=z-z0;\n" \
+    "  return mix(textureLod(s, vec3(p.xy, mod(z0,n)), 0.0), textureLod(s, vec3(p.xy, mod(z0+1.0,n)), 0.0), f); }\n" \
+    "/* how much cloud there is at each height of the layer, by type: stratus thin and low, cumulus to the middle,\n" \
+    "   cumulonimbus all the way up */\n" \
+    "float clHeightGrad(float h, float t){\n" \
+    "  vec4 st=vec4(0.0,0.06,0.10,0.22), cu=vec4(0.0,0.12,0.38,0.62), cb=vec4(0.0,0.08,0.78,1.0);\n" \
+    "  vec4 g = t<0.5 ? mix(st,cu,t*2.0) : mix(cu,cb,t*2.0-1.0);\n" \
+    "  return smoothstep(g.x,g.y,h)*(1.0-smoothstep(g.z,g.w,h)); }\n" \
+    "float clDensity(vec3 p, float hf, bool detail){\n" \
+    "  if (hf<0.0||hf>1.0) return 0.0;\n" \
+    "  vec4 w = textureLod(uCloudWeather, (p.xz+uClWind.zw)*uClB.w, 0.0);\n" \
+    "  float cov = clamp(uClA.x*1.1+(w.r-0.55)*0.9, 0.0, 1.0); if (cov<0.01) return 0.0;\n" \
+    "  float type = clamp(uClB.x+(w.g-0.5)*0.5, 0.0, 1.0);\n" \
+    "  float hg = clHeightGrad(hf, type); if (hg<=0.0) return 0.0;\n" \
+    "  vec4 n = clTex3(uCloudShape, vec3(p.x+uClWind.x, p.z+uClWind.y, p.y)*uClB.y, 128.0);\n" \
+    "  float fbm = n.g*0.625+n.b*0.25+n.a*0.125;\n" \
+    "  float base = clRemap(n.r, fbm-1.0, 1.0, 0.0, 1.0)*hg;\n" \
+    "  float c2 = cov*mix(1.0, 0.8, hf);\n" \
+    "  float bc = clamp(clRemap(base, 1.0-c2, 1.0, 0.0, 1.0), 0.0, 1.0)*c2*cloudHoles(p, n.r);\n" \
+    "  if (!detail || bc<=0.0) return bc*uClA.w;\n" \
+    "  vec4 d = clTex3(uCloudDetail, vec3(p.x+uClWind.x*1.6, p.z+uClWind.y*1.6, p.y)*uClB.z, 32.0);\n" \
+    "  float dfbm = d.r*0.625+d.g*0.25+d.b*0.125;\n" \
+    "  float dm = mix(dfbm, 1.0-dfbm, clamp(hf*8.0, 0.0, 1.0));\n" \
+    "  return max(clRemap(bc, dm*0.32, 1.0, 0.0, 1.0), 0.0)*uClA.w; }\n"
 
 #endif /* __LIBMOD_3D_CLOUD_GLSL_H */

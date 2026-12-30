@@ -58,6 +58,7 @@ def wrapper_bodies(text):
     return {k: v for k, v in bodies.items() if seen[k] == 1}
 
 bodies = wrapper_bodies(src)
+int64_helpers = set(re.findall(r'^(?:static\s+)?(?:inline\s+)?int64_t\s+(\w+)\s*\(', src, re.M))
 sigs_of = {}
 for name, sig, rt, s in funcs: sigs_of.setdefault(s, set()).add(sig)
 CT = {'F': 'float', 'S': 'const char *'}
@@ -90,7 +91,12 @@ def typed(wrapper, sig, rt):
         b = re.sub(r'return\s*\(\s*int64_t\s*\)\s*\*\s*\(\s*int32_t\s*\*\s*\)\s*&\s*(\w+)\s*;', r'return \1;', b)
         b = re.sub(r'return\s*\*\s*\(\s*int32_t\s*\*\s*\)\s*&\s*(\w+)\s*;', r'return \1;', b)
         b = re.sub(r'return\s+G3D_RF\s*\(', 'return (', b)
-        if re.search(r'int32_t\s*\*|G3D_RF', b): return None, 'retorno float raro'
+        b = re.sub(r'return\s+g3d_f2i\s*\(', 'return (', b)     # g3d_f2i(v): the bits of v, the value here
+        if re.search(r'int32_t\s*\*|G3D_RF|g3d_f2i', b): return None, 'retorno float raro'
+        # a helper that returns the float's bits in an int64_t (g3d_wld_flag_axis...): converted to float they would be
+        # its bits as a number. The adapter copies the bits instead.
+        for h in re.findall(r'return\s+(\w+)\s*\(', b):
+            if h in int64_helpers: return None, 'helper devuelve bits'
     elif rt not in ('TYPE_INT', 'TYPE_QWORD'):
         return None, 'retorno ' + rt
     usa_my = bool(re.search(r'\bmy\b', b))

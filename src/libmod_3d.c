@@ -1411,6 +1411,10 @@ int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params) {
                            *(float *)&params[2], *(float *)&params[3]);
     return 1;
 }
+int64_t g3d_sky_set_cloud_type_bgd(INSTANCE *my, int64_t *params) {
+    g3d_sky_set_cloud_type(*(float *)&params[0], *(float *)&params[1]);
+    return 1;
+}
 int64_t g3d_cloud_hole_bgd(INSTANCE *my, int64_t *params) {
     float f[8]; for (int i = 0; i < 8; i++) f[i] = *(float *)&params[i + 1];
     g3d_cloud_hole((int)params[0], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);

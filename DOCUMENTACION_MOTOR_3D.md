@@ -457,8 +457,9 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | Función | Firma | Descripción |
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradiente `(cénit rgb, horizonte rgb)`. |
-| `G3D_SKY_SET_CLOUDS` | `FF`→I | Nubes `(cobertura, velocidad)`. |
-| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Nubes bajas `(cobertura, altura, tamaño, sombra)`. |
+| `G3D_SKY_SET_CLOUDS` | `FF`→I | Nubes `(cobertura 0..1, velocidad del viento)`: una capa de nubes volumétricas de verdad entre 1,5 y 4 km sobre una Tierra curva, que da sombra al suelo. Sin HDR (o con cielo panorámico) son las nubes baratas pintadas en la cúpula. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | La capa volumétrica a tu altura `(cobertura 0..1, altura de la base, grosor, viento)`: se puede atravesar; sustituye a la de `G3D_SKY_SET_CLOUDS`. Necesita HDR. |
+| `G3D_SKY_SET_CLOUD_TYPE` | `FF`→I | Forma de las nubes volumétricas `(tipo, densidad)`: tipo 0 = capas planas (estratos), 0.5 = cúmulos (por omisión), 1 = torres de tormenta (cumulonimbos); densidad 1 = normal, más = más oscuras y macizas. |
 | `G3D_SKY_SET_TEXTURE` | `I`→I | Usa una textura panorámica como cielo. |
 | `G3D_SKY_ENABLE` | `I`→I | Activa/desactiva el cielo. |
 

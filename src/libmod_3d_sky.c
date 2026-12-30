@@ -159,6 +159,8 @@ static struct {
     float cloud_speed;
     float low_cover;          /* world-space low layer you can fly through (0 = off) */
     float low_base, low_thick, low_speed;
+    float cl_type, cl_density;  /* g3d_sky_set_cloud_type: 0 stratus .. 0.5 cumulus .. 1 cumulonimbus; density x */
+    int cl_type_set;
     float hole[2][8];         /* g3d_cloud_hole: x0 y0 z0 radius  x1 y1 z1 heat */
     float sun_dir[3], sun_col[3];   /* cached from the directional light each frame */
 } g_sky = {0};
@@ -215,6 +217,30 @@ void g3d_sky_set_low_clouds(float cover, float base, float thick, float speed) {
     g_sky.low_base  = base;
     g_sky.low_thick = thick > 1.0f ? thick : 1.0f;
     g_sky.low_speed = speed > 0.0f ? speed : 1.0f;
+}
+
+/* Shape of the volumetric clouds: type 0 = flat layers (stratus), 0.5 = cumulus, 1 = storm towers
+   (cumulonimbus); density multiplies how thick they look (1 = normal). */
+void g3d_sky_set_cloud_type(float type, float density) {
+    if (!sky_init()) return;
+    g_sky.cl_type = type < 0.0f ? 0.0f : type > 1.0f ? 1.0f : type;
+    g_sky.cl_density = density > 0.0f ? density : 1.0f;
+    g_sky.cl_type_set = 1;
+}
+
+/* The volumetric cloud layer the renderer draws: the low layer if there is one, otherwise the sky's clouds
+   (G3D_SKY_SET_CLOUDS) as a real layer at 1.5-4 km. out: cover base thick speed type density. 0 = no clouds. */
+int g3d_sky_cloud_layer(float out[6]) {
+    if (!g_sky.initialized) return 0;
+    if (g_sky.low_cover > 0.0f) {
+        out[0] = g_sky.low_cover; out[1] = g_sky.low_base; out[2] = g_sky.low_thick; out[3] = g_sky.low_speed;
+        out[4] = g_sky.cl_type_set ? g_sky.cl_type : 0.5f;
+    } else if (g_sky.enabled && !g_sky.tex_handle && g_sky.cloud_amt > 0.0f) {
+        out[0] = g_sky.cloud_amt; out[1] = 1500.0f; out[2] = 2500.0f; out[3] = g_sky.cloud_speed;
+        out[4] = g_sky.cl_type_set ? g_sky.cl_type : 0.45f;
+    } else return 0;
+    out[5] = g_sky.cl_type_set ? g_sky.cl_density : 1.0f;
+    return 1;
 }
 
 /* A hole punched through the low clouds: a tube from (x0,y0,z0) to (x1,y1,z1), 'radius' meters (0 = closes it),
@@ -276,6 +302,10 @@ void g3d_sky_set_enabled(int enabled) {
     g_sky.enabled = enabled;
 }
 
+/* the renderer draws the volumetric clouds this frame: the dome's cheap clouds stay only in the IBL capture */
+static int g_sky_vol, g_sky_vol_screen;
+void g3d_sky_set_volumetric(int on) { g_sky_vol = on; }
+
 #ifndef VITA
 /* Set every sky uniform and draw the sky cube with the given orientation and
    projection. Shared by the background pass and the IBL cubemap capture, so the
@@ -307,7 +337,7 @@ static void sky_draw(Mat4 view_rot, Mat4 proj) {
     g_sky.sun_dir[0]=sun_dir.x; g_sky.sun_dir[1]=sun_dir.y; g_sky.sun_dir[2]=sun_dir.z;
     g_sky.sun_col[0]=sun_col.x; g_sky.sun_col[1]=sun_col.y; g_sky.sun_col[2]=sun_col.z;
     g3d_shader_set_float(g_sky.shader, "uTime", (float)g3d_ticks() / 1000.0f);
-    g3d_shader_set_float(g_sky.shader, "uCloudAmt", g_sky.cloud_amt);
+    g3d_shader_set_float(g_sky.shader, "uCloudAmt", g_sky_vol_screen ? 0.0f : g_sky.cloud_amt);
     g3d_shader_set_float(g_sky.shader, "uCloudSpeed", g_sky.cloud_speed > 0.0f ? g_sky.cloud_speed : 1.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudLow", 260.0f);
     g3d_shader_set_float(g_sky.shader, "uCloudHigh", 520.0f);
@@ -353,7 +383,9 @@ void g3d_sky_render_pass(G3DCamera *camera, int flip_y) {
     rhi_set_depth_func(RHI_DEPTH_LEQUAL);
     rhi_set_depth_write(0);
 
+    g_sky_vol_screen = g_sky_vol;
     sky_draw(view_rot, proj);
+    g_sky_vol_screen = 0;
 
     rhi_set_depth_write(1);
 #endif

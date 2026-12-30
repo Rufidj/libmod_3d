@@ -400,6 +400,7 @@ int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_gradient_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_clouds_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_sky_set_cloud_type_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloud_hole_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_enabled_bgd(INSTANCE *my, int64_t *params);
@@ -1059,6 +1060,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SKY_SET_GRADIENT", "FFFFFF", TYPE_INT, g3d_sky_set_gradient_bgd),
     FUNC("G3D_SKY_SET_CLOUDS", "FF", TYPE_INT, g3d_sky_set_clouds_bgd),
     FUNC("G3D_SKY_SET_LOW_CLOUDS", "FFFF", TYPE_INT, g3d_sky_set_low_clouds_bgd),
+    FUNC("G3D_SKY_SET_CLOUD_TYPE", "FF", TYPE_INT, g3d_sky_set_cloud_type_bgd),
     FUNC("G3D_CLOUD_HOLE", "IFFFFFFFF", TYPE_INT, g3d_cloud_hole_bgd),
     FUNC("G3D_CHAR_CREATE", "FFFFF", TYPE_INT, g3d_char_create_bgd),
     FUNC("G3D_CHAR_DESTROY", "I", TYPE_INT, g3d_char_destroy_bgd),
