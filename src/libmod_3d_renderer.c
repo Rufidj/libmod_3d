@@ -3028,8 +3028,9 @@ void g3d_renderer_render(void) {
     g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
     g_vita_gen++;
     {   extern void g3d_vita_sectores_fotograma(unsigned int f); g3d_vita_sectores_fotograma(g_vita_gen); }
-    g3d_entity_world_stamp = g_vita_gen;      /* while drawing nobody moves anything: each world matrix is computed once */
 #endif
+    {   static unsigned int gen = 0; if (++gen == 0) gen = 1;   /* while drawing nobody moves anything: each world matrix is computed once */
+        g3d_entity_world_stamp = gen; }
 #ifdef __vita__
     /* PS Vita: the shadow BEFORE touching the screen. If the screen is cleared, then the shadow map is drawn and then the
        screen again, that is two scenes on the screen in one frame and the CPU waits ~20 ms for the GPU (measured on the
@@ -3249,9 +3250,7 @@ void g3d_renderer_render(void) {
     g3d_taa_jitter_off();
     G3D_STG("resolve_hdr");
     g3d_renderer_end_frame();
-#ifdef __vita__
     g3d_entity_world_stamp = 0;
-#endif
     G3D_STG("r_end_frame");
     g_stg_frame++;
 #ifndef G3D_STAGE_TRACE

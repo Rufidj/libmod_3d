@@ -63,7 +63,7 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
     tree_dirty(entity->parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (entity->parent_id >= 0) g_entities[entity->parent_id].has_child = 1;
     entity->active = 1;
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     entity->occ_visible = 1;  /* drawn until a query proves it's hidden */
     entity->opacity = 1.0f;   /* opaque by default */
     entity->tint[0] = entity->tint[1] = entity->tint[2] = 1.0f;   /* no tint */
@@ -128,7 +128,7 @@ void g3d_entity_impl_rebase(float dx, float dy, float dz) {
         G3DEntity *e = &g_entities[i];
         if (!e->active || e->parent_id >= 0) continue;   /* children follow roots */
         e->position.x -= dx; e->position.y -= dy; e->position.z -= dz;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0;
     }
 }
 
@@ -174,7 +174,7 @@ int g3d_entity_impl_set_position(int entity_id, float x, float y, float z) {
         return 0;
 
     entity->position = vec3_make(x, y, z);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     return 1;
 }
 
@@ -200,7 +200,7 @@ int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float ro
         return 0;
 
     entity->rotation = quat_from_euler(pitch, yaw, roll);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     return 1;
 }
 
@@ -211,7 +211,7 @@ int g3d_entity_impl_set_rotation_quat(int entity_id, float x, float y, float z, 
         return 0;
     Quat q; q.x = x; q.y = y; q.z = z; q.w = w;
     entity->rotation = quat_normalize(q);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     return 1;
 }
 
@@ -228,7 +228,7 @@ int g3d_entity_impl_set_scale(int entity_id, float sx, float sy, float sz) {
         return 0;
 
     entity->scale = vec3_make(sx, sy, sz);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     return 1;
 }
 
@@ -255,7 +255,7 @@ int g3d_entity_impl_set_parent(int entity_id, int parent_id) {
     entity->parent_id = parent_id;
     tree_dirty(parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (parent_id >= 0 && parent_id < g_entity_count) g_entities[parent_id].has_child = 1;
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0;
     return 1;
 }
 
@@ -348,9 +348,7 @@ int g3d_entity_impl_set_blend_custom(int entity_id, int src_rgb, int dst_rgb,
     return 1;
 }
 
-#ifdef __vita__
 unsigned int g3d_entity_world_stamp = 0;   /* != 0 while the frame is being drawn */
-#endif
 Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
     static Mat4 identity;
     G3DEntity *entity = g3d_entity_impl_get(entity_id);
@@ -361,10 +359,10 @@ Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
        its children dirty, so the cache is only safe for root (unparented) nodes. */
     if (!entity->world_matrix_dirty && entity->parent_id < 0)
         return entity->world_matrix;
-#ifdef __vita__
+    /* while a frame is drawn (stamp != 0) nothing moves the scene: a parented entity is computed once per frame, not once
+       per pass (camera, each shadow cascade, RT, occlusion...). Setters clear the stamp of what they move. */
     if (g3d_entity_world_stamp && entity->world_stamp == g3d_entity_world_stamp) return entity->world_matrix;
     entity->world_stamp = g3d_entity_world_stamp;
-#endif
 
     /* Build TRS matrix */
     Mat4 world = mat4_trs(entity->position, entity->rotation, entity->scale);
@@ -587,7 +585,7 @@ int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the pivot stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0;
     }
     return cnt;
 }
@@ -604,7 +602,7 @@ int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float 
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the center of the wheel stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0;
     }
     return cnt;
 }

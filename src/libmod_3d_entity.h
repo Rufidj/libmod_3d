@@ -42,7 +42,7 @@ typedef struct {
     /* Cached matrix */
     Mat4 world_matrix;
     int world_matrix_dirty;
-    unsigned int world_stamp;      /* PS Vita: frame in which world_matrix was computed */
+    unsigned int world_stamp;      /* frame in which world_matrix was computed (g3d_entity_world_stamp) */
 
     /* Collision: 1 = solid box collider (uses the mesh world AABB) */
     int collider;
@@ -186,9 +186,7 @@ int g3d_entity_impl_set_part_burnt(int root, const char *name, float amount);   
 }
 #endif
 
-#ifdef __vita__
-extern unsigned int g3d_entity_world_stamp;
-#endif
+extern unsigned int g3d_entity_world_stamp;   /* != 0 while a frame is drawn: world matrices cached per frame */
 
 int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
 int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);
