@@ -231,7 +231,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
         target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
         # RHI checks run by hand (they compare GL against Vulkan): tests/run_rhi_vk.sh and tests/run_vk_scene.sh build them
-        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d bench_instances)
+        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d bench_instances demo_gi)
         add_custom_target(g3d_tests_rhi)
         foreach(t ${G3D_TESTS_RHI})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)

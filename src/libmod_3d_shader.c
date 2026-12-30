@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_shader.h"
+#include "libmod_3d_gi.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
@@ -1160,6 +1161,22 @@ static const char g3d_rt_reflejo[] =
 /* variant patches: { anchor, text, mode } (0 = replace the anchor, 1 = insert before, 2 = insert after) */
 typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
 static const g3d_rt_parche g3d_rt_parches[] = {
+    /* global illumination by probes (libmod_3d_gi.c): its declarations, then the diffuse ambient taken from the probes
+       around the point (mixed in at the edges of the grid) and no sky occlusion on it (the probes already see the walls) */
+    { "vec3 skyEnv(vec3 dir) {   // cheap", g3d_gi_frag_decl, 1, 0 },
+    { "    {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;\n",
+      "    float g3dGI = 0.0;\n"
+      "    if (uGIOn >= 1) { vec4 gi = giIrr(fs_in.position, N); g3dGI = smoothstep(0.0, 0.9, gi.a); iblDiff = mix(iblDiff, gi.rgb * albedo * kdA, g3dGI);\n"
+      /* the sky's specular does not get into a room either: scaled by how much of the sky's light the probes receive */
+      "        vec3 skyI = (uHasIBL == 1) ? texture(uIrradiance, N).rgb * uIBLIntensity : uAmbientLight * uAmbientIntensity;\n"
+      "        float occG = clamp(dot(gi.rgb, vec3(0.299, 0.587, 0.114)) / max(dot(skyI, vec3(0.299, 0.587, 0.114)), 1e-3), 0.0, 1.0);\n"
+      "        iblSpec *= mix(1.0, occG, g3dGI);\n"
+      "        if (uGIOn == 2) { iblDiff = gi.rgb; iblSpec = vec3(0.0); Lo = vec3(0.0); }\n"
+      "        else if (uGIOn == 3) { iblDiff = vec3(0.0); iblSpec = vec3(0.0); }\n"
+      "        else if (uGIOn == 4) { iblDiff = vec3(0.0); Lo = vec3(0.0); } }\n", 1, 0 },   /* G3D_GI_DEBUG=1: only the probes' light, 2: only direct light, 3: only specular */
+    { "        iblDiff *= occS; iblSpec *= occS; }\n", "        iblDiff *= mix(occS, 1.0, g3dGI); iblSpec *= occS; }\n", 0, 0 },
+    /* with GI the shade gets its light from the probes: the old 30 % of sun left in it (a fake bounce) goes away */
+    { "        float shadowFactor = 1.0 - (shadow * 0.7);\n", "        float shadowFactor = 1.0 - shadow * ((uGIOn >= 1) ? 1.0 : 0.7);\n", 0, 0 },
     { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 1, 0 },
     /* the ray only where the shadow map does not already say "fully in shadow" (the result is their union: the same) */
     { "    float m = mapShadow();\n", "    if (m < 0.999 && uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n", 2, 0 },

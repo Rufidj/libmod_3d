@@ -21,6 +21,7 @@ static int g_renderer_phong_rt;   /* phong_shader with ray tracing (libmod_3d_rt
 static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shadow map */
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_jobs.h"
+#include "libmod_3d_gi.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
@@ -384,6 +385,7 @@ void g3d_renderer_shutdown(void) {
         return;
 
     g3d_log(G3D_LOG_INFO, "Shutting down renderer\n");
+    g3d_gi_shutdown();
 
 #ifndef VITA
     if (g_renderer.shadow_rt) { rhi_target_destroy(g_renderer.shadow_rt); g_renderer.shadow_rt = NULL; }
@@ -3168,6 +3170,16 @@ void g3d_renderer_render(void) {
         }
 #endif
         if (g_renderer_phong_rt) g3d_rt_frame();
+        if (g_renderer_phong_rt) {   /* global illumination by probes, with this frame's TLAS (libmod_3d_gi.c) */
+            int nl = 0; int *li = g3d_scene_impl_get_lights(&nl);
+            Vec3 sd = vec3_make(0.0f, -1.0f, 0.0f), sc = vec3_make(0.0f, 0.0f, 0.0f);
+            for (int i = 0; li && i < nl; i++) {
+                G3DLight *l = g3d_light_impl_get(li[i]);
+                if (l && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) { sd = l->direction; sc = vec3_scale(vec3_make(l->color[0], l->color[1], l->color[2]), l->intensity); break; }
+            }
+            g3d_gi_frame(g_renderer.active_camera, sd, sc,
+                         vec3_scale(vec3_make(g_renderer.ambient_color[0], g_renderer.ambient_color[1], g_renderer.ambient_color[2]), g_renderer.ambient_intensity));
+        }
         view_consts_forget();   /* (the programs may have changed just now) */
         G3D_STG("r_rt_tlas");
     }
@@ -3429,7 +3441,7 @@ static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat,
    changed for that program: a mesh sent ~110 uniforms by name, most of them these, and looking the names up was a quarter
    of the frame's CPU. The program keeps them (in GL and in Vulkan). What they depend on is hashed; the epoch changes
    when a PBR program is made or freed (a new one may get the address of an old one) or someone else writes them. ---- */
-#define G3D_VSIG_MAX (16 * 3 + 3 + 4 + 3 + 4 + 10 + 5 + 16 + 36 + 33 + 1 + G3D_MAX_SC * 18 + 5 + 6 + 4 + 5)
+#define G3D_VSIG_MAX (16 * 3 + 3 + 4 + 3 + 4 + 10 + 5 + 16 + 36 + 33 + 1 + G3D_MAX_SC * 18 + 5 + 6 + 4 + 5 + 8)
 static uint32_t g_vsig_epoch = 1;
 /* the values themselves, compared with memcmp: a hash of ~300 floats one after the other was ~900 cycles per draw */
 static struct { const void *prog; int n; float v[G3D_VSIG_MAX]; } g_vsig[16];
@@ -3601,6 +3613,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         for (int i = 0; i < 3; i++) vs[n++] = g_renderer.fog_color[i];
         vs[n++] = g_renderer.fog_start; vs[n++] = g_renderer.fog_end;
         vs[n++] = (float)g_renderer.flip_y; vs[n++] = (float)g_renderer_phong_rt; vs[n++] = (float)g_vsig_epoch;
+        g3d_gi_values(vs + n); n += 8;
         fresh = view_consts_fresh(shader, vs, n);
     }
 
@@ -3727,6 +3740,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         /* Image based lighting from the sky: irradiance (diffuse) + prefiltered
            chain and BRDF LUT (specular). Units 15..17 — 0..14 are taken by albedo,
            shadow, wall, spot shadows, normal/metal/rough and the biome maps (bound above). */
+        g3d_gi_set_uniforms(shader);   /* probe GI (only the ray traced PBR has these uniforms) */
         if (ibl_on) {
             g3d_shader_set_int(shader, "uHasIBL", 1);
             g3d_shader_set_int(shader, "uIrradiance", 15);
@@ -3746,6 +3760,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     glBindTexture(GL_TEXTURE_2D, albedo_sel ? albedo_sel->gl_handle : g_renderer.default_white_tex);
 #else
     if (albedo_sel) g3d_texture_bind(albedo_sel, 0); else rhi_texture_bind(g_renderer.white_rhi, 0);
+    g3d_gi_bind_texture();
 #endif
 
     if (!fresh) {
