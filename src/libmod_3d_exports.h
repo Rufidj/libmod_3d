@@ -679,6 +679,8 @@ int64_t g3d_nav_agent_vz_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_nav_agent_state_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_nav_update_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_nav_debug_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_debug_line_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_debug_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_set_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_wetness_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_weather_puddle_bgd(INSTANCE *my, int64_t *params);
@@ -1268,6 +1270,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_NAV_AGENT_STATE", "I", TYPE_INT, g3d_nav_agent_state_bgd),
     FUNC("G3D_NAV_UPDATE", "F", TYPE_INT, g3d_nav_update_bgd),
     FUNC("G3D_NAV_DEBUG", "I", TYPE_INT, g3d_nav_debug_bgd),
+    FUNC("G3D_DEBUG_LINE", "FFFFFFIII", TYPE_INT, g3d_debug_line_bgd),
+    FUNC("G3D_DEBUG_CLEAR", "", TYPE_INT, g3d_debug_clear_bgd),
     FUNC("G3D_WEATHER_SET", "IF", TYPE_INT, g3d_weather_set_bgd),
     FUNC("G3D_WEATHER_PUDDLE", "FF", TYPE_FLOAT, g3d_weather_puddle_bgd),
     FUNC("G3D_WEATHER_WETNESS", "FFF", TYPE_INT, g3d_weather_wetness_bgd),

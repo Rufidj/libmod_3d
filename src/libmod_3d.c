@@ -7,6 +7,7 @@
 
 unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_scale) */
 #include "g3d.h"
+#include "libmod_3d_renderer.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_handle.h"
 #include "libmod_3d.h"
@@ -2604,6 +2605,12 @@ int64_t g3d_camera_safe_distance_bgd(INSTANCE *my, int64_t *params) {
                                        *(float *)&params[6], *(float *)&params[7]);
     return (int64_t) * (int32_t *)&v;
 }
+int64_t g3d_debug_line_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_debug_line(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                          *(float *)&params[3], *(float *)&params[4], *(float *)&params[5],
+                          (int)params[6], (int)params[7], (int)params[8]);
+}
+int64_t g3d_debug_clear_bgd(INSTANCE *my, int64_t *params) { g3d_debug_clear(); return 1; }
 int64_t g3d_collider_add_box_bgd(INSTANCE *my, int64_t *params) {
     return g3d_collider_add_box(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
                                 *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
