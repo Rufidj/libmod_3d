@@ -13,6 +13,7 @@
 #include "libmod_3d_terrain.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_occlusion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -502,6 +503,32 @@ static const char *gd_cull_comp =
     "uniform float uShMinR;\n"
     "uniform float uLodK;\n"       /* LOD by screen size: switch distance = radius * uLodK (0 = only uDist) */
     "uniform float uImpK;\n"       /* camera: impostor (list 2) from radius * uImpK on (0 = no impostor) */
+    "uniform int uHiZOn;\n"        /* camera: occlusion against the previous frame's depth pyramid */
+    "uniform mat4 uPrevVP;\n"      /* the view-projection that depth was drawn with */
+    "uniform vec4 uHiZ;\n"         /* depth width, height (pixels), pyramid levels */
+    "uniform sampler2D uHiZTex;\n" /* level L texel = farthest depth of its 2^(L+1) x 2^(L+1) pixels */
+    /* hidden behind what was drawn last frame: the sphere's box, projected, is entirely farther than the farthest depth
+       under it. Anything partly off that frame's screen, or crossing its near plane, counts as visible. */
+    "bool occluded(vec3 c, float r) {\n"
+    "    vec3 mn = vec3(1e9), mx = vec3(-1e9);\n"
+    "    for (int k = 0; k < 8; k++) {\n"
+    "        vec3 p = c + r * vec3((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0, (k & 4) != 0 ? 1.0 : -1.0);\n"
+    "        vec4 q = uPrevVP * vec4(p, 1.0);\n"
+    "        if (q.w <= 1e-4) return false;\n"
+    "        vec3 n = q.xyz / q.w; mn = min(mn, n); mx = max(mx, n);\n"
+    "    }\n"
+    "    if (mn.x < -1.0 || mn.y < -1.0 || mx.x > 1.0 || mx.y > 1.0 || mn.z < -1.0) return false;\n"
+    "    vec2 a = max((mn.xy * 0.5 + 0.5) * uHiZ.xy - 1.0, vec2(0.0));\n"         /* one pixel of margin: the TAA offset */
+    "    vec2 b = min((mx.xy * 0.5 + 0.5) * uHiZ.xy + 1.0, uHiZ.xy - 1.0);\n"
+    "    vec2 s = (b - a) * 0.5;\n"
+    "    int L = int(ceil(log2(max(max(s.x, s.y), 1.0))));\n"
+    "    if (L >= int(uHiZ.z)) return false;\n"
+    "    ivec2 ls = textureSize(uHiZTex, L) - 1;\n"
+    "    ivec2 p0 = min(ivec2(a) >> (L + 1), ls), p1 = min(ivec2(b) >> (L + 1), ls);\n"
+    "    float d = max(max(texelFetch(uHiZTex, p0, L).r, texelFetch(uHiZTex, ivec2(p1.x, p0.y), L).r),\n"
+    "                  max(texelFetch(uHiZTex, ivec2(p0.x, p1.y), L).r, texelFetch(uHiZTex, p1, L).r));\n"
+    "    return mn.z * 0.5 + 0.5 > d;\n"
+    "}\n"
     "void emit(int k, uint i, float lo, float hi) {\n"
     "    uint n = atomicAdd(cmds[uFirst + k].inst, 1u);\n"
     "    refs[cmds[uFirst + k].base + n] = vec4(float(i), lo, hi, 0.0);\n"
@@ -517,6 +544,7 @@ static const char *gd_cull_comp =
     "    if (uMode == 0) {\n"
     "        if (d > uDist.z) return;\n"
     "        for (int p = 0; p < 6; p++) if (dot(uPlanes[p].xyz, c) + uPlanes[p].w < -r) return;\n"
+    "        if (uHiZOn != 0 && occluded(c, r)) return;\n"
     "        float v = uDist.w > 0.0 ? clamp((uDist.z - d) / uDist.w, 0.0, 1.0) : 1.0;\n"
     "        float hi = v >= 1.0 ? 2.0 : v;\n"
     /* impostor: its pixels are [0, ti) of the dither, the meshes keep [ti, hi) */
@@ -738,6 +766,128 @@ static void gd_assign(void) {
         else rhi_buffer_respecify(g_gd_args, sz, NULL);
     }
 }
+/* ============================ Hi-Z occlusion ============================
+   After the opaque scene is drawn, its depth is copied and reduced into a pyramid of FARTHEST depths (level L: one
+   texel per 2^(L+1) pixels). Next frame the camera culling projects each instance's sphere with the view that depth was
+   drawn with and drops it if it is entirely behind: a forest behind a hill or the trees behind a building cost nothing.
+   One frame late by nature, so after a camera jump (teleport, cut) it is skipped for that frame. Follows
+   G3D_SET_OCCLUSION; G3D_HIZ=0 turns it off. */
+static const char *hiz_cs0_src =
+    "#version 430 core\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(r32f, binding = 0) writeonly uniform image2D uDst;\n"
+    "uniform sampler2D uSrc;\n"
+    "uniform uvec4 uSize;\n"        /* source w, h, destination w, h */
+    "void main() {\n"
+    "    ivec2 o = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    ivec4 S = ivec4(uSize);\n"
+    "    if (o.x >= S.z || o.y >= S.w) return;\n"
+    "    ivec2 m = S.xy - 1, q = o * 2;\n"
+    "    float d = max(max(texelFetch(uSrc, min(q, m), 0).r, texelFetch(uSrc, min(q + ivec2(1, 0), m), 0).r),\n"
+    "                  max(texelFetch(uSrc, min(q + ivec2(0, 1), m), 0).r, texelFetch(uSrc, min(q + ivec2(1, 1), m), 0).r));\n"
+    "    imageStore(uDst, o, vec4(d));\n"
+    "}\n";
+static const char *hiz_csn_src =
+    "#version 430 core\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(r32f, binding = 0) writeonly uniform image2D uDst;\n"
+    "layout(r32f, binding = 1) readonly uniform image2D uSrcImg;\n"
+    "uniform uvec4 uSize;\n"
+    "void main() {\n"
+    "    ivec2 o = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    ivec4 S = ivec4(uSize);\n"
+    "    if (o.x >= S.z || o.y >= S.w) return;\n"
+    "    ivec2 m = S.xy - 1, q = o * 2;\n"
+    "    float d = max(max(imageLoad(uSrcImg, min(q, m)).r, imageLoad(uSrcImg, min(q + ivec2(1, 0), m)).r),\n"
+    "                  max(imageLoad(uSrcImg, min(q + ivec2(0, 1), m)).r, imageLoad(uSrcImg, min(q + ivec2(1, 1), m)).r));\n"
+    "    imageStore(uDst, o, vec4(d));\n"
+    "}\n";
+#define HIZ_UNIT 27
+static G3DShaderProgram *hiz_cs0, *hiz_csn;
+static rhi_texture *hiz_tex, *hiz_dummy;
+static int hiz_dw, hiz_dh, hiz_lv, hiz_ok, hiz_failed;
+static Mat4 hiz_vp; static Vec3 hiz_cp, hiz_fw;
+static int hiz_wanted(void) {
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("G3D_HIZ"); env = !(e && *e == '0'); }
+    return env && !hiz_failed && g3d_occlusion_enabled();
+}
+static rhi_texture *hiz_make(int w, int h, int levels) {
+    rhi_texture_desc d = {0};
+    d.format = RHI_FMT_R32F; d.width = (uint32_t)w; d.height = (uint32_t)h; d.mip_levels = (uint32_t)levels; d.storage = 1;
+    d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_NEAREST; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+    return rhi_texture_create(&d);
+}
+static void ivec4_set(G3DShaderProgram *p, const char *n, int a, int b, int c, int d) {
+    uint32_t v[4] = { (uint32_t)a, (uint32_t)b, (uint32_t)c, (uint32_t)d };
+    rhi_uniform_uvec4(p->rhi, n, v);
+}
+/* Called at the end of the instances' draw, with the opaque scene's depth complete. */
+static void hiz_build(G3DCamera *cam, int flip_y) {
+    hiz_ok = 0;
+    if (!cam || !hiz_wanted() || !g3d_renderer_fresh_scene_depth()) return;
+    if (!hiz_cs0) {
+        hiz_cs0 = g3d_shader_create_compute(hiz_cs0_src);
+        hiz_csn = g3d_shader_create_compute(hiz_csn_src);
+        if (!hiz_cs0 || !hiz_csn) { g3d_log(G3D_LOG_WARN, "instances: Hi-Z shaders failed, no occlusion culling\n"); hiz_failed = 1; return; }
+    }
+    int dw = 0, dh = 0; g3d_renderer_scene_depth_size(&dw, &dh);
+    if (dw < 8 || dh < 8) return;
+    int w0 = (dw + 1) / 2, h0 = (dh + 1) / 2, lv = 1;
+    for (int m = w0 > h0 ? w0 : h0; m > 1; m = (m + 1) / 2) lv++;
+    if (!hiz_tex || dw != hiz_dw || dh != hiz_dh) {
+        rhi_texture_destroy(hiz_tex);
+        hiz_tex = hiz_make(w0, h0, lv);
+        if (!hiz_tex) { hiz_failed = 1; return; }
+        hiz_dw = dw; hiz_dh = dh; hiz_lv = lv;
+    }
+    rhi_texture_bind(NULL, HIZ_UNIT);
+    g3d_shader_use(hiz_cs0);
+    g3d_renderer_bind_scene_depth(HIZ_UNIT);
+    g3d_shader_set_int(hiz_cs0, "uSrc", HIZ_UNIT);
+    rhi_texture_bind_image(hiz_tex, 0, RHI_ACCESS_WRITE, 0, 0);
+    ivec4_set(hiz_cs0, "uSize", dw, dh, w0, h0);
+    g3d_shader_dispatch(hiz_cs0, (w0 + 7) / 8, (h0 + 7) / 8, 1);
+    g3d_shader_image_barrier();
+    rhi_texture_bind(NULL, HIZ_UNIT);
+    g3d_shader_use(hiz_csn);
+    int sw = w0, sh = h0;
+    for (int l = 1; l < lv; l++) {
+        int tw = (sw + 1) / 2, th = (sh + 1) / 2;
+        rhi_texture_bind_image(hiz_tex, 1, RHI_ACCESS_READ, (uint32_t)(l - 1), 0);
+        rhi_texture_bind_image(hiz_tex, 0, RHI_ACCESS_WRITE, (uint32_t)l, 0);
+        ivec4_set(hiz_csn, "uSize", sw, sh, tw, th);
+        g3d_shader_dispatch(hiz_csn, (tw + 7) / 8, (th + 7) / 8, 1);
+        g3d_shader_image_barrier();
+        sw = tw; sh = th;
+    }
+    Mat4 proj = g3d_camera_get_projection(cam);
+    if (flip_y) { proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5]; proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13]; }
+    hiz_vp = mat4_multiply(proj, g3d_camera_get_view(cam));
+    hiz_cp = cam->position;
+    Mat4 v = g3d_camera_get_view(cam);
+    hiz_fw = vec3_make(-v.m[2], -v.m[6], -v.m[10]);
+    {   static int said; if (!said) { said = 1; g3d_log(G3D_LOG_DEBUG, "instances: Hi-Z occlusion on (%dx%d depth, %d levels)\n", dw, dh, lv); } }
+    hiz_ok = 1;
+}
+/* camera-culling uniforms: on only with a pyramid from a view close to this one */
+static void hiz_bind(G3DCamera *cam) {
+    int on = hiz_ok && cam;
+    if (on) {
+        Mat4 v = g3d_camera_get_view(cam);
+        Vec3 fw = vec3_make(-v.m[2], -v.m[6], -v.m[10]);
+        Vec3 d = vec3_sub(cam->position, hiz_cp);
+        if (vec3_dot(d, d) > 16.0f || vec3_dot(fw, hiz_fw) < 0.94f) on = 0;   /* > 4 m or > ~20 degrees in a frame: a cut */
+    }
+    if (!hiz_dummy) hiz_dummy = hiz_make(1, 1, 1);
+    rhi_texture_bind(on ? hiz_tex : hiz_dummy, HIZ_UNIT);
+    g3d_shader_set_int(gd_cull, "uHiZTex", HIZ_UNIT);
+    g3d_shader_set_int(gd_cull, "uHiZOn", on);
+    if (on) {
+        g3d_shader_set_mat4(gd_cull, "uPrevVP", hiz_vp);
+        rhi_uniform_vec4(gd_cull->rhi, "uHiZ", (float)hiz_dw, (float)hiz_dh, (float)hiz_lv, 0.0f);
+    }
+}
 /* Culling of every model for pass `slot` (0 camera, 1/2 shadow cascades): one reset of that pass's commands, then the
    dispatches back to back (each writes its own lists and commands) and a single barrier; the same for the other pieces. */
 static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, const Mat4 *light, float lsxy, float shlod) {
@@ -769,6 +919,8 @@ static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, cons
     g3d_shader_set_vec3(gd_cull, "uCam", cp);
     if (light) g3d_shader_set_mat4(gd_cull, "uLight", *light);
     g3d_shader_set_float(gd_cull, "uLsxy", lsxy);
+    if (!shadow) hiz_bind(g3d_renderer_get_camera());
+    else g3d_shader_set_int(gd_cull, "uHiZOn", 0);
     rhi_compute_batch(1);
     for (int i = 1; i < MAX_GROUPS; i++) {
         Group *m = &g_inst.g[i];
@@ -797,6 +949,7 @@ static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, cons
         g3d_shader_dispatch(gd_cull, (m->count + 63) / 64, 1, 1);
     }
     rhi_compute_batch(0);
+    if (!shadow) rhi_texture_bind(NULL, HIZ_UNIT);
     if (fixes) {
         g3d_shader_use(gd_fix);
         rhi_compute_batch(1);
@@ -1872,6 +2025,7 @@ subir_al_gpu:
         }
     }
     rhi_geometry_unbind();
+    if (gd && g_gd_ncmd) hiz_build(camera, flip_y);   /* this frame's opaque depth: the next frame's occlusion */
 #endif
 }
 
@@ -1890,6 +2044,10 @@ void g3d_instances_shutdown(void) {
     if (imp_bake) g3d_shader_free(imp_bake);
     if (imp_draw) g3d_shader_free(imp_draw);
     imp_bake = imp_draw = NULL; imp_failed = 0;
+    rhi_texture_destroy(hiz_tex); rhi_texture_destroy(hiz_dummy); hiz_tex = hiz_dummy = NULL; hiz_ok = 0; hiz_dw = hiz_dh = 0;
+    if (hiz_cs0) g3d_shader_free(hiz_cs0);
+    if (hiz_csn) g3d_shader_free(hiz_csn);
+    hiz_cs0 = hiz_csn = NULL; hiz_failed = 0;
 #endif
     g_inst.shader = NULL;
     g_inst.initialized = 0;

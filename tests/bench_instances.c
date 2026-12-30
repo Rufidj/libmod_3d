@@ -6,6 +6,7 @@
    BENCH_ENTITIES=N adds N scene entities (a box root with three box children each, like small vehicles): the CPU load
    of the entity passes (world matrices, culling, shadows), to measure the job system (G3D_JOBS=0 serial).
    BENCH_NOWIND=1 stops the wind (identical frames to compare captures).
+   BENCH_WALL=1 puts a big wall in front of the camera (what occlusion culling should skip).
    BENCH_IMP=f turns impostors on (G3D_SET_IMPOSTOR_SCREEN, e.g. 0.04).
    G3D_INST_GPU=0 forces the CPU culling path (to compare). Vulkan needs G3D_SPV_DIR + G3D_GLSL2SPV. */
 #define GL_GLEXT_PROTOTYPES
@@ -130,12 +131,22 @@ int main(int argc, char **argv) {
         }
         fprintf(stderr, "%d entities\n", ne * 4);
     }
+    int wall_e = -1;   /* BENCH_WALL=1: a big wall in front of the camera, hiding most of the forest (occlusion culling) */
+    if (getenv("BENCH_WALL")) {
+        int mat = g3d_material_impl_create(); g3d_material_impl_set_color(mat, 0.5f, 0.5f, 0.55f, 1);
+        G3DMesh *box = g3d_primitive_create_cube(); g3d_mesh_upload_gpu(box);
+        wall_e = g3d_entity_impl_spawn(sc, 0, 0, 0, 0);
+        G3DEntity *we = g3d_entity_impl_get(wall_e);
+        if (we) { we->mesh = box; we->model_id = 0; g3d_entity_impl_set_material(wall_e, mat);
+                  g3d_entity_impl_set_scale(wall_e, 160.0f, 120.0f, 1.0f); g3d_entity_impl_set_rotation(wall_e, 0, atan2f(1.0f, 0.35f) * 57.29578f, 0); }
+    }
     g3d_renderer_set_shadows(getenv("NOSHADOW") ? 0 : 1);
     double cpu = 0, wall = 0, t_last = now_ms(); int counted = 0; unsigned int last_dc = 0, last_tc = 0;
     for (int f = 0; f < frames; f++) {
         float t = (float)f / (float)frames;
         cam->position = vec3_make(-0.3f * area + t * 0.6f * area * 0.5f, 30.0f, 0.0f);
         g3d_camera_look_at_impl(cam, vec3_add(cam->position, vec3_make(1.0f, -0.22f, 0.35f)), vec3_make(0, 1, 0)); g3d_camera_update(cam);
+        if (wall_e >= 0) g3d_entity_impl_set_position(wall_e, cam->position.x + 60.0f * 0.944f, 10.0f, cam->position.z + 60.0f * 0.33f);
         if (vk && out && f == frames - 1) setenv("G3D_VK_SHOT", out, 1);   /* the backend captures every frame while it is set */
         if (vk) rhi_vk_begin_frame();
         double c0 = now_ms();

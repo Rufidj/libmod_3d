@@ -435,7 +435,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensidad)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
-| `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling por hardware on/off. |
+| `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling on/off (encendido por defecto). Entidades: consultas de oclusión (solo OpenGL). Instancias (camino por GPU, Vulkan y GL 4.3): Hi-Z, una pirámide de la profundidad del fotograma anterior; lo que queda entero detrás de lo ya dibujado no se dibuja. Tras un salto de cámara (más de 4 m o unos 20° en un fotograma) se salta ese fotograma. `G3D_HIZ=0` apaga solo el Hi-Z. Bosque de 100.000 árboles tras un muro: 76,6 → 13,9 ms. |
 | `G3D_SET_SMAA` | `I`→I | Antialias SMAA on/off. |
 | `G3D_SET_TAA` | `I`→I | Antialias temporal on/off (requiere HDR). Desplaza la cámara una fracción de píxel por fotograma y acumula; quita dientes y parpadeo de detalles finos. Lo que se mueve por su cuenta (entidades, piezas animadas, personajes con piel por GPU) lleva su propio vector de movimiento. Variable de entorno `G3D_TAA=0/1` lo fuerza; `G3D_TAA_VEL=0` quita los vectores por objeto (para comparar). |
 | `G3D_TAA_BLEND` | `F`→I | Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más estable, más = responde antes. |

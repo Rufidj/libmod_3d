@@ -1219,6 +1219,7 @@ uint32_t g3d_renderer_capture_depth(void) {
 #endif
 }
 uint32_t g3d_renderer_scene_depth_texture(void) { return g_renderer.scene_depth_tex; }
+void g3d_renderer_scene_depth_size(int *w, int *h) { *w = (int)g_renderer.scene_depth_w; *h = (int)g_renderer.scene_depth_h; }
 /* Depth of the opaque scene for this frame, for soft particles (smoke and flames that fade where they
    meet the ground or a wall instead of cutting it with a hard line). Reuses the water's copy when it was
    already taken this frame; otherwise takes one. Returns 0 if there is none (Vita; PS5 unless
