@@ -1473,6 +1473,36 @@ int64_t g3d_water_set_inland(float waves) {
     g3d_water_render_set_inland(waves);
     return 1;
 }
+int64_t g3d_water_style_new(void) {
+    return g3d_water_style_create();
+}
+int64_t g3d_water_style_free(int64_t style) {
+    return (g3d_water_style_destroy((int)style), 1);
+}
+int64_t g3d_water_style_color(int64_t style, float ar, float ag, float ab, float sr, float sg, float sb, float roughness) {
+    return g3d_water_style_set_optics((int)style, ar, ag, ab, sr, sg, sb, roughness);
+}
+int64_t g3d_water_style_foam(int64_t style, float foam) {
+    return g3d_water_style_set_foam((int)style, foam);
+}
+int64_t g3d_water_style_ripples(int64_t style, float strength, float scale) {
+    return g3d_water_style_set_ripples((int)style, strength, scale);
+}
+int64_t g3d_water_style_texture(int64_t style, const char *normal_png, const char *foam_png) {
+    return g3d_water_style_set_texture((int)style, normal_png, foam_png);
+}
+int64_t g3d_water_set_styles(int64_t sea, int64_t lake, int64_t river) {
+    return g3d_water_style_set_classes((int)sea, (int)lake, (int)river);
+}
+int64_t g3d_water_style_zone_circle(int64_t style, float x, float z, float radius, float feather) {
+    return g3d_water_style_zone((int)style, x, z, radius, feather);
+}
+int64_t g3d_water_style_zone_box(int64_t style, float x0, float z0, float x1, float z1, float feather) {
+    return g3d_water_style_zone_rect((int)style, x0, z0, x1, z1, feather);
+}
+int64_t g3d_water_style_zones_clear(void) {
+    return (g3d_water_style_clear_zones(), 1);
+}
 int64_t g3d_water_set_underwater_look(float visibility, float shafts) {
     g3d_water_render_set_underwater(visibility, shafts);
     return 1;

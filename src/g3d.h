@@ -246,6 +246,17 @@ int64_t g3d_culled(void);
 int64_t g3d_watersim_set_viscosity(float scale);
 int64_t g3d_water_set_caustics(float strength);
 int64_t g3d_water_set_inland(float waves);
+/* water styles (see g3d_water_style_* in libmod_3d_water_render.h) */
+int64_t g3d_water_style_new(void);
+int64_t g3d_water_style_free(int64_t style);
+int64_t g3d_water_style_color(int64_t style, float ar, float ag, float ab, float sr, float sg, float sb, float roughness);
+int64_t g3d_water_style_foam(int64_t style, float foam);
+int64_t g3d_water_style_ripples(int64_t style, float strength, float scale);
+int64_t g3d_water_style_texture(int64_t style, const char *normal_png, const char *foam_png);
+int64_t g3d_water_set_styles(int64_t sea, int64_t lake, int64_t river);
+int64_t g3d_water_style_zone_circle(int64_t style, float x, float z, float radius, float feather);
+int64_t g3d_water_style_zone_box(int64_t style, float x0, float z0, float x1, float z1, float feather);
+int64_t g3d_water_style_zones_clear(void);
 int64_t g3d_water_set_underwater_look(float visibility, float shafts);
 /* water box unknown to the field (aquarium tank underground): camera submerged inside and caustics */
 int64_t g3d_water_volume_add(float x0, float z0, float x1, float z1, float top, float bot, float caustics, float wobble, float r, float g, float b);

@@ -483,6 +483,40 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_WATER_RIPPLE` | `FFF`→I | Genera una onda en `(x, z, fuerza)`. |
 | `G3D_WATER_SPLASH` | `FFFF`→I | Salpicadura `(x, y, z, fuerza)`. |
 
+#### Estilos de agua (mar, lagos, ríos, zonas)
+
+Hasta 8 aspectos de agua a la vez. El estilo 0 es el de siempre (`G3D_WATER_SET_COLOR` y compañía). Cada píxel mezcla los estilos de las zonas que lo cubren; donde no hay zona, usa el de su clase:
+- **mar**: el agua abierta a nivel del mar;
+- **lago**: el agua de interior quieta;
+- **río**: el agua de interior que corre, que entra fundida según la velocidad de la corriente, así un mismo cauce pasa de remanso a rápido solo.
+
+Con un solo estilo en uso no cuesta nada.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_WATER_STYLE_CREATE` | ``→I | Nuevo estilo (copia del 0). Devuelve su número (1-7) o -1 si no quedan. |
+| `G3D_WATER_STYLE_DESTROY` | `I`→I | Lo borra; sus clases vuelven al 0 y sus zonas desaparecen. |
+| `G3D_WATER_STYLE_SET_COLOR` | `IFFFFFFF`→I | `(estilo, absorción r,g,b, color dispersado r,g,b, rugosidad)`. La absorción es por metro: rojo alto y azul bajo = agua clara; los tres altos = agua turbia. |
+| `G3D_WATER_STYLE_SET_FOAM` | `IF`→I | Cantidad de espuma (orilla, crestas, aguas bravas); 0.55 por defecto. |
+| `G3D_WATER_STYLE_SET_RIPPLES` | `IFF`→I | `(estilo, fuerza, escala)` de las ondas pequeñas; 1, 1 por defecto. Escala > 1 = ondas más grandes. |
+| `G3D_WATER_STYLE_SET_TEXTURE` | `ISS`→I | Texturas propias `(estilo, "normales.png", "espuma.png")`: un mapa de normales que se repita (u = X, v = Z; su inclinación se normaliza, la fuerza la da `SET_RIPPLES`) y/o un patrón de espuma en grises (lo blanco espuma antes). `""` deja la generada. |
+| `G3D_WATER_SET_STYLES` | `III`→I | Estilo del mar, de los lagos y de los ríos. |
+| `G3D_WATER_STYLE_ZONE` | `IFFFF`→I | Zona circular `(estilo, x, z, radio, borde_suave)`. Las zonas se pintan en orden, las últimas encima. |
+| `G3D_WATER_STYLE_ZONE_RECT` | `IFFFFF`→I | Zona rectangular `(estilo, x0, z0, x1, z1, borde_suave)`. |
+| `G3D_WATER_STYLE_CLEAR_ZONES` | ``→I | Borra todas las zonas. |
+
+```
+rio  = G3D_WATER_STYLE_CREATE();
+lago = G3D_WATER_STYLE_CREATE();
+G3D_WATER_STYLE_SET_COLOR(rio, 0.55, 0.15, 0.28, 0.025, 0.055, 0.040, 0.05);   // río de bosque
+G3D_WATER_STYLE_SET_COLOR(lago, 0.70, 0.22, 0.30, 0.012, 0.035, 0.030, 0.03);
+G3D_WATER_STYLE_SET_RIPPLES(lago, 0.45, 1.6);                                  // lago en calma
+G3D_WATER_SET_STYLES(0, lago, rio);                                            // mar, lagos, ríos
+barro = G3D_WATER_STYLE_CREATE();
+G3D_WATER_STYLE_SET_COLOR(barro, 2.2, 2.0, 1.9, 0.30, 0.21, 0.10, 0.08);
+G3D_WATER_STYLE_ZONE(barro, 30, 0, 9, 4);                                      // charca embarrada
+```
+
 ### 6.11 Ríos y cascadas (flow)
 
 | Función | Firma | Descripción |

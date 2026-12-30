@@ -294,6 +294,15 @@ static rhi_texture *gl_texture_create(const rhi_texture_desc *d) {
             w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
         }
         if (d->mip_levels > 0) glTexParameteri(T, GL_TEXTURE_BASE_LEVEL, 0);
+    } else if (d->format == RHI_FMT_RGBA8 && d->layers > 1 && !d->cube) {
+        /* an RGBA8 array is filled layer by layer with rhi_texture_update, so it must exist first (a plain RGBA8
+           is allocated by upload_level instead) */
+        uint32_t lv = d->mip_levels ? d->mip_levels : 1;
+        uint32_t w = d->width, h = d->height;
+        for (uint32_t l = 0; l < lv; l++) {
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, (GLint)l, GL_RGBA8, (GLsizei)w, (GLsizei)h, (GLsizei)d->layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
+        }
     }
 #endif
     return t;

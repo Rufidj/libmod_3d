@@ -473,6 +473,16 @@ int64_t g3d_culled_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_inland_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_new_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_free_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_foam_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_ripples_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_texture_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_set_styles_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_zone_circle_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_zone_box_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_water_style_zones_clear_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_set_underwater_look_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_volume_add_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_water_volume_clear_bgd(INSTANCE *my, int64_t *params);
@@ -1223,6 +1233,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_WATERSIM_SET_EVAPORATION", "F", TYPE_INT, g3d_watersim_set_evaporation_bgd),
     FUNC("G3D_WATER_SET_CAUSTICS", "F", TYPE_INT, g3d_water_set_caustics_bgd),
     FUNC("G3D_WATER_SET_INLAND", "F", TYPE_INT, g3d_water_set_inland_bgd),
+    FUNC("G3D_WATER_STYLE_CREATE", "", TYPE_INT, g3d_water_style_new_bgd),
+    FUNC("G3D_WATER_STYLE_DESTROY", "I", TYPE_INT, g3d_water_style_free_bgd),
+    FUNC("G3D_WATER_STYLE_SET_COLOR", "IFFFFFFF", TYPE_INT, g3d_water_style_color_bgd),
+    FUNC("G3D_WATER_STYLE_SET_FOAM", "IF", TYPE_INT, g3d_water_style_foam_bgd),
+    FUNC("G3D_WATER_STYLE_SET_RIPPLES", "IFF", TYPE_INT, g3d_water_style_ripples_bgd),
+    FUNC("G3D_WATER_STYLE_SET_TEXTURE", "ISS", TYPE_INT, g3d_water_style_texture_bgd),
+    FUNC("G3D_WATER_SET_STYLES", "III", TYPE_INT, g3d_water_set_styles_bgd),
+    FUNC("G3D_WATER_STYLE_ZONE", "IFFFF", TYPE_INT, g3d_water_style_zone_circle_bgd),
+    FUNC("G3D_WATER_STYLE_ZONE_RECT", "IFFFFF", TYPE_INT, g3d_water_style_zone_box_bgd),
+    FUNC("G3D_WATER_STYLE_CLEAR_ZONES", "", TYPE_INT, g3d_water_style_zones_clear_bgd),
     FUNC("G3D_WATER_SET_UNDERWATER_LOOK", "FF", TYPE_INT, g3d_water_set_underwater_look_bgd),
     FUNC("G3D_WATER_VOLUME_ADD", "FFFFFFFFFFF", TYPE_INT, g3d_water_volume_add_bgd),
     FUNC("G3D_WATER_VOLUME_CLEAR", "", TYPE_INT, g3d_water_volume_clear_bgd),

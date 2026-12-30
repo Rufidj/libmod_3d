@@ -1620,6 +1620,50 @@ int64_t g3d_watersim_set_evaporation_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_water_set_inland_bgd(INSTANCE *my, int64_t *params) {
     return g3d_water_set_inland(*(float *)&params[0]);
 }
+int64_t g3d_water_style_new_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_new();
+    return __r;
+}
+int64_t g3d_water_style_free_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_free(params[0]);
+    return __r;
+}
+int64_t g3d_water_style_color_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_color(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7]);
+    return __r;
+}
+int64_t g3d_water_style_foam_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_foam(params[0], *(float *)&params[1]);
+    return __r;
+}
+int64_t g3d_water_style_ripples_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_ripples(params[0], *(float *)&params[1], *(float *)&params[2]);
+    return __r;
+}
+int64_t g3d_water_style_texture_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    const char *__S2 = (const char *)string_get(params[2]);
+    int64_t __r = g3d_water_style_texture(params[0], __S1, __S2);
+    string_discard(params[1]);
+    string_discard(params[2]);
+    return __r;
+}
+int64_t g3d_water_set_styles_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_set_styles(params[0], params[1], params[2]);
+    return __r;
+}
+int64_t g3d_water_style_zone_circle_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_zone_circle(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]);
+    return __r;
+}
+int64_t g3d_water_style_zone_box_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_zone_box(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+    return __r;
+}
+int64_t g3d_water_style_zones_clear_bgd(INSTANCE *my, int64_t *params) {
+    int64_t __r = g3d_water_style_zones_clear();
+    return __r;
+}
 int64_t g3d_water_set_caustics_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_water_set_caustics(*(float *)&params[0]);
     return __r;
