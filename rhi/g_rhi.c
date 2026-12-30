@@ -115,6 +115,11 @@ void rhi_dispatch(rhi_program *p, int gx, int gy, int gz) { if (p) B->dispatch(p
 void rhi_uniform_vec4_array(rhi_program *p, const char *n, int c, const float *v) { B->uniform_v4(p, n, c, v); }
 void rhi_uniform_uvec4(rhi_program *p, const char *n, const uint32_t *v) { B->uniform_u4(p, n, v); }
 void rhi_image_barrier(void) { B->image_barrier(); }
+int rhi_gpu_driven(void) { return B && B->gpu_driven && B->draw_indexed_indirect && B->gpu_driven(); }
+void rhi_buffer_bind_storage(rhi_buffer *b, int unit) { if (B->buffer_bind_storage) B->buffer_bind_storage(b, unit); }
+void rhi_draw_indexed_indirect(rhi_geometry *g, rhi_topology t, rhi_buffer *args, size_t off) { if (g && args && B->draw_indexed_indirect) B->draw_indexed_indirect(g, t, args, off); }
+void rhi_buffer_barrier(void) { if (B->buffer_barrier) B->buffer_barrier(); }
+void rhi_compute_batch(int on) { if (B->compute_batch) B->compute_batch(on); else if (!on) rhi_buffer_barrier(); }
 rhi_texture *rhi_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h) { return B->capture(prev, fmt, x, y, w, h); }
 void rhi_geometry_unbind(void) { B->geometry_unbind(); }
 rhi_geometry *rhi_geometry_create_multi(const rhi_vertex_layout *l, rhi_buffer *const *v, int n, rhi_buffer *i, rhi_index_type t) { return B->geometry_create_multi(l, v, n, i, t); }

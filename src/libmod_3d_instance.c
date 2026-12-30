@@ -254,6 +254,16 @@ typedef struct {
        (the GPU still reads the previous copy): ~150 us per draw, 5-6 ms in a forest */
     rhi_geometry *vao_sh[2], *vao_shf[2], *vao_shff[2]; rhi_buffer *sh_vbo[2], *shf_vbo[2], *shff_vbo[2];
     G3DMesh *sh_lod;          /* only for far shadows: much coarser than lod_mesh (it is ours: freed here) */
+    /* GPU-DRIVEN PATH (static groups, where rhi_gpu_driven): a compute pass culls the instances and picks their LOD, the
+       draws are indirect. The CPU no longer walks the instances: its cost no longer depends on how many there are. */
+    rhi_buffer *gd_mats;      /* all the matrices (SSBO, read by the culling and by the vertex shader) */
+    rhi_buffer *gd_refs;      /* visible lists: 3 passes x 3 lists x gd_cap entries vec4(index, fade lo, fade hi, 0) */
+    int gd_cap, gd_np, gd_dirty;
+    int gd_off;               /* master: its first command inside each pass of g_gd_args (gd_np pieces x 3 lists) */
+    int gd_master, gd_piece;  /* this frame: group whose lists this one draws (itself or the one it shares culling with; 0 = none: groups start at 1), index among its pieces */
+    float gd_c[3], gd_r;      /* master: bounding sphere (mesh space) of all its pieces */
+    int gd_lod, gd_shlod;     /* master: some piece has a low-poly mesh / a shadow-only one */
+    rhi_geometry *gd_geo[2], *gd_geo_sh[3]; int gd_geo_src;   /* this piece's meshes over the lists of group gd_geo_src (0 = none yet) */
 } Group;
 
 static struct {
@@ -363,7 +373,9 @@ static void group_build_lod(Group *gr) {
 }
 
 /* Frees everything of the group on the GPU (the meshes, which the geometries hang from, are not its own). */
+static void gd_free(Group *gr);
 static void group_free_gpu(Group *gr) {
+    gd_free(gr);
     rhi_geometry_destroy(gr->vao);        gr->vao = NULL;
     rhi_geometry_destroy(gr->vao_shadow); gr->vao_shadow = NULL;
     for (int c = 0; c < 2; c++) {
@@ -382,6 +394,308 @@ static void group_free_gpu(Group *gr) {
     if (gr->sh_lod) { g3d_mesh_free(gr->sh_lod); gr->sh_lod = NULL; }
     free(gr->sh_near); free(gr->sh_far); free(gr->sh_ffar); gr->sh_near = gr->sh_far = gr->sh_ffar = NULL; gr->sh_cap = 0;
     gr->gpu_cap = gr->lod_gpu_cap = 0; gr->all_uploaded = 0;
+}
+
+/* ============================ GPU-driven path ============================
+   Per group and pass (camera, each shadow cascade) one compute thread per instance: frustum (or cascade window) and
+   distance test, then the LOD: its index goes into the list of its mesh with an atomic counter, which is the instance
+   count of an indirect draw. Near the LOD distance an instance goes into BOTH lists with complementary dither ranges
+   (crossfade without popping), and it also fades out before the draw distance. The pieces of a model (trunk, leaves...)
+   draw from the lists of the first one: one culling per model, as the CPU path did with g3d_instances_share_cull. */
+static const char *gd_cull_comp =
+    "#version 430 core\n"
+    "layout(local_size_x = 64) in;\n"
+    "layout(std430, binding = 0) readonly buffer InstMats { mat4 mats[]; };\n"
+    "layout(std430, binding = 1) writeonly buffer InstRefs { vec4 refs[]; };\n"
+    "struct G3DCmd { uint count; uint inst; uint first; int vofs; uint base; };\n"
+    "layout(std430, binding = 2) buffer InstArgs { G3DCmd cmds[]; };\n"
+    "uniform int uCount;\n"
+    "uniform int uMode;\n"          /* 0 camera, 1 shadow cascade */
+    "uniform int uFirst;\n"         /* first command of this pass */
+    "uniform vec4 uPlanes[6];\n"
+    "uniform vec3 uCam;\n"
+    "uniform vec4 uSphere;\n"       /* bounding sphere in mesh space */
+    "uniform vec4 uDist;\n"         /* camera: LOD distance (0 = none), crossfade band, draw distance, fade-out band; shadow: LOD 1 and LOD 2 distances, has LOD 1, has LOD 2 */
+    "uniform mat4 uLight;\n"
+    "uniform float uLsxy;\n"
+    "void emit(int k, uint i, float lo, float hi) {\n"
+    "    uint n = atomicAdd(cmds[uFirst + k].inst, 1u);\n"
+    "    refs[cmds[uFirst + k].base + n] = vec4(float(i), lo, hi, 0.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    uint i = gl_GlobalInvocationID.x;\n"
+    "    if (i >= uint(uCount)) return;\n"
+    "    mat4 M = mats[i];\n"
+    "    float s = max(length(M[0].xyz), max(length(M[1].xyz), length(M[2].xyz)));\n"
+    "    vec3 c = (M * vec4(uSphere.xyz, 1.0)).xyz;\n"
+    "    float r = uSphere.w * s;\n"
+    "    float d = distance(M[3].xyz, uCam);\n"
+    "    if (uMode == 0) {\n"
+    "        if (d > uDist.z) return;\n"
+    "        for (int p = 0; p < 6; p++) if (dot(uPlanes[p].xyz, c) + uPlanes[p].w < -r) return;\n"
+    "        float v = uDist.w > 0.0 ? clamp((uDist.z - d) / uDist.w, 0.0, 1.0) : 1.0;\n"
+    "        float hi = v >= 1.0 ? 2.0 : v;\n"
+    "        if (uDist.x <= 0.0) { emit(0, i, 0.0, hi); return; }\n"
+    "        float t = clamp((d - (uDist.x - 0.5 * uDist.y)) / max(uDist.y, 0.001), 0.0, 1.0);\n"
+    "        if (t <= 0.0) emit(0, i, 0.0, hi);\n"
+    "        else if (t >= 1.0) emit(1, i, 0.0, hi);\n"
+    "        else { emit(0, i, t, hi); emit(1, i, 0.0, min(t, hi)); }\n"
+    "    } else {\n"
+    "        vec4 l = uLight * vec4(c, 1.0);\n"
+    "        float rr = r * uLsxy;\n"
+    "        if (l.x < -1.0 - rr || l.x > 1.0 + rr || l.y < -1.0 - rr || l.y > 1.0 + rr) return;\n"
+    "        int k = (uDist.w > 0.0 && d >= uDist.y) ? 2 : (uDist.z > 0.0 && d >= uDist.x) ? 1 : 0;\n"
+    "        emit(k, i, 0.0, 2.0);\n"
+    "    }\n"
+    "}\n";
+/* the other pieces of the model: same instance counts as the first one, their own index counts */
+static const char *gd_fix_comp =
+    "#version 430 core\n"
+    "layout(local_size_x = 64) in;\n"
+    "struct G3DCmd { uint count; uint inst; uint first; int vofs; uint base; };\n"
+    "layout(std430, binding = 2) buffer InstArgs { G3DCmd cmds[]; };\n"
+    "uniform int uFirst;\n"
+    "uniform int uN;\n"
+    "void main() {\n"
+    "    int i = int(gl_GlobalInvocationID.x);\n"
+    "    if (i < 3 || i >= uN) return;\n"
+    "    cmds[uFirst + i].inst = cmds[uFirst + i % 3].inst;\n"
+    "}\n";
+static const char *gd_vert =
+    "#version 430 core\n"
+    "layout(location=0) in vec3 position;\n"
+    "layout(location=1) in vec3 normal;\n"
+    "layout(location=2) in vec2 texcoord;\n"
+    "layout(location=3) in vec4 iRef;\n"
+    "layout(std430, binding = 0) readonly buffer InstMats { mat4 mats[]; };\n"
+    "uniform mat4 uView;\n"
+    "uniform mat4 uProjection;\n"
+    "uniform float uTime;\n"
+    "uniform float uWind;\n"
+    "out vec3 vN;\n"
+    "out vec2 vUV;\n"
+    "out vec3 vWP;\n"
+    "flat out vec2 vFade;\n"
+    "void main() {\n"
+    "    mat4 M = mats[int(iRef.x)];\n"
+    "    vec4 wp = M * vec4(position, 1.0);\n"
+    "    float sway = sin(uTime * 1.6 + M[3].x * 0.25 + M[3].z * 0.25)\n"
+    "               * uWind * max(wp.y - M[3].y, 0.0) * 0.04;\n"
+    "    wp.x += sway;\n"
+    "    wp.z += sway * 0.5;\n"
+    "    gl_Position = uProjection * uView * wp;\n"
+    "    vN = normalize(mat3(M) * normal);\n"
+    "    vUV = texcoord;\n"
+    "    vWP = wp.xyz;\n"
+    "    vFade = iRef.yz;\n"
+    "}\n";
+static const char *gd_depth_vert =
+    "#version 430 core\n"
+    "layout(location=0) in vec3 position;\n"
+    "layout(location=3) in vec4 iRef;\n"
+    "layout(std430, binding = 0) readonly buffer InstMats { mat4 mats[]; };\n"
+    "uniform mat4 uLightSpace;\n"
+    "uniform float uTime;\n"
+    "uniform float uWind;\n"
+    "void main() {\n"
+    "    mat4 M = mats[int(iRef.x)];\n"
+    "    vec4 wp = M * vec4(position, 1.0);\n"
+    "    float sway = sin(uTime * 1.6 + M[3].x * 0.25 + M[3].z * 0.25)\n"
+    "               * uWind * max(wp.y - M[3].y, 0.0) * 0.04;\n"
+    "    wp.x += sway; wp.z += sway * 0.5;\n"
+    "    gl_Position = uLightSpace * wp;\n"
+    "}\n";
+static const char *gd_depth_frag =
+    "#version 430 core\n"
+    "void main() {}\n";
+/* the camera fragment shader is inst_frag plus the dither of the crossfade (interleaved gradient noise per pixel: the
+   two meshes of an instance keep complementary pixels, and TAA blends them) */
+static char *gd_frag_src(void) {
+    const char *a = "out vec4 FragColor;\n", *b = "void main() {\n";
+    const char *pa = strstr(inst_frag, a), *pb = strstr(inst_frag, b), *pv = strstr(inst_frag, "\n");
+    if (!pa || !pb || !pv || pb < pa) return NULL;
+    const char *ins_a = "flat in vec2 vFade;\n";
+    const char *ins_b = "    float g3dn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+                        "    if (g3dn < vFade.x || g3dn >= vFade.y) discard;\n";
+    size_t n = strlen(inst_frag) + strlen(ins_a) + strlen(ins_b) + 32;
+    char *o = (char *)malloc(n); if (!o) return NULL;
+    snprintf(o, n, "#version 430 core%.*s%s%.*s%s%s", (int)(pa + strlen(a) - pv), pv, ins_a, (int)(pb + strlen(b) - (pa + strlen(a))), pa + strlen(a), ins_b, pb + strlen(b));
+    return o;
+}
+static int g_gd = -1;
+static G3DShaderProgram *gd_cull, *gd_fix, *gd_shader, *gd_depth;
+static const rhi_vertex_layout LAY_REF = { 16, 1, { { 3, 4, RHI_ATTR_FLOAT, 0, 0 } }, 1 };
+#define GD_CMD ((size_t)sizeof(rhi_indexed_indirect))
+static int gd_on(void) {
+    if (g_gd >= 0) return g_gd;
+    g_gd = 0;
+    const char *e = getenv("G3D_INST_GPU");
+    if (e && *e == '0') return 0;
+    if (!rhi_gpu_driven()) { g3d_log(G3D_LOG_DEBUG, "instances: no GPU-driven drawing here, culled on the CPU\n"); return 0; }
+    gd_cull = g3d_shader_create_compute(gd_cull_comp);
+    gd_fix = g3d_shader_create_compute(gd_fix_comp);
+    char *fs = gd_frag_src();
+    gd_shader = fs ? g3d_shader_create(gd_vert, fs) : NULL; free(fs);
+    gd_depth = g3d_shader_create(gd_depth_vert, gd_depth_frag);
+    g_gd = gd_cull && gd_fix && gd_shader && gd_depth;
+    g3d_log(g_gd ? G3D_LOG_INFO : G3D_LOG_WARN, "instances: culling and LOD %s\n", g_gd ? "on the GPU" : "on the CPU (the GPU shaders failed)");
+    return g_gd;
+}
+/* index of a group in the table (groups start at 1: 0 = none) */
+static int gd_idx(const Group *g) { return (int)(g - g_inst.g); }
+/* mesh of list k of piece p: camera 0 full, 1 low-poly; shadow 0 full, 1 low-poly, 2 the shadow-only one. Pieces without a
+   simplified mesh draw the full one in every list. */
+static G3DMesh *gd_mesh(Group *p, int k, int shadow) {
+    if (k >= 2 && shadow && p->sh_lod && p->lod_mesh && p->sh_lod->index_count < p->lod_mesh->index_count) return p->sh_lod;
+    if (k >= 1 && p->lod_mesh) return p->lod_mesh;
+    return p->mesh;
+}
+static void gd_free_geo(Group *p) {
+    for (int k = 0; k < 2; k++) { rhi_geometry_destroy(p->gd_geo[k]); p->gd_geo[k] = NULL; }
+    for (int k = 0; k < 3; k++) { rhi_geometry_destroy(p->gd_geo_sh[k]); p->gd_geo_sh[k] = NULL; }
+    p->gd_geo_src = 0;
+}
+static rhi_geometry *gd_geom(Group *p, Group *m, int k, int shadow) {
+    if (p->gd_geo_src != gd_idx(m)) { gd_free_geo(p); p->gd_geo_src = gd_idx(m); }
+    rhi_geometry **slot = shadow ? &p->gd_geo_sh[k] : &p->gd_geo[k];
+    if (!*slot) {
+        G3DMesh *me = gd_mesh(p, k, shadow);
+        rhi_vertex_layout l[2] = { shadow ? LAY_MESH_POS : LAY_MESH, LAY_REF };
+        rhi_buffer *v[2] = { me->rhi_vb, m->gd_refs };
+        *slot = rhi_geometry_create_multi(l, v, 2, me->rhi_ib, RHI_INDEX_U32);
+    }
+    return *slot;
+}
+/* Who draws from whose lists this frame, the pieces of each model, and the GPU buffers of the masters. */
+static rhi_buffer *g_gd_args;   /* indirect commands of all the models: 3 passes x g_gd_cap */
+static int g_gd_ncmd, g_gd_cap;
+static void gd_assign(void) {
+    g_gd_ncmd = 0;
+    for (int i = 1; i < MAX_GROUPS; i++) { Group *g = &g_inst.g[i]; g->gd_master = 0; g->gd_np = 0; }
+    for (int i = 1; i < MAX_GROUPS; i++) {
+        Group *g = &g_inst.g[i];
+        if (!g->active || g->skinned || !g->count || !g->mesh) continue;
+        int m = i;
+        if (g->cull_src > 0 && g->cull_src < MAX_GROUPS && g->cull_src != i) {
+            Group *s = &g_inst.g[g->cull_src];
+            if (s->active && !s->skinned && s->count == g->count && s->cull_src <= 0) m = g->cull_src;
+        }
+        Group *ms = &g_inst.g[m];
+        if (!ms->gd_np) {   /* first piece seen of this model: sphere and LOD flags start from scratch */
+            ms->gd_c[0] = ms->gd_c[1] = ms->gd_c[2] = 0; ms->gd_r = -1; ms->gd_lod = ms->gd_shlod = 0;
+        }
+        g->gd_master = m; g->gd_piece = ms->gd_np++;
+        /* the master's sphere grows to hold this piece's box */
+        float c[3], r = 0;
+        for (int a = 0; a < 3; a++) { c[a] = 0.5f * (g->mesh->aabb_min[a] + g->mesh->aabb_max[a]); float h = 0.5f * (g->mesh->aabb_max[a] - g->mesh->aabb_min[a]); r += h * h; }
+        r = sqrtf(r);
+        if (ms->gd_r < 0) { memcpy(ms->gd_c, c, sizeof(c)); ms->gd_r = r; }
+        else {
+            float dx = c[0] - ms->gd_c[0], dy = c[1] - ms->gd_c[1], dz = c[2] - ms->gd_c[2], d = sqrtf(dx*dx + dy*dy + dz*dz);
+            if (d + r > ms->gd_r) {
+                float nr = 0.5f * (d + r + ms->gd_r);
+                if (d > 1e-6f) { float t = (nr - ms->gd_r) / d; ms->gd_c[0] += dx * t; ms->gd_c[1] += dy * t; ms->gd_c[2] += dz * t; }
+                ms->gd_r = nr;
+            }
+        }
+        if (g->lod_mesh) {
+            ms->gd_lod = 1;
+            if (!g->sh_lod) g->sh_lod = g3d_mesh_simplify(g->mesh, 5);
+            if (g->sh_lod && g->sh_lod->index_count < g->lod_mesh->index_count) ms->gd_shlod = 1;
+        }
+    }
+    for (int i = 1; i < MAX_GROUPS; i++) {
+        Group *m = &g_inst.g[i];
+        if (!m->gd_np) continue;
+        if (!m->gd_mats || m->gd_cap < m->cap) {
+            int cap = m->cap;
+            if (!m->gd_mats) {
+                m->gd_mats = rhi_buffer_create(RHI_BUFFER_STORAGE, RHI_USAGE_STATIC, (size_t)cap * 64, NULL);
+                m->gd_refs = rhi_buffer_create(RHI_BUFFER_STORAGE, RHI_USAGE_STATIC, (size_t)cap * 9 * 16, NULL);
+            } else {
+                rhi_buffer_respecify(m->gd_mats, (size_t)cap * 64, NULL);
+                rhi_buffer_respecify(m->gd_refs, (size_t)cap * 9 * 16, NULL);
+            }
+            m->gd_cap = cap; m->gd_dirty = 1;
+        }
+        if (m->gd_dirty) { rhi_buffer_update(m->gd_mats, 0, (size_t)m->count * 64, m->mats); m->gd_dirty = 0; }
+        m->gd_off = g_gd_ncmd; g_gd_ncmd += m->gd_np * 3;
+    }
+    if (g_gd_ncmd > g_gd_cap) {   /* one command buffer for every model: a single reset per pass */
+        g_gd_cap = g_gd_ncmd + g_gd_ncmd / 2 + 16;
+        size_t sz = (size_t)3 * g_gd_cap * GD_CMD;
+        if (!g_gd_args) g_gd_args = rhi_buffer_create(RHI_BUFFER_STORAGE, RHI_USAGE_STATIC, sz, NULL);
+        else rhi_buffer_respecify(g_gd_args, sz, NULL);
+    }
+}
+/* Culling of every model for pass `slot` (0 camera, 1/2 shadow cascades): one reset of that pass's commands, then the
+   dispatches back to back (each writes its own lists and commands) and a single barrier; the same for the other pieces. */
+static void gd_cull_all(int slot, int shadow, const float *planes, Vec3 cp, const Mat4 *light, float lsxy, float shlod) {
+    if (!g_gd_ncmd) return;
+    static rhi_indexed_indirect *cmd; static int ncmd;
+    if (g_gd_ncmd > ncmd) { rhi_indexed_indirect *c = (rhi_indexed_indirect *)realloc(cmd, (size_t)g_gd_ncmd * GD_CMD); if (!c) return; cmd = c; ncmd = g_gd_ncmd; }
+    int fixes = 0;
+    for (int i = 1; i < MAX_GROUPS; i++) {
+        Group *p = &g_inst.g[i];
+        if (!p->gd_master) continue;
+        Group *m = &g_inst.g[p->gd_master];
+        if (m->gd_np > 1) fixes = 1;
+        for (int k = 0; k < 3; k++) {
+            rhi_indexed_indirect *c = &cmd[m->gd_off + p->gd_piece * 3 + k];
+            c->index_count = gd_mesh(p, k, shadow)->index_count; c->instance_count = 0; c->first_index = 0; c->vertex_offset = 0;
+            c->first_instance = (uint32_t)((slot * 3 + k) * m->gd_cap);
+        }
+    }
+    rhi_buffer_update(g_gd_args, (size_t)slot * g_gd_cap * GD_CMD, (size_t)g_gd_ncmd * GD_CMD, cmd);
+    rhi_buffer_bind_storage(g_gd_args, 2);
+    g3d_shader_use(gd_cull);
+    g3d_shader_set_int(gd_cull, "uMode", shadow);
+    if (planes) rhi_uniform_vec4_array(gd_cull->rhi, "uPlanes", 6, planes);
+    g3d_shader_set_vec3(gd_cull, "uCam", cp);
+    if (light) g3d_shader_set_mat4(gd_cull, "uLight", *light);
+    g3d_shader_set_float(gd_cull, "uLsxy", lsxy);
+    rhi_compute_batch(1);
+    for (int i = 1; i < MAX_GROUPS; i++) {
+        Group *m = &g_inst.g[i];
+        if (!m->gd_np) continue;
+        float dist[4];
+        if (shadow) {
+            float gl = (m->lod_dist > 0.0f && m->lod_dist < shlod) ? m->lod_dist : shlod;
+            dist[0] = gl; dist[1] = gl * 2.5f; dist[2] = m->gd_lod ? 1.0f : 0.0f; dist[3] = m->gd_shlod ? 1.0f : 0.0f;
+        } else {
+            float gld = m->lod_dist > 0.0f ? m->lod_dist : g_lod_dist;
+            float lod = (gld > 0.0f && m->gd_lod) ? gld : 0.0f;
+            dist[0] = lod; dist[1] = lod * 0.1f > 2.0f ? lod * 0.1f : 2.0f;
+            dist[2] = m->max_dist; dist[3] = m->max_dist * 0.08f > 2.0f ? m->max_dist * 0.08f : 2.0f;
+        }
+        rhi_buffer_bind_storage(m->gd_mats, 0); rhi_buffer_bind_storage(m->gd_refs, 1);
+        g3d_shader_set_int(gd_cull, "uCount", m->count);
+        g3d_shader_set_int(gd_cull, "uFirst", slot * g_gd_cap + m->gd_off);
+        rhi_uniform_vec4(gd_cull->rhi, "uSphere", m->gd_c[0], m->gd_c[1], m->gd_c[2], m->gd_r);
+        rhi_uniform_vec4(gd_cull->rhi, "uDist", dist[0], dist[1], dist[2], dist[3]);
+        g3d_shader_dispatch(gd_cull, (m->count + 63) / 64, 1, 1);
+    }
+    rhi_compute_batch(0);
+    if (fixes) {
+        g3d_shader_use(gd_fix);
+        rhi_compute_batch(1);
+        for (int i = 1; i < MAX_GROUPS; i++) {
+            Group *m = &g_inst.g[i];
+            if (m->gd_np < 2) continue;
+            g3d_shader_set_int(gd_fix, "uFirst", slot * g_gd_cap + m->gd_off);
+            g3d_shader_set_int(gd_fix, "uN", m->gd_np * 3);
+            g3d_shader_dispatch(gd_fix, (m->gd_np * 3 + 63) / 64, 1, 1);
+        }
+        rhi_compute_batch(0);
+    }
+}
+static size_t gd_cmd_off(Group *p, int slot, int k) { Group *m = &g_inst.g[p->gd_master]; return ((size_t)slot * g_gd_cap + (size_t)m->gd_off + (size_t)p->gd_piece * 3 + (size_t)k) * GD_CMD; }
+static void gd_free(Group *gr) {
+    int me = gd_idx(gr);
+    for (int i = 1; i < MAX_GROUPS; i++) if (g_inst.g[i].gd_geo_src == me) gd_free_geo(&g_inst.g[i]);   /* pieces drawing from these lists */
+    gd_free_geo(gr);
+    rhi_buffer_destroy(gr->gd_mats); rhi_buffer_destroy(gr->gd_refs);
+    gr->gd_mats = gr->gd_refs = NULL; gr->gd_cap = gr->gd_np = 0; gr->gd_master = 0;
 }
 
 /* Upload all instance matrices to all_vbo if they changed. */
@@ -545,6 +859,7 @@ int g3d_instances_add(int group, float x, float y, float z,
         gr->mats[gr->count * 16 + k] = m.m[k];
     gr->count++;
     gr->dirty = 1;
+    gr->gd_dirty = 1;
     gr->grid_dirty = 1;
     return gr->count - 1;
 }
@@ -563,6 +878,7 @@ void g3d_instances_set(int group, int index, float x, float y, float z,
     for (int k = 0; k < 16; k++)
         gr->mats[index * 16 + k] = m.m[k];
     gr->dirty = 1;
+    gr->gd_dirty = 1;
     /* The culling grid stores which cell each copy falls in: if it moves and the grid is not rebuilt, the copy keeps
        being culled with the box of its old cell (something that changes place disappears when it leaves it). */
     gr->grid_dirty = 1;
@@ -719,9 +1035,28 @@ void g3d_instances_render_depth(Mat4 light_space) {
     if (esc0 <= 0.0f) esc0 = lsxy;
     int c = fabsf(lsxy - esc0) <= esc0 * 0.01f ? 0 : 1;
 
+    int gd = gd_on();
+    if (gd) {   /* static groups: culled and LOD-picked on the GPU, indirect draws */
+        gd_assign();
+        gd_cull_all(1 + c, 1, NULL, cp, &light_space, lsxy, shlod);
+        g3d_shader_use(gd_depth);
+        g3d_shader_set_mat4(gd_depth, "uLightSpace", light_space);
+        g3d_shader_set_float(gd_depth, "uTime", now);
+        for (int i = 1; i < MAX_GROUPS; i++) {
+            Group *p = &g_inst.g[i];
+            if (!p->gd_master) continue;
+            Group *m = &g_inst.g[p->gd_master];
+            g3d_shader_set_float(gd_depth, "uWind", p->wind);
+            rhi_buffer_bind_storage(m->gd_mats, 0);
+            int nk = m->gd_shlod ? 3 : m->gd_lod ? 2 : 1;
+            for (int k = 0; k < nk; k++) rhi_draw_indexed_indirect(gd_geom(p, m, k, 1), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 1 + c, k));
+        }
+    }
+
     for (int i = 0; i < MAX_GROUPS; i++) {
         Group *gr = &g_inst.g[i];
         if (!gr->active || gr->count == 0) continue;
+        if (gd && gr->gd_master) continue;
         if (!gr->skinned) {
             if (gr->sh_cap < gr->count) {
                 /* as when adding: sh_cap only rises if the three grow; otherwise this group casts no shadow this
@@ -899,15 +1234,16 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     int shadows = g3d_renderer_shadows_on();
     if (shadows) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
     Mat4 lspace = g3d_renderer_light_space();
-    G3DShaderProgram *shaders2[2] = { g_inst.shader, g_inst.skin_shader };
-    for (int s = 0; s < 2; s++) {
+    int gd = gd_on();
+    G3DShaderProgram *shaders2[3] = { g_inst.shader, g_inst.skin_shader, gd_shader };
+    for (int s = 0; s < (gd ? 3 : 2); s++) {
         G3DShaderProgram *sp = shaders2[s];
         g3d_shader_use(sp);
         g3d_shader_set_mat4(sp, "uView", view);
         g3d_shader_set_mat4(sp, "uProjection", proj);
         g3d_shader_set_float(sp, "uTime", now);
         {   extern float g3d_weather_get_snow(void);
-            g3d_shader_set_float(sp, "uSnow", s == 0 ? g3d_weather_get_snow() : 0.0f); }
+            g3d_shader_set_float(sp, "uSnow", s != 1 ? g3d_weather_get_snow() : 0.0f); }
         g3d_shader_set_vec3(sp, "uLightDir", ldir);
         g3d_shader_set_vec3(sp, "uLightColor", lcol);
         /* The ambient comes from the SKY, not from a fixed value. It was pinned at
@@ -935,9 +1271,35 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     rhi_set_cull(RHI_CULL_NONE);
     glActiveTexture(GL_TEXTURE0);
 
+    if (gd) {   /* static groups: culled and LOD-picked on the GPU, indirect draws */
+        gd_assign();
+        float planes[24];
+        for (int p = 0; p < 6; p++) for (int k = 0; k < 4; k++) planes[p * 4 + k] = camera->frustum_planes[p][k];
+        gd_cull_all(0, 0, planes, cp, NULL, 0.0f, 0.0f);
+        G3DShaderProgram *sp = gd_shader;
+        g3d_shader_use(sp);
+        for (int i = 1; i < MAX_GROUPS; i++) {
+            Group *p = &g_inst.g[i];
+            if (!p->gd_master) continue;
+            Group *m = &g_inst.g[p->gd_master];
+            g3d_shader_set_int(sp, "uAlphaCut", p->alpha_cut);
+            if (p->tex) { rhi_texture_bind_gl(p->tex, 0); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
+            else g3d_shader_set_int(sp, "uHasTex", 0);
+            rhi_buffer_bind_storage(m->gd_mats, 0);
+            g3d_shader_set_float(sp, "uWind", p->wind);
+            rhi_draw_indexed_indirect(gd_geom(p, m, 0, 0), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 0, 0));
+            if (m->gd_lod) {   /* far ones: no sway, as on the CPU path */
+                g3d_shader_set_float(sp, "uWind", 0.0f);
+                rhi_draw_indexed_indirect(gd_geom(p, m, 1, 0), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 0, 1));
+            }
+            g3d_renderer_add_stats(m->gd_lod ? 2 : 1, 0);
+        }
+    }
+
     for (int i = 0; i < MAX_GROUPS; i++) {
         Group *gr = &g_inst.g[i];
         if (!gr->active || gr->count == 0) continue;
+        if (gd && gr->gd_master) continue;
 
         /* CPU cull: keep instances within distance and in the frustum */
         float md2 = gr->max_dist * gr->max_dist;
@@ -1072,6 +1434,7 @@ void g3d_instances_shutdown(void) {
         gr->active = 0;
     }
     if (g_inst.shader) g3d_shader_free(g_inst.shader);
+    rhi_buffer_destroy(g_gd_args); g_gd_args = NULL; g_gd_cap = g_gd_ncmd = 0;
 #endif
     g_inst.shader = NULL;
     g_inst.initialized = 0;

@@ -100,6 +100,7 @@ static void vk_ps5_crash_install(void) {
 #define DP_SETS  4096u
 #define DP_SAMP  16384u
 #define DP_IMG   512u
+#define DP_BUF   2048u   /* storage buffers (GPU-driven culling) */
 #define DP_AS    4096u
 #define DP_MAX   32
 #define STAGE_RING (16u << 20)   /* staging buffer per frame to upload vertices and textures (before, a new one per upload) */
@@ -151,6 +152,7 @@ struct rhi_program {
     uint32_t in_mask;   /* vertex shader input locations (read from the SPIR-V) */
     struct { char name[32]; int loc; } attr[16]; int nattr;   /* name -> location of those inputs (SPIR-V OpName) */
     struct { int binding, unit; char type[24]; } img[8]; int nimg;   /* storage images: set 1 binding <- GL image unit */
+    struct { int binding, unit; } sb[8]; int nsb;                      /* storage buffers: set 1 binding <- SSBO unit (rhi_buffer_bind_storage) */
     VkPipeline cpipe;                                                 /* compute pipeline (created on the first dispatch) */
     int as_b1;                                                        /* binding+1 of the TLAS in set 1 (accelerationStructureEXT); 0 = not used */
     int tess; int compute; int none;   /* none: no SPIR-V (only in G3D_DUMP_SHADERS dump mode: lets the engine start to dump all shaders) */
@@ -164,14 +166,16 @@ static struct {
     int host;   /* the device belongs to the host (rhi_vk_init_host): no swapchain, the screen is an image of our own */
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qfam; VkSurfaceKHR surf;
     VkPhysicalDeviceMemoryProperties mp; VkPhysicalDeviceProperties props;
-    int has_wire, has_tess;
+    int has_wire, has_tess, has_ifi;   /* has_ifi: drawIndirectFirstInstance (GPU-culled instance lists packed in one buffer) */
     struct { rhi_texture *t; uint32_t level; int layered; } bimg[8];   /* rhi_texture_bind_image */
+    rhi_buffer *bsb[16];                                              /* rhi_buffer_bind_storage */
+    int cbatch;                                                       /* rhi_compute_batch: dispatches without their own barriers */
     /* last state recorded in the open pass: what does not change between draws is not recorded again */
     struct { int ok; VkPipeline pipe; VkViewport vp; VkRect2D sc; float bu, bf; VkPipelineLayout pl; VkDescriptorSet s1; const rhi_program *s1p; rhi_texture *s1t[48]; int s1n; } lst;
     VkSwapchainKHR sc; int sc_dirty; int vsync; VkFormat scfmt; uint32_t scn, scw, sch; VkImage scimg[8]; VkImageView scview[8]; VkSemaphore scdone[8];
     VkImageLayout sclayout[8]; uint32_t scidx;
     VkCommandPool pool; VkCommandPool pool1;
-    struct vk_frame { VkCommandBuffer cb; VkFence fence; VkSemaphore avail; VkDescriptorPool dpool[DP_MAX]; int ndp, cdp; uint32_t dp_sets, dp_samp, dp_img, dp_as; VkBuffer ubo[UBO_CH]; VkDeviceMemory umem[UBO_CH]; uint8_t *umap[UBO_CH]; int nuc, cuc; uint32_t uhead; int open; int avail_used;
+    struct vk_frame { VkCommandBuffer cb; VkFence fence; VkSemaphore avail; VkDescriptorPool dpool[DP_MAX]; int ndp, cdp; uint32_t dp_sets, dp_samp, dp_img, dp_as, dp_buf; VkBuffer ubo[UBO_CH]; VkDeviceMemory umem[UBO_CH]; uint8_t *umap[UBO_CH]; int nuc, cuc; uint32_t uhead; int open; int avail_used;
              VkBuffer sbuf; VkDeviceMemory smem; uint8_t *smap; VkDeviceSize shead; } fr[FRAMES];
     int cur; uint64_t frame_no;
     VkDescriptorPool lpool;
@@ -328,27 +332,27 @@ static void pq_open(void) {
     vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start");
 }
 static void gpu_ts_close(void) { pq_mark("end of the frame (after the last pass)"); if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
-static int dp_ntypes = 2;   /* 3 with ray tracing (set by init_rest: RT is declared further below) */
+static int dp_ntypes = 3;   /* 4 with ray tracing (set by init_rest: RT is declared further below) */
 static VkDescriptorPool dp_create(void) {
-    VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, DP_SAMP }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, DP_IMG }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, DP_AS } };
+    VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, DP_SAMP }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, DP_IMG }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, DP_BUF }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, DP_AS } };
     VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, DP_SETS, (uint32_t)dp_ntypes, ps };
     VkDescriptorPool dp = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(V.dev, &pi, NULL, &dp) != VK_SUCCESS) return VK_NULL_HANDLE;
     return dp;
 }
 /* A set from the current frame's pool with room for nsamp textures, nimg images and nas RT structures */
-static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint32_t nas, VkDescriptorSet *out) {
+static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint32_t nas, uint32_t nbuf, VkDescriptorSet *out) {
     struct vk_frame *F = &V.fr[V.cur];
     for (int tries = 0; tries < DP_MAX + 1; tries++) {
-        int fits = F->dp_sets + 1 <= DP_SETS && F->dp_samp + nsamp <= DP_SAMP && F->dp_img + nimg <= DP_IMG && F->dp_as + nas <= DP_AS;
+        int fits = F->dp_sets + 1 <= DP_SETS && F->dp_samp + nsamp <= DP_SAMP && F->dp_img + nimg <= DP_IMG && F->dp_as + nas <= DP_AS && F->dp_buf + nbuf <= DP_BUF;
         if (fits && F->cdp < F->ndp) {
             VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, F->dpool[F->cdp], 1, &l };
             VkResult r = vkAllocateDescriptorSets(V.dev, &ai, out);
-            if (r == VK_SUCCESS) { F->dp_sets++; F->dp_samp += nsamp; F->dp_img += nimg; F->dp_as += nas; return 1; }
+            if (r == VK_SUCCESS) { F->dp_sets++; F->dp_samp += nsamp; F->dp_img += nimg; F->dp_as += nas; F->dp_buf += nbuf; return 1; }
             if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) { rhi_log(1, "VK: vkAllocateDescriptorSets -> %d\n", (int)r); return 0; }
         }
         /* full: on to the next pool in the chain, creating it if needed */
-        F->cdp++; F->dp_sets = F->dp_samp = F->dp_img = F->dp_as = 0;
+        F->cdp++; F->dp_sets = F->dp_samp = F->dp_img = F->dp_as = F->dp_buf = 0;
         if (F->cdp >= F->ndp) {
             if (F->ndp >= DP_MAX) { F->cdp = F->ndp; break; }
             VkDescriptorPool dp = dp_create();
@@ -398,7 +402,7 @@ static void open_cb(void) {
     { double t0 = dbg_now(); VKC(vkWaitForFences(V.dev, 1, &V.fr[V.cur].fence, VK_TRUE, UINT64_MAX)); dbg_ms_wait += dbg_now() - t0; } VKC(vkResetFences(V.dev, 1, &V.fr[V.cur].fence));
     run_deferred(0);
     for (int i = 0; i < V.fr[V.cur].ndp; i++) VKC(vkResetDescriptorPool(V.dev, V.fr[V.cur].dpool[i], 0));
-    V.fr[V.cur].cdp = 0; V.fr[V.cur].dp_sets = V.fr[V.cur].dp_samp = V.fr[V.cur].dp_img = V.fr[V.cur].dp_as = 0;
+    V.fr[V.cur].cdp = 0; V.fr[V.cur].dp_sets = V.fr[V.cur].dp_samp = V.fr[V.cur].dp_img = V.fr[V.cur].dp_as = V.fr[V.cur].dp_buf = 0;
     if (V.fr[V.cur].cuc > 0 && getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: the frame used %d uniform blocks\n", V.fr[V.cur].cuc + 1);
     V.fr[V.cur].uhead = 0; V.fr[V.cur].cuc = 0; V.fr[V.cur].shead = 0;
     VKC(vkResetCommandBuffer(V.fr[V.cur].cb, 0));
@@ -426,7 +430,8 @@ static void tex_transition_cb(VkCommandBuffer cb, rhi_texture *t, VkImageLayout 
 /* ============================ Buffers ============================ */
 static VkBufferUsageFlags buf_use(rhi_buffer_kind k) {
     switch (k) { case RHI_BUFFER_VERTEX: return VK_BUFFER_USAGE_VERTEX_BUFFER_BIT; case RHI_BUFFER_INDEX: return VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        case RHI_BUFFER_UNIFORM: return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; default: return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; }
+        case RHI_BUFFER_UNIFORM: return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        default: return VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT; }
 }
 /* STATIC vertices and indices go to GPU memory: on a dedicated card, reading them from system memory over PCIe
    every frame cost more than everything else (Karts: ~55 fps on Vulkan against ~95 on GL). They are uploaded with a copy recorded in
@@ -454,13 +459,13 @@ static void buf_stage(rhi_buffer *b, size_t off, size_t size, const void *data) 
     VkMemoryBarrier m0 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &m0, 0, NULL, 0, NULL);
     VkBufferCopy r = { so, off, size }; vkCmdCopyBuffer(cb, sb, b->buf, 1, &r);
-    VkMemoryBarrier m1 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT };
+    VkMemoryBarrier m1 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &m1, 0, NULL, 0, NULL);
     if (sm) defer_destroy(D_BUFFER, (uint64_t)sb, (uint64_t)sm);
 }
 static rhi_buffer *vk_buffer_create(rhi_buffer_kind kind, rhi_usage usage, size_t size, const void *data) {
     rhi_buffer *b = calloc(1, sizeof(*b)); b->kind = kind; b->size = size; b->cap = size; b->id = g_ids_misc++; b->stream = (usage == RHI_USAGE_STREAM); b->stamp = V.frame_no;
-    b->dev = (usage == RHI_USAGE_STATIC && (kind == RHI_BUFFER_VERTEX || kind == RHI_BUFFER_INDEX) && !getenv("G3D_VK_HOSTBUF"));
+    b->dev = (usage == RHI_USAGE_STATIC && (kind == RHI_BUFFER_VERTEX || kind == RHI_BUFFER_INDEX) && !getenv("G3D_VK_HOSTBUF")) || kind == RHI_BUFFER_STORAGE;   /* storage: written by the GPU, updates recorded in order */
     if (b->dev) { mk_buffer_dev(size, buf_use(kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b->buf, &b->mem); buf_stage(b, 0, size, data); return b; }
     mk_buffer(size, buf_use(kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b->buf, &b->mem, &b->map);
     if (data && size) memcpy(b->map, data, size);
@@ -954,6 +959,8 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
                 snprintf(u->name, sizeof(u->name), "%s", nm); u->type = ty[0] == 'i' ? 1 : ty[0] == 'u' ? 2 : 0; u->count = c; u->offset = a; u->stride = b;
             } else if (line[0] == 'i' && sscanf(line, "i %63s %31s %d %d", nm, ty, &a, &b) == 4) {
                 if (p->nimg < 8) { p->img[p->nimg].binding = a; p->img[p->nimg].unit = b; snprintf(p->img[p->nimg].type, sizeof(p->img[0].type), "%s", ty); p->nimg++; }
+            } else if (line[0] == 'b' && sscanf(line, "b %63s %d %d", nm, &a, &b) == 3) {
+                if (p->nsb < 8) { p->sb[p->nsb].binding = a; p->sb[p->nsb].unit = b; p->nsb++; }
             } else if (line[0] == 'a' && sscanf(line, "a %63s %d", nm, &a) == 2) {
                 p->as_b1 = a + 1;
             } else if (sscanf(line, "s %63s %31s %d %d", nm, ty, &c, &a) == 4) {
@@ -976,13 +983,17 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     VkDescriptorSetLayoutBinding b0 = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL, NULL };
     VkDescriptorSetLayoutCreateInfo l0 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 1, &b0 };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l0, NULL, &p->dsl0));
-    VkDescriptorSetLayoutBinding sb[MAX_SAMP + 16]; int ns = 0;
+    VkDescriptorSetLayoutBinding sb[MAX_SAMP + 24]; int ns = 0;
     for (int i = 0; i < p->ns && ns < MAX_SAMP; i++) {
         sb[ns].binding = (uint32_t)p->s[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sb[ns].descriptorCount = p->s[i].count ? (uint32_t)p->s[i].count : 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
     }
     for (int i = 0; i < p->nimg; i++) {
         sb[ns].binding = (uint32_t)p->img[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
+    }
+    for (int i = 0; i < p->nsb; i++) {
+        sb[ns].binding = (uint32_t)p->sb[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
     }
     if (p->as_b1 && !rhi_vk_rt_supported()) { snprintf(err, errn, "RHI-VK: the program uses ray tracing, which is not available"); return NULL; }
@@ -1057,7 +1068,8 @@ static void vk_uniform_i(rhi_program *p, const char *name, int v) {
 static void vk_dispatch(rhi_program *p, int x, int y, int z);
 static void vk_image_barrier(void) {
     open_cb(); end_pass();
-    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+    /* also what compute wrote into buffers: indirect arguments and per-instance vertices of GPU-culled draws */
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
     vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 
@@ -1168,6 +1180,18 @@ static VkBuffer vk_default_attr_buffer(void) {
     return b;
 }
 static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t first, uint32_t count, uint32_t inst);
+/* storage buffers of the program (rhi_buffer_bind_storage), written into set 1 */
+static int ssbo_writes(rhi_program *p, VkDescriptorSet s1, VkDescriptorBufferInfo *bi, VkWriteDescriptorSet *wr) {
+    int nw = 0;
+    for (int i = 0; i < p->nsb; i++) {
+        int u = p->sb[i].unit; rhi_buffer *b = (u >= 0 && u < 16) ? V.bsb[u] : NULL;
+        if (!b) { rhi_log(1, "VK: no storage buffer on unit %d\n", u); return -1; }
+        bi[i] = (VkDescriptorBufferInfo){ b->buf, 0, VK_WHOLE_SIZE };
+        wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, s1, (uint32_t)p->sb[i].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[i], NULL };
+    }
+    return nw;
+}
+static rhi_buffer *g_ind; static size_t g_ind_off;   /* vk_draw_indexed_indirect: the arguments of the next do_draw_ */
 static void do_draw(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t first, uint32_t count, uint32_t inst) { double t0 = dbg_now(); do_draw_(g, topo, indexed, first, count, inst); dbg_ms_draw += dbg_now() - t0; }
 static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t first, uint32_t count, uint32_t inst) {
     if (!V.prog || V.prog->compute || V.prog->none) return;
@@ -1208,12 +1232,12 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     /* same textures and same program as the previous draw: the same set (already bound) */
     rhi_texture *sig[48]; int nsig = 0;
     for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue; for (int k = 0; k < n && k < 8 && nsig < 48; k++) sig[nsig++] = tx[b][k]; }
-    int same_s1 = (p->ns || p->as_b1) && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
+    int same_s1 = (p->ns || p->as_b1) && !p->nsb && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
     if (same_s1) s1 = V.lst.s1;
-    else if (p->ns || p->as_b1) {
+    else if (p->ns || p->as_b1 || p->nsb) {
         uint32_t nsamp = 0; for (int i = 0; i < p->ns; i++) nsamp += p->s[i].count ? (uint32_t)p->s[i].count : 1u;
-        if (!dp_alloc(p->dsl1, nsamp, 0, p->as_b1 ? 1u : 0u, &s1)) return;
-        VkDescriptorImageInfo ii[128]; VkWriteDescriptorSet wr[MAX_SAMP + 2]; int ni = 0, nw = 0;
+        if (!dp_alloc(p->dsl1, nsamp, 0, p->as_b1 ? 1u : 0u, (uint32_t)p->nsb, &s1)) return;
+        VkDescriptorImageInfo ii[128]; VkWriteDescriptorSet wr[MAX_SAMP + 10]; int ni = 0, nw = 0;
         for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
             int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
             int first_i = ni;
@@ -1226,6 +1250,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         VkAccelerationStructureKHR tl = rt_current_tlas();
         VkWriteDescriptorSetAccelerationStructureKHR wa = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &tl };
         if (p->as_b1 && tl && nw < MAX_SAMP + 2) wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &wa, s1, (uint32_t)(p->as_b1 - 1), 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, NULL, NULL, NULL };
+        VkDescriptorBufferInfo bi[8]; { int k = ssbo_writes(p, s1, bi, wr + nw); if (k < 0) return; nw += k; }
         vkUpdateDescriptorSets(V.dev, (uint32_t)nw, wr, 0, NULL);
     }
     { VkDescriptorSet s0 = prog_set0(p, V.cur, V.fr[V.cur].cuc); if (!s0) return;
@@ -1246,8 +1271,22 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         if (nb) vkCmdBindVertexBuffers(cb, 0, (uint32_t)nb, vbs, offs);
         if (indexed && g->ib) vkCmdBindIndexBuffer(cb, g->ib->buf, 0, g->itype == RHI_INDEX_U16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     }
-    if (indexed) vkCmdDrawIndexed(cb, count, inst, first, 0, 0); else vkCmdDraw(cb, count, inst, first, 0);
+    if (g_ind) vkCmdDrawIndexedIndirect(cb, g_ind->buf, (VkDeviceSize)g_ind_off, 1, (uint32_t)sizeof(rhi_indexed_indirect));
+    else if (indexed) vkCmdDrawIndexed(cb, count, inst, first, 0, 0); else vkCmdDraw(cb, count, inst, first, 0);
 }
+static void vk_draw_indexed_indirect(rhi_geometry *g, rhi_topology t, rhi_buffer *args, size_t off) {
+    g_ind = args; g_ind_off = off; do_draw(g, t, 1, 0, 0, 0); g_ind = NULL;
+}
+static void vk_buffer_bind_storage(rhi_buffer *b, int unit) { if (unit >= 0 && unit < 16) V.bsb[unit] = b; }
+static void vk_compute_batch(int on) {
+    open_cb(); end_pass();
+    if (on) {   /* what earlier work reads or writes may be overwritten by the batch */
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        V.cbatch = 1;
+    } else { V.cbatch = 0; vk_image_barrier(); }
+}
+static int vk_gpu_driven(void) { return rhi_vk_has_compute() && V.has_ifi && !getenv("G3D_NO_GPU_DRIVEN"); }
 static void vk_draw_indexed(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first) { do_draw(g, t, 1, first, n, 1); }
 /* Compute: outside a pass; images in GENERAL, samplers as in draws, the uniform block to the ring; after each dispatch
    a barrier (the next dispatch or draw reads what was written: the water FFT chains passes over the same images) */
@@ -1281,10 +1320,14 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
         uint32_t sz = (uint32_t)(p->block > 0 ? p->block : 16), al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (al < 16) al = 16;
         doff = ubo_push(p->blk, sz, al);
     }
+    if (p->nsb && !V.cbatch) {   /* earlier draws and dispatches (this frame or the previous one, still running) may read what this one writes */
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
     VkDescriptorSet s1 = VK_NULL_HANDLE;
-    if (p->ns || p->nimg || p->as_b1) {
+    if (p->ns || p->nimg || p->as_b1 || p->nsb) {
         uint32_t nsamp = 0; for (int i = 0; i < p->ns; i++) nsamp += p->s[i].count ? (uint32_t)p->s[i].count : 1u;
-        if (!dp_alloc(p->dsl1, nsamp, (uint32_t)p->nimg, p->as_b1 ? 1u : 0u, &s1)) return;
+        if (!dp_alloc(p->dsl1, nsamp, (uint32_t)p->nimg, p->as_b1 ? 1u : 0u, (uint32_t)p->nsb, &s1)) return;
         VkDescriptorImageInfo ii[144]; VkWriteDescriptorSet wr[MAX_SAMP + 10]; int ni = 0, nw = 0;
         for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
             int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
@@ -1299,6 +1342,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
         VkAccelerationStructureKHR tl = rt_current_tlas();
         VkWriteDescriptorSetAccelerationStructureKHR wa = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &tl };
         if (p->as_b1 && tl) wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &wa, s1, (uint32_t)(p->as_b1 - 1), 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, NULL, NULL, NULL };
+        VkDescriptorBufferInfo bi[8]; { int k = ssbo_writes(p, s1, bi, wr + nw); if (k < 0) return; nw += k; }
         vkUpdateDescriptorSets(V.dev, (uint32_t)nw, wr, 0, NULL);
     }
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->cpipe);
@@ -1307,7 +1351,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     if (s1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 1, 1, &s1, 0, NULL);
     if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
     vkCmdDispatch(cb, (uint32_t)x, (uint32_t)y, (uint32_t)z); pq_mark("compute");
-    vk_image_barrier();
+    if (!V.cbatch) vk_image_barrier();
 }
 static void vk_draw_indexed_instanced(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first, uint32_t inst) { do_draw(g, t, 1, first, n, inst); }
 static void vk_draw(rhi_geometry *g, rhi_topology t, uint32_t first, uint32_t n) { do_draw(g, t, 0, first, n, 1); }
@@ -1536,11 +1580,12 @@ int rhi_vk_init(void *sdl_window) {
     uint32_t nq = 0; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, NULL); VkQueueFamilyProperties qf[16]; if (nq > 16) nq = 16; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, qf);
     { int qok = 0; for (uint32_t i = 0; i < nq; i++) { VkBool32 ok = 0; vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, i, V.surf, &ok); if (ok && (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { V.qfam = i; qok = 1; break; } }
       if (!qok) return init_fail("the GPU cannot present to this window"); }
-    VkPhysicalDeviceFeatures pf; vkGetPhysicalDeviceFeatures(V.pd, &pf); V.has_wire = pf.fillModeNonSolid; V.has_tess = pf.tessellationShader;
+    VkPhysicalDeviceFeatures pf; vkGetPhysicalDeviceFeatures(V.pd, &pf); V.has_wire = pf.fillModeNonSolid; V.has_tess = pf.tessellationShader; V.has_ifi = pf.drawIndirectFirstInstance;
     float prio = 1.0f; VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, V.qfam, 1, &prio };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES }; f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
     f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = pf.samplerAnisotropy; f2.features.textureCompressionBC = pf.textureCompressionBC;
+    f2.features.drawIndirectFirstInstance = pf.drawIndirectFirstInstance;
     const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
     { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* ray tracing (g_rhi_vk_rt.c) and upscalers, if available */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
@@ -1567,7 +1612,7 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
         VkCommandBufferAllocateInfo ca = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, V.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VKC(vkAllocateCommandBuffers(V.dev, &ca, &V.fr[f].cb));
         VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT }; VKC(vkCreateFence(V.dev, &fi, NULL, &V.fr[f].fence));
         VkSemaphoreCreateInfo sm = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; VKC(vkCreateSemaphore(V.dev, &sm, NULL, &V.fr[f].avail));
-        dp_ntypes = RT.on ? 3 : 2; V.fr[f].dpool[0] = dp_create(); V.fr[f].ndp = V.fr[f].dpool[0] ? 1 : 0; V.fr[f].cdp = 0;
+        dp_ntypes = RT.on ? 4 : 3; V.fr[f].dpool[0] = dp_create(); V.fr[f].ndp = V.fr[f].dpool[0] ? 1 : 0; V.fr[f].cdp = 0;
         mk_buffer(UBO_RING, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &V.fr[f].ubo[0], &V.fr[f].umem[0], (void **)&V.fr[f].umap[0]); V.fr[f].nuc = 1; V.fr[f].cuc = 0;
         mk_buffer(STAGE_RING, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &V.fr[f].sbuf, &V.fr[f].smem, (void **)&V.fr[f].smap);
     }
@@ -1610,6 +1655,7 @@ int rhi_vk_host_device_request(void *instance, void *physical, void *get_instanc
     H.f13.dynamicRendering = VK_TRUE; H.f13.synchronization2 = VK_TRUE; H.f13.pNext = (void *)di->pNext;
     memset(&H.f2, 0, sizeof(H.f2)); H.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; H.f2.pNext = &H.f13;
     H.f2.features.fillModeNonSolid = q2.features.fillModeNonSolid; H.f2.features.tessellationShader = q2.features.tessellationShader;
+    H.f2.features.drawIndirectFirstInstance = q2.features.drawIndirectFirstInstance;
     H.f2.features.textureCompressionBC = q2.features.textureCompressionBC;
     int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* the host's (swapchain) */
     { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); n = upscaler_device_ext(H.ext, n, &nx, RT.on); H.f13.pNext = nx; }   /* ray tracing and upscalers, if available */
@@ -1635,7 +1681,7 @@ int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, 
     memset(&V, 0, sizeof(V)); V.host = 1;
     V.inst = (VkInstance)instance; V.pd = (VkPhysicalDevice)physical; V.dev = (VkDevice)device; V.q = (VkQueue)queue; V.qfam = queue_family;
     volkInitializeCustom((PFN_vkGetInstanceProcAddr)get_instance_proc_addr); volkLoadInstance(V.inst); volkLoadDevice(V.dev);
-    V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader;
+    V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader; V.has_ifi = H.f2.features.drawIndirectFirstInstance;
     return init_rest((uint32_t)w, (uint32_t)h);
 }
 /* The host changed resolution: the 3D screen is rebuilt on the next frame */
@@ -1870,5 +1916,6 @@ const rhi_backend_ops rhi_vk_ops = {
     vk_program_create, vk_program_destroy, vk_program_use, vk_program_uniform_location,
     vk_uniform_mat4, vk_uniform_mat3, vk_uniform_f, vk_uniform_i, vk_dispatch, vk_image_barrier, vk_uniform_v4, vk_uniform_u4,
     vk_capture, vk_set_state, vk_read_viewport, vk_texture_id, vk_target_fbo, vk_bind_fbo, vk_current_fbo, vk_bind_tex_id, vk_buffer_id, vk_geometry_vao, vk_target_color, vk_target_depth, vk_read_state, vk_texture_set_sampler, vk_program_attrib_location,
+    vk_buffer_bind_storage, vk_draw_indexed_indirect, vk_image_barrier, vk_gpu_driven, vk_compute_batch,
 };
 

@@ -185,6 +185,12 @@ typedef struct {
     void (*read_state)(rhi_state *out);      /* reads the real API state (GL only; does nothing in Vulkan) */
     void (*texture_set_sampler)(rhi_texture *t, const rhi_sampler_desc *sd);
     int (*program_attrib_location)(rhi_program *p, const char *name);   /* vertex shader input by name; -1 = not present */
+    /* GPU-driven drawing (NULL in backends without it: rhi_gpu_driven() says 0) */
+    void (*buffer_bind_storage)(rhi_buffer *b, int unit);
+    void (*draw_indexed_indirect)(rhi_geometry *g, rhi_topology topo, rhi_buffer *args, size_t offset);
+    void (*buffer_barrier)(void);
+    int (*gpu_driven)(void);
+    void (*compute_batch)(int on);
 } rhi_backend_ops;
 
 /* Picks the backend (GL by default). Must be called before creating resources. 0 = ok, -1 = not available. */
@@ -286,6 +292,22 @@ void rhi_dispatch(rhi_program *p, int gx, int gy, int gz);   /* compute: the pro
    Formats: RGBA8, RGBA16F or D32F. In Vulkan a vkCmdCopyImage between passes. */
 rhi_texture *rhi_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h);
 void rhi_image_barrier(void);                                /* compute image writes visible to later reads */
+/* ---- GPU-driven drawing ----
+   A RHI_BUFFER_STORAGE buffer is read/written from shaders as an SSBO (GLSL: layout(std430, binding = UNIT) buffer Name { ... };,
+   bound with rhi_buffer_bind_storage(b, UNIT)) and can also be the per-instance vertex buffer of a geometry and the argument
+   buffer of an indirect draw: a compute pass culls instances and writes both, the CPU never touches them.
+   Storage buffers live in GPU memory; rhi_buffer_update on them is recorded in order with the rest of the frame (resetting
+   counters before each culling pass is fine). */
+typedef struct { uint32_t index_count, instance_count, first_index; int32_t vertex_offset; uint32_t first_instance; } rhi_indexed_indirect;   /* 20 bytes, as GL and Vulkan read it */
+int  rhi_gpu_driven(void);                                    /* 1 = storage buffers + compute + indirect draws available */
+void rhi_buffer_bind_storage(rhi_buffer *b, int unit);       /* NULL = unbinds */
+/* One indexed draw whose rhi_indexed_indirect lives in `args` at `offset` (multiple of 4) */
+void rhi_draw_indexed_indirect(rhi_geometry *g, rhi_topology topo, rhi_buffer *args, size_t offset);
+/* storage buffer writes (compute) visible to what comes after: vertex fetch, indirect arguments, other dispatches */
+void rhi_buffer_barrier(void);
+/* Dispatches between rhi_compute_batch(1) and rhi_compute_batch(0) write disjoint data: no barrier between them, one at the
+   end (writes visible to draws, indirect arguments and later dispatches). Each dispatch otherwise waits for all earlier work. */
+void rhi_compute_batch(int on);
 /* counters of the uniform location cache (for the renderer PERF) */
 extern unsigned int rhi_uloc_gl_calls, rhi_uloc_full;
 
