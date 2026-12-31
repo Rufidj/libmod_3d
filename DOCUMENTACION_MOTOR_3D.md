@@ -435,6 +435,11 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Distancia máxima que recorre la niebla (por omisión 120 m). |
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sol F, luces F, ambiente F)→I | Multiplicadores de cuánto aporta cada fuente a la niebla (por omisión 1, 1, 1). |
 | `G3D_SET_VOLUMETRIC_FOG_NOISE` | (cantidad F, tamaño F, viento_x F, viento_z F)→I | Rompe la niebla en jirones que se desplazan: `cantidad` 0..1 (0 = uniforme, por omisión), `tamaño` en metros de cada jirón, `viento_x`/`viento_z` en m/s. Las sombras de las nubes del cielo (`G3D_SKY_SET_CLOUDS`) también oscurecen los haces. |
+| `G3D_SET_GRASS` | (on I, densidad F, altura F, radio F)→I | Hierba densa dibujada entera por la GPU alrededor de la cámara: `densidad` briznas por m² cerca (60 por omisión), `altura` en m (0,45), `radio` en m (50). Crece donde el mapa de mezcla del suelo tiene hierba (la capa G de `G3D_MODEL_SET_MATERIAL_SPLAT`), no sobre las carreteras del motor; anillos de detalle, viento y el sol a través de las briznas. La CPU no guarda nada por brizna. |
+| `G3D_GRASS_COLOR` | (raíz r,g,b F, punta r,g,b F)→I | Color en la raíz y en la punta (lineal 0..1). |
+| `G3D_GRASS_PARAMS` | (pendiente máx.° F, y mín. F, y máx. F, viento F)→I | Pendiente más empinada con hierba (35°), alturas del mundo donde crece (p. ej. por encima del agua), viento 0..2 (1). |
+| `G3D_GRASS_GROUND` | (entidad I, peso F)→I | Marca una entidad como suelo: peso > 0 = hierba por toda ella, 0 = suelo pelado que tapa lo de debajo, < 0 = vuelve a lo normal (su mapa de mezcla). |
+| `G3D_GRASS_REFRESH` | →I | El suelo cambió (nivel nuevo, carreteras): vuelve a tomar la foto del suelo. |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental `(on, radio, intensidad)`: GTAO (horizontes en la profundidad, integración exacta con la normal del PBR) y, si hay trazado de rayos, RTAO (rayos cortos: ve también lo que está fuera de pantalla; `G3D_RTAO=0` fuerza GTAO). Oscurece solo la luz que no llega directa del sol (el sol tiene sus sombras). Se apaga sola a lo lejos, donde la precisión de la profundidad ya no resuelve el radio. `G3D_AO_DEBUG=1..4`: multiplicador final, oclusión, sombra de contacto, parte de sol. |

@@ -49,6 +49,7 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include "libmod_3d_weather.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_atmosphere.h"
+#include "libmod_3d_grass.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #ifdef G3D_HAVE_VULKAN
@@ -3511,11 +3512,14 @@ void g3d_renderer_render(void) {
     g3d_mirror_render_reflections(g_renderer.active_camera);
     G3D_STG("g3d_mirror_render_reflections");
     g3d_instances_prepare();      /* impostors still to bake: their own target, before the scene pass */
+    g3d_grass_prepare(g_renderer.active_camera);   /* the picture of the ground under the grass, when the camera has moved far */
     g3d_renderer_forward_pass();
     G3D_STG("r_forward_pass");
     /* Instanced vegetation/props (opaque, one draw call per group) */
     g3d_instances_render_all(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_instances_render_all");
+    g3d_grass_render(g_renderer.active_camera, g_renderer.flip_y);
+    G3D_STG("g3d_grass_render");
     /* World 2D sprites (HD-2D style characters): they go in the OPAQUE pass, with
        alpha cutout, so they hide and are hidden by geometry without sorting. */
     g3d_sprites_render(g_renderer.active_camera, g_renderer.flip_y);

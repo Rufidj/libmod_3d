@@ -3372,6 +3372,11 @@ int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params) { return g3d_set_dof(para
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params) { return g3d_set_motion_blur(params[0], *(float *)&params[1]); }
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); }
 int64_t g3d_set_volumetric_fog_noise_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_noise(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_set_grass_bgd(INSTANCE *my, int64_t *params) { return g3d_set_grass(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_grass_color_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_color(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]); }
+int64_t g3d_grass_params_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_params(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_grass_ground_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_ground(params[0], *(float *)&params[1]); }
+int64_t g3d_grass_refresh_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_refresh(); }
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_distance(*(float *)&params[0]); }
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_light(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); }
 int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params) {

@@ -627,6 +627,11 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Maximum distance the fog covers (default 120 m). |
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
 | `G3D_SET_VOLUMETRIC_FOG_NOISE` | (amount F, size F, wind_x F, wind_z F)→I | Breaks the fog into drifting patches: `amount` 0..1 (0 = smooth, default), `size` in meters of each patch, `wind_x`/`wind_z` in m/s. The shadows of the sky clouds (`G3D_SKY_SET_CLOUDS`) also darken the shafts. |
+| `G3D_SET_GRASS` | (on I, density F, height F, radius F)→I | Dense grass drawn entirely by the GPU around the camera: `density` blades per m² near the camera (default 60), `height` m (0.45), `radius` m (50). It grows where the ground's blend map has grass (the G layer of `G3D_MODEL_SET_MATERIAL_SPLAT`), not on the engine's roads; rings of detail, wind, the sun through the blades. Nothing per blade is stored on the CPU. |
+| `G3D_GRASS_COLOR` | (root r,g,b F, tip r,g,b F)→I | Color at the root and at the tip (linear 0..1). |
+| `G3D_GRASS_PARAMS` | (max slope° F, min y F, max y F, wind F)→I | Steepest slope with grass (35°), world height range where it grows (e.g. above the water), wind 0..2 (1). |
+| `G3D_GRASS_GROUND` | (entity I, weight F)→I | Marks an entity as ground: weight > 0 = grass all over it, 0 = bare ground that hides what is below, < 0 = back to the default (its blend map). |
+| `G3D_GRASS_REFRESH` | →I | The ground changed (new level, roads): take the picture of the ground again. |
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Ambient occlusion `(on, radius, intensity)`: GTAO (horizons in the depth, integrated exactly against the PBR normal) and, with ray tracing, RTAO (short rays: it also sees what is off screen; `G3D_RTAO=0` forces GTAO). It darkens only the light that does not come straight from the sun (the sun has its shadows). It fades out far away, where depth precision can no longer resolve the radius. `G3D_AO_DEBUG=1..4`: final multiplier, occlusion, contact shadow, sun share. |

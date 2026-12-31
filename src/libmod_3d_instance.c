@@ -1770,6 +1770,70 @@ void g3d_instances_render_depth(Mat4 light_space) {
 #endif
 }
 
+/* The sun, the sky's ambient, the fog and the shadow cascades on one of these programs: the same light for every kind of
+   instance (and for the grass of libmod_3d_grass.c, which draws with a variant of inst_frag). */
+static void inst_lighting(G3DShaderProgram *sp, G3DCamera *camera, Mat4 view, Mat4 proj, int skinned) {
+    Vec3 ldir = vec3_make(-0.4f, -0.8f, -0.4f);
+    Vec3 lcol = vec3_make(1.0f, 1.0f, 0.95f);
+    int lc = 0; int *lids = g3d_scene_impl_get_lights(&lc);
+    for (int i = 0; i < lc; i++) {
+        G3DLight *l = g3d_light_impl_get(lids[i]);
+        if (l && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) {
+            ldir = l->direction;
+            lcol = vec3_scale(vec3_make(l->color[0], l->color[1], l->color[2]), l->intensity);
+            break;
+        }
+    }
+    float now = (float)g3d_ticks() / 1000.0f;
+    int shadows = g3d_renderer_shadows_on();
+    g3d_shader_use(sp);
+    g3d_shader_set_mat4(sp, "uView", view);
+    g3d_shader_set_mat4(sp, "uProjection", proj);
+    g3d_shader_set_float(sp, "uTime", now);
+    {   extern float g3d_weather_get_snow(void);
+        g3d_shader_set_float(sp, "uSnow", !skinned ? g3d_weather_get_snow() : 0.0f); }
+    g3d_shader_set_vec3(sp, "uLightDir", ldir);
+    g3d_shader_set_vec3(sp, "uLightColor", lcol);
+    /* The ambient comes from the SKY, not from a fixed value. It was pinned at
+       0.40, so vegetation kept 40% of its color whatever happened: at night it
+       stayed just as bright and it looked like the sun did not affect it. As
+       the sky is driven by the day/night cycle itself, with this the
+       vegetation darkens with the rest of the scene. */
+    float amb[3] = { 0.40f, 0.42f, 0.45f };
+    g3d_sky_get_ambient(amb);
+    g3d_shader_set_vec3(sp, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
+    {   int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
+        g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
+        g3d_shader_set_int(sp, "uFogEnabled", fen);
+        g3d_shader_set_vec3(sp, "uFogColor", fcol);
+        g3d_shader_set_float(sp, "uFogStart", fst);
+        g3d_shader_set_float(sp, "uFogEnd", fnd);
+        g3d_shader_set_vec3(sp, "uCamPos", camera->position); }
+    if (shadows) {
+        g3d_shader_set_int(sp, "uShadowMap", 1);
+        g3d_shader_set_mat4(sp, "uLightSpace", g3d_renderer_light_space());
+        g3d_shader_set_mat4(sp, "uLightSpace2", g3d_renderer_light_space2());
+        g3d_shader_set_int(sp, "uHasShadow", 1);
+    } else {
+        g3d_shader_set_int(sp, "uHasShadow", 0);
+    }
+}
+void g3d_instances_bind_lighting(G3DShaderProgram *sp, G3DCamera *camera, Mat4 view, Mat4 proj) {
+    if (g3d_renderer_shadows_on()) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
+    inst_lighting(sp, camera, view, proj, 0);
+}
+/* inst_frag with its own inputs and albedo: `decl` goes after the inputs, `albedo` replaces where the color comes from. */
+char *g3d_instances_frag_variant(const char *decl, const char *albedo) {
+    const char *in_at = "in vec3 vWP;\n", *al = "vec3(0.4, 0.6, 0.3)";
+    const char *pi = strstr(inst_frag, in_at), *pa = strstr(inst_frag, al);
+    if (!pi || !pa || pa < pi) return NULL;
+    pi += strlen(in_at);
+    size_t n = strlen(inst_frag) + strlen(decl) + strlen(albedo) + 8;
+    char *o = (char *)malloc(n); if (!o) return NULL;
+    snprintf(o, n, "%.*s%s%.*s%s%s", (int)(pi - inst_frag), inst_frag, decl, (int)(pa - pi), pi, albedo, pa + strlen(al));
+    return o;
+}
+
 void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
     if (!g_inst.initialized || !g_inst.shader || !camera) return;
 #ifndef VITA
@@ -1788,61 +1852,12 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
         proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13];
     }
 
-    /* Directional light + ambient from the scene */
-    Vec3 ldir = vec3_make(-0.4f, -0.8f, -0.4f);
-    Vec3 lcol = vec3_make(1.0f, 1.0f, 0.95f);
-    int lc = 0; int *lids = g3d_scene_impl_get_lights(&lc);
-    for (int i = 0; i < lc; i++) {
-        G3DLight *l = g3d_light_impl_get(lids[i]);
-        if (l && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) {
-            ldir = l->direction;
-            lcol = vec3_scale(vec3_make(l->color[0], l->color[1], l->color[2]), l->intensity);
-            break;
-        }
-    }
-
-    /* Set the common uniforms on BOTH the static and the skinned shader. */
-    float now = (float)g3d_ticks() / 1000.0f;
     int shadows = g3d_renderer_shadows_on();
     if (shadows) { g3d_renderer_bind_shadow(1); glActiveTexture(GL_TEXTURE0); }
-    Mat4 lspace = g3d_renderer_light_space();
     int gd = gd_on();
     int imp = gd && g_imp_screen > 0.0f && imp_draw;
     G3DShaderProgram *shaders2[4] = { g_inst.shader, g_inst.skin_shader, gd_shader, imp_draw };
-    for (int s = 0; s < (imp ? 4 : gd ? 3 : 2); s++) {
-        G3DShaderProgram *sp = shaders2[s];
-        g3d_shader_use(sp);
-        g3d_shader_set_mat4(sp, "uView", view);
-        g3d_shader_set_mat4(sp, "uProjection", proj);
-        g3d_shader_set_float(sp, "uTime", now);
-        {   extern float g3d_weather_get_snow(void);
-            g3d_shader_set_float(sp, "uSnow", s != 1 ? g3d_weather_get_snow() : 0.0f); }
-        g3d_shader_set_vec3(sp, "uLightDir", ldir);
-        g3d_shader_set_vec3(sp, "uLightColor", lcol);
-        /* The ambient comes from the SKY, not from a fixed value. It was pinned at
-           0.40, so vegetation kept 40% of its color whatever happened: at night it
-           stayed just as bright and it looked like the sun did not affect it. As
-           the sky is driven by the day/night cycle itself, with this the
-           vegetation darkens with the rest of the scene. */
-        float amb[3] = { 0.40f, 0.42f, 0.45f };
-        g3d_sky_get_ambient(amb);
-        g3d_shader_set_vec3(sp, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
-        {   int fen = 0; Vec3 fcol = vec3_make(0.7f, 0.78f, 0.88f); float fst = 0.0f, fnd = 1.0f;
-            g3d_renderer_get_fog(&fen, &fcol, &fst, &fnd);
-            g3d_shader_set_int(sp, "uFogEnabled", fen);
-            g3d_shader_set_vec3(sp, "uFogColor", fcol);
-            g3d_shader_set_float(sp, "uFogStart", fst);
-            g3d_shader_set_float(sp, "uFogEnd", fnd);
-            g3d_shader_set_vec3(sp, "uCamPos", camera->position); }
-        if (shadows) {
-            g3d_shader_set_int(sp, "uShadowMap", 1);
-            g3d_shader_set_mat4(sp, "uLightSpace", lspace);
-            g3d_shader_set_mat4(sp, "uLightSpace2", g3d_renderer_light_space2());
-            g3d_shader_set_int(sp, "uHasShadow", 1);
-        } else {
-            g3d_shader_set_int(sp, "uHasShadow", 0);
-        }
-    }
+    for (int s = 0; s < (imp ? 4 : gd ? 3 : 2); s++) inst_lighting(shaders2[s], camera, view, proj, s == 1);
 
     rhi_set_depth_test(1);
     rhi_set_depth_func(RHI_DEPTH_LEQUAL);

@@ -434,6 +434,11 @@ int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_noise_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_grass_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_params_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_ground_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_refresh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
@@ -1216,6 +1221,11 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_MOTION_BLUR", "IF", TYPE_INT, g3d_set_motion_blur_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG", "IFFFF", TYPE_INT, g3d_set_volumetric_fog_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_NOISE", "FFFF", TYPE_INT, g3d_set_volumetric_fog_noise_bgd),
+    FUNC("G3D_SET_GRASS", "IFFF", TYPE_INT, g3d_set_grass_bgd),
+    FUNC("G3D_GRASS_COLOR", "FFFFFF", TYPE_INT, g3d_grass_color_bgd),
+    FUNC("G3D_GRASS_PARAMS", "FFFF", TYPE_INT, g3d_grass_params_bgd),
+    FUNC("G3D_GRASS_GROUND", "IF", TYPE_INT, g3d_grass_ground_bgd),
+    FUNC("G3D_GRASS_REFRESH", "", TYPE_INT, g3d_grass_refresh_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_DISTANCE", "F", TYPE_INT, g3d_set_volumetric_fog_distance_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_LIGHT", "FFF", TYPE_INT, g3d_set_volumetric_fog_light_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),

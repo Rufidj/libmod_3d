@@ -37,6 +37,7 @@
 #include "libmod_3d_particles.h"
 #include "libmod_3d_sky.h"
 #include "libmod_3d_atmosphere.h"
+#include "libmod_3d_grass.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #include "libmod_3d_smaa.h"
@@ -130,6 +131,7 @@ int g3d_engine_shutdown(void) {
     g3d_sky_shutdown();
     g3d_mirror_shutdown();
     g3d_instances_shutdown();
+    g3d_grass_shutdown();
     g3d_prefab_shutdown();
     g3d_renderer_shutdown();
 
@@ -1432,6 +1434,11 @@ int64_t g3d_set_motion_blur(int64_t on, float strength) { g3d_post_set_motion_bl
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy) {
     g3d_renderer_set_volumetric_fog((int)on, density, height, falloff, anisotropy); return 1; }
 int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { g3d_renderer_set_volumetric_fog_noise(amount, size, wind_x, wind_z); return 1; }
+int64_t g3d_set_grass(int64_t on, float density, float height, float radius) { g3d_grass_set((int)on, density, height, radius); return 1; }
+int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float tb) { g3d_grass_color_impl(rr, rg, rb, tr, tg, tb); return 1; }
+int64_t g3d_grass_params(float max_slope_deg, float min_y, float max_y, float wind) { g3d_grass_params_impl(max_slope_deg, min_y, max_y, wind); return 1; }
+int64_t g3d_grass_ground(int64_t entity, float weight) { return g3d_grass_ground_impl((int)entity, weight); }
+int64_t g3d_grass_refresh(void) { g3d_grass_refresh_impl(); return 1; }
 int64_t g3d_set_volumetric_fog_distance(float dist) { g3d_renderer_set_volumetric_fog_distance(dist); return 1; }
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient) { g3d_renderer_set_volumetric_fog_light(sun, lights, ambient); return 1; }
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
