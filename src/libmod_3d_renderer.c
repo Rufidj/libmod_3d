@@ -2474,13 +2474,20 @@ static void rt_refl_composite_pending(void) {
    together near the camera) with a different offset per pixel and frame; it accumulates the scattered light (sun with the
    cascaded shadow, lights of the cluster grid, ambient) and the transmittance. The blend (an edge-aware upscale by depth)
    does dst*T + light. */
-static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
+static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb;
+                 float noise, nsize, wind_x, wind_z; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) {
     g_vf.on = on ? 1 : 0;
     g_vf.density = density > 0.0f ? density : 0.0f;
     g_vf.height = height;
     g_vf.falloff = falloff > 0.0f ? falloff : 0.0f;
     g_vf.aniso = aniso < -0.95f ? -0.95f : (aniso > 0.95f ? 0.95f : aniso);
+}
+/* Wisps: the density varies in patches of `size` meters (amount 0 = uniform, 1 = from nothing to twice as dense) that the
+   wind (m/s) drags along */
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) {
+    g_vf.noise = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    g_vf.nsize = size > 0.1f ? size : 0.1f; g_vf.wind_x = wind_x; g_vf.wind_z = wind_z;
 }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { g_vf.dist = dist > 1.0f ? dist : 1.0f; }
 static int volfog_wants_shadow(void) { return g_vf.on && g_vf.density > 0.0f; }
@@ -2497,6 +2504,8 @@ static const char *volfog_frag =
     "uniform vec3 uAmb; uniform int uHasIBL; uniform samplerCube uIrradiance; uniform float uIBLIntensity;\n"
     "uniform vec4 uFog;\n"            /* density, height, falloff with height, anisotropy */
     "uniform float uFogDist; uniform int uUseCl; uniform vec3 uK;\n"
+    "uniform vec4 uNoise;\n"          /* amount, 1/size, wind offset x, z (m) */
+    "uniform sampler2D uCloudShadowTex; uniform vec4 uCloudShadowArea;\n"   /* the clouds' shadow: sun beams through them */
     G3D_CLUSTER_GLSL
     "float sunVis(vec3 p){\n"
     "  if (uCastShadow == 0) return 1.0;\n"
@@ -2509,7 +2518,20 @@ static const char *volfog_frag =
     "  return 1.0;\n"
     "}\n"
     "float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5); }\n"   /* x4pi: 1 = isotropa */
-    "float dens(vec3 p){ return uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z); }\n"
+    "float h3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n"
+    "float vn3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),\n"
+    "             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }\n"
+    "float dens(vec3 p){ float d = uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z);\n"
+    "  if (uNoise.x > 0.0 && d > 0.0) { vec3 q = (p + vec3(uNoise.z, 0.0, uNoise.w)) * uNoise.y;\n"
+    "    float n = vn3(q) * 0.65 + vn3(q * 2.7 + 7.3) * 0.35;\n"
+    "    d *= max(1.0 + uNoise.x * (n * 2.0 - 1.0) * 1.6, 0.0); }\n"   /* patches from nothing to ~2x */
+    "  return d; }\n"
+    "float cloudSh(vec3 p){\n"
+    "  if (uCloudShadowArea.w <= 0.0 || uSunL.y < 0.03) return 1.0;\n"
+    "  vec2 g = p.xz - uSunL.xz * (p.y / uSunL.y); vec2 uv = (g - uCloudShadowArea.xy) * uCloudShadowArea.z + 0.5;\n"
+    "  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 1.0;\n"
+    "  return mix(1.0, texture(uCloudShadowTex, uv).r, uCloudShadowArea.w); }\n"
     "void main(){\n"
     "  ivec2 hp = ivec2(vUV * uFullSize * 0.5);\n"        /* by vUV, not gl_FragCoord: the vertical origin differs between GL and Vulkan */
     "  ivec2 fp = hp * 2;\n"                                 /* the depth pixel it represents (the composite uses the same one) */
@@ -2532,7 +2554,7 @@ static const char *volfog_frag =
     "    vec3 p = uCamPos + rd * t;\n"
     "    float s = dens(p);\n"
     "    if (s < 1e-6) continue;\n"
-    "    vec3 L = amb + uSunRad * phSun * sunVis(p);\n"
+    "    vec3 L = amb + uSunRad * phSun * sunVis(p) * cloudSh(p);\n"
     "    if (uUseCl == 1) {\n"
     "      vec4 hc = clFetch(clCell(p)); int o0 = int(hc.x), nc = min(int(hc.y), 24);\n"
     "      for (int j = 0; j < nc; j++) {\n"
@@ -2676,6 +2698,11 @@ void g3d_renderer_volfog_pass(void) {
     } else g3d_shader_set_int(sh, "uHasIBL", 0);
     g3d_shader_set_vec4(sh, "uFog", vec4_make(g_vf.density, g_vf.height, g_vf.falloff, g_vf.aniso));
     g3d_shader_set_float(sh, "uFogDist", g_vf.dist);
+    {   float tm = (float)g3d_ticks() / 1000.0f;   /* the wind's offset, wrapped so the floats keep their precision */
+        float ns = g_vf.nsize > 0.1f ? g_vf.nsize : 30.0f;
+        float wx = fmodf(-g_vf.wind_x * tm, ns * 512.0f), wz = fmodf(-g_vf.wind_z * tm, ns * 512.0f);
+        g3d_shader_set_vec4(sh, "uNoise", vec4_make(g_vf.noise, 1.0f / ns, wx, wz)); }
+    cloud_shadow_bind(sh);
     if (!g_vf_k_set) { g_vf.k_sun = g_vf.k_lights = g_vf.k_amb = 1.0f; g_vf_k_set = 1; }
     g3d_shader_set_vec3(sh, "uK", vec3_make(g_vf.k_sun, g_vf.k_lights, g_vf.k_amb));
     {   Mat4 cv = view;   /* the grid is valid if it belongs to this camera and projection */
@@ -2742,6 +2769,7 @@ void g3d_renderer_aerial_pass(void) {}
 static int volfog_wants_shadow(void) { return 0; }
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) { (void)on; (void)density; (void)height; (void)falloff; (void)aniso; }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { (void)amount; (void)size; (void)wind_x; (void)wind_z; }
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}
 void g3d_renderer_set_contact_shadows(int on, float length) { (void)on; (void)length; }
@@ -3526,7 +3554,10 @@ void g3d_renderer_render(void) {
     rt_refl_composite_pending();
     /* volumetric fog: in front of the clouds, before transparent things. With water, it goes after it (below):
        the water would paint over the light beams */
-    if (!g3d_water_is_enabled()) g3d_renderer_volfog_pass();
+    /* (with any water -- the classic one or the simulated field -- it goes after it, below: the water would paint over
+       the light beams and the mist that lies on it) */
+    int vf_after_water = g3d_water_is_enabled() || g3d_watersim_active();
+    if (!vf_after_water) g3d_renderer_volfog_pass();
     G3D_STG("r_volfog_pass");
     G3D_STG("r_cloud_pass");
     /* Semi-transparent entities (alpha blended) AFTER opaque + sky so they aren't
@@ -3599,7 +3630,7 @@ void g3d_renderer_render(void) {
     G3D_STG("g3d_flow_render_pass");
     g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* decorative waterfalls */
     G3D_STG("g3d_cascade_render");
-    if (g3d_water_is_enabled()) g3d_renderer_volfog_pass();
+    if (vf_after_water) g3d_renderer_volfog_pass();
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */

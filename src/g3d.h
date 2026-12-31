@@ -241,6 +241,7 @@ int64_t g3d_set_lut(const char *path, float strength);
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
 int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = 180 degree shutter */
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* light shafts: sun with shadow and point lights */
+int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z);  /* wisps: patches of `size` m dragged by the wind (m/s) */
 int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* how far it reaches into the sky (120 m) */
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);

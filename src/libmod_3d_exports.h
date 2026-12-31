@@ -433,6 +433,7 @@ int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_fog_noise_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
@@ -1214,6 +1215,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_DOF", "IFFF", TYPE_INT, g3d_set_dof_bgd),
     FUNC("G3D_SET_MOTION_BLUR", "IF", TYPE_INT, g3d_set_motion_blur_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG", "IFFFF", TYPE_INT, g3d_set_volumetric_fog_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_FOG_NOISE", "FFFF", TYPE_INT, g3d_set_volumetric_fog_noise_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_DISTANCE", "F", TYPE_INT, g3d_set_volumetric_fog_distance_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_LIGHT", "FFF", TYPE_INT, g3d_set_volumetric_fog_light_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),

@@ -207,6 +207,7 @@ void g3d_renderer_aerial_pass(void);                    /* G3D_SET_ATMOSPHERE: t
 /* Volumetric fog: density (extinction per meter below `height`), height of the layer, falloff per meter above it
    (0 = uniform), anisotropy (0 = the same in every direction, 0.6 = glows when looking towards the light). */
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z);   /* wisps the wind drags */
 void g3d_renderer_set_volumetric_fog_distance(float dist);   /* how far the ray is walked in the sky (120 m) */
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* how much each source scatters (1, 1, 1) */
 void g3d_renderer_ssr_pass(void);                        /* reflections: screen space + rays for the misses (Vulkan) */
