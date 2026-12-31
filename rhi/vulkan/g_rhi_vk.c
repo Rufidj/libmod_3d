@@ -1270,6 +1270,18 @@ static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *
     return pipe;
 }
 static rhi_texture *dummy_for(const char *type) { return strstr(type, "Cube") ? V.dummycube : strstr(type, "Array") ? V.dummyarr : V.dummy2d; }
+/* a texture whose kind (2D, array, cube) is not the sampler's: NVIDIA reads something sensible, AMD (PS5) reads garbage
+   (stripes). It is replaced by the dummy of the right kind and said once per sampler name. */
+static rhi_texture *fit_kind(rhi_texture *t, const sentry *s) {
+    int want_cube = strstr(s->type, "Cube") != NULL, want_arr = !want_cube && strstr(s->type, "Array") != NULL;
+    int is_cube = t->cube, is_arr = !t->cube && t->layers > 1;
+    if (want_cube == is_cube && (want_arr == is_arr || want_cube)) return t;
+    static char said[32][32]; static int nsaid; int k;
+    for (k = 0; k < nsaid && strcmp(said[k], s->name); k++) ;
+    if (k == nsaid && nsaid < 32) { snprintf(said[nsaid++], sizeof(said[0]), "%s", s->name);
+        rhi_log(2, "VK: sampler %s (%s) got a %s texture %ux%u: using a blank one\n", s->name, s->type, is_cube ? "cube" : is_arr ? "array" : "2D", t->w, t->h); }
+    return dummy_for(s->type);
+}
 static VkBuffer vk_default_attr_buffer(void) {
     static VkBuffer b; static VkDeviceMemory m; static void *map;
     if (!b) { mk_buffer(64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &b, &m, &map); float d[4] = { 0, 0, 0, 1 }; memcpy(map, d, 16); }
@@ -1304,6 +1316,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *x = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
             if (!x || x == t->color || x == t->depth || (x == t->color2 && x)) x = dummy_for(p->s[i].type);
+            else x = fit_kind(x, &p->s[i]);
             tx[b][k] = x;
             VkImageLayout want = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             if (x->layout != want) { end_pass(); tex_transition_cb(cmd(), x, want); }
@@ -1410,7 +1423,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
         int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *t = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
-            if (!t) t = dummy_for(p->s[i].type);
+            t = t ? fit_kind(t, &p->s[i]) : dummy_for(p->s[i].type);
             tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); tx[b][k] = t;
         }
     }
