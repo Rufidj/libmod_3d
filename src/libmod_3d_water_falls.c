@@ -286,9 +286,13 @@ static void falls_build_if_needed(void) {
        change of the field. */
     /* The flow changes the field ~30 times a second, but a curtain's shape changes slowly: rebuilt at most ten times a
        second (it scanned the whole wet part of the map every time, ~5 % of the frame's CPU). The rocks, at once. */
-    static unsigned int last_ms;
+    static unsigned int last_ms, terrain_rev;
     unsigned int now = SDL_GetTicks();
-    if (F.obst_rev != F.built_obst_rev || (rev != F.field_rev && (now - last_ms >= 100 || F.field_rev == 0))) {
+    /* A field created again or a new terrain is not the flow moving: the old curtains would be wrong, so no waiting. */
+    unsigned int trev = g3d_waterfield_terrain_revision();
+    if (F.obst_rev != F.built_obst_rev || trev != terrain_rev ||
+        (rev != F.field_rev && (now - last_ms >= 100 || F.field_rev == 0))) {
+        terrain_rev = trev;
         F.field_rev = rev; F.built_obst_rev = F.obst_rev; last_ms = now; falls_build();
     }
 }
