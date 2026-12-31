@@ -542,6 +542,8 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | PBR map of submesh `i` by type (1 normal, 2 metallic, 3 roughness). |
 | `G3D_MODEL_SET_MATERIAL_MAP` | (model I, material S, type I, texture I)→I | Assigns a map to the submeshes of a loaded model whose material (glTF name) starts with `material` (case insensitive; "" = all): type 1 normal, 2 metallic, 3 roughness, 4 height (parallax occlusion mapping; with `texture` 0 it is derived from the brightness of its color). Call before `G3D_MODEL_SPAWN`. Returns how many submeshes it changed. |
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (model I, material S, depth F)→I | Relief depth of those submeshes (0 = no relief). Before `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (model I, material S, per_meter F)→I | Those submeshes in triplanar (like `G3D_MATERIAL_SET_WORLD_UV`). Before `G3D_MODEL_SPAWN`. Returns how many it changed. |
+| `G3D_MODEL_SET_MATERIAL_NOTILE` | (model I, material S, amount F)→I | Anti-tiling on those submeshes (like `G3D_MATERIAL_SET_NOTILE`). Before `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (model I, submesh I)→S | Material name of that submesh. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Sets/queries the LOD of a submesh. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Center (x/y/z) of the AABB of submesh `i`. |
@@ -578,6 +580,8 @@ Maps (`G3D_LOAD_WLD`, `_WAD`, `_BUILD`, `_BSP`, `_MAP` and the `G3D_WLD_*` / `G3
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Assigns a texture to a *slot* `(material, slot, texture)`. |
 | `G3D_MATERIAL_SET_MAP` | `III`→I | Assigns a PBR map `(material, type, texture)` — 1 normal, 2 metallic, 3 roughness, 4 height (white = high; enables the relief with depth 0.04 if none was set). |
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | *Parallax occlusion mapping* relief `(material, depth)`: depth in UV units (0.02–0.08 typical, 0 = off). Needs a height map (type 4). With sun self-shadowing inside the relief; if the material has no normal map, the normal is derived from the height. It fades out with distance (mip). Cost: ~2 ms at 720p if it covers the whole screen. |
+| `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | **Triplanar** projection `(material, repeats per meter)`: the maps (color, normal, roughness, metallic) are read in world space on the three axis planes, blended by the normal; nothing stretches on slopes or walls and no UVs are needed. 0 = the mesh UVs. Turns off parallax relief. Splat ground layers (`G3D_MODEL_SET_MATERIAL_SPLAT`) already project this way on their own on slopes. |
+| `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti-tiling** `(material, 0..1)`: each zone reads the texture at another offset and they blend with noise, so large surfaces show no visible grid. Cost: two reads per map. Combines with triplanar. |
 
 ### 6.7 Lights
 
@@ -624,7 +628,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
-| `G3D_SET_SSAO` | `IFF`→I | Screen space ambient occlusion `(on, radius, intensity)`. |
+| `G3D_SET_SSAO` | `IFF`→I | Screen space ambient occlusion `(on, radius, intensity)`. It fades out far away, where depth precision can no longer resolve the radius (it used to leave vertical stripes on distant slopes). |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensity)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Forces the IBL to be recomputed from the current sky. |
 | `G3D_SET_OCCLUSION` | `I`→I | Hardware occlusion culling on/off. |

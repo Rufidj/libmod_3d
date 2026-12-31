@@ -43,6 +43,8 @@ typedef struct {
     void *wall_texture;   /* triplanar wall/rock texture for slopes & cave walls (G3DTexture*) */
 
     int triplanar;   /* 1 = voxel terrain: grass on flats, rock on slopes/walls */
+    float world_uv;  /* > 0: the maps projected in world space on the 3 axis planes (triplanar), repeated this many times per meter */
+    float notile;    /* > 0: anti-repetition (each zone reads the texture at another offset), 0..1 */
 
     int   biome;      /* 1 = procedural height/slope terrain biomes (streamed terrain) */
     float biome_amp;  /* world height amplitude (band scale) */
@@ -80,6 +82,8 @@ int g3d_material_impl_set_texture(int material_id, int texture_type, int texture
 /* Set a PBR map by pointer (type 1=normal, 2=metallic, 3=roughness). */
 int g3d_material_impl_set_map(int material_id, int type, void *texture);
 int g3d_material_impl_set_triplanar(int material_id, int on);
+int g3d_material_impl_set_world_uv(int material_id, float per_meter);   /* triplanar in world space; 0 = the mesh's UVs */
+int g3d_material_impl_set_notile(int material_id, float amount);        /* anti-repetition 0..1 */
 int g3d_material_impl_set_biome(int material_id, int on, float amplitude, float sea_level);
 int g3d_material_impl_set_biome_textures(int material_id, void *sand, void *grass, void *rock, void *snow, float scale);
 

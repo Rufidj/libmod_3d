@@ -1669,8 +1669,17 @@ static const char *ssao_frag =
     "  float d = texture(uDepth, vUV).r;\n"
     "  if (d >= 1.0) { F = vec4(1.0); return; }\n"           /* background: no AO */
     "  vec3 pos = viewpos(vUV);\n"
+    /* depth precision here: how far one step of the depth buffer is at this distance. Far away (hundreds of meters)
+       it grows past the AO radius and the bias, and the steps of a sloped plane fall at regular screen intervals:
+       steady vertical stripes on a distant mountainside. The bias follows the step and the AO fades out where the
+       depth cannot resolve its radius (it would only be quantization there) */
+    "  vec4 v2 = uInvProj * vec4(vUV*2.0-1.0, (d + 2.0/16777216.0)*2.0-1.0, 1.0);\n"
+    "  float dstep = abs(v2.z/v2.w - pos.z);\n"
+    "  float trust = 1.0 - smoothstep(0.04*uRadius, 0.2*uRadius, dstep);\n"
+    "  float bias = 0.045 + 4.0*dstep;\n"
     "  vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));\n"
     "  if (dot(n, pos) > 0.0) n = -n;\n"
+    "  if (trust <= 0.0) { F = vec4(1.0); return; }\n"      /* after the derivatives: they need the whole quad */
     "  vec3 rnd = normalize(texture(uNoise, vUV*vec2(uNoiseScaleX, uNoiseScaleY)).xyz);\n"
     "  vec3 tangent = normalize(rnd - n*dot(rnd,n));\n"
     "  mat3 TBN = mat3(tangent, cross(n, tangent), n);\n"
@@ -1682,9 +1691,9 @@ static const char *ssao_frag =
     "    vec4 sndc = vec4(off.xy*2.0-1.0, texture(uDepth, off.xy).r*2.0-1.0, 1.0);\n"
     "    vec4 sv = uInvProj*sndc; float sz = sv.z/sv.w;\n"
     "    float rc = smoothstep(0.0, 1.0, uRadius / max(abs(pos.z - sz), 1e-4));\n"
-    "    occ += (sz >= sp.z + 0.045 ? 1.0 : 0.0) * rc;\n"   /* larger bias: flat bumpy ground doesn't self-occlude */
+    "    occ += (sz >= sp.z + bias ? 1.0 : 0.0) * rc;\n"   /* larger bias: flat bumpy ground doesn't self-occlude */
     "  }\n"
-    "  occ = 1.0 - occ/32.0;\n"
+    "  occ = 1.0 - occ/32.0 * trust;\n"
     "  F = vec4(vec3(pow(clamp(occ,0.0,1.0), uPower)), 1.0); }\n";
 /* Depth-aware (bilateral) upsample + blur: each full-resolution pixel averages the 4x4 half-resolution AO texels
    around it (the noise tile is 4x4), weighted by how close their view depth is to its own: the AO of the background
@@ -3691,6 +3700,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         if (albedo_tex && albedo_tex->gl_handle)
             albedo_sel = albedo_tex;
         mrec_i(&mr, "uTriplanar", g3d_material->triplanar);
+        mrec_f(&mr, "uWorldUV", g3d_material->world_uv);
+        mrec_f(&mr, "uNoTile", g3d_material->notile);
         mrec_i(&mr, "uScreen", g3d_material->screen);
         if (g3d_material->screen) {
             mrec_f(&mr, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
@@ -3756,6 +3767,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         mrec_f(&mr, "uMetallic", 0.0f);
         mrec_f(&mr, "uRoughness", 0.5f);
         mrec_i(&mr, "uTriplanar", 0);
+        mrec_f(&mr, "uWorldUV", 0.0f);
+        mrec_f(&mr, "uNoTile", 0.0f);
         mrec_i(&mr, "uScreen", 0);
         mrec_i(&mr, "uBiome", 0);
         mrec_i(&mr, "uSplat", 0);

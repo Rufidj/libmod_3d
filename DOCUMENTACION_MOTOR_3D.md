@@ -351,6 +351,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | Mapa PBR de la submalla `i` por tipo (1 normal, 2 metallic, 3 roughness). |
 | `G3D_MODEL_SET_MATERIAL_MAP` | (modelo I, material S, tipo I, textura I)→I | Asigna un mapa a las submallas de un modelo cargado cuyo material (nombre del glTF) empieza por `material` (sin distinguir mayúsculas; "" = todas): tipo 1 normal, 2 metálico, 3 rugosidad, 4 altura (relieve por paralaje; con `textura` 0 se saca del brillo de su color). Llamar antes de `G3D_MODEL_SPAWN`. Devuelve cuántas submallas cambió. |
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (modelo I, material S, profundidad F)→I | Profundidad del relieve de esas submallas (0 = sin relieve). Antes de `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (modelo I, material S, por_metro F)→I | Esas submallas en triplanar (como `G3D_MATERIAL_SET_WORLD_UV`). Antes de `G3D_MODEL_SPAWN`. Devuelve cuántas cambió. |
+| `G3D_MODEL_SET_MATERIAL_NOTILE` | (modelo I, material S, cantidad F)→I | Anti‑repetición en esas submallas (como `G3D_MATERIAL_SET_NOTILE`). Antes de `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (modelo I, submalla I)→S | Nombre del material de esa submalla. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Fija/consulta el LOD de una submalla. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Centro (x/y/z) de la AABB de la submalla `i`. |
@@ -385,6 +387,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Asigna textura a un *slot* `(material, slot, texture)`. |
 | `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con profundidad 0.04 si no se había fijado). |
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |
+| `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | Proyección **triplanar** `(material, repeticiones por metro)`: los mapas (color, normal, rugosidad, metálico) se leen en espacio de mundo sobre los tres planos de los ejes, mezclados según la normal; nada se estira en laderas ni paredes y no hacen falta UV. 0 = UV de la malla. Apaga el relieve por paralaje. Las capas del suelo por mezcla (`G3D_MODEL_SET_MATERIAL_SPLAT`) ya se proyectan así solas en las pendientes. |
+| `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti‑repetición** `(material, 0..1)`: cada zona lee la textura con otro desplazamiento y se funden con ruido, así no se ve el mosaico en superficies grandes. Coste: dos lecturas por mapa. Se combina con la triplanar. |
 
 ### 6.7 Luces
 
@@ -432,7 +436,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sol F, luces F, ambiente F)→I | Multiplicadores de cuánto aporta cada fuente a la niebla (por omisión 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
-| `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |
+| `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. Se apaga sola a lo lejos, donde la precisión de la profundidad ya no resuelve el radio (antes dejaba rayas verticales en laderas lejanas). |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensidad)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
 | `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling on/off (encendido por defecto). Entidades: consultas de oclusión (solo OpenGL). Instancias (camino por GPU, Vulkan y GL 4.3): Hi-Z, una pirámide de la profundidad del fotograma anterior; lo que queda entero detrás de lo ya dibujado no se dibuja. Tras un salto de cámara (más de 4 m o unos 20° en un fotograma) se salta ese fotograma. `G3D_HIZ=0` apaga solo el Hi-Z. Bosque de 100.000 árboles tras un muro: 76,6 → 13,9 ms. En Vulkan las entidades usan oclusión por software: los oclusores grandes y opacos del fotograma (terreno, edificios, rocas grandes; sin texturas recortadas ni animación) se rasterizan en CPU a 256×128 y cada entidad tapada del todo no se dibuja, sin retraso. Todo lo dudoso se dibuja. `G3D_SOFTOCC=0` lo apaga, `G3D_SOFTOCC=1` lo fuerza también en GL. Coste: ~0,8 ms de CPU con un terreno de 257×257. |

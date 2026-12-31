@@ -830,10 +830,14 @@ int64_t g3d_entity_set_mesh_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_material_set_world_uv_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_material_set_notile_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_material_world_uv_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_material_notile_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_splat_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params);
 
@@ -1525,10 +1529,14 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_TEXTURE", "III", TYPE_INT, g3d_material_set_texture_bgd),
     FUNC("G3D_MATERIAL_SET_MAP", "III", TYPE_INT, g3d_material_set_map_bgd),
     FUNC("G3D_MATERIAL_SET_PARALLAX", "IF", TYPE_INT, g3d_material_set_parallax_bgd),
+    FUNC("G3D_MATERIAL_SET_WORLD_UV", "IF", TYPE_INT, g3d_material_set_world_uv_bgd),
+    FUNC("G3D_MATERIAL_SET_NOTILE", "IF", TYPE_INT, g3d_material_set_notile_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_MAP", "ISII", TYPE_INT, g3d_model_set_material_map_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_PARALLAX", "ISF", TYPE_INT, g3d_model_set_material_parallax_bgd),
+    FUNC("G3D_MODEL_SET_MATERIAL_WORLD_UV", "ISF", TYPE_INT, g3d_model_set_material_world_uv_bgd),
+    FUNC("G3D_MODEL_SET_MATERIAL_NOTILE", "ISF", TYPE_INT, g3d_model_set_material_notile_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_SPLAT", "ISIIIIIF", TYPE_INT, g3d_model_set_material_splat_bgd),
     FUNC("G3D_MODEL_SUBMESH_MATERIAL", "II", TYPE_STRING, g3d_model_submesh_material_bgd),
     FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),

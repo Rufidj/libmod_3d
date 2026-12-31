@@ -183,6 +183,8 @@ typedef struct {
     void **mesh_height;      /* per-submesh: height map for parallax relief (NULL if none) */
     void **mesh_splat;       /* per-submesh: G3DSplatSet* from G3D_MODEL_SET_MATERIAL_SPLAT (NULL if none) */
     float *mesh_parallax;    /* per-submesh: relief depth (0 = no relief) */
+    float *mesh_world_uv;    /* per-submesh: triplanar in world space, repeats per meter (0 = the mesh's UVs) */
+    float *mesh_notile;      /* per-submesh: anti-repetition 0..1 */
     unsigned char *submesh_water;  /* per-submesh: 1 if this room is a TR water room (NULL if N/A) */
 
     /* ---- Skeletal animation (glTF) ---- */

@@ -461,6 +461,8 @@ int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled) {
 int64_t g3d_material_set_parallax(int64_t material_id, float depth) {
     return g3d_material_impl_set_parallax((int)material_id, depth);
 }
+int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter) { return g3d_material_impl_set_world_uv((int)material_id, per_meter); }
+int64_t g3d_material_set_notile(int64_t material_id, float amount) { return g3d_material_impl_set_notile((int)material_id, amount); }
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
     /* (material, type 1=normal/2=metallic/3=roughness/4=alturas (relieve), texture handle) */
     g3d_material_impl_set_map((int)material_id, (int)map_type, G3D_AS(G3DTexture, map_texture));
@@ -723,6 +725,23 @@ int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float
         if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_parallax[i] = depth > 0.0f ? depth : 0.0f; n++; }
     return n;
 }
+/* Triplanar in world space (repeats per meter, 0 = the mesh's UVs) and anti-repetition (0..1) of those submeshes:
+   a per-submesh value (a new array the first time). Before G3D_MODEL_SPAWN. */
+static int64_t model_set_float(G3DModel *model, float **arr, const char *name, float v) {
+    if (!model || model->mesh_count == 0) return 0;
+    if (!*arr) *arr = (float *)calloc(model->mesh_count, sizeof(float));
+    if (!*arr) return 0;
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++)
+        if (name_starts_ci(model->meshes[i].name, name)) { (*arr)[i] = v; n++; }
+    return n;
+}
+int64_t g3d_model_set_material_world_uv(G3DModel *model, const char *name, float per_meter) {
+    return model ? model_set_float(model, &model->mesh_world_uv, name, per_meter > 0.0f ? per_meter : 0.0f) : 0;
+}
+int64_t g3d_model_set_material_notile(G3DModel *model, const char *name, float amount) {
+    return model ? model_set_float(model, &model->mesh_notile, name, amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount)) : 0;
+}
 /* Material name of submesh i ("" if none) */
 const char *g3d_model_submesh_material_name(G3DModel *model, int i) {
     if (!model || i < 0 || i >= (int)model->mesh_count) return "";
@@ -923,6 +942,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     void **key_hgt = (void **)calloc(model->mesh_count, sizeof(void *));   /* parallax occlusion mapping */
     void **key_spl = (void **)calloc(model->mesh_count, sizeof(void *));   /* ground with blended layers */
     float *key_par = (float *)calloc(model->mesh_count, sizeof(float));
+    float *key_wuv = (float *)calloc(model->mesh_count * 2, sizeof(float));   /* triplanar and anti-repetition */
 
     for (uint32_t j = 0; j < model->mesh_count; j++) {
         void *alb = model->mesh_textures ? model->mesh_textures[j] : NULL;
@@ -932,6 +952,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
         void *hgt = model->mesh_height ? model->mesh_height[j] : NULL;
         float par = (hgt && model->mesh_parallax) ? model->mesh_parallax[j] : 0.0f;
         void *spl = model->mesh_splat ? model->mesh_splat[j] : NULL;
+        float wuv = model->mesh_world_uv ? model->mesh_world_uv[j] : 0.0f, ntl = model->mesh_notile ? model->mesh_notile[j] : 0.0f;
         if (par <= 0.0f) hgt = NULL;
         /* The outline shell has no textures, like other flat materials, so it is part
            of the key: otherwise they would be merged and the outline would end up
@@ -947,7 +968,8 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                     (!key_out || key_out[k] == outl) &&
                     (!key_gl || (key_gl[k*2] == gl[0] && key_gl[k*2+1] == gl[1])) &&
                     (!key_hgt || (key_hgt[k] == hgt && key_par[k] == par)) &&
-                    (!key_spl || key_spl[k] == spl)) {
+                    (!key_spl || key_spl[k] == spl) &&
+                    (!key_wuv || (key_wuv[k*2] == wuv && key_wuv[k*2+1] == ntl))) {
                     mat = key_mat[k];
                     break;
                 }
@@ -972,6 +994,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (rgh) g3d_material_impl_set_map(mat, 3, rgh);
                 if (hgt) { g3d_material_impl_set_map(mat, 4, hgt); g3d_material_impl_set_parallax(mat, par); }
                 m->splat = spl;
+                m->world_uv = wuv; m->notile = ntl;
             }
             if (key_mat && mat >= 0) {
                 key_alb[key_count] = alb; key_nrm[key_count] = nrm;
@@ -981,6 +1004,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
                 if (key_gl) { key_gl[key_count*2] = gl[0]; key_gl[key_count*2+1] = gl[1]; }
                 if (key_hgt) { key_hgt[key_count] = hgt; key_par[key_count] = par; }
                 if (key_spl) key_spl[key_count] = spl;
+                if (key_wuv) { key_wuv[key_count*2] = wuv; key_wuv[key_count*2+1] = ntl; }
                 key_count++;
             }
         }
@@ -1000,7 +1024,7 @@ int g3d_model_spawn(int scene_id, void *model_ptr, float x, float y, float z,
     if (model->mesh_count > (uint32_t)key_count)
         g3d_log(G3D_LOG_DEBUG, "model spawn: %u submeshes sharing %d materials\n",
                model->mesh_count, key_count);
-    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl); free(key_hgt); free(key_par);
+    free(key_alb); free(key_nrm); free(key_met); free(key_rgh); free(key_mat); free(key_out); free(key_gl); free(key_hgt); free(key_par); free(key_spl); free(key_wuv);
 
     /* Far-LOD: one merged, decimated mesh drawn (with the model albedo) instead
        of all the submesh children when the model is beyond g3d_set_lod distance. */

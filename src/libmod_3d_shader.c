@@ -407,6 +407,8 @@ uniform vec4 uClipPlane;
 // Voxel terrain: paint grass on flats and rock/wall texture on slopes / cave walls
 // (so the painted top texture doesn't stretch down vertical surfaces).
 uniform int uTriplanar;
+uniform float uWorldUV;   // > 0: the material's maps projected in world space on the 3 axis planes (triplanar), repeated uWorldUV times per meter (G3D_MATERIAL_SET_WORLD_UV): nothing stretches on slopes
+uniform float uNoTile;    // > 0: anti-repetition, each zone reads the texture at another offset (G3D_MATERIAL_SET_NOTILE)
 uniform sampler2D uWallTexture;
 uniform int uHasWallTex;
 
@@ -443,6 +445,48 @@ float biomeNoise(vec2 p) {
     float a = biomeHash(i), b = biomeHash(i + vec2(1,0));
     float c = biomeHash(i + vec2(0,1)), d = biomeHash(i + vec2(1,1));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Anti-repetition (I. Quilez, "texture repetition", technique 3, with a procedural noise instead of a noise texture):
+// a smooth noise picks one of 8 offsets of the texture per zone; two neighbouring offsets are read and blended where
+// they meet (favouring the one that differs least). Offsets only, no rotation: valid for normal maps too.
+vec4 ntTex(sampler2D s, vec2 uv) {
+    if (uNoTile <= 0.0) return texture(s, uv);
+    vec2 gx = dFdx(uv), gy = dFdy(uv);
+    float l = biomeNoise(uv * 1.3) * 8.0, f = fract(l), ia = floor(l);
+    vec2 oa = sin(vec2(3.0, 7.0) * ia), ob = sin(vec2(3.0, 7.0) * (ia + 1.0));
+    vec4 a = textureGrad(s, uv + uNoTile * oa, gx, gy), b = textureGrad(s, uv + uNoTile * ob, gx, gy);
+    vec4 d = a - b;
+    return mix(a, b, smoothstep(0.2, 0.8, f - 0.1 * (d.x + d.y + d.z + d.w)));
+}
+// Triplanar (uWorldUV > 0): the three planes weighted by the normal (sharp blend), each plane's u mirrored by the
+// side it faces so the texture is not reversed (B. Golus, "Normal Mapping for a Triplanar Shader")
+vec3 tpWeights(vec3 n) { vec3 w = abs(n); w *= w; w *= w; return w / (w.x + w.y + w.z); }
+vec3 tpSign(vec3 n) { return vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0); }
+vec4 matTex(sampler2D s, vec2 uv) {
+    if (uWorldUV <= 0.0) return ntTex(s, uv);
+    vec3 n = normalize(fs_in.normal), w = tpWeights(n), sg = tpSign(n), p = fs_in.position * uWorldUV;
+    return ntTex(s, vec2(p.z * sg.x, p.y)) * w.x + ntTex(s, vec2(p.x * sg.y, p.z)) * w.y + ntTex(s, vec2(-p.x * sg.z, p.y)) * w.z;
+}
+// A layer of the blended ground (splat): from above, two rotated scales mixed (k) so its repetition is not seen; on
+// slopes also the two side planes (triplanar, weights an), with derivatives taken outside any branch. Before, only the
+// rock layer was triplanar: snow, earth and grass stretched into vertical stripes down a mountain side.
+vec3 splatLayer(sampler2D L, vec2 t1, vec2 t2, float k, vec3 an, vec2 tX, vec2 tZ, vec2 dXx, vec2 dXy, vec2 dZx, vec2 dZy) {
+    vec3 top = mix(texture(L, t1).rgb, texture(L, t2).rgb, k);
+    if (an.y > 0.97) return top;
+    return top * an.y + textureGrad(L, tX, dXx, dXy).rgb * an.x + textureGrad(L, tZ, dZx, dZy).rgb * an.z;
+}
+// the normal map in triplanar: each plane's tangent normal reoriented onto the surface ("whiteout" blend)
+vec3 tpNormal(sampler2D s, vec3 N) {
+    vec3 w = tpWeights(N), sg = tpSign(N), p = fs_in.position * uWorldUV;
+    vec3 tX = ntTex(s, vec2(p.z * sg.x, p.y)).xyz * 2.0 - 1.0;
+    vec3 tY = ntTex(s, vec2(p.x * sg.y, p.z)).xyz * 2.0 - 1.0;
+    vec3 tZ = ntTex(s, vec2(-p.x * sg.z, p.y)).xyz * 2.0 - 1.0;
+    tX.x *= sg.x; tY.x *= sg.y; tZ.x *= -sg.z;
+    tX = vec3(tX.xy + N.zy, abs(tX.z) * N.x);
+    tY = vec3(tY.xy + N.xz, abs(tY.z) * N.y);
+    tZ = vec3(tZ.xy + N.xy, abs(tZ.z) * N.z);
+    return normalize(tX.zyx * w.x + tY.xzy * w.y + tZ.xyz * w.z);
 }
 
 // Sun shadow in two cascades inside an atlas (see g3d_renderer_shadow_pass): the near one takes the left 2/3 of the width; the
@@ -565,7 +609,7 @@ void main() {
     // zero derivatives gives NaN, or rounding noise. No relief there.
     vec2 uvStep = fwidth(fs_in.texcoord);
     bool uvVaries = dot(uvStep, uvStep) > 1e-12;
-    if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries) {
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries && uWorldUV <= 0.0) {   // (relief follows the mesh's UVs: not in triplanar)
         vec3 gN = normalize(fs_in.normal);
         bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
         if (!ff) gN = -gN;
@@ -622,7 +666,7 @@ void main() {
 
     // Alpha cutout (foliage / cards): drop near-transparent texels. Opaque
     // textures (alpha=1, and the 1x1 white default) are unaffected.
-    vec4 texel = texture(uAlbedoTexture, uvp);
+    vec4 texel = matTex(uAlbedoTexture, uvp);
     if (texel.a < 0.5 && uScreen == 0) discard;   // a screen is always solid (black until its video gives a picture)
 
     // Albedo = texture * tint color (a white default texture is bound when the
@@ -705,20 +749,16 @@ void main() {
         // two rotated scales so each layer's tiling is not noticeable
         vec2 t1 = wp.xz * uBiomeTexScale;
         vec2 t2 = mat2(0.8, -0.6, 0.6, 0.8) * wp.xz * (uBiomeTexScale * 0.31) + 0.37;
-        float nz = biomeNoise(wp.xz * 0.05);
+        float nz = biomeNoise(wp.xz * 0.05), k = 0.3 + 0.4 * nz;
+        // every layer triplanar on slopes (nothing stretches on a mountain side); from above, as before
+        vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
+        vec2 tX = wp.zy * uBiomeTexScale, tZ = wp.xy * uBiomeTexScale;
+        vec2 dXx = dFdx(tX), dXy = dFdy(tX), dZx = dFdx(tZ), dZy = dFdy(tZ);
         vec3 col = vec3(0.0); float sw = 0.0;
-        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * mix(texture(uBiomeSand,  t1).rgb, texture(uBiomeSand,  t2).rgb, 0.3 + 0.4 * nz); sw += w.r; }
-        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * mix(texture(uBiomeGrass, t1).rgb, texture(uBiomeGrass, t2).rgb, 0.3 + 0.4 * nz); sw += w.g; }
-        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) {
-            // rock, triplanar: it does not stretch on slopes and cliffs; the second
-            // scale (large variation) only where the face points up
-            vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
-            vec3 rk = texture(uBiomeRock, t1).rgb * an.y
-                    + texture(uBiomeRock, wp.zy * uBiomeTexScale).rgb * an.x
-                    + texture(uBiomeRock, wp.xy * uBiomeTexScale).rgb * an.z;
-            col += w.b * mix(rk, texture(uBiomeRock, t2).rgb, (0.3 + 0.4 * nz) * an.y); sw += w.b;
-        }
-        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * mix(texture(uBiomeSnow,  t1).rgb, texture(uBiomeSnow,  t2).rgb, 0.3 + 0.4 * nz); sw += w.a; }
+        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.r; }
+        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.g; }
+        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) { col += w.b * splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.b; }
+        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.a; }
         albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
     }
 
@@ -736,8 +776,10 @@ void main() {
 
     // Tangent-space normal map WITHOUT precomputed tangents: build the TBN from the
     // screen-space derivatives of position and UV (Schuler's cotangent frame).
-    if (uHasNormalMap == 1 && uvVaries) {
-        vec3 nT = texture(uNormalMap, uvp).xyz * 2.0 - 1.0;
+    if (uHasNormalMap == 1 && uWorldUV > 0.0) {
+        normal = tpNormal(uNormalMap, normal);
+    } else if (uHasNormalMap == 1 && uvVaries) {
+        vec3 nT = ntTex(uNormalMap, uvp).xyz * 2.0 - 1.0;
         vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
         vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
@@ -794,8 +836,8 @@ void main() {
     vec3 V = viewDir;
     float rough = clamp(uRoughness, 0.045, 1.0);
     float metal = clamp(uMetallic, 0.0, 1.0);
-    if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, uvp).r, 0.045, 1.0);
-    if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, uvp).r, 0.0, 1.0);
+    if (uHasRoughMap == 1) rough = clamp(matTex(uRoughMap, uvp).r, 0.045, 1.0);
+    if (uHasMetalMap == 1) metal = clamp(matTex(uMetalMap, uvp).r, 0.0, 1.0);
     rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
     rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
     rough = mix(rough, 0.62, snowK); metal = mix(metal, 0.0, snowK);
