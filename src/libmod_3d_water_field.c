@@ -69,6 +69,7 @@ static struct {
 
     float accum;             /* leftover time between frames */
     unsigned int revision;
+    int stepped;            /* a sub-step computed something (all resting: nothing changed, no new revision) */
 } W;
 
 /* Revision numbers come from here and NEVER restart, not even when the field is
@@ -1252,7 +1253,8 @@ static float wf_substep_swe(float h) {
 /* one sub-step of whichever solver runs, and its stable length (the SWE one limited by the speed of the water too:
    CFL 0.4 over the fastest wave, |u| + sqrt(g h)) */
 static float wf_step_any(float h) {
-    if (wf_solver() == G3D_WATER_SOLVER_SWE && wf_swe_ensure()) return wf_substep_swe(h);
+    if (wf_solver() == G3D_WATER_SOLVER_SWE && wf_swe_ensure()) { float r = wf_substep_swe(h); if (WT.nlist > 0) W.stepped = 1; return r; }
+    W.stepped = 1;
     return wf_substep(h);
 }
 static float wf_stable_any(float maxd) {
@@ -1383,6 +1385,7 @@ static void wf_step_sync(float dt) {
 
     W.accum += dt;
     int n = 0;
+    W.stepped = 0;
     while (n < MAX_SUB) {
         float h = wf_stable_any(maxd);
         if (W.accum < h) break;
@@ -1391,7 +1394,8 @@ static void wf_step_sync(float dt) {
         n++;
     }
     if (n == MAX_SUB) W.accum = 0.0f;    /* fell behind: drop the backlog */
-    if (n > 0) W.revision = ++g_wf_revision_seq;
+    /* only if something moved: the whole field at rest (a calm sea) does not make the renderer compare it again */
+    if (n > 0 && W.stepped) W.revision = ++g_wf_revision_seq;
 }
 
 /* --------------------------------------------------------------------------

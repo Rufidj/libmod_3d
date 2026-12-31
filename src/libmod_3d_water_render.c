@@ -15,6 +15,7 @@
 extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg dev tuning, see libmod_3d_renderer.c */
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_log.h"
+#include "libmod_3d_jobs.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_shaders.h"
 #include "libmod_3d_water_spectrum.h"
@@ -485,17 +486,25 @@ static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const
     return 0;
 }
 
+/* marking, a row of blocks per job: the whole field is compared every step of the simulation even when nothing moved
+   (the sea of a big map: 0.7 ms per frame on one thread) */
+typedef struct { int ti0, ti1, tj0, S, NT; const float *d, *vx, *vz; } WrMark;
+static void wr_mark_rows(void *ud, int b, int e) {
+    const WrMark *m = (const WrMark *)ud;
+    for (int tj = m->tj0 + b; tj < m->tj0 + e; tj++)
+        for (int ti = m->ti0; ti <= m->ti1; ti++) {
+            int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
+            wr_tile_mark[tj * m->NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
+                ci1 > m->S - 1 ? m->S - 1 : ci1, cj1 > m->S - 1 ? m->S - 1 : cj1, m->d, m->vx, m->vz);
+        }
+}
 static void wr_upload_dirty_tiles(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
     int S = g3d_waterfield_side(), NT = (S + WR_TILE - 1) / WR_TILE;
     int ti0 = i0 / WR_TILE, tj0 = j0 / WR_TILE, ti1 = i1 / WR_TILE, tj1 = j1 / WR_TILE;
     /* First all are marked and then uploaded: if uploading as we go, the copy of an already uploaded block would hide the
        change its neighbour sees in the shared ring. */
-    for (int tj = tj0; tj <= tj1; tj++)
-        for (int ti = ti0; ti <= ti1; ti++) {
-            int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
-            wr_tile_mark[tj * NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
-                ci1 > S - 1 ? S - 1 : ci1, cj1 > S - 1 ? S - 1 : cj1, d, vx, vz);
-        }
+    {   WrMark m = { ti0, ti1, tj0, S, NT, d, vx, vz };
+        g3d_jobs_parallel_for(tj1 - tj0 + 1, 1, wr_mark_rows, &m); }
     /* consecutive marked blocks of a row go in a single upload */
     for (int tj = tj0; tj <= tj1; tj++) {
         int run = -1;
