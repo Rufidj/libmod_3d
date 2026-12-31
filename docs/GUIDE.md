@@ -629,6 +629,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Screen space ambient occlusion `(on, radius, intensity)`. It fades out far away, where depth precision can no longer resolve the radius (it used to leave vertical stripes on distant slopes). |
+| `G3D_SET_SSR` | `IFF`→I | **Reflections** `(on, max distance in meters, max roughness)` (on by default, 60 m, 0.6). Every opaque PBR pixel leaves its normal, roughness and specular weight in a second target; a pass marches the reflected ray over the depth buffer (screen space reflections) and, with ray tracing, casts a real ray where the screen does not know (off screen or hidden). Glossy surfaces (paint, metal, opaque glass), wet asphalt and puddles; rough ones are spread with GGX samples that TAA averages. Replaces the old per-fragment rays (only transparent things still trace in their shader). Vulkan only; half resolution on PS5. Returns 0 if not available. `G3D_SSR=0` turns it off, `G3D_SSR_SCALE=2` half resolution, `G3D_SSR_DEBUG=1/2/3` weight and roughness / screen hit / what it adds. |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensity)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Forces the IBL to be recomputed from the current sky. |
 | `G3D_SET_OCCLUSION` | `I`→I | Hardware occlusion culling on/off. |

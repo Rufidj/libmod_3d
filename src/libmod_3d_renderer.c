@@ -1390,6 +1390,7 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
         rhi_target_desc td = {0};
         td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F; td.depth_sampled = 1;   /* SSAO reads the depth */
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        td.has_color2 = 1; td.color2_format = RHI_FMT_RGBA16F;   /* what the PBR leaves for the reflection pass (Vulkan; GL ignores it) */
         g_renderer.hdr_rt = rhi_target_create(&td);
         if (!g_renderer.hdr_rt) g3d_log(G3D_LOG_ERROR, "HDR framebuffer incomplete\n");
         uint32_t bw = w / 2 ? w / 2 : 1, bh = h / 2 ? h / 2 : 1;
@@ -2114,58 +2115,9 @@ void g3d_renderer_cloud_pass(void) {
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
-/* ---- Ray traced reflections of the wet ground (PBR variant with reflections) ----
-   The PBR leaves in the HDR alpha how much each pixel reflects; here one ray is cast per visible pixel (not per drawn
-   fragment) and blended. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 traces it at half resolution. */
-void g3d_renderer_rt_refl_pass(void) {
-    if (g_renderer_phong_rt != 2 || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
-    static G3DShaderProgram *sh = NULL, *csh = NULL; static int fallo = 0;
-    static rhi_target *rt = NULL; static uint32_t rw = 0, rh = 0; static int escala = 0, ver = -1;
-    if (fallo) return;
-    if (!sh) {
-        char *f = g3d_shader_rt_refl_pass_frag();
-        sh = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
-        csh = g3d_shader_create(post_vert, cloud_composite_frag);
-        ensure_fs_quad();
-        if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no ray-traced reflection pass\n"); return; }
-    }
-    if (!escala) { const char *e = getenv("G3D_RT_REFL_ESCALA"); escala = e ? atoi(e) : g3d_dev_cfg("raytracing_refl_scale",
-#ifdef __PROSPERO__
-            2   /* consola: 4K, a media resolucion */
-#else
-            1
-#endif
-            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
-    if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
-    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
-    if (w < 1) w = 1; if (h < 1) h = 1;
-    if (!rt || rw != w || rh != h) {
-        rhi_target_destroy(rt);
-        rhi_target_desc td = {0};
-        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
-        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
-        rt = rhi_target_create(&td); rw = w; rh = h;
-        if (!rt) return;
-    }
-    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
-    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
-    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
-    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
-    Mat4 invview = mat4_inverse(view);
-    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
-
-    /* 1: the ray of each pixel (reflected color + weight) */
-    rhi_target_bind(rt);
-    rhi_viewport(0, 0, w, h);
-    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
-    g3d_shader_use(sh);
-    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh, "uDepth", 0);
-    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh, "uScene", 1);
-    g3d_shader_set_mat4(sh, "uInvViewProj", invvp);
-    g3d_shader_set_vec2(sh, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
-    g3d_shader_set_vec3(sh, "uCameraPosition", cam);
-    g3d_shader_set_int(sh, "uVer", ver);
-    /* sun light, ambient, IBL, fog, clouds and point lights: the same as the PBR sees (render_mesh) */
+/* sun light, ambient, IBL, fog, clouds and point lights for a screen pass that shades ray hits (rtReflect): the same
+   as the PBR sees (render_mesh) */
+static void refl_light_uniforms(G3DShaderProgram *sh) {
     g3d_shader_set_vec3(sh, "uLightDirection", vec3_make(0.0f, -1.0f, 0.0f)); g3d_shader_set_float(sh, "uLightIntensity", 0.0f);
     g3d_shader_set_vec3(sh, "uLightColor", vec3_make(1, 1, 1));
     Vec3 sun_toward = vec3_make(0.0f, 1.0f, 0.0f);
@@ -2215,6 +2167,154 @@ void g3d_renderer_rt_refl_pass(void) {
         g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f); g3d_shader_set_vec3(sh, "uSunDir", sun_toward);
         g3d_shader_set_float(sh, "uCloudCover", cover); g3d_shader_set_float(sh, "uCloudBase", base);
         g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); set_cloud_holes(sh); cloud_shadow_bind(sh); }
+}
+/* ---- Reflections: screen space, plus rays for what the screen does not hold (G3D_SET_SSR) ----
+   Every opaque PBR pixel leaves normal, roughness and specular weight in the second HDR target. Here, per pixel, the
+   reflected ray is marched over the depth buffer (SSR); what it misses (off screen, hidden) is asked to the ray traced
+   scene if there is ray tracing, otherwise it stays as the environment the PBR already put. Output: what to ADD to the
+   HDR, blended on top. It replaces the old ways: per fragment rays on glossy surfaces (paid again for every overdrawn
+   fragment) and the puddle-only pass. Off: G3D_SSR=0 / G3D_SET_SSR(0). Vulkan only (GL has no second target). */
+static int g_ssr_want = -1;          /* -1 = not decided yet (env G3D_SSR, dev cfg "ssr", on by default) */
+static float g_ssr_dist = 60.0f, g_ssr_rough = 0.6f;
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough) {
+    g_ssr_want = on ? 1 : 0;
+    if (max_dist > 0.0f) g_ssr_dist = max_dist;
+    if (max_rough > 0.0f) g_ssr_rough = max_rough > 1.0f ? 1.0f : max_rough;
+}
+static int ssr_active(void) {
+    if (g_ssr_want < 0) { const char *e = getenv("G3D_SSR"); g_ssr_want = e ? atoi(e) != 0 : g3d_dev_cfg("ssr", 1) != 0; }
+    return g_ssr_want && g_renderer.hdr_active && g_renderer.hdr_rt && rhi_target_color2(g_renderer.hdr_rt) != NULL;
+}
+int g3d_renderer_ssr_active(void) { return ssr_active(); }
+void g3d_renderer_ssr_pass(void) {
+    if (!ssr_active() || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    int rt = (g_renderer_phong_rt == 2);   /* ray traced variant with reflections: rays for the misses */
+    static G3DShaderProgram *sh[2], *csh; static int fallo[2];
+    static rhi_target *out; static uint32_t ow, oh; static int escala = 0; static float frame = 0.0f;
+    if (fallo[rt]) { if (!rt || fallo[0]) return; rt = 0; }
+    if (!sh[rt]) {
+        char *f = g3d_shader_ssr_frag(rt);
+        sh[rt] = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
+        if (!csh) csh = g3d_shader_create(post_vert, cloud_composite_frag);
+        ensure_fs_quad();
+        if (!sh[rt] || !csh) { fallo[rt] = 1; g3d_log(G3D_LOG_WARN, "no reflection pass (%s)\n", rt ? "rays" : "screen space"); return; }
+    }
+    if (!g3d_ibl_bind(15, 16, 17)) return;   /* what it subtracts is the IBL environment */
+    if (!escala) { const char *e = getenv("G3D_SSR_SCALE"); escala = e ? atoi(e) : g3d_dev_cfg("ssr_scale",
+#ifdef __PROSPERO__
+            2   /* console: 4K, at half resolution */
+#else
+            1
+#endif
+            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
+    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
+    if (w < 1) w = 1; if (h < 1) h = 1;
+    if (!out || ow != w || oh != h) {
+        rhi_target_destroy(out);
+        rhi_target_desc td = {0};
+        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        out = rhi_target_create(&td); ow = w; oh = h;
+        if (!out) return;
+    }
+    G3DShaderProgram *p = sh[rt];
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invview = mat4_inverse(view);
+    frame += 1.0f; if (frame > 4096.0f) frame = 0.0f;
+
+    rhi_target_bind(out);
+    rhi_viewport(0, 0, w, h);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(p);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(p, "uDepth", 0);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(p, "uScene", 1);
+    rhi_texture_bind(rhi_target_color2(g_renderer.hdr_rt), 2); g3d_shader_set_int(p, "uSpec", 2);
+    g3d_shader_set_mat4(p, "uProj", proj);
+    g3d_shader_set_mat4(p, "uInvProj", mat4_inverse(proj));
+    g3d_shader_set_mat4(p, "uView", view);
+    g3d_shader_set_mat4(p, "uInvView", invview);
+    g3d_shader_set_mat4(p, "uInvViewProj", mat4_inverse(mat4_multiply(proj, view)));
+    g3d_shader_set_vec2(p, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
+    g3d_shader_set_vec2(p, "uSize", (float)g_renderer.render_width, (float)g_renderer.render_height);
+    g3d_shader_set_vec3(p, "uCameraPosition", vec3_make(invview.m[12], invview.m[13], invview.m[14]));
+    g3d_shader_set_float(p, "uFrame", frame);
+    g3d_shader_set_float(p, "uJitter", g3d_taa_enabled() ? 1.0f : 0.0f);   /* without TAA a jittered ray is only noise */
+    g3d_shader_set_float(p, "uMaxDist", g_ssr_dist);
+    g3d_shader_set_float(p, "uMaxRough", g_ssr_rough);
+    g3d_shader_set_float(p, "uPrefilterMips", g3d_ibl_prefilter_mips());
+    static int dbg = -1; if (dbg < 0) { const char *e = getenv("G3D_SSR_DEBUG"); dbg = e ? atoi(e) : 0; }
+    g3d_shader_set_int(p, "uDebug", dbg);
+    refl_light_uniforms(p);   /* (also IBL and fog; the ray hits are shaded with them) */
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+
+    /* added on top of the scene */
+    rhi_target_bind(g_renderer.hdr_rt);
+    rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
+    rhi_set_blend(dbg ? RHI_BLEND_NONE : RHI_BLEND_ONE_ONE);
+    g3d_shader_use(csh);
+    rhi_texture_bind(rhi_target_color(out), 0); g3d_shader_set_int(csh, "uClouds", 0);
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_set_blend(RHI_BLEND_NONE);
+    glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
+    rhi_set_depth_test(1);
+}
+/* ---- Ray traced reflections of the wet ground (PBR variant with reflections) ----
+   The PBR leaves in the HDR alpha how much each pixel reflects; here one ray is cast per visible pixel (not per drawn
+   fragment) and blended. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 traces it at half resolution. */
+void g3d_renderer_rt_refl_pass(void) {
+    if (g_renderer_phong_rt != 2 || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    if (ssr_active()) return;   /* the reflection pass already does puddles (g3d_renderer_ssr_pass) */
+    static G3DShaderProgram *sh = NULL, *csh = NULL; static int fallo = 0;
+    static rhi_target *rt = NULL; static uint32_t rw = 0, rh = 0; static int escala = 0, ver = -1;
+    if (fallo) return;
+    if (!sh) {
+        char *f = g3d_shader_rt_refl_pass_frag();
+        sh = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
+        csh = g3d_shader_create(post_vert, cloud_composite_frag);
+        ensure_fs_quad();
+        if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no ray-traced reflection pass\n"); return; }
+    }
+    if (!escala) { const char *e = getenv("G3D_RT_REFL_ESCALA"); escala = e ? atoi(e) : g3d_dev_cfg("raytracing_refl_scale",
+#ifdef __PROSPERO__
+            2   /* consola: 4K, a media resolucion */
+#else
+            1
+#endif
+            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
+    if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
+    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
+    if (w < 1) w = 1; if (h < 1) h = 1;
+    if (!rt || rw != w || rh != h) {
+        rhi_target_destroy(rt);
+        rhi_target_desc td = {0};
+        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        rt = rhi_target_create(&td); rw = w; rh = h;
+        if (!rt) return;
+    }
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 invview = mat4_inverse(view);
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+
+    /* 1: the ray of each pixel (reflected color + weight) */
+    rhi_target_bind(rt);
+    rhi_viewport(0, 0, w, h);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(sh);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh, "uDepth", 0);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh, "uScene", 1);
+    g3d_shader_set_mat4(sh, "uInvViewProj", invvp);
+    g3d_shader_set_vec2(sh, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
+    g3d_shader_set_vec3(sh, "uCameraPosition", cam);
+    g3d_shader_set_int(sh, "uVer", ver);
+    refl_light_uniforms(sh);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     /* 2: the blend over the scene is left pending: the clouds pass does it in its pass over the HDR (or
@@ -2506,6 +2606,9 @@ void g3d_renderer_cloud_pass(void) {}
 void g3d_renderer_cloud_shadow_pass(void) {}
 static void cloud_shadow_bind(G3DShaderProgram *sh) { (void)sh; }
 void g3d_renderer_rt_refl_pass(void) {}
+void g3d_renderer_ssr_pass(void) {}
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough) { (void)on; (void)max_dist; (void)max_rough; }
+int g3d_renderer_ssr_active(void) { return 0; }
 static void rt_refl_composite_pending(void) {}
 #endif
 
@@ -3270,6 +3373,8 @@ void g3d_renderer_render(void) {
     /* World-space volumetric low clouds (fly-through), composited over opaque + sky */
     /* ray traced reflections of the wet ground: the ray goes after SSAO (the depth reads one after the other, without
        turning it back into a target in between) and the blend with the clouds', in the same pass over the HDR */
+    g3d_renderer_ssr_pass();   /* reflections: screen space + rays */
+    G3D_STG("r_ssr_pass");
     g3d_renderer_rt_refl_pass();
     G3D_STG("r_rt_refl_pass");
     g3d_renderer_cloud_pass();
@@ -3836,9 +3941,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         {   float sn = g3d_weather_get_snow() * g_draw_snow; mrec_f(&mr, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
             mrec_v3(&mr, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
-        if (g_renderer_phong_rt == 2 && !fresh) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
+        if (g_renderer_phong_rt == 2) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
-            g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
+            /* with the reflection pass, opaque things leave theirs to it (only transparent ones, glass, trace here) */
+            mrec_i(&mr, "uRTRefl", (g3d_renderer_ssr_active() && g_draw_opacity > 0.996f) ? 0 : (ver ? 2 : 1));
         }
         {   extern float g3d_weather_sky_occlusion(void);   /* under a roof: dry and without the sky's light */
             if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);

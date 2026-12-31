@@ -50,6 +50,7 @@ uint32_t rhi_gl_buffer_id(const rhi_buffer *b) { return b ? B->buffer_id(b) : 0;
 uint32_t rhi_gl_geometry_vao(const rhi_geometry *g) { return g ? B->geometry_vao(g) : 0; }
 void rhi_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) { if (t && sd) B->texture_set_sampler(t, sd); }
 rhi_texture *rhi_target_color(rhi_target *t) { return t ? B->target_color(t) : NULL; }
+rhi_texture *rhi_target_color2(rhi_target *t) { return (t && B->target_color2) ? B->target_color2(t) : NULL; }
 rhi_texture *rhi_target_depth(rhi_target *t) { return t ? B->target_depth(t) : NULL; }
 int rhi_select_backend(rhi_backend_id id) {
 #ifdef G3D_HAVE_VULKAN

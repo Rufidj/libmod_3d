@@ -433,7 +433,11 @@ uniform sampler2D uBiomeSnow;
 uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// second target (MRT, Vulkan HDR pass only; elsewhere discarded): what the screen space / ray traced reflection pass
+// needs per pixel: octahedral normal (xy), roughness (z) and the specular weight already multiplied by occlusion and fog (w)
+layout(location = 1) out vec4 FragSpec;
+vec2 g3dOct(vec3 n) { n /= (abs(n.x) + abs(n.y) + abs(n.z)); vec2 o = n.xz; if (n.y < 0.0) o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0); return o; }
 
 // cheap value noise for breaking up the flat colour bands
 float biomeHash(vec2 p) {
@@ -947,24 +951,28 @@ void main() {
     vec3 Fenv = fresnelRough(NdotV, F0, rough);
     vec3 kdA = (vec3(1.0) - Fenv) * (1.0 - metal);
     vec3 R = reflect(-V, N);
-    vec3 iblDiff, iblSpec;
+    vec3 iblDiff, iblSpec, g3dSpecW;
     if (uHasIBL == 1) {
         vec3 irradiance = texture(uIrradiance, N).rgb * uIBLIntensity;
         iblDiff = irradiance * albedo * kdA;
         vec3 pref = textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;
         vec2 ab = texture(uBRDFLUT, vec2(NdotV, rough)).rg;
-        iblSpec = pref * (Fenv * ab.x + ab.y);
+        g3dSpecW = Fenv * ab.x + ab.y;
+        iblSpec = pref * g3dSpecW;
     } else {
         iblDiff = uAmbientLight * uAmbientIntensity * albedo * kdA;
-        iblSpec = skyEnv(R) * Fenv * (1.0 - rough * 0.6);
+        g3dSpecW = Fenv * (1.0 - rough * 0.6);
+        iblSpec = skyEnv(R) * g3dSpecW;
     }
+    float g3dSpecVis = 1.0;   // how much of the environment specular reaches the pixel (reflection pass)
     {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;
         float occS = skyOcclusion(fs_in.position, gnO);
-        iblDiff *= occS; iblSpec *= occS; }
+        iblDiff *= occS; iblSpec *= occS; g3dSpecVis = occS; }
     if (uHasLightmap == 1) {   // the map's own light: no sky inside its rooms
         vec3 lm = texture(uLightmap, fs_in.lmcoord).rgb * uLightmapScale;
         iblDiff = lm * albedo * kdA;
-        iblSpec *= clamp(dot(lm, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        float lmk = clamp(dot(lm, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        iblSpec *= lmk; g3dSpecVis *= lmk;
     }
     vec3 result = iblDiff + iblSpec + Lo;
 
@@ -974,6 +982,7 @@ void main() {
         vec3 sky = (uHasIBL == 1) ? textureLod(uPrefilter, Rw, 0.6).rgb * uIBLIntensity : skyEnv(Rw);
         float fres = 0.10 + 0.80 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
         result = mix(result, sky, puddle * fres);
+        g3dSpecW = mix(g3dSpecW * g3dSpecVis, vec3(1.0), puddle * fres); g3dSpecVis = 1.0;
     }
 
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
@@ -995,6 +1004,9 @@ void main() {
     result = mix(uFogColor, result, fogFactor);
 
     FragColor = vec4(result, uOpacity);
+    FragSpec = (uOpacity > 0.996 && uScreen == 0)
+        ? vec4(g3dOct(N), mix(rough, 0.04, puddle), dot(g3dSpecW, vec3(0.2126, 0.7152, 0.0722)) * g3dSpecVis * fogFactor)
+        : vec4(0.0);
 }
 )glsl";
 
@@ -1216,7 +1228,7 @@ static const g3d_rt_parche g3d_rt_parches[] = {
       "        if (uGIOn == 2) { iblDiff = gi.rgb; iblSpec = vec3(0.0); Lo = vec3(0.0); }\n"
       "        else if (uGIOn == 3) { iblDiff = vec3(0.0); iblSpec = vec3(0.0); }\n"
       "        else if (uGIOn == 4) { iblDiff = vec3(0.0); Lo = vec3(0.0); } }\n", 1, 0 },   /* G3D_GI_DEBUG=1: only the probes' light, 2: only direct light, 3: only specular */
-    { "        iblDiff *= occS; iblSpec *= occS; }\n", "        iblDiff *= mix(occS, 1.0, g3dGI); iblSpec *= occS; }\n", 0, 0 },
+    { "        iblDiff *= occS; iblSpec *= occS; g3dSpecVis = occS; }\n", "        iblDiff *= mix(occS, 1.0, g3dGI); iblSpec *= occS; g3dSpecVis = occS; }\n", 0, 0 },
     /* with GI the shade gets its light from the probes: the old 30 % of sun left in it (a fake bounce) goes away */
     { "        float shadowFactor = 1.0 - (shadow * 0.7);\n", "        float shadowFactor = 1.0 - shadow * ((uGIOn >= 1) ? 1.0 : 0.7);\n", 0, 0 },
     { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 1, 0 },
@@ -1369,6 +1381,131 @@ char *g3d_shader_rt_refl_pass_frag(void) {
     size_t n = sizeof(cab) + sizeof(g3d_rt_reflejo) + sizeof(cuerpo);
     char *f = (char *)malloc(n);
     if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
+    return f;
+}
+/* Fragment of the reflection pass (screen space reflections, plus a ray where the screen does not know: what is off
+   screen or hidden). Reads what the PBR left in the second target (normal, roughness, specular weight), marches the
+   reflected ray over the depth buffer and outputs what must be ADDED to the HDR: (reflection - environment the PBR
+   already put) x weight. Glossy surfaces jitter the ray by their roughness (GGX), TAA averages it. rt = 1: with
+   ray_query for the misses. Returns owned memory (free). */
+char *g3d_shader_ssr_frag(int rt) {
+    static const char cab_rt[] =
+        "#version 330 core\n#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n"
+        "#define G3D_SSR_RT 1\n"
+        "uniform accelerationStructureEXT uTLAS;\n";
+    static const char cab_ssr[] = "#version 330 core\n";
+    static const char comun[] =
+        "in vec2 vUV; out vec4 F;\n"
+        "uniform sampler2D uDepth; uniform sampler2D uScene; uniform sampler2D uSpec;\n"
+        "uniform mat4 uProj; uniform mat4 uInvProj; uniform mat4 uView; uniform mat4 uInvView; uniform mat4 uInvViewProj;\n"
+        "uniform vec2 uTexel; uniform vec2 uSize; uniform float uFrame; uniform float uJitter; uniform float uMaxDist; uniform float uMaxRough;\n"
+        "uniform float uPrefilterMips; uniform int uDebug;\n"
+        "uniform vec3 uCameraPosition; uniform vec3 uLightDirection; uniform vec3 uLightColor; uniform float uLightIntensity;\n"
+        "uniform vec3 uAmbientLight; uniform float uAmbientIntensity;\n"
+        "uniform int uHasIBL; uniform float uIBLIntensity; uniform samplerCube uIrradiance; uniform samplerCube uPrefilter;\n"
+        "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+        "#define MAX_PL 8\n"
+        "uniform int uNumPL; uniform int uPLType[MAX_PL]; uniform vec3 uPLPos[MAX_PL]; uniform vec3 uPLDir[MAX_PL]; uniform vec3 uPLCol[MAX_PL];\n"
+        "uniform float uPLInt[MAX_PL]; uniform float uPLRange[MAX_PL]; uniform float uPLCosIn[MAX_PL]; uniform float uPLCosOut[MAX_PL];\n"
+        "uniform float uTime; uniform vec3 uSunDir;\n";
+    static const char cuerpo[] =
+        "vec3 g3dUnOct(vec2 o) { vec3 n = vec3(o.x, 1.0 - abs(o.x) - abs(o.y), o.y); if (n.y < 0.0) n.xz = (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0); return normalize(n); }\n"
+        "float viewZ(float d) { float A = uProj[2][2], B = uProj[3][2]; return -B / ((d * 2.0 - 1.0) + A); }\n"
+        "vec3 viewPos(vec2 uv, float d) { vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return v.xyz / v.w; }\n"
+        "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+        /* screen space march of the view space ray P + R*t; returns uv of the hit and its confidence (0 = nothing) */
+        "vec3 ssrMarch(vec3 P, vec3 R, float jit) {\n"
+        "    float nearP = uProj[3][2] / (uProj[2][2] - 1.0);\n"
+        "    float L = uMaxDist;\n"
+        "    if (R.z > 0.0) L = min(L, (-nearP * 1.05 - P.z) / R.z);\n"           /* toward the camera: stop before the near plane */
+        "    if (L <= 0.0) return vec3(0.0);\n"
+        "    vec3 E = P + R * L;\n"
+        "    vec4 H0 = uProj * vec4(P, 1.0), H1 = uProj * vec4(E, 1.0);\n"
+        "    float k0 = 1.0 / H0.w, k1 = 1.0 / H1.w;\n"
+        "    vec2 S0 = H0.xy * k0 * 0.5 + 0.5, S1 = H1.xy * k1 * 0.5 + 0.5;\n"
+        "    float zk0 = P.z * k0, zk1 = E.z * k1;\n"
+        "    float pix = length((S1 - S0) * uSize);\n"
+        "    float n = clamp(pix / 6.0, 4.0, 40.0);\n"                              /* about one sample every 6 pixels, at most 40 */
+        "    float tPrev = 0.0;\n"
+        "    for (float i = 1.0; i <= 40.0; i += 1.0) {\n"
+        "        if (i > n) break;\n"
+        "        float t = (i - 1.0 + jit) / n;\n"
+        "        vec2 uv = mix(S0, S1, t);\n"
+        "        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n"
+        "        float rz = mix(zk0, zk1, t) / mix(k0, k1, t);\n"
+        "        float sd = texture(uDepth, uv).r;\n"
+        "        float sz = viewZ(sd);\n"
+        "        float thick = max(0.25, abs(sz) * 0.025) + abs(rz - mix(zk0, zk1, tPrev) / mix(k0, k1, tPrev));\n"
+        "        if (rz < sz && rz > sz - thick) {\n"
+        "            float a = tPrev, b = t;\n"                                     /* refine between the previous sample and this one */
+        "            for (int j = 0; j < 5; j++) {\n"
+        "                float m = 0.5 * (a + b); vec2 um = mix(S0, S1, m);\n"
+        "                float mz = mix(zk0, zk1, m) / mix(k0, k1, m);\n"
+        "                if (mz < viewZ(texture(uDepth, um).r)) b = m; else a = m;\n"
+        "            }\n"
+        "            uv = mix(S0, S1, b);\n"
+        "            if (texture(uDepth, uv).r >= 1.0) return vec3(0.0);\n"         /* the sky: let the environment / the ray answer */
+        "            vec2 e = min(uv, 1.0 - uv);\n"
+        "            float c = smoothstep(0.0, 0.06, min(e.x, e.y)) * (1.0 - smoothstep(0.75, 1.0, b));\n"
+        "            return vec3(uv, c);\n"
+        "        }\n"
+        "        tPrev = t;\n"
+        "    }\n"
+        "    return vec3(0.0);\n"
+        "}\n"
+        "void main() {\n"
+        "    vec4 sp = texture(uSpec, vUV);\n"
+        "    float d0 = texture(uDepth, vUV).r;\n"
+        "    float rough = sp.z, w = sp.w;\n"
+        "    F = vec4(0.0);\n"
+        "    if (d0 >= 1.0 || w < 0.004 || rough > uMaxRough || uHasIBL == 0) return;\n"
+        "    vec3 N = g3dUnOct(sp.xy);\n"
+        "    vec4 wp4 = uInvViewProj * vec4(vUV * 2.0 - 1.0, d0 * 2.0 - 1.0, 1.0); vec3 P = wp4.xyz / wp4.w;\n"
+        "    vec3 V = normalize(uCameraPosition - P);\n"
+        "    if (dot(N, V) < 0.0) N = -N;\n"
+        "    vec3 R0 = reflect(-V, N);\n"
+        /* what the PBR already added for this reflection: the prefiltered environment along the mirror direction */
+        "    vec3 env = textureLod(uPrefilter, R0, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;\n"
+        /* glossy: a GGX sample around N (one per pixel and frame; TAA averages them) */
+        "    vec3 R = R0;\n"
+        "    float a2 = rough * rough; a2 *= a2;\n"
+        "    if (uJitter > 0.5 && rough > 0.06) {\n"
+        "        vec2 xi = vec2(ign(gl_FragCoord.xy + uFrame * 5.588238), ign(gl_FragCoord.yx * 1.37 + uFrame * 3.1715 + 17.0));\n"
+        "        xi.y *= 0.85;\n"                                                    /* without the longest tail: fewer fireflies */
+        "        float phi = 6.2831853 * xi.x, ct = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y)), st = sqrt(1.0 - ct * ct);\n"
+        "        vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
+        "        vec3 tx = normalize(cross(up, N)), ty = cross(N, tx);\n"
+        "        vec3 Hh = normalize(tx * (st * cos(phi)) + ty * (st * sin(phi)) + N * ct);\n"
+        "        R = reflect(-V, Hh);\n"
+        "        if (dot(R, N) <= 0.0) R = R0;\n"
+        "    }\n"
+        "    vec3 Pv = (uView * vec4(P, 1.0)).xyz;\n"
+        "    vec3 Rv = normalize(mat3(uView) * R);\n"
+        "    vec3 h = ssrMarch(Pv + mat3(uView) * N * (0.02 + 0.002 * abs(Pv.z)), Rv, ign(gl_FragCoord.xy * 0.731 + uFrame * 2.3));\n"
+        "    vec3 refl = env; float conf = h.z;\n"
+        "    if (conf > 0.0) refl = mix(env, textureLod(uScene, h.xy, 0.0).rgb, conf);\n"
+        "#ifdef G3D_SSR_RT\n"
+        "    if (conf < 0.99) {\n"                                                  /* off screen or hidden: a real ray */
+        "        vec3 envM = textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;\n"
+        "        vec3 rc = rtReflect(P, N, R, envM, 600.0, rough < 0.25);\n"
+        "        refl = mix(rc, refl, conf);\n"
+        "    }\n"
+        "#endif\n"
+        "    vec3 scene = texture(uScene, vUV).rgb;\n"
+        "    float fade = 1.0 - smoothstep(uMaxRough * 0.65, uMaxRough, rough);\n"
+        "    vec3 add = (refl - env) * w * fade;\n"
+        "    add = max(scene + add, vec3(0.0)) - scene;\n"                          /* never below black (grey weight vs tinted metal) */
+        "    F = vec4(add, 0.0);\n"
+        /* G3D_SSR_DEBUG: 1 weight (red) and roughness (green), 2 screen hit confidence, 3 what is added (x4) */
+        "    if (uDebug == 1) F = vec4(w, rough, 0.0, 1.0); else if (uDebug == 2) F = vec4(conf, 0.0, 0.0, 1.0); else if (uDebug == 3) F = vec4(add * 4.0, 1.0);\n"
+        "}\n";
+    size_t n = sizeof(cab_rt) + sizeof(comun) + sizeof(g3d_rt_reflejo) + sizeof(G3D_CLOUD_GLSL) + sizeof(cuerpo) + 16;
+    char *f = (char *)malloc(n);
+    if (!f) return NULL;
+    strcpy(f, rt ? cab_rt : cab_ssr); strcat(f, comun);
+    if (rt) { strcat(f, G3D_CLOUD_GLSL); strcat(f, g3d_rt_reflejo); }
+    strcat(f, cuerpo);
     return f;
 }
 /* GPU skinning of entities: the same shaders with the rest mesh deformed by the model's bones

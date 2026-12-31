@@ -136,6 +136,7 @@ struct rhi_target {
     int pend_clear; float clear_col[4];   /* pending clear: applied (loadOp) when opening the pass of THIS target */
     uint32_t id;
     uint32_t w, h; rhi_texture *color, *depth; int own_color, own_depth, depth_only, is_view, is_screen;
+    rhi_texture *color2;                                      /* second color attachment (MRT), owned; NULL = none */
     rhi_texture *vtex; uint32_t vlevel, vlayer;               /* view target: level/layer of someone else's texture */
 };
 
@@ -158,6 +159,7 @@ struct rhi_program {
     struct { int binding, unit; } sb[8]; int nsb;                      /* storage buffers: set 1 binding <- SSBO unit (rhi_buffer_bind_storage) */
     VkPipeline cpipe;                                                 /* compute pipeline (created on the first dispatch) */
     int as_b1;                                                        /* binding+1 of the TLAS in set 1 (accelerationStructureEXT); 0 = not used */
+    int writes1;   /* the fragment shader declares layout(location = 1) out: it writes the second color attachment */
     int tess; int compute; int none;   /* none: no SPIR-V (only in G3D_DUMP_SHADERS dump mode: lets the engine start to dump all shaders) */
 };
 
@@ -169,7 +171,7 @@ static struct {
     int host;   /* the device belongs to the host (rhi_vk_init_host): no swapchain, the screen is an image of our own */
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qfam; VkSurfaceKHR surf;
     VkPhysicalDeviceMemoryProperties mp; VkPhysicalDeviceProperties props;
-    int has_wire, has_tess, has_ifi;   /* has_ifi: drawIndirectFirstInstance (GPU-culled instance lists packed in one buffer) */
+    int has_wire, has_tess, has_ifi; int has_ib;   /* independentBlend: per attachment blend (second color target) */   /* has_ifi: drawIndirectFirstInstance (GPU-culled instance lists packed in one buffer) */
     struct { rhi_texture *t; uint32_t level; int layered; } bimg[8];   /* rhi_texture_bind_image */
     rhi_buffer *bsb[16];                                              /* rhi_buffer_bind_storage */
     int cbatch;                                                       /* rhi_compute_batch: dispatches without their own barriers */
@@ -742,6 +744,10 @@ static rhi_target *vk_target_create(const rhi_target_desc *d) {
         return t;
     }
     t->color = tex_alloc(d->color_format, d->width, d->height, 1, 1, 0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &d->sampler); t->own_color = 1;
+    if (d->has_color2 && V.has_ib) {   /* without independentBlend its own write mask is not possible: no second target */
+        rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
+        t->color2 = tex_alloc(d->color2_format, d->width, d->height, 1, 1, 0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &sd);
+    }
     if (d->has_depth || d->depth_sampled) {
         rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
         t->depth = tex_alloc(RHI_FMT_D32F, d->width, d->height, 1, 1, 0, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &sd); t->own_depth = 1;
@@ -753,6 +759,7 @@ static void vk_target_destroy(rhi_target *t) {
     idreg_del(&g_ids_tgt, t->id);
     if (V.tgt == t) { V.tgt = NULL; V.pass_open = 0; }
     if (t->own_color) { tex_free(t->color); free(t->color); }
+    if (t->color2) { tex_free(t->color2); free(t->color2); }
     if (t->own_depth && t->depth != t->color) { tex_free(t->depth); free(t->depth); }
     free(t);
 }
@@ -785,7 +792,8 @@ static void begin_pass(void) {
     if (V.pass_open) return;
     rhi_target *t = cur_target();
     int w = (int)t->w, h = (int)t->h;
-    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, da = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingAttachmentInfo cas[2] = { { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO } }, da = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+#define ca cas[0]
     int hasc = t->color != NULL && !t->depth_only, hasd = t->depth != NULL;
     if (hasc) {
         rhi_texture *c = t->color; if (t->is_view) {}
@@ -797,6 +805,14 @@ static void begin_pass(void) {
         ca.loadOp = (t->pend_clear & RHI_CLEAR_COLOR) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         memcpy(ca.clearValue.color.float32, t->clear_col, sizeof(t->clear_col));
     }
+    int hasc2 = hasc && t->color2 && !t->is_view && !t->is_screen;
+    if (hasc2) {   /* second attachment: cleared to 0 along with the color */
+        rhi_texture *c2 = t->color2;
+        if ((t->pend_clear & RHI_CLEAR_COLOR) && whole_image(t, c2)) { c2->layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++; }
+        tex_transition_cb(cmd(), c2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        cas[1].imageView = c2->view; cas[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        cas[1].loadOp = (t->pend_clear & RHI_CLEAR_COLOR) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; cas[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
     if (hasd) {
         rhi_texture *d = t->depth;
         if ((t->pend_clear & RHI_CLEAR_DEPTH) && whole_image(t, d)) { d->layout = VK_IMAGE_LAYOUT_UNDEFINED; g_txgen++; }
@@ -806,11 +822,12 @@ static void begin_pass(void) {
         da.clearValue.depthStencil.depth = 1.0f;
     }
     t->pend_clear = 0;
-    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, { { 0, 0 }, { (uint32_t)w, (uint32_t)h } }, 1, 0, hasc ? 1u : 0u, hasc ? &ca : NULL, hasd ? &da : NULL, NULL };
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, { { 0, 0 }, { (uint32_t)w, (uint32_t)h } }, 1, 0, hasc ? (hasc2 ? 2u : 1u) : 0u, hasc ? cas : NULL, hasd ? &da : NULL, NULL };
     if (vk_trace()) fprintf(stderr, "VK pass %s %dx%d view=%d lvl=%u layer=%u color=%d depth=%d clear=%d fmt=%d\n", t->is_screen ? "screen" : "rt", w, h, t->is_view, t->vlevel, t->vlayer, hasc, hasd, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, hasc ? (int)t->color->vkfmt : 0);
     V.cmdBeginRendering(cmd(), &ri); V.pass_open = 1; dbg_passes++; V.lst.ok = 0; pq_d0 = dbg_draws;
     if (pq_on > 0) snprintf(pq_cur, sizeof(pq_cur), "%s %dx%d c%d d%d f%d%s", t->is_screen ? "screen" : "rt", w, h, hasc, hasd, hasc ? (int)t->color->vkfmt : 0, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR || da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? " clear" : "");
 }
+#undef ca
 /* closes the pass; if the current target has a deferred clear and nobody drew afterwards (map_clear of a map that is then only
    sampled or read), it is done now: otherwise the image stayed uncleared */
 static void end_pass_apply_clear(void) {
@@ -832,8 +849,9 @@ static void vk_clear(int flags, float r, float g, float b, float a) {
     if (!V.pass_open) {
         rhi_target *pt = cur_target(); pt->pend_clear |= flags; pt->clear_col[0] = r; pt->clear_col[1] = g; pt->clear_col[2] = b; pt->clear_col[3] = a; return;
     }
-    rhi_target *t = cur_target(); VkClearAttachment ca[2]; int n = 0;
+    rhi_target *t = cur_target(); VkClearAttachment ca[3]; int n = 0;
     if ((flags & RHI_CLEAR_COLOR) && t->color && !t->depth_only) { ca[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca[n].colorAttachment = 0; ca[n].clearValue.color.float32[0] = r; ca[n].clearValue.color.float32[1] = g; ca[n].clearValue.color.float32[2] = b; ca[n].clearValue.color.float32[3] = a; n++; }
+    if ((flags & RHI_CLEAR_COLOR) && t->color2 && !t->is_view && !t->is_screen) { memset(&ca[n], 0, sizeof ca[n]); ca[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca[n].colorAttachment = 1; n++; }
     if ((flags & RHI_CLEAR_DEPTH) && t->depth) { ca[n].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT; ca[n].colorAttachment = 0; ca[n].clearValue.depthStencil.depth = 1.0f; n++; }
     if (!n) return;
     VkClearRect cr = { { { 0, 0 }, { t->w, t->h } }, 0, 1 };
@@ -966,6 +984,12 @@ static rhi_program *vk_program_create_(const rhi_program_desc *d, char *err, siz
     for (int i = 0; i < nmissing; i++)
         if (!strcmp(missing[i], key)) { snprintf(err, errn, "RHI-VK: program %s has no SPIR-V", key); return NULL; }
     rhi_program *p = calloc(1, sizeof(*p));
+    /* does the fragment shader write the second color attachment? (layout(location = 1) out ...) */
+    for (const char *o = d->fragment; o && (o = strstr(o, "location")) != NULL; ) {
+        const char *q = o + 8; while (*q == ' ' || *q == '=') q++;
+        if (q[0] == '1' && q[1] == ')') { const char *r = q + 2; while (*r == ' ') r++; if (!strncmp(r, "out ", 4)) { p->writes1 = 1; break; } }
+        o = q;
+    }
     char path[600];
     for (int i = 0; i < 5; i++) {
         if (!src[i]) continue;
@@ -1144,8 +1168,8 @@ static VkBlendFactor bfac(int f) {
 }
 static VkBlendOp bop(int o) { static const VkBlendOp m[] = { VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX }; return m[o]; }
 typedef struct {   /* pipeline key: all plain values, comparable with memcmp */
-    rhi_program *prog; uint8_t topo, depth_test, depth_write_off, depth_func, cull, front_cw, blend, bf[4], bop[2], color_write_off, wireframe, bias, has_c, has_d; uint8_t flip; uint8_t pad[2];
-    int cfmt, dfmt; int nvb; rhi_vertex_layout vl[RHI_MAX_VERTEX_BUFFERS];
+    rhi_program *prog; uint8_t topo, depth_test, depth_write_off, depth_func, cull, front_cw, blend, bf[4], bop[2], color_write_off, wireframe, bias, has_c, has_d; uint8_t flip; uint8_t has_c2, w1;
+    int cfmt, dfmt, cfmt2, pad2; int nvb; rhi_vertex_layout vl[RHI_MAX_VERTEX_BUFFERS];
 } pkey;
 _Static_assert(sizeof(pkey) <= 512, "pipe_entry.key demasiado pequeno para pkey");
 _Static_assert(sizeof(pkey) % 8 == 0, "pkey is hashed 8 bytes at a time");
@@ -1171,6 +1195,8 @@ static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *
     k.has_c = t->color != NULL && !t->depth_only; k.has_d = t->depth != NULL; k.flip = t->is_screen;
     rhi_texture *ct = t->color, *dt = t->depth;
     k.cfmt = k.has_c ? (t->is_screen ? (int)V.scfmt : (int)ct->vkfmt) : 0; k.dfmt = k.has_d ? (int)dt->vkfmt : 0;
+    k.has_c2 = k.has_c && t->color2 && !t->is_view && !t->is_screen; k.cfmt2 = k.has_c2 ? (int)t->color2->vkfmt : 0;
+    k.w1 = k.has_c2 && V.prog->writes1 && V.st.blend == RHI_BLEND_NONE && !V.st.color_write_off;   /* blending (transparent) never writes it */
     if (g) { k.nvb = g->nvb; for (int i = 0; i < g->nvb; i++) {   /* field by field: padding and unused source attributes are garbage and would break the memcmp */
         const rhi_vertex_layout *s = &g->layouts[i]; k.vl[i].stride = s->stride; k.vl[i].attr_count = s->attr_count; k.vl[i].per_instance = s->per_instance;
         for (int a = 0; a < s->attr_count; a++) k.vl[i].attrs[a] = s->attrs[a]; } }
@@ -1230,11 +1256,13 @@ static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *
         }
         if (V.st.blend != RHI_BLEND_CUSTOM) { cba.srcAlphaBlendFactor = cba.srcColorBlendFactor; cba.dstAlphaBlendFactor = cba.dstColorBlendFactor; }
     }
-    VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, 0, 0, VK_FALSE, VK_LOGIC_OP_COPY, k.has_c ? 1u : 0u, &cba };
+    VkPipelineColorBlendAttachmentState cbas[2] = { cba, { 0 } };
+    cbas[1].colorWriteMask = k.w1 ? 0xF : 0;
+    VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, 0, 0, VK_FALSE, VK_LOGIC_OP_COPY, k.has_c ? (k.has_c2 ? 2u : 1u) : 0u, cbas };
     VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, 0, 0, 3, dyn };
-    VkFormat cf = (VkFormat)k.cfmt;
-    VkPipelineRenderingCreateInfo pr = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, 0, 0, k.has_c ? 1u : 0u, &cf, (VkFormat)k.dfmt, VK_FORMAT_UNDEFINED };
+    VkFormat cf[2] = { (VkFormat)k.cfmt, (VkFormat)k.cfmt2 };
+    VkPipelineRenderingCreateInfo pr = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, 0, 0, k.has_c ? (k.has_c2 ? 2u : 1u) : 0u, cf, (VkFormat)k.dfmt, VK_FORMAT_UNDEFINED };
     VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &pr, 0, (uint32_t)ns, ss, &vi, &ia, V.prog->tess ? &ts : NULL, &vp, &rs, &ms, k.has_d ? &dss : NULL, &cb, &ds, V.prog->pl, VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0 };
     dbg_pipes_new++; VkPipeline pipe = VK_NULL_HANDLE; double cr0 = cr_now(); VKC(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &pipe));
     cr_n++; cr_ms += cr_now() - cr0;
@@ -1275,7 +1303,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *x = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
-            if (!x || x == t->color || x == t->depth) x = dummy_for(p->s[i].type);
+            if (!x || x == t->color || x == t->depth || (x == t->color2 && x)) x = dummy_for(p->s[i].type);
             tx[b][k] = x;
             VkImageLayout want = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             if (x->layout != want) { end_pass(); tex_transition_cb(cmd(), x, want); }
@@ -1663,6 +1691,7 @@ int rhi_vk_init(void *sdl_window) {
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
     f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = pf.samplerAnisotropy; f2.features.textureCompressionBC = pf.textureCompressionBC;
     f2.features.drawIndirectFirstInstance = pf.drawIndirectFirstInstance;
+    f2.features.independentBlend = pf.independentBlend; V.has_ib = pf.independentBlend;
     const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
     { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* ray tracing (g_rhi_vk_rt.c) and upscalers, if available */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
@@ -1733,6 +1762,7 @@ int rhi_vk_host_device_request(void *instance, void *physical, void *get_instanc
     memset(&H.f2, 0, sizeof(H.f2)); H.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; H.f2.pNext = &H.f13;
     H.f2.features.fillModeNonSolid = q2.features.fillModeNonSolid; H.f2.features.tessellationShader = q2.features.tessellationShader;
     H.f2.features.drawIndirectFirstInstance = q2.features.drawIndirectFirstInstance;
+    H.f2.features.independentBlend = q2.features.independentBlend;
     H.f2.features.textureCompressionBC = q2.features.textureCompressionBC;
     int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* the host's (swapchain) */
     { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); n = upscaler_device_ext(H.ext, n, &nx, RT.on); H.f13.pNext = nx; }   /* ray tracing and upscalers, if available */
@@ -1758,7 +1788,7 @@ int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, 
     memset(&V, 0, sizeof(V)); V.host = 1;
     V.inst = (VkInstance)instance; V.pd = (VkPhysicalDevice)physical; V.dev = (VkDevice)device; V.q = (VkQueue)queue; V.qfam = queue_family;
     volkInitializeCustom((PFN_vkGetInstanceProcAddr)get_instance_proc_addr); volkLoadInstance(V.inst); volkLoadDevice(V.dev);
-    V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader; V.has_ifi = H.f2.features.drawIndirectFirstInstance;
+    V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader; V.has_ifi = H.f2.features.drawIndirectFirstInstance; V.has_ib = H.f2.features.independentBlend;
     return init_rest((uint32_t)w, (uint32_t)h);
 }
 /* The host changed resolution: the 3D screen is rebuilt on the next frame */
@@ -1982,6 +2012,7 @@ static void vk_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) {
     t->sd = *sd; t->smp = make_sampler(sd, t->levels); g_txgen++;   /* compartido (ver make_sampler) */
 }
 static rhi_texture *vk_target_color(rhi_target *t) { return t->color; }
+static rhi_texture *vk_target_color2(rhi_target *t) { return t->color2; }
 static rhi_texture *vk_target_depth(rhi_target *t) { return t->depth; }
 
 const rhi_backend_ops rhi_vk_ops = {
@@ -1994,5 +2025,6 @@ const rhi_backend_ops rhi_vk_ops = {
     vk_uniform_mat4, vk_uniform_mat3, vk_uniform_f, vk_uniform_i, vk_dispatch, vk_image_barrier, vk_uniform_v4, vk_uniform_u4,
     vk_capture, vk_set_state, vk_read_viewport, vk_texture_id, vk_target_fbo, vk_bind_fbo, vk_current_fbo, vk_bind_tex_id, vk_buffer_id, vk_geometry_vao, vk_target_color, vk_target_depth, vk_read_state, vk_texture_set_sampler, vk_program_attrib_location,
     vk_buffer_bind_storage, vk_draw_indexed_indirect, vk_image_barrier, vk_gpu_driven, vk_compute_batch,
+    vk_target_color2,
 };
 

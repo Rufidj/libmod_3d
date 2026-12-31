@@ -206,6 +206,9 @@ void g3d_renderer_volfog_pass(void);                    /* volumetric fog (light
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
 void g3d_renderer_set_volumetric_fog_distance(float dist);   /* how far the ray is walked in the sky (120 m) */
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* how much each source scatters (1, 1, 1) */
+void g3d_renderer_ssr_pass(void);                        /* reflections: screen space + rays for the misses (Vulkan) */
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough);
+int  g3d_renderer_ssr_active(void);
 void g3d_renderer_rt_refl_pass(void);                    /* ray traced reflections of the wet ground (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 

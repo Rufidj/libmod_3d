@@ -116,6 +116,11 @@ typedef struct {
     uint8_t has_depth;           /* 1 = profundidad D24 propia */
     rhi_sampler_desc sampler;    /* how the color is sampled afterwards */
     uint8_t depth_sampled;       /* 1 = that depth is a sampleable texture (SSAO, clouds); implies has_depth */
+    /* second color attachment (MRT, Vulkan only; GL ignores it and rhi_target_color2 gives NULL). Only programs whose
+       fragment shader declares `layout(location = 1) out` write it, and never while blending (transparent things);
+       a color clear also clears it, to 0 */
+    uint8_t has_color2;
+    rhi_format color2_format;
 } rhi_target_desc;
 #define RHI_CLEAR_COLOR 1
 #define RHI_CLEAR_DEPTH 2
@@ -191,6 +196,7 @@ typedef struct {
     void (*buffer_barrier)(void);
     int (*gpu_driven)(void);
     void (*compute_batch)(int on);
+    rhi_texture *(*target_color2)(rhi_target *t);   /* NULL = backend without a second attachment */
 } rhi_backend_ops;
 
 /* Picks the backend (GL by default). Must be called before creating resources. 0 = ok, -1 = not available. */
@@ -241,6 +247,7 @@ rhi_target *rhi_target_create(const rhi_target_desc *d);      /* NULL if the fra
 void rhi_target_destroy(rhi_target *t);
 rhi_texture *rhi_target_depth(rhi_target *t);                 /* the sampleable depth (NULL if not requested) */
 rhi_texture *rhi_target_color(rhi_target *t);                 /* the color texture, to sample it */
+rhi_texture *rhi_target_color2(rhi_target *t);                /* the second color attachment (NULL if none or not supported) */
 void rhi_target_bind(rhi_target *t);
 /* Target without its own texture: a level/face of an existing texture is attached (IBL cubemap, shadow layers...).
    rhi_target_attach leaves the target active. Destroying the target does not destroy the texture. */

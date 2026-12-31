@@ -1426,6 +1426,10 @@ int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
     g3d_renderer_set_ssao((int)enabled, radius, strength);
     return 1;
 }
+int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough) {
+    g3d_renderer_set_ssr((int)enabled, max_dist, max_rough);
+    return g3d_renderer_ssr_active() || !enabled;
+}
 
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength) {
     g3d_renderer_set_underwater((int)on, r, g,
