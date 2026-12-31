@@ -48,6 +48,7 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include "libmod_3d_fx.h"
 #include "libmod_3d_weather.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_atmosphere.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #ifdef G3D_HAVE_VULKAN
@@ -729,6 +730,7 @@ void g3d_renderer_begin_frame(void) {
     /* Refresh the IBL environment before binding our targets (it captures the
        sky into its own FBO). No-op unless the sky changed. */
     {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_start");
+        g3d_atmosphere_update(g_renderer.active_camera);   /* the physical sky first: the IBL captures it */
         g3d_ibl_update();
         g3d_prof_mark_pub("r_bf_ibl"); }
 
@@ -2598,6 +2600,21 @@ static const char *volfog_comp_frag =
     "  }\n"
     "  F = wsum > 1e-5 ? acc / wsum : texelFetch(uFogTex, clamp(b, ivec2(0), ivec2(uHalfSize) - 1), 0);\n"
     "}\n";
+/* Aerial perspective of the physical sky over the opaque scene (libmod_3d_atmosphere.c) */
+void g3d_renderer_aerial_pass(void) {
+    if (!g3d_atmosphere_active() || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 invview = mat4_inverse(view);
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+    g3d_atmosphere_aerial_pass(rhi_target_depth(g_renderer.hdr_rt), invvp, cam,
+                               (int)g_renderer.render_width, (int)g_renderer.render_height, g_renderer.hdr_rt);
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_set_depth_test(1);
+}
+
 void g3d_renderer_volfog_pass(void) {
     if (!g_vf.on || g_vf.density <= 0.0f || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
     if (!g_vf.sh)  { g_vf.sh = g3d_shader_create(post_vert, volfog_frag); ensure_fs_quad(); }
@@ -2721,6 +2738,7 @@ void g3d_renderer_volfog_pass(void) {
 void g3d_renderer_underwater_pass(void) {}
 void g3d_renderer_resolve_hdr(void) {}
 void g3d_renderer_volfog_pass(void) {}
+void g3d_renderer_aerial_pass(void) {}
 static int volfog_wants_shadow(void) { return 0; }
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) { (void)on; (void)density; (void)height; (void)falloff; (void)aniso; }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
@@ -3490,6 +3508,8 @@ void g3d_renderer_render(void) {
     /* Sky fills the background after opaque geometry (depth LEQUAL, far plane) */
     g3d_sky_render_pass(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_sky_render_pass");
+    g3d_renderer_aerial_pass();   /* the air between the camera and the far things (G3D_SET_ATMOSPHERE) */
+    G3D_STG("r_aerial_pass");
     /* Mirror surfaces (opaque) sample their reflection textures */
     g3d_mirror_render_surfaces(g_renderer.active_camera, g_renderer.flip_y);
     /* SSAO from the opaque depth (before transparent water) -> applied in the resolve */

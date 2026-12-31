@@ -198,6 +198,11 @@ int64_t g3d_set_clear_color(float r, float g, float b, float a);
 int64_t g3d_set_ambient_light(float r, float g, float b, float intensity);
 int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float end);
 int64_t g3d_set_fog_sky(float amount);
+/* Physically based sky (Rayleigh + Mie + ozone, multiple scattering) and aerial perspective: the far things take the
+   color of the air. The sun is the scene's directional light. haze: aerosols x (1 clear, 3-6 hazy, 10+ smog);
+   distance: x of the distances (1 = a unit is a meter); brightness: x of the sky. */
+int64_t g3d_set_atmosphere(int on);
+int64_t g3d_atmosphere_set_params(float haze, float distance, float brightness);
 int64_t g3d_mouse_capture(int enable);
 int64_t g3d_mouse_update(void);
 int64_t g3d_mouse_dx(void);

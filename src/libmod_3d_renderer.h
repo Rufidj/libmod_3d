@@ -203,6 +203,7 @@ void g3d_renderer_ssao_pass(void);                      /* compute AO from the d
 void g3d_renderer_cloud_pass(void);                     /* volumetric clouds (G3D_SKY_SET_CLOUDS / _LOW_CLOUDS) */
 void g3d_renderer_cloud_shadow_pass(void);              /* start of the frame: are there clouds + their shadow map */
 void g3d_renderer_volfog_pass(void);                    /* volumetric fog (light shafts) */
+void g3d_renderer_aerial_pass(void);                    /* G3D_SET_ATMOSPHERE: the air in front of the opaque scene */
 /* Volumetric fog: density (extinction per meter below `height`), height of the layer, falloff per meter above it
    (0 = uniform), anisotropy (0 = the same in every direction, 0.6 = glows when looking towards the light). */
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);

@@ -36,6 +36,7 @@
 #include "libmod_3d_flow.h"
 #include "libmod_3d_particles.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_atmosphere.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #include "libmod_3d_smaa.h"
@@ -1224,6 +1225,16 @@ int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float e
 }
 int64_t g3d_set_fog_sky(float amount) {
     g3d_renderer_set_fog_sky(amount);
+    return 1;
+}
+/* Physically based sky + aerial perspective (libmod_3d_atmosphere.c). The sun is the scene's directional light. */
+int64_t g3d_set_atmosphere(int on) {
+    g3d_atmosphere_set(on);
+    if (on) g3d_sky_set_enabled(1);
+    return 1;
+}
+int64_t g3d_atmosphere_set_params(float haze, float distance, float brightness) {
+    g3d_atmosphere_params(haze, distance, brightness);
     return 1;
 }
 

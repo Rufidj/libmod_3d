@@ -1399,6 +1399,12 @@ int64_t g3d_set_ambient_light_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_ambient_light(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return __r;
 }
+int64_t g3d_set_atmosphere_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_atmosphere((int)params[0]);
+}
+int64_t g3d_atmosphere_params_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_atmosphere_set_params(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+}
 int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params) {
     return g3d_set_fog_sky(*(float *)&params[0]);
 }
