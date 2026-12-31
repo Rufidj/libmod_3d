@@ -1685,7 +1685,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     if (tess) {
         g3d_shader_set_float(sh, "uTessNear", 24.0f);
         g3d_shader_set_float(sh, "uTessFar", 320.0f);
-        g3d_shader_set_float(sh, "uTessMax", 14.0f);
+        g3d_shader_set_float(sh, "uTessMax", (float)g3d_dev_cfg_pub("water_tess", 14));   /* cfg water_tess: most subdivisions of a patch */
     }
 
     rhi_set_blend(RHI_BLEND_ALPHA);
