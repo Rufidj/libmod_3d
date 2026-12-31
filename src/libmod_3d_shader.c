@@ -432,6 +432,8 @@ uniform sampler2D uBiomeRock;
 uniform sampler2D uBiomeSnow;
 uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
+uniform vec4      uTerrainRules;  // over the splat (G3D_MODEL_SET_TERRAIN_RULES): x cos of the slope from which it is rock (0 = off), y snow height, z its border in m (0 = off), w large scale variation 0..1
+uniform float     uTranslucency;  // 0..1 the sun through it seen against the light (leaves; automatic on cut out albedo)
 
 layout(location = 0) out vec4 FragColor;
 // second target (MRT, Vulkan HDR pass only; elsewhere discarded): what the screen space / ray traced reflection pass
@@ -749,6 +751,15 @@ void main() {
     if (uSplat == 1) {
         vec4 w = texture(uSplatMap, fs_in.texcoord);
         w.a = 1.0 - w.a;                       // alpha stores 1 - snow (opaque = no snow)
+        // rules over the painted map: rock where it is steep (by the real normal, so a cliff is rock even if the map is
+        // coarse) and snow above a height, with a ragged border; snow does not stay on the cliffs
+        if (uTerrainRules.x > 0.0 || uTerrainRules.z > 0.0) {
+            float jit = biomeNoise(fs_in.position.xz * 0.11) - 0.5;
+            float rk = uTerrainRules.x > 0.0 ? smoothstep(uTerrainRules.x + 0.05, uTerrainRules.x - 0.05, abs(normalize(fs_in.normal).y) + jit * 0.08) : 0.0;
+            float sn = uTerrainRules.z > 0.0 ? smoothstep(-uTerrainRules.z, uTerrainRules.z, fs_in.position.y - uTerrainRules.y + jit * uTerrainRules.z * 1.5) * (1.0 - rk * 0.8) : 0.0;
+            w = mix(w, vec4(0.0, 0.0, 1.0, 0.0), rk);
+            w = mix(w, vec4(0.0, 0.0, 0.0, 1.0), sn);
+        }
         vec3 wp = fs_in.position;
         // two rotated scales so each layer's tiling is not noticeable
         vec2 t1 = wp.xz * uBiomeTexScale;
@@ -764,6 +775,10 @@ void main() {
         if (uBiomeTexMask.z > 0.5 && w.b > 0.003) { col += w.b * splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.b; }
         if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.a; }
         albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
+        if (uTerrainRules.w > 0.0) {   // large scale tint: greener and drier zones, so a valley is not one repeated texture
+            float m = biomeNoise(wp.xz * 0.0035) * 0.65 + biomeNoise(wp.xz * 0.013) * 0.35;
+            albedo *= mix(vec3(1.0), mix(vec3(0.80, 0.88, 0.78), vec3(1.14, 1.06, 0.86), m), uTerrainRules.w);
+        }
     }
 
     albedo *= uEntityColor;   // per-entity RGB tint (BennuGD-style colour)
@@ -857,6 +872,19 @@ void main() {
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
         g3dSun = pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
         Lo += g3dSun;
+    }
+    // Leaves: the sun also comes THROUGH a thin sheet -- the glow of foliage against the light, warmer and more
+    // saturated than its lit face, darkened where other leaves shade it
+    if (uTranslucency > 0.0 && uHasLightmap == 0 && uLightIntensity > 0.0) {
+        vec3 Lt = normalize(-uLightDirection);
+        float back = clamp(-dot(N, Lt), 0.0, 1.0);
+        float fwd = pow(clamp(dot(-V, Lt), 0.0, 1.0), 6.0);
+        float tr = 0.4 * back + 1.1 * fwd * (0.4 + 0.6 * back);
+        if (tr > 0.002) {
+            float shT = 1.0 - calculateShadow() * 0.85;
+            vec3 tcol = albedo * (albedo * 1.6 + 0.08);
+            Lo += tcol * uLightColor * uLightIntensity * shT * cloudShadow(fs_in.position) * tr * uTranslucency;
+        }
     }
     // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
     //float casterMul[MAX_SC];

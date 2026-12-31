@@ -167,6 +167,7 @@ static G3DTexture *texture_from_surface(SDL_Surface *src) {
                (size_t)rgba->w * 4);
     }
     SDL_FreeSurface(rgba);
+    tex->cutout = g3d_texture_detect_cutout(tex->data, tex->width, tex->height);
 #ifdef __vita__
     /* PS Vita: little memory and a modest GPU -> textures are halved (box filter) until they are no larger than
        VITA_TEX_MAX pixels per side (512 by default) */

@@ -465,6 +465,12 @@ int64_t g3d_material_set_parallax(int64_t material_id, float depth) {
     return g3d_material_impl_set_parallax((int)material_id, depth);
 }
 int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter) { return g3d_material_impl_set_world_uv((int)material_id, per_meter); }
+int64_t g3d_material_set_translucency(int64_t material_id, float amount) {
+    G3DMaterial *m = g3d_material_impl_get((int)material_id);
+    if (!m) return 0;
+    m->translucency = amount < 0.0f ? -1.0f : amount > 1.0f ? 1.0f : amount;
+    return 1;
+}
 int64_t g3d_material_set_notile(int64_t material_id, float amount) { return g3d_material_impl_set_notile((int)material_id, amount); }
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
     /* (material, type 1=normal/2=metallic/3=roughness/4=alturas (relieve), texture handle) */
@@ -716,6 +722,25 @@ int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t 
     for (uint32_t i = 0; i < model->mesh_count; i++)
         if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_splat[i] = set; n++; }
     if (!n) free(set);
+    return n;
+}
+/* Rules over the blend map of those submeshes (set after G3D_MODEL_SET_MATERIAL_SPLAT): rock where steeper than
+   rock_deg (0 = off), snow above snow_y with a ragged border of snow_fade m (0 = off), large scale tint 0..1. The grass
+   (G3D_SET_GRASS) follows them too. Returns how many submeshes have them. */
+int64_t g3d_model_set_terrain_rules(G3DModel *model, const char *name, float rock_deg, float snow_y, float snow_fade, float variation) {
+    if (!model || !model->mesh_splat) return 0;
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        G3DSplatSet *set = (G3DSplatSet *)model->mesh_splat[i];
+        if (!set || !name_starts_ci(model->meshes[i].name, name)) continue;
+        set->rock_cos = rock_deg > 0.0f ? cosf((rock_deg > 89.0f ? 89.0f : rock_deg) * 0.01745329f) : 0.0f;
+        set->snow_y = snow_y;
+        set->snow_fade = snow_fade > 0.0f ? snow_fade : 0.0f;
+        set->variation = variation < 0.0f ? 0.0f : variation > 1.0f ? 1.0f : variation;
+        n++;
+    }
+    extern void g3d_grass_refresh_impl(void);
+    g3d_grass_refresh_impl();
     return n;
 }
 /* Relief depth (UV) of those submeshes; 0 = no relief */

@@ -353,6 +353,7 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (modelo I, material S, profundidad F)→I | Profundidad del relieve de esas submallas (0 = sin relieve). Antes de `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (modelo I, material S, por_metro F)→I | Esas submallas en triplanar (como `G3D_MATERIAL_SET_WORLD_UV`). Antes de `G3D_MODEL_SPAWN`. Devuelve cuántas cambió. |
 | `G3D_MODEL_SET_MATERIAL_NOTILE` | (modelo I, material S, cantidad F)→I | Anti‑repetición en esas submallas (como `G3D_MATERIAL_SET_NOTILE`). Antes de `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_TERRAIN_RULES` | (modelo I, material S, roca° F, nieve y F, borde nieve F, variación F)→I | Reglas sobre el mapa de mezcla de esas submallas (después de `G3D_MODEL_SET_MATERIAL_SPLAT`): **roca** donde la pendiente pasa de `roca°` según la normal real, así un cortado es roca aunque el mapa pintado sea grueso (0 = apagado); **nieve** por encima de `nieve y` con un borde irregular de `borde nieve` m, que no se queda en los cortados (0 = apagado); **variación** de tono a gran escala 0..1 para que un valle no sea una textura repetida. La hierba sigue las mismas reglas. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (modelo I, submalla I)→S | Nombre del material de esa submalla. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Fija/consulta el LOD de una submalla. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Centro (x/y/z) de la AABB de la submalla `i`. |
@@ -389,6 +390,7 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |
 | `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | Proyección **triplanar** `(material, repeticiones por metro)`: los mapas (color, normal, rugosidad, metálico) se leen en espacio de mundo sobre los tres planos de los ejes, mezclados según la normal; nada se estira en laderas ni paredes y no hacen falta UV. 0 = UV de la malla. Apaga el relieve por paralaje. Las capas del suelo por mezcla (`G3D_MODEL_SET_MATERIAL_SPLAT`) ya se proyectan así solas en las pendientes. |
 | `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti‑repetición** `(material, 0..1)`: cada zona lee la textura con otro desplazamiento y se funden con ruido, así no se ve el mosaico en superficies grandes. Coste: dos lecturas por mapa. Se combina con la triplanar. |
+| `G3D_MATERIAL_SET_TRANSLUCENCY` | `IF`→I | **Translucidez de follaje** `(material, 0..1)`: el sol la atraviesa vista a contraluz, más cálida y saturada que la cara iluminada, con la sombra de las hojas de delante. Automática (0,6) en materiales no metálicos cuyo color tiene alfa recortado (hojas, helechos, tarjetas); < 0 = vuelve a automática, 0 = apagada. |
 
 ### 6.7 Luces
 

@@ -544,6 +544,7 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (model I, material S, depth F)→I | Relief depth of those submeshes (0 = no relief). Before `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (model I, material S, per_meter F)→I | Those submeshes in triplanar (like `G3D_MATERIAL_SET_WORLD_UV`). Before `G3D_MODEL_SPAWN`. Returns how many it changed. |
 | `G3D_MODEL_SET_MATERIAL_NOTILE` | (model I, material S, amount F)→I | Anti-tiling on those submeshes (like `G3D_MATERIAL_SET_NOTILE`). Before `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_TERRAIN_RULES` | (model I, material S, rock° F, snow y F, snow border F, variation F)→I | Rules over the blend map of those submeshes (after `G3D_MODEL_SET_MATERIAL_SPLAT`): **rock** where steeper than `rock°` by the real normal, so a cliff is rock even if the painted map is coarse (0 = off); **snow** above `snow y` with a ragged border of `snow border` m, not on cliffs (0 = off); large scale **variation** of tint 0..1 so a valley is not one repeated texture. The grass follows the same rules. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (model I, submesh I)→S | Material name of that submesh. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Sets/queries the LOD of a submesh. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Center (x/y/z) of the AABB of submesh `i`. |
@@ -582,6 +583,7 @@ Maps (`G3D_LOAD_WLD`, `_WAD`, `_BUILD`, `_BSP`, `_MAP` and the `G3D_WLD_*` / `G3
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | *Parallax occlusion mapping* relief `(material, depth)`: depth in UV units (0.02–0.08 typical, 0 = off). Needs a height map (type 4). With sun self-shadowing inside the relief; if the material has no normal map, the normal is derived from the height. It fades out with distance (mip). Cost: ~2 ms at 720p if it covers the whole screen. |
 | `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | **Triplanar** projection `(material, repeats per meter)`: the maps (color, normal, roughness, metallic) are read in world space on the three axis planes, blended by the normal; nothing stretches on slopes or walls and no UVs are needed. 0 = the mesh UVs. Turns off parallax relief. Splat ground layers (`G3D_MODEL_SET_MATERIAL_SPLAT`) already project this way on their own on slopes. |
 | `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti-tiling** `(material, 0..1)`: each zone reads the texture at another offset and they blend with noise, so large surfaces show no visible grid. Cost: two reads per map. Combines with triplanar. |
+| `G3D_MATERIAL_SET_TRANSLUCENCY` | `IF`→I | **Foliage translucency** `(material, 0..1)`: the sun comes through it seen against the light, warmer and more saturated than the lit face, shaded by the leaves in front. Automatic (0.6) on non-metal materials whose albedo has cut out alpha (leaves, ferns, cards); < 0 = back to automatic, 0 = off. |
 
 ### 6.7 Lights
 

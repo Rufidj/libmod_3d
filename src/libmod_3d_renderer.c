@@ -4005,6 +4005,11 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         G3DTexture *splmap = spl ? (G3DTexture *)spl->map : NULL;
         int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
         mrec_i(&mr, "uSplat", splat_on);
+        mrec_v4(&mr, "uTerrainRules", splat_on ? (Vec4){ spl->rock_cos, spl->snow_y, spl->snow_fade, spl->variation } : (Vec4){ 0, 0, 0, 0 });
+        {   /* leaves: the sun through them seen against the light. Automatic on a cut out albedo that is not metal */
+            float tl = g3d_material->translucency;
+            if (tl < 0.0f) { G3DTexture *at = (G3DTexture *)g3d_material->albedo_texture; tl = (at && at->cutout && g3d_material->metallic < 0.5f) ? 0.6f : 0.0f; }
+            mrec_f(&mr, "uTranslucency", tl); }
         if (splat_on) { g3d_texture_bind(splmap, 22); mrec_i(&mr, "uSplatMap", 22); }
         if (g3d_material->biome || splat_on) {
             for (int b = 0; b < 4; b++) {
@@ -4057,6 +4062,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         mrec_i(&mr, "uScreen", 0);
         mrec_i(&mr, "uBiome", 0);
         mrec_i(&mr, "uSplat", 0);
+        mrec_v4(&mr, "uTerrainRules", (Vec4){ 0, 0, 0, 0 });
+        mrec_f(&mr, "uTranslucency", 0.0f);
         mrec_i(&mr, "uHasBiomeTex", 0);
         mrec_i(&mr, "uHasWallTex", 0);
         mrec_i(&mr, "uHasNormalMap", 0);

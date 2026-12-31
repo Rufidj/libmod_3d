@@ -65,10 +65,13 @@ static const char *cap_frag =
     "#version 330 core\n"
     "in vec3 vN; in vec2 vUV; in float vY;\n"
     "uniform sampler2D uSplat; uniform int uMode; uniform float uW;\n"   /* 0 = weight uW, 1 = the G layer of the blend map */
+    "uniform vec4 uRules; uniform float uCy;\n"     /* the terrain rules of that blend map (rock on slopes, snow above a height) */
     "out vec4 FragColor;\n"
     "void main() {\n"
     "  float w = uMode == 1 ? texture(uSplat, vUV).g * uW : uW;\n"
     "  vec3 n = normalize(vN);\n"
+    "  if (uMode == 1 && uRules.x > 0.0) w *= 1.0 - smoothstep(uRules.x + 0.05, uRules.x - 0.05, abs(n.y));\n"
+    "  if (uMode == 1 && uRules.z > 0.0) w *= 1.0 - smoothstep(-uRules.z, uRules.z, vY + uCy - uRules.y);\n"
     "  FragColor = vec4(vY, abs(n.y), w, 1.0);\n"
     "}\n";
 
@@ -322,6 +325,9 @@ static void capture(G3DCamera *cam) {
         Mat4 world = g3d_entity_impl_get_world_matrix(ents[i]);
         if (!box_in(me, &world, x0, z0, x1, z1)) continue;
         if (mode == 1) g3d_texture_bind(spl, 0);
+        {   G3DMaterial *mt = mode == 1 ? g3d_material_impl_get(e->material_id) : NULL;
+            G3DSplatSet *ss = mt ? (G3DSplatSet *)mt->splat : NULL;
+            g3d_shader_set_vec4(sh, "uRules", ss ? (Vec4){ ss->rock_cos, ss->snow_y, ss->snow_fade, 0.0f } : (Vec4){ 0, 0, 0, 0 }); }
         g3d_shader_set_int(sh, "uMode", mode);
         g3d_shader_set_float(sh, "uW", w);
         g3d_shader_set_mat4(sh, "uModel", world);

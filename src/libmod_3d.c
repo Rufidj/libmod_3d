@@ -494,6 +494,7 @@ int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_parallax(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_world_uv_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_world_uv(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_notile_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_notile(params[0], *(float *)&params[1]); }
+int64_t g3d_material_set_translucency_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_translucency(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_material_set_map(params[0], params[1], params[2]);
     return __r;
@@ -1208,6 +1209,13 @@ int64_t g3d_model_set_material_world_uv_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_model_set_material_notile_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
     int64_t __r = g3d_model_set_material_notile(G3D_AS(G3DModel, params[0]), __S1, *(float *)&params[2]);
+    string_discard(params[1]);
+    return __r;
+}
+int64_t g3d_model_set_terrain_rules_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_model_set_terrain_rules(G3D_AS(G3DModel, params[0]), __S1, *(float *)&params[2], *(float *)&params[3],
+                                              *(float *)&params[4], *(float *)&params[5]);
     string_discard(params[1]);
     return __r;
 }

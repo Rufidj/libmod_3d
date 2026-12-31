@@ -44,6 +44,7 @@ typedef struct {
     /* Pixel data (CPU-side) */
     uint8_t *data;               /* Raw pixel data (RGBA) */
     size_t data_size;            /* Data size in bytes */
+    int cutout;                  /* 1 = alpha cut out (leaves, grass cards): set on load; foliage translucency by default */
 } G3DTexture;
 
 /* ============================================================================
@@ -56,6 +57,9 @@ G3DTexture *g3d_texture_load_impl(const char *filepath);
 
 /* Load a texture from an in-memory encoded image (PNG/JPG bytes), e.g. embedded
    in an FBX. NULL on failure. */
+/* Does this RGBA picture have cut out parts (some texels transparent, most of the rest solid)? A leaf, a fern, a
+   grass card: what the alpha test drops. Sampled, cheap. */
+int g3d_texture_detect_cutout(const uint8_t *rgba, uint32_t w, uint32_t h);
 G3DTexture *g3d_texture_load_mem(const char *name, const void *data, unsigned long size);
 
 /* Create texture from raw pixel data */

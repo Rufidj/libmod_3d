@@ -40,6 +40,7 @@ int g3d_material_impl_create(void) {
     mat->color[3] = 1.0f;  /* A */
     mat->metallic = 0.0f;
     mat->roughness = 0.5f;
+    mat->translucency = -1.0f;   /* automatic: leaves (cut out albedo) let the sun through */
     mat->albedo_texture_id = -1;
     mat->normal_texture_id = -1;
     mat->metallic_roughness_texture_id = -1;

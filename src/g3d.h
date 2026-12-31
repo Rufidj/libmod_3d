@@ -131,6 +131,7 @@ int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_
 int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relief (POM) of the height map (type 4): depth in UV */
 int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter);   /* triplanar in world space (repeats per meter; 0 = the mesh's UVs) */
 int64_t g3d_material_set_notile(int64_t material_id, float amount);        /* anti-repetition 0..1 */
+int64_t g3d_material_set_translucency(int64_t material_id, float amount); /* 0..1 the sun through it against the light (leaves); < 0 = automatic */
 int64_t g3d_texture_load(const char *filename);
 int64_t g3d_load_tr(const char *filename);
 int64_t g3d_model_load_gltf(const char *filename);
@@ -163,6 +164,7 @@ int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float
 int64_t g3d_model_set_material_world_uv(G3DModel *model, const char *name, float per_meter);
 int64_t g3d_model_set_material_notile(G3DModel *model, const char *name, float amount);
 int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass, int64_t rock, int64_t snow, float scale);
+int64_t g3d_model_set_terrain_rules(G3DModel *model, const char *name, float rock_deg, float snow_y, float snow_fade, float variation);   /* over its splat: rock on slopes, snow by height, tint */
 const char *g3d_model_submesh_material_name(G3DModel *model, int i);
 int64_t g3d_model_submesh_texture(G3DModel *model, int i);
 int64_t g3d_model_submesh_is_water(G3DModel *model, int i);
