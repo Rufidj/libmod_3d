@@ -1341,6 +1341,8 @@ static const char *hdr_resolve_frag =
     /* libmod_3d_post.c: uAE = (auto, compensacion, min, max); uGrade = (temperatura, tinte, contraste, saturacion);
        uLens = (vineta, grano, aberracion, tiempo); uLutP = (N, fuerza) */
     "uniform vec4 uAE; uniform vec4 uGrade; uniform vec4 uLens; uniform vec2 uLutP; uniform vec2 uOutSize;\n"
+    /* local exposure (uLocal = on, shadow, highlight; uLumTex = the 64x64 zones, (w*log2 L, w)) and color by tones */
+    "uniform sampler2D uLumTex; uniform vec4 uLocal; uniform vec4 uBalS; uniform vec4 uBalH;\n"
     "const vec3 LW = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
     /* AgX (Troy Sobotka; polynomial fit of the base curve): linear light -> image already encoded for the screen */
@@ -1366,7 +1368,18 @@ static const char *hdr_resolve_frag =
     "    hdr.r = texture(uHDR, uv + d).r; hdr.b = texture(uHDR, uv - d).b; }\n"
     "  float ae = 1.0;\n"   /* target: log average (center-weighted) of 2^-3.4 in linear light, tuned so a normal scene does not change */
     "  if (uAE.x > 0.5) { float ev = clamp(-3.4 - texelFetch(uExpTex, ivec2(0), 0).r + uAE.y, uAE.z, uAE.w); ae = exp2(ev / 2.2); }\n"
-    "  vec3 c = hdr * uExposure * ao * ae + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
+    "  float le = 1.0;\n"
+    "  if (uLocal.x > 0.5) {\n"   /* everything in the space of the zones: before the automatic exposure */
+    "    float lp = log2(max(dot(pow(max(hdr * uExposure, vec3(0.0)), vec3(2.2)), LW), 1e-5));\n"
+    "    vec2 gp = (fc + 0.5) / vec2(textureSize(uHDR, 0)) * 64.0 - 0.5; ivec2 g0 = ivec2(floor(gp)); vec2 gf = gp - vec2(g0);\n"
+    "    float sb = 0.0, sw = 0.0;\n"
+    "    for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {\n"
+    "      vec2 t = texelFetch(uLumTex, clamp(g0 + ivec2(x, y), ivec2(0), ivec2(63)), 0).rg; float cl = t.x / max(t.y, 1e-4);\n"
+    "      vec2 dd = vec2(float(x), float(y)) - gf; float dl = cl - lp;\n"
+    "      float wgt = exp(-dot(dd, dd) * 0.8) * (exp(-dl * dl * 0.5) + 0.02); sb += cl * wgt; sw += wgt; }\n"
+    "    float base = sb / max(sw, 1e-5), d = base - texelFetch(uExpTex, ivec2(0), 0).r;\n"
+    "    le = exp2(clamp(-d * (1.0 - (d > 0.0 ? uLocal.z : uLocal.y)), -3.0, 3.0) / 2.2); }\n"
+    "  vec3 c = hdr * uExposure * ao * ae * le + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
     "  if (uGrade.x != 0.0 || uGrade.y != 0.0) { vec3 wb = vec3(1.0 + 0.15*uGrade.x, 1.0 - 0.15*uGrade.y, 1.0 - 0.15*uGrade.x); c *= wb / dot(wb, LW); }\n"
     "  if (uTonemap == 1) c = aces(c);\n"
     "  else if (uTonemap == 2) c = agx(pow(max(c, vec3(0.0)), vec3(2.2)));\n"
@@ -1374,6 +1387,9 @@ static const char *hdr_resolve_frag =
     "  else c = min(c, vec3(1.0));\n"
     "  if (uGrade.z != 1.0) c = max((c - 0.5) * uGrade.z + 0.5, vec3(0.0));\n"
     "  if (uGrade.w != 1.0) c = max(mix(vec3(dot(c, LW)), c, uGrade.w), vec3(0.0));\n"
+    "  if (uBalS.w > 0.5) { float y = dot(c, LW); vec3 t = mix(uBalS.rgb, uBalH.rgb, smoothstep(0.05, 0.8, y)); c *= t / max(dot(t, LW), 1e-3);\n"
+    "    float mx = max(c.r, max(c.g, c.b)), sat = mx > 1e-4 ? (mx - min(c.r, min(c.g, c.b))) / mx : 0.0;\n"
+    "    c = max(mix(vec3(dot(c, LW)), c, 1.0 + uBalH.w * (1.0 - sat)), vec3(0.0)); }\n"
     "  c = min(c, vec3(1.0));\n"
     "  if (uLutP.x > 1.5) { float n = uLutP.x; vec3 s = c * (n - 1.0); float z0 = floor(s.b); float z1 = min(z0 + 1.0, n - 1.0);\n"
     "    float v = (s.g + 0.5) / n;\n"

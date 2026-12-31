@@ -429,6 +429,8 @@ int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_local_exposure_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_color_balance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params);
@@ -1218,6 +1220,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_EXPOSURE_RANGE", "FF", TYPE_INT, g3d_set_exposure_range_bgd),
     FUNC("G3D_SET_GRADING", "FFFF", TYPE_INT, g3d_set_grading_bgd),
     FUNC("G3D_SET_LENS", "FFF", TYPE_INT, g3d_set_lens_bgd),
+    FUNC("G3D_SET_LOCAL_EXPOSURE", "IFF", TYPE_INT, g3d_set_local_exposure_bgd),
+    FUNC("G3D_SET_COLOR_BALANCE", "FFFFFFF", TYPE_INT, g3d_set_color_balance_bgd),
     FUNC("G3D_SET_LUT", "SF", TYPE_INT, g3d_set_lut_bgd),
     FUNC("G3D_SET_DOF", "IFFF", TYPE_INT, g3d_set_dof_bgd),
     FUNC("G3D_SET_MOTION_BLUR", "IF", TYPE_INT, g3d_set_motion_blur_bgd),

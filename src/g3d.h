@@ -239,6 +239,8 @@ int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed);
 int64_t g3d_set_exposure_range(float min_ev, float max_ev);
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation);
 int64_t g3d_set_lens(float vignette, float grain, float chromatic);
+int64_t g3d_set_local_exposure(int64_t on, float shadow, float highlight);   /* zones pulled towards the average, detail kept (UE5 local exposure) */
+int64_t g3d_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance);   /* tint of shadows / highlights, vibrance */
 int64_t g3d_set_lut(const char *path, float strength);
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
 int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = 180 degree shutter */

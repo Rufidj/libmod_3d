@@ -34,6 +34,8 @@ static struct {
     unsigned int t_prev;
     int failed;
     float time;
+    int le_on; float le_shadow, le_highlight;      /* local exposure: how much of the brightness difference between zones stays */
+    int bal_on; float bal_sh[3], bal_hi[3], vibrance;
 } P = { 0, 0.0f, 0.0f, -4.0f, 4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, NULL, 0, 1.0f };
 
 void g3d_post_set_auto_exposure(int on, float comp_ev, float speed) {
@@ -50,6 +52,23 @@ void g3d_post_set_grading(float temperature, float tint, float contrast, float s
     P.temp = temperature; P.tint = tint;
     P.contrast = contrast > 0.0f ? contrast : 0.0f;
     P.sat = saturation > 0.0f ? saturation : 0.0f;
+}
+/* Local exposure (as UE5): the brightness of each zone of the picture is pulled towards the average, keeping the detail
+   inside it. shadow / highlight = how much of the difference stays in the dark / bright zones (1 = all, as without it;
+   0.6 = the shade of a forest against the light reads, the sky does not burn). The zones come from the 64x64 of the
+   automatic exposure, joined bilaterally (each pixel only takes the zones as bright as it): no halos on silhouettes. */
+void g3d_post_set_local_exposure(int on, float shadow, float highlight) {
+    if (on && !P.le_on && !P.ae_on) P.have = 0;
+    P.le_on = on ? 1 : 0;
+    P.le_shadow = shadow < 0.0f ? 0.0f : shadow > 1.0f ? 1.0f : shadow;
+    P.le_highlight = highlight < 0.0f ? 0.0f : highlight > 1.0f ? 1.0f : highlight;
+}
+/* Color by tones: the shadows tinted towards one color and the highlights towards another, without changing the
+   brightness (1,1,1 = no tint); vibrance -1..1 saturates the dull colors more than the already saturated ones. */
+void g3d_post_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance) {
+    P.bal_sh[0] = sr; P.bal_sh[1] = sg; P.bal_sh[2] = sb; P.bal_hi[0] = hr; P.bal_hi[1] = hg; P.bal_hi[2] = hb;
+    P.vibrance = vibrance < -1.0f ? -1.0f : vibrance > 1.0f ? 1.0f : vibrance;
+    P.bal_on = !(sr == 1.0f && sg == 1.0f && sb == 1.0f && hr == 1.0f && hg == 1.0f && hb == 1.0f && P.vibrance == 0.0f);
 }
 void g3d_post_set_lens(float vignette, float grain, float chromatic) {
     P.vignette = vignette < 0.0f ? 0.0f : vignette;
@@ -215,7 +234,7 @@ void g3d_post_frame(void) {
 
 void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure) {
     float dt = post_dt;
-    if (!P.ae_on || !hdr_tex || !geo || w <= 0 || h <= 0 || !ae_init()) return NULL;
+    if ((!P.ae_on && !P.le_on) || !hdr_tex || !geo || w <= 0 || h <= 0 || !ae_init()) return NULL;
     rhi_geometry *g = (rhi_geometry *)geo;
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
 
@@ -256,7 +275,13 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
     G3DShaderProgram *ts = (G3DShaderProgram *)shader;
     rhi_texture_bind(exposure_tex ? (rhi_texture *)exposure_tex : (rhi_texture *)fallback_tex, 3);
     g3d_shader_set_int(ts, "uExpTex", 3);
-    g3d_shader_set_vec4(ts, "uAE", vec4_make(exposure_tex ? 1.0f : 0.0f, P.ae_comp, P.ae_min, P.ae_max));
+    g3d_shader_set_vec4(ts, "uAE", vec4_make(exposure_tex && P.ae_on ? 1.0f : 0.0f, P.ae_comp, P.ae_min, P.ae_max));
+    int le = exposure_tex && P.le_on && P.lum[0];
+    rhi_texture_bind(le ? rhi_target_color(P.lum[0]) : (rhi_texture *)fallback_tex, 5);
+    g3d_shader_set_int(ts, "uLumTex", 5);
+    g3d_shader_set_vec4(ts, "uLocal", vec4_make(le ? 1.0f : 0.0f, P.le_shadow, P.le_highlight, 0.0f));
+    g3d_shader_set_vec4(ts, "uBalS", vec4_make(P.bal_sh[0], P.bal_sh[1], P.bal_sh[2], P.bal_on ? 1.0f : 0.0f));
+    g3d_shader_set_vec4(ts, "uBalH", vec4_make(P.bal_hi[0], P.bal_hi[1], P.bal_hi[2], P.vibrance));
     g3d_shader_set_vec4(ts, "uGrade", vec4_make(P.temp, P.tint, P.contrast, P.sat));
     g3d_shader_set_vec4(ts, "uLens", vec4_make(P.vignette, P.grain, P.chroma, P.time));
     int lut = P.lut && P.lut_strength > 0.0f;

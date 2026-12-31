@@ -3376,6 +3376,8 @@ int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params) { return g3d_se
 int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params) { return g3d_set_exposure_range(*(float *)&params[0], *(float *)&params[1]); }
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params) { return g3d_set_grading(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
 int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params) { return g3d_set_lens(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_local_exposure_bgd(INSTANCE *my, int64_t *params) { return g3d_set_local_exposure(params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_color_balance_bgd(INSTANCE *my, int64_t *params) { return g3d_set_color_balance(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6]); }
 int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params) { return g3d_set_dof(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params) { return g3d_set_motion_blur(params[0], *(float *)&params[1]); }
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); }

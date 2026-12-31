@@ -15,6 +15,8 @@ void g3d_post_set_exposure_range(float min_ev, float max_ev);
 void g3d_post_set_grading(float temperature, float tint, float contrast, float saturation);
 /* vineta 0..1, grano 0..1, aberracion cromatica 0..1 */
 void g3d_post_set_lens(float vignette, float grain, float chromatic);
+void g3d_post_set_local_exposure(int on, float shadow, float highlight);
+void g3d_post_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance);
 /* Color LUT: PNG strip (N*N x N, the Unity/Unreal format) or .cube (Resolve, Photoshop...). "" or NULL removes it.
    Returns 1 if it was loaded. */
 int g3d_post_set_lut(const char *path, float strength);

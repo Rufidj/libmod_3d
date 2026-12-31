@@ -1453,6 +1453,8 @@ int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed) { g3d_post
 int64_t g3d_set_exposure_range(float min_ev, float max_ev) { g3d_post_set_exposure_range(min_ev, max_ev); return 1; }
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation) { g3d_post_set_grading(temperature, tint, contrast, saturation); return 1; }
 int64_t g3d_set_lens(float vignette, float grain, float chromatic) { g3d_post_set_lens(vignette, grain, chromatic); return 1; }
+int64_t g3d_set_local_exposure(int64_t on, float shadow, float highlight) { g3d_post_set_local_exposure((int)on, shadow, highlight); return 1; }
+int64_t g3d_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance) { g3d_post_set_color_balance(sr, sg, sb, hr, hg, hb, vibrance); return 1; }
 int64_t g3d_set_lut(const char *path, float strength) { return g3d_post_set_lut(path, strength); }
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur) { g3d_post_set_dof((int)on, focus_dist, aperture, max_blur); return 1; }
 int64_t g3d_set_motion_blur(int64_t on, float strength) { g3d_post_set_motion_blur((int)on, strength); return 1; }
