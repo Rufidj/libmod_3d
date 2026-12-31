@@ -633,6 +633,12 @@ void g3d_renderer_set_backface_cull(int enabled) { g_backface_cull = enabled ? 1
 
 /* Opacity + RGB tint for the mesh currently being drawn (set per entity by the
    forward pass; read by render_mesh -> uOpacity / uEntityColor). */
+static float g_tdetail[3] = { 0.0f, 40.0f, 0.0f };   /* G3D_SET_TERRAIN_DETAIL: relief m, distance m, height blend */
+void g3d_renderer_set_terrain_detail(float relief, float distance, float blend) {
+    g_tdetail[0] = relief < 0.0f ? 0.0f : relief;
+    g_tdetail[1] = distance > 1.0f ? distance : 40.0f;
+    g_tdetail[2] = blend < 0.0f ? 0.0f : blend;
+}
 static float g_draw_opacity = 1.0f;
 static float g_draw_snow = 1.0f;     /* snow of the entity being drawn (G3D_ENTITY_SET_SNOW) */
 static float g_draw_tint[3] = { 1.0f, 1.0f, 1.0f };
@@ -4022,6 +4028,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
         mrec_i(&mr, "uSplat", splat_on);
         mrec_v4(&mr, "uTerrainRules", splat_on ? (Vec4){ spl->rock_cos, spl->snow_y, spl->snow_fade, spl->variation } : (Vec4){ 0, 0, 0, 0 });
+        mrec_v4(&mr, "uTerrainDetail", splat_on ? (Vec4){ g_tdetail[0], g_tdetail[1], g_tdetail[2], 0 } : (Vec4){ 0, 40, 0, 0 });
         {   /* leaves: the sun through them seen against the light. Automatic on a cut out albedo that is not metal */
             float tl = g3d_material->translucency;
             if (tl < 0.0f) { G3DTexture *at = (G3DTexture *)g3d_material->albedo_texture; tl = (at && at->cutout && g3d_material->metallic < 0.5f) ? 0.6f : 0.0f; }
@@ -4080,6 +4087,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         mrec_i(&mr, "uSplat", 0);
         mrec_v4(&mr, "uTerrainRules", (Vec4){ 0, 0, 0, 0 });
         mrec_f(&mr, "uTranslucency", 0.0f);
+        mrec_v4(&mr, "uTerrainDetail", (Vec4){ 0, 40, 0, 0 });
         mrec_i(&mr, "uHasBiomeTex", 0);
         mrec_i(&mr, "uHasWallTex", 0);
         mrec_i(&mr, "uHasNormalMap", 0);

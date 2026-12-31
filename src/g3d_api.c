@@ -1478,6 +1478,10 @@ int64_t g3d_set_contact_shadows(int64_t enabled, float length) {
     g3d_renderer_set_contact_shadows((int)enabled, length);
     return 1;
 }
+int64_t g3d_set_terrain_detail(float relief, float distance, float blend) {
+    g3d_renderer_set_terrain_detail(relief, distance, blend);
+    return 1;
+}
 int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough) {
     g3d_renderer_set_ssr((int)enabled, max_dist, max_rough);
     return g3d_renderer_ssr_active() || !enabled;

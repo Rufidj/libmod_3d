@@ -455,6 +455,7 @@ int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_contact_shadows_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_terrain_detail_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params);
@@ -1248,6 +1249,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_TONEMAP", "I", TYPE_INT, g3d_set_tonemap_bgd),
     FUNC("G3D_SET_SSAO", "IFF", TYPE_INT, g3d_set_ssao_bgd),
     FUNC("G3D_SET_CONTACT_SHADOWS", "IF", TYPE_INT, g3d_set_contact_shadows_bgd),
+    FUNC("G3D_SET_TERRAIN_DETAIL", "FFF", TYPE_INT, g3d_set_terrain_detail_bgd),
     FUNC("G3D_SET_SSR", "IFF", TYPE_INT, g3d_set_ssr_bgd),
     FUNC("G3D_WATER_SET_SSR", "IF", TYPE_INT, g3d_water_set_ssr_bgd),
     FUNC("G3D_SET_UNDERWATER", "IFFFF", TYPE_INT, g3d_set_underwater_bgd),

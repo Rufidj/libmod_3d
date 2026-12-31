@@ -432,6 +432,7 @@ uniform sampler2D uBiomeRock;
 uniform sampler2D uBiomeSnow;
 uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
+uniform vec4      uTerrainDetail; // near ground (G3D_SET_TERRAIN_DETAIL): x relief in m per unit of brightness (0 = off), y distance in m, z height blend between the layers (0 = off)
 uniform vec4      uTerrainRules;  // over the splat (G3D_MODEL_SET_TERRAIN_RULES): x cos of the slope from which it is rock (0 = off), y snow height, z its border in m (0 = off), w large scale variation 0..1
 uniform float     uTranslucency;  // 0..1 the sun through it seen against the light (leaves; automatic on cut out albedo)
 
@@ -678,6 +679,7 @@ void main() {
     // Albedo = texture * tint color (a white default texture is bound when the
     // material has no albedo map, so this yields the tint color alone)
     vec3 albedo = texel.rgb * uAlbedoColor;
+    float tdH = 0.0;   // the ground's relief from its brightness (splat, G3D_SET_TERRAIN_DETAIL)
 
     // Voxel terrain: keep the painted grass on flats, blend to procedural rock on
     // slopes / cave walls (by the geometric up-facing normal) so nothing stretches.
@@ -769,12 +771,24 @@ void main() {
         vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
         vec2 tX = wp.zy * uBiomeTexScale, tZ = wp.xy * uBiomeTexScale;
         vec2 dXx = dFdx(tX), dXy = dFdy(tX), dZx = dFdx(tZ), dZy = dFdy(tZ);
-        vec3 col = vec3(0.0); float sw = 0.0;
-        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.r; }
-        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.g; }
-        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) { col += w.b * splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.b; }
-        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.a; }
+        vec3 c0 = vec3(0.0), c1 = vec3(0.0), c2 = vec3(0.0), c3 = vec3(0.0);
+        vec4 on = step(0.5, uBiomeTexMask) * step(0.003, w);
+        if (on.x > 0.5) c0 = splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.y > 0.5) c1 = splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.z > 0.5) c2 = splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.w > 0.5) c3 = splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        w *= on;
+        if (uTerrainDetail.z > 0.0) {   // height blend: what stands out in its texture (stones, tufts) shows through the other layer
+            const vec3 LW = vec3(0.3, 0.59, 0.11);
+            vec4 hw = w + vec4(dot(c0, LW), dot(c1, LW), dot(c2, LW), dot(c3, LW)) * uTerrainDetail.z * on;
+            float top = max(max(hw.x, hw.y), max(hw.z, hw.w)) - 0.2;
+            vec4 nw = max(hw - top, 0.0) * on;
+            float sw0 = w.x + w.y + w.z + w.w, sn = nw.x + nw.y + nw.z + nw.w;
+            if (sn > 1e-4) w = nw * (sw0 / sn);
+        }
+        vec3 col = c0 * w.x + c1 * w.y + c2 * w.z + c3 * w.w; float sw = w.x + w.y + w.z + w.w;
         albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
+        tdH = dot(albedo, vec3(0.3, 0.59, 0.11)) * uTerrainDetail.x;
         if (uTerrainRules.w > 0.0) {   // large scale tint: greener and drier zones, so a valley is not one repeated texture
             float m = biomeNoise(wp.xz * 0.0035) * 0.65 + biomeNoise(wp.xz * 0.013) * 0.35;
             albedo *= mix(vec3(1.0), mix(vec3(0.80, 0.88, 0.78), vec3(1.14, 1.06, 0.86), m), uTerrainRules.w);
@@ -813,6 +827,16 @@ void main() {
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
         vec3 T = normalize(dp2p * du1.x + dp1p * du2.x), B = normalize(dp2p * du1.y + dp1p * du2.y);
         if (pomN.z > 0.0) normal = normalize(mat3(T, B, normal) * pomN);
+    }
+
+    // relief of the near ground from its brightness: a bump from the screen derivatives, no extra texture reads
+    if (uSplat == 1 && uTerrainDetail.x > 0.0) {
+        float near = 1.0 - smoothstep(uTerrainDetail.y * 0.6, uTerrainDetail.y, length(uCameraPosition - fs_in.position));
+        vec3 dpx = dFdx(fs_in.position), dpy = dFdy(fs_in.position);
+        float hx = dFdx(tdH), hy = dFdy(tdH);
+        vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx); float det = dot(dpx, r1);
+        vec3 grad = sign(det) * (hx * r1 + hy * r2) * near;
+        if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - grad);
     }
 
     // ---- wet surfaces and puddles (flat, upward facing; puddles only on ground meshes) ----

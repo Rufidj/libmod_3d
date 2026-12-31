@@ -257,6 +257,7 @@ int64_t g3d_set_volumetric_fog_distance(float dist);                            
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
 int64_t g3d_set_contact_shadows(int64_t enabled, float length);
+int64_t g3d_set_terrain_detail(float relief, float distance, float blend);
 int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough);   /* reflections: screen space + rays (Vulkan) */
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
 int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);
