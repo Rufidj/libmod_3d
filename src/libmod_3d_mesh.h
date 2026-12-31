@@ -140,7 +140,10 @@ typedef struct {
     /* 1 = its vertices change at run time (a door or a lift of a .wld map): not in the static collision nor in the
        ray tracing structures */
     int wld_dynamic;
-    int rt_dirty;                 /* its vertices were changed on the CPU (a .wld door or lift): the ray tracing BLAS is refitted */
+    int rt_dirty;                 /* its vertices were changed on the CPU (a .wld door or lift): the ray tracing BLAS is refitted;
+                                     2 = its triangles changed too (a dent that split them): rebuilt */
+    int rt_deform;                /* deformed on the CPU now and then (a dented copy): its BLAS allows refits, and rebuilds
+                                     are spread over frames (the old one is used meanwhile) */
     /* Automatic lights (libmod_3d_light.c): one point light per compact glowing piece (street lamp bulb...);
        auto_l = auto_n * 7 floats (local x, y, z, r, g, b, strength); auto_n 0 and auto_l NULL = not computed; -1 = no lights */
     int auto_n;
@@ -180,6 +183,8 @@ typedef struct {
     void **mesh_height;      /* per-submesh: height map for parallax relief (NULL if none) */
     void **mesh_splat;       /* per-submesh: G3DSplatSet* from G3D_MODEL_SET_MATERIAL_SPLAT (NULL if none) */
     float *mesh_parallax;    /* per-submesh: relief depth (0 = no relief) */
+    float *mesh_world_uv;    /* per-submesh: triplanar in world space, repeats per meter (0 = the mesh's UVs) */
+    float *mesh_notile;      /* per-submesh: anti-repetition 0..1 */
     unsigned char *submesh_water;  /* per-submesh: 1 if this room is a TR water room (NULL if N/A) */
 
     /* ---- Skeletal animation (glTF) ---- */
@@ -256,6 +261,10 @@ void g3d_mesh_update_indices_gpu(G3DMesh *mesh);   /* re-upload the EBO (for ter
 /* Build a lower-poly copy of a mesh (vertex clustering). grid = cells along the
    longest axis; smaller = more aggressive. GPU-uploaded. For distance LOD. */
 G3DMesh *g3d_mesh_simplify(const G3DMesh *src, int grid);
+/* Lower-poly copy for FOLIAGE (alpha-cut leaves): keeps a random `keep` fraction of the leaves (connected islands)
+   and grows them to cover the same area, instead of melting them into blobs. NULL if it is not foliage (fewer than 48
+   islands): use g3d_mesh_simplify then. GPU-uploaded. */
+G3DMesh *g3d_mesh_prune(const G3DMesh *src, float keep, unsigned int seed);
 
 /* Return the mesh's cached low-poly LOD, generating it on first use (or the mesh
    itself if it's too small to simplify). For automatic distance LOD of entities. */

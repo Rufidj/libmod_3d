@@ -9,6 +9,16 @@ puedes hacer tus mapas con ellos. **Solo se carga el mapa**: paredes, suelos, te
 botones y disparadores. No se crean monstruos, armas, objetos ni sprites de decoración: pones los tuyos con las
 funciones del motor (modelos, sprites, procesos).
 
+> **Los archivos de los juegos los pones tú.** libmod_3d no incluye ningún contenido de otros juegos: ni mapas, ni
+> texturas, ni sonidos, ni otros datos de Doom, Duke Nukem 3D, Quake, Half-Life o DIV2. Solo sabe leer sus formatos
+> de archivo. Para cargar esos mapas necesitas tu propia copia del juego (comprada en Steam, GOG, en CD...). Esos
+> archivos son de sus dueños: úsalos en privado, y no los pongas, ni lo que se haga con ellos (mapas `.wld`
+> convertidos, texturas en PNG), en un juego, un repositorio o una descarga que compartas. Para un juego tuyo, haz
+> tus propios mapas (con editor3d, TrenchBroom, J.A.C.K., Ultimate Doom Builder, Mapster32...) y tus propias
+> texturas, o usa contenido libre como [Freedoom](https://freedoom.github.io/) y
+> [LibreQuake](https://github.com/lavenderdotpet/LibreQuake). Los nombres de esos juegos se usan aquí solo para decir
+> qué archivos se leen; son marcas de sus dueños, y libmod_3d no tiene relación con ellos.
+
 La referencia de cada función (su firma y todos los detalles) está en [GUIDE.md](GUIDE.md), sección 6.4, y en
 [API.md](API.md). Esta página explica cómo usarlas juntas.
 

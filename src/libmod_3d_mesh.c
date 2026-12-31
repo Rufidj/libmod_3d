@@ -376,6 +376,63 @@ G3DMesh *g3d_mesh_simplify(const G3DMesh *src, int grid) {
     return out;
 }
 
+/* Stochastic pruning (Cook, Halstead, Planck, Ryu 2007) for foliage: vertex clustering melts alpha-cut leaves into solid
+   blobs (the shadow of a tree turned into a dark stain). Instead keep a random `keep` fraction of the leaves -- the
+   connected islands of triangles -- whole, and grow each kept one by 1/sqrt(keep) about its centre, so the canopy
+   covers the same area and stays dappled. Only for real foliage: with fewer than 48 islands (a barrel, a rock, a
+   frond) it returns NULL and the caller clusters as always -- thinning a solid would punch holes in it.
+   Deterministic for a given seed. */
+static uint32_t prune_find(uint32_t *p, uint32_t x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+G3DMesh *g3d_mesh_prune(const G3DMesh *src, float keep, unsigned int seed) {
+    if (!src || !src->vertices || !src->indices || src->vertex_count == 0 || src->index_count < 3) return NULL;
+    if (keep >= 1.0f) keep = 1.0f;
+    if (keep < 0.02f) keep = 0.02f;
+    uint32_t vc = src->vertex_count, nt = src->index_count / 3;
+    uint32_t *par = (uint32_t *)malloc(sizeof(uint32_t) * vc);
+    uint32_t *comp = (uint32_t *)malloc(sizeof(uint32_t) * nt);
+    if (!par || !comp) { free(par); free(comp); return NULL; }
+    for (uint32_t v = 0; v < vc; v++) par[v] = v;
+    for (uint32_t t = 0; t < nt; t++) {
+        uint32_t a = prune_find(par, src->indices[t * 3]);
+        for (int k = 1; k < 3; k++) { uint32_t b = prune_find(par, src->indices[t * 3 + k]); if (a != b) par[b] = a; }
+    }
+    uint32_t nroots = 0;
+    for (uint32_t v = 0; v < vc; v++) if (par[v] == v) nroots++;
+    if (nroots < 48) { free(par); free(comp); return NULL; }
+    for (uint32_t t = 0; t < nt; t++) comp[t] = prune_find(par, src->indices[t * 3]);
+    /* centre of each island (indexed by its root vertex) */
+    uint32_t nc = vc;
+    float *cen = (float *)calloc((size_t)nc * 4, sizeof(float));
+    if (!cen) { free(par); free(comp); return NULL; }
+    for (uint32_t t = 0; t < nt; t++) for (int k = 0; k < 3; k++) {
+        const float *p = src->vertices[src->indices[t * 3 + k]].position;
+        float *c = &cen[(size_t)comp[t] * 4];
+        c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; c[3] += 1.0f;
+    }
+    float grow = powf(keep, -0.42f);   /* a little under 1/sqrt: kept leaves overlap their neighbours less than the originals did, so full compensation read denser */
+    G3DVertex *nv = (G3DVertex *)malloc(sizeof(G3DVertex) * (size_t)nt * 3);
+    uint32_t *ni = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)nt * 3);
+    uint32_t n = 0;
+    if (nv && ni) for (uint32_t t = 0; t < nt; t++) {
+        uint32_t h = comp[t] * 2654435761u ^ seed * 40503u;   /* same verdict for the whole island */
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        if ((float)(h & 0xffffff) / 16777216.0f >= keep) continue;
+        const float *c = &cen[(size_t)comp[t] * 4];
+        float inv = c[3] > 0.0f ? 1.0f / c[3] : 1.0f;
+        for (int k = 0; k < 3; k++) {
+            G3DVertex v = src->vertices[src->indices[t * 3 + k]];
+            for (int a = 0; a < 3; a++) v.position[a] = c[a] * inv + (v.position[a] - c[a] * inv) * grow;
+            nv[n] = v; ni[n] = n; n++;
+        }
+    }
+    free(par); free(comp); free(cen);
+    G3DMesh *out = NULL;
+    if (n >= 3) out = g3d_mesh_create("pruned", nv, n, ni, n);
+    free(nv); free(ni);
+    if (out) g3d_mesh_upload_gpu(out);
+    return out;
+}
+
 /* Cached low-poly LOD, generated on first use. Returns the mesh itself if it is
    too small to bother simplifying, so callers can always use the result. */
 G3DMesh *g3d_mesh_lod(G3DMesh *mesh) {

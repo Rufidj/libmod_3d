@@ -185,6 +185,7 @@ void g3d_renderer_enable_shadows(int enabled, uint32_t resolution);
 /* Toggle shadow rendering without changing the shadow map resolution */
 void g3d_renderer_set_shadows(int enabled);
 void g3d_renderer_set_shadow_resolution(uint32_t resolution);
+uint32_t g3d_renderer_get_shadow_resolution(void);   /* side of the sun's shadow map in texels (0 = no shadows) */
 
 /* Set clear color */
 void g3d_renderer_set_clear_color(float r, float g, float b, float a);
@@ -196,14 +197,20 @@ void g3d_renderer_set_exposure(float exposure);         /* default 1.0 */
 void g3d_renderer_set_bloom(int enabled, float amount, float threshold);
 void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 = ACES filmic */
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
+/* contact shadows (a short march towards the sun in the depth; only with shadow maps): on/off and length in metres (<= 0 keeps it) */
+void g3d_renderer_set_contact_shadows(int on, float length);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
-void g3d_renderer_cloud_pass(void);                     /* world-space volumetric low clouds */
+void g3d_renderer_cloud_pass(void);                     /* volumetric clouds (G3D_SKY_SET_CLOUDS / _LOW_CLOUDS) */
+void g3d_renderer_cloud_shadow_pass(void);              /* start of the frame: are there clouds + their shadow map */
 void g3d_renderer_volfog_pass(void);                    /* volumetric fog (light shafts) */
 /* Volumetric fog: density (extinction per meter below `height`), height of the layer, falloff per meter above it
    (0 = uniform), anisotropy (0 = the same in every direction, 0.6 = glows when looking towards the light). */
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
 void g3d_renderer_set_volumetric_fog_distance(float dist);   /* how far the ray is walked in the sky (120 m) */
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* how much each source scatters (1, 1, 1) */
+void g3d_renderer_ssr_pass(void);                        /* reflections: screen space + rays for the misses (Vulkan) */
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough);
+int  g3d_renderer_ssr_active(void);
 void g3d_renderer_rt_refl_pass(void);                    /* ray traced reflections of the wet ground (Vulkan + ray_query) */
 void g3d_renderer_resolve_hdr(void);                    /* resolve HDR+bloom (+AO) into the host FBO */
 
@@ -241,6 +248,7 @@ void g3d_renderer_bind_reflection(int unit);
 void g3d_renderer_bind_shadow(int unit);
 uint32_t g3d_renderer_capture_depth(void);         /* copy scene depth (for water SSR) */
 uint32_t g3d_renderer_scene_depth_texture(void);
+void g3d_renderer_scene_depth_size(int *w, int *h);   /* of the last depth copy */
 int g3d_renderer_fresh_scene_depth(void);         /* this frame's opaque depth for soft particles (1 = bound-able) */
 
 /* Underwater screen effect: when `on`, the frame is tinted toward (r,g,b) and

@@ -9,6 +9,16 @@ sources: the maps of Hammer, J.A.C.K. and TrenchBroom (a free editor), so you ca
 weapons, items and decoration sprites are not made: you put your own with the functions of the engine (models,
 sprites, processes).
 
+> **Bring your own game files.** libmod_3d includes no content from other games: no maps, textures, sounds or
+> other data of Doom, Duke Nukem 3D, Quake, Half-Life or DIV2. It only knows how to read their file formats. To
+> load those maps you need your own copy of the game (bought on Steam, GOG, a CD...). Those files belong to their
+> owners: use them in private, and do not put them, nor what is made from them (converted `.wld` maps, textures as
+> PNG), in a game, a repository or a download you share. For a game of your own, make your own maps (with
+> editor3d, TrenchBroom, J.A.C.K., Ultimate Doom Builder, Mapster32...) and your own textures, or use free content
+> such as [Freedoom](https://freedoom.github.io/) and [LibreQuake](https://github.com/lavenderdotpet/LibreQuake).
+> The names of those games are used here only to say which files are read; they are trademarks of their owners,
+> and libmod_3d has nothing to do with them.
+
 The reference of each function (its signature and every detail) is in [GUIDE.md](GUIDE.md), section 6.4, and in
 [API.md](API.md). This page says how to use them together.
 

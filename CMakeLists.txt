@@ -211,7 +211,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         enable_testing()
         set(G3D_TESTS_CPU
             test_ids test_wld_format test_wld_layers test_wld_edit test_wad test_build test_bsp test_math test_erosion test_water_field test_water_manual test_water_no_flood
-            test_water_obstacle test_water_placed_persists test_animator_ik)
+            test_water_obstacle test_water_placed_persists test_animator_ik test_water_swe test_softocc test_dent)
         set(G3D_TESTS_GPU
             test_scatter test_water_beach test_water_caustics test_water_falls_mesh
             test_water_falls_scale test_water_fft test_water_foam_excess
@@ -231,7 +231,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         target_link_options(test_water_falls_spray PRIVATE -Wl,--wrap=g3d_particles_burst)
         target_link_options(test_water_splash PRIVATE -Wl,--wrap=g3d_particles_burst)
         # RHI checks run by hand (they compare GL against Vulkan): tests/run_rhi_vk.sh and tests/run_vk_scene.sh build them
-        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d)
+        set(G3D_TESTS_RHI test_rhi_vk test_vk_scene test_gpu2d bench_instances demo_gi demo_river)
         add_custom_target(g3d_tests_rhi)
         foreach(t ${G3D_TESTS_RHI})
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.c tests/g3d_test_support.c)

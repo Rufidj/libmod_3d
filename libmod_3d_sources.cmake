@@ -25,6 +25,8 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_renderer.c
     src/libmod_3d_scene.c
     src/libmod_3d_entity.c
+    src/libmod_3d_jobs.c
+    src/libmod_3d_gi.c
     src/libmod_3d_material.c
     src/libmod_3d_light.c
     src/libmod_3d_primitives.c
@@ -46,8 +48,11 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_rt.c
     src/libmod_3d_sprite.c
     src/libmod_3d_sky.c
+    src/libmod_3d_clouds.c
     src/libmod_3d_ibl.c
     src/libmod_3d_occlusion.c
+    src/libmod_3d_softocc.c
+    src/libmod_3d_bench.c
     src/libmod_3d_smaa.c
     src/libmod_3d_fsr.c
     src/libmod_3d_anim.c

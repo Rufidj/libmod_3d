@@ -15,6 +15,7 @@
 extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg dev tuning, see libmod_3d_renderer.c */
 #include "libmod_3d_water_render.h"
 #include "libmod_3d_log.h"
+#include "libmod_3d_jobs.h"
 #include "libmod_3d_water_field.h"
 #include "libmod_3d_water_shaders.h"
 #include "libmod_3d_water_spectrum.h"
@@ -41,6 +42,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
 #include <GL/glext.h>
 #endif
 #include <SDL2/SDL.h>
+#include "SDL2/SDL_image.h"
 #endif
 
 #ifndef GL_PATCHES
@@ -124,11 +126,15 @@ static struct {
     G3DShaderProgram *foam_prog;
     int   foam_failed;
     unsigned int foam_tex[2]; struct rhi_texture *foam_rt[2];
+    struct rhi_texture *detail_rt; int detail_failed;   /* surface detail array: layer 0 generated, 1.. custom */
+    int detail_layers, detail_rev, detail_built_rev;
+    struct rhi_texture *zone_rt[2]; int zone_rev, zone_built_rev; float zone_built_size;
     int   foam_side;
     int   foam_cur;
     float foam_last_t;
     float foam_decay;
     float foam_max_cover;    /* cap: the water tint is never fully hidden */
+    float river_foam;        /* white water born from the flow of inland water (0 = none) */
     float inland_waves;      /* waves of lakes/pools/rivers relative to the sea's (0..1) */
     float hull[4][6];        /* boats: x, z, heading x, z, half length, half beam (length 0 = none) */
 } R = {
@@ -145,7 +151,7 @@ static struct {
     .scatter = { 0.06f, 0.20f, 0.24f },
     .rough = 0.06f, .opacity = 1.0f, .foam = 0.55f, .refract = 1.0f,
     .sea_extent = 4.0f,
-    .foam_decay = 0.22f, .foam_max_cover = 0.78f,
+    .foam_decay = 0.22f, .foam_max_cover = 0.78f, .river_foam = 1.0f,
     .inland_waves = 0.12f,
     /* One in one: a slope of 1 is 45 degrees, well past what a river bed does
        and short of nothing but a real ledge. A fixed DROP would not do -- 0.3
@@ -480,17 +486,25 @@ static int wr_tile_changed(int i0, int j0, int i1, int j1, const float *d, const
     return 0;
 }
 
+/* marking, a row of blocks per job: the whole field is compared every step of the simulation even when nothing moved
+   (the sea of a big map: 0.7 ms per frame on one thread) */
+typedef struct { int ti0, ti1, tj0, S, NT; const float *d, *vx, *vz; } WrMark;
+static void wr_mark_rows(void *ud, int b, int e) {
+    const WrMark *m = (const WrMark *)ud;
+    for (int tj = m->tj0 + b; tj < m->tj0 + e; tj++)
+        for (int ti = m->ti0; ti <= m->ti1; ti++) {
+            int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
+            wr_tile_mark[tj * m->NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
+                ci1 > m->S - 1 ? m->S - 1 : ci1, cj1 > m->S - 1 ? m->S - 1 : cj1, m->d, m->vx, m->vz);
+        }
+}
 static void wr_upload_dirty_tiles(int i0, int j0, int i1, int j1, const float *d, const float *vx, const float *vz) {
     int S = g3d_waterfield_side(), NT = (S + WR_TILE - 1) / WR_TILE;
     int ti0 = i0 / WR_TILE, tj0 = j0 / WR_TILE, ti1 = i1 / WR_TILE, tj1 = j1 / WR_TILE;
     /* First all are marked and then uploaded: if uploading as we go, the copy of an already uploaded block would hide the
        change its neighbour sees in the shared ring. */
-    for (int tj = tj0; tj <= tj1; tj++)
-        for (int ti = ti0; ti <= ti1; ti++) {
-            int ci1 = ti * WR_TILE + WR_TILE - 1, cj1 = tj * WR_TILE + WR_TILE - 1;
-            wr_tile_mark[tj * NT + ti] = (unsigned char)wr_tile_changed(ti * WR_TILE, tj * WR_TILE,
-                ci1 > S - 1 ? S - 1 : ci1, cj1 > S - 1 ? S - 1 : cj1, d, vx, vz);
-        }
+    {   WrMark m = { ti0, ti1, tj0, S, NT, d, vx, vz };
+        g3d_jobs_parallel_for(tj1 - tj0 + 1, 1, wr_mark_rows, &m); }
     /* consecutive marked blocks of a row go in a single upload */
     for (int tj = tj0; tj <= tj1; tj++) {
         int run = -1;
@@ -629,6 +643,365 @@ static int wr_ensure_field_texture(void) {
 #define GL_WRITE_ONLY 0x88B9
 #endif
 
+/* ---- Surface detail texture -------------------------------------------------------------------------------
+   Built once on the CPU, tileable, so the engine needs no asset file:
+     RG = slope of a field of capillary-gravity ripples, synthesised by inverse FFT of an isotropic spectrum
+          (Phillips falloff for the long end, a capillary cut for the short end): real water statistics, not value
+          noise, so it has no lattice and no blobs.
+     B  = foam lace: a cellular (Worley F2-F1) network of filaments plus small bubble clusters. A value near 1
+          foams first; the shader thresholds it against the remembered foam, so thin cover is a lace of streaks
+          and thick cover goes white, as river foam does.
+     A  = ripple height (0.5 = mean), so foam can gather in the troughs. */
+#define WD_N 512
+static unsigned int wd_hash(unsigned int x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x;
+}
+static float wd_rand(unsigned int *s) { *s = wd_hash(*s + 0x9e3779b9U); return (float)(*s & 0xffffff) / 16777216.0f; }
+/* in-place radix-2 FFT of n complex values with stride; inverse when inv */
+static void wd_fft(float *re, float *im, int n, int stride, int inv) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float t = re[i * stride]; re[i * stride] = re[j * stride]; re[j * stride] = t;
+            t = im[i * stride]; im[i * stride] = im[j * stride]; im[j * stride] = t;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        double ang = 2.0 * M_PI / len * (inv ? 1.0 : -1.0);
+        float wr = (float)cos(ang), wi = (float)sin(ang);
+        for (int i = 0; i < n; i += len) {
+            float cr = 1.0f, ci = 0.0f;
+            for (int k = 0; k < len / 2; k++) {
+                int a = (i + k) * stride, b = (i + k + len / 2) * stride;
+                float tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - tr; im[b] = im[a] - ti;
+                re[a] += tr; im[a] += ti;
+                float nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+            }
+        }
+    }
+}
+static void wd_fft2(float *re, float *im, int n) {
+    for (int y = 0; y < n; y++) wd_fft(re + y * n, im + y * n, n, 1, 1);
+    for (int x = 0; x < n; x++) wd_fft(re + x, im + x, n, n, 1);
+}
+/* tileable Worley: F1 and F2 distances (in cell units) over a g x g grid of jittered points */
+static void wd_worley(float u, float v, int g, unsigned int seed, float *f1, float *f2) {
+    float px = u * g, py = v * g;
+    int cx = (int)floorf(px), cy = (int)floorf(py);
+    float d1 = 9.0f, d2 = 9.0f;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        int gx = cx + i, gy = cy + j;
+        unsigned int h = wd_hash((unsigned int)(((gx % g) + g) % g) * 73856093U ^ (unsigned int)(((gy % g) + g) % g) * 19349663U ^ seed);
+        float ox = (float)(h & 0xffff) / 65536.0f, oy = (float)(h >> 16) / 65536.0f;
+        float dx = gx + ox - px, dy = gy + oy - py, d = sqrtf(dx * dx + dy * dy);
+        if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    }
+    *f1 = d1; *f2 = d2;
+}
+static unsigned char *wd_build(void) {
+    const int N = WD_N;
+    const float L = 6.0f;                                      /* metres the tile spans at uv scale 1 */
+    float *hr = (float *)calloc((size_t)N * N, sizeof(float)), *hi = (float *)calloc((size_t)N * N, sizeof(float));
+    float *xr = (float *)calloc((size_t)N * N, sizeof(float)), *xi = (float *)calloc((size_t)N * N, sizeof(float));
+    float *zr = (float *)calloc((size_t)N * N, sizeof(float)), *zi = (float *)calloc((size_t)N * N, sizeof(float));
+    unsigned char *out = (unsigned char *)malloc((size_t)N * N * 4);
+    if (!hr || !hi || !xr || !xi || !zr || !zi || !out) { free(hr); free(hi); free(xr); free(xi); free(zr); free(zi); free(out); return NULL; }
+    unsigned int s = 12345u;
+    const float kpeak = 2.0f * (float)M_PI / 1.2f;              /* longest ripples ~1 m */
+    const float kcap = 2.0f * (float)M_PI / 0.10f;              /* capillary cut ~10 cm: round ripples, not crumple */
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        int mx = x <= N / 2 ? x : x - N, my = y <= N / 2 ? y : y - N;
+        float kx = 2.0f * (float)M_PI * mx / L, kz = 2.0f * (float)M_PI * my / L;
+        float k = sqrtf(kx * kx + kz * kz);
+        size_t i = (size_t)y * N + x;
+        if (k < 1e-4f) continue;
+        float P = expf(-(kpeak * kpeak) / (k * k)) / (k * k * k * k * sqrtf(k)) * expf(-(k * k) / (kcap * kcap));
+        float a = sqrtf(P * 0.5f);
+        float g1 = wd_rand(&s), g2 = wd_rand(&s);           /* Box-Muller */
+        float r = sqrtf(-2.0f * logf(g1 + 1e-7f)), th = 2.0f * (float)M_PI * g2;
+        float re = a * r * cosf(th), im = a * r * sinf(th);
+        hr[i] = re; hi[i] = im;
+        xr[i] = -kx * im; xi[i] = kx * re;                     /* d/dx = i kx */
+        zr[i] = -kz * im; zi[i] = kz * re;
+    }
+    wd_fft2(hr, hi, N); wd_fft2(xr, xi, N); wd_fft2(zr, zi, N);
+    double vs = 0.0, vh = 0.0;
+    for (size_t i = 0; i < (size_t)N * N; i++) { vs += xr[i] * xr[i] + zr[i] * zr[i]; vh += hr[i] * hr[i]; }
+    float ss = (float)(0.5 * 0.28 / sqrt(vs / (2.0 * N * N) + 1e-20));   /* 1 sigma of slope -> 0.14 around 0.5 */
+    float hs = (float)(0.5 * 0.30 / sqrt(vh / ((double)N * N) + 1e-20));
+    float ws = (float)(1.0 / sqrt(vh / ((double)N * N) + 1e-20));   /* hr, hi: two independent unit fields for warping */
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        size_t i = (size_t)y * N + x;
+        float u = (x + 0.5f) / N, v = (y + 0.5f) / N;
+        /* foam lace: filaments on the borders of big cells, broken by medium cells, dotted with bubbles */
+        float a1, a2, b1, b2, c1, c2;
+        /* warp the cells with the (smooth, tileable) ripple fields so the net is torn and stretched like real
+           foam instead of a tiling of polygons, and let a third field thin out whole stretches of it */
+        float w1 = hr[i] * ws, w2 = hi[i] * ws;
+        size_t j = (size_t)((y + N / 3) % N) * N + (size_t)((x + N / 2) % N);
+        float w3 = hi[j] * ws;
+        float wu = u + 0.035f * w1, wv = v + 0.035f * w2;
+        wd_worley(wu, wv, 7, 0x1234u, &a1, &a2);
+        wd_worley(wu + 0.01f * w2, wv - 0.01f * w1, 19, 0x5678u, &b1, &b2);
+        wd_worley(u, v, 64, 0x9abcu, &c1, &c2);
+        float width = 0.10f + 0.12f * fminf(fmaxf(0.5f + 0.4f * w3, 0.0f), 1.0f);
+        float fil = 1.0f - fminf((a2 - a1) / width, 1.0f);       /* 1 on the borders of the big cells */
+        float med = 1.0f - fminf((b2 - b1) / 0.30f, 1.0f);
+        float bub = 1.0f - fminf(c1 / 0.5f, 1.0f);               /* small round bubbles */
+        float keep = fminf(fmaxf(0.55f + 0.45f * w3, 0.0f), 1.0f); /* some filaments fade out */
+        float lace = 0.6f * fil * fil * (0.35f + 0.65f * keep) + 0.25f * med * keep + 0.25f * bub * (0.3f + 0.7f * fmaxf(fil, med));
+        lace = fminf(fmaxf(lace * 1.2f, 0.0f), 1.0f);
+        float sx = 0.5f + xr[i] * ss, sz = 0.5f + zr[i] * ss, h = 0.5f + hr[i] * hs;
+        out[i * 4 + 0] = (unsigned char)(fminf(fmaxf(sx, 0.0f), 1.0f) * 255.0f + 0.5f);
+        out[i * 4 + 1] = (unsigned char)(fminf(fmaxf(sz, 0.0f), 1.0f) * 255.0f + 0.5f);
+        out[i * 4 + 2] = (unsigned char)(lace * 255.0f + 0.5f);
+        out[i * 4 + 3] = (unsigned char)(fminf(fmaxf(h, 0.0f), 1.0f) * 255.0f + 0.5f);
+    }
+    free(hr); free(hi); free(xr); free(xi); free(zr); free(zi);
+    return out;
+}
+/* exposed for tests/tools: writes N*N*4 bytes, returns N (0 on failure); caller frees */
+unsigned char *g3d_water_detail_pixels(int *n) {
+    unsigned char *p = wd_build();
+    if (n) *n = p ? WD_N : 0;
+    return p;
+}
+/* ---- Water styles ------------------------------------------------------------------------------------------
+   Up to WS_MAX looks for water (colour/absorption, roughness, foam, ripple strength and scale, detail texture).
+   Style 0 is the default one that g3d_water_render_set_optics / set_detail edit. Each pixel is given weights:
+     - from zones painted over the field (two RGBA8 maps = one weight channel per style, so linear filtering
+       blends their borders for free), and where no zone covers it,
+     - from its class: sea (the open water at sea level), lake (still inland water) or river (inland water that
+       runs, faded in by the speed of the current, so one channel can go from pool to rapid).
+   With a single style in use none of this costs anything in the shader. */
+#define WS_MAX 8
+#define WS_ZONES 64
+#define WS_ZMAP 256
+typedef struct {
+    int used;
+    float absorb[3], scatter[3], rough, foam, ripple, scale;
+    int layer;                       /* detail layer: 0 = generated */
+} WStyle;
+typedef struct { int style; int rect; float x0, z0, x1, z1, feather; } WZone;
+static WStyle ws_style[WS_MAX] = { { 1, {0}, {0}, 0, 0, 1.0f, 1.0f, 0 } };
+static int ws_class[3];              /* sea, lake, river */
+static WZone ws_zone[WS_ZONES];
+static int ws_nzones;
+static unsigned char *ws_layer_px[WS_MAX];   /* CPU copies of the custom detail layers (WD_N^2 RGBA) */
+static int ws_nlayers = 1;
+
+static int ws_valid(int s) { return s >= 0 && s < WS_MAX && ws_style[s].used; }
+static int ws_count(void) { int n = 1; for (int i = 1; i < WS_MAX; i++) if (ws_style[i].used) n = i + 1; return n; }
+
+int g3d_water_style_create(void) {
+    for (int i = 1; i < WS_MAX; i++) if (!ws_style[i].used) {
+        WStyle *w = &ws_style[i];
+        memcpy(w->absorb, R.absorb, sizeof w->absorb); memcpy(w->scatter, R.scatter, sizeof w->scatter);
+        w->rough = R.rough; w->foam = R.foam; w->ripple = ws_style[0].ripple; w->scale = ws_style[0].scale;
+        w->layer = ws_style[0].layer; w->used = 1;
+        return i;
+    }
+    return -1;
+}
+void g3d_water_style_destroy(int s) {
+    if (s <= 0 || s >= WS_MAX) return;
+    ws_style[s].used = 0;
+    for (int k = 0; k < 3; k++) if (ws_class[k] == s) ws_class[k] = 0;
+    int j = 0;
+    for (int i = 0; i < ws_nzones; i++) if (ws_zone[i].style != s) ws_zone[j++] = ws_zone[i];
+    if (j != ws_nzones) { ws_nzones = j; R.zone_rev++; }
+}
+int g3d_water_style_set_optics(int s, float ar, float ag, float ab, float sr, float sg, float sb, float roughness) {
+    if (!ws_valid(s)) return 0;
+    if (s == 0) { g3d_water_render_set_optics(ar, ag, ab, sr, sg, sb, roughness, R.opacity); return 1; }
+    WStyle *w = &ws_style[s];
+    w->absorb[0] = ar < 0.0f ? 0.0f : ar; w->absorb[1] = ag < 0.0f ? 0.0f : ag; w->absorb[2] = ab < 0.0f ? 0.0f : ab;
+    w->scatter[0] = sr; w->scatter[1] = sg; w->scatter[2] = sb;
+    w->rough = roughness < 0.001f ? 0.001f : roughness;
+    return 1;
+}
+int g3d_water_style_set_foam(int s, float foam) {
+    if (!ws_valid(s)) return 0;
+    if (s == 0) R.foam = foam < 0.0f ? 0.0f : foam; else ws_style[s].foam = foam < 0.0f ? 0.0f : foam;
+    return 1;
+}
+int g3d_water_style_set_ripples(int s, float strength, float scale) {
+    if (!ws_valid(s)) return 0;
+    ws_style[s].ripple = strength < 0.0f ? 0.0f : strength;
+    ws_style[s].scale = scale < 0.05f ? 0.05f : scale;
+    return 1;
+}
+int g3d_water_style_set_classes(int sea, int lake, int river) {
+    if (!ws_valid(sea) || !ws_valid(lake) || !ws_valid(river)) return 0;
+    ws_class[0] = sea; ws_class[1] = lake; ws_class[2] = river;
+    return 1;
+}
+static int ws_add_zone(int s, int rect, float x0, float z0, float x1, float z1, float feather) {
+    if (!ws_valid(s) || ws_nzones >= WS_ZONES) return 0;
+    WZone *z = &ws_zone[ws_nzones++];
+    z->style = s; z->rect = rect; z->x0 = x0; z->z0 = z0; z->x1 = x1; z->z1 = z1; z->feather = feather < 0.0f ? 0.0f : feather;
+    R.zone_rev++;
+    return 1;
+}
+int g3d_water_style_zone(int s, float x, float z, float radius, float feather) {
+    return ws_add_zone(s, 0, x, z, radius < 0.0f ? 0.0f : radius, 0.0f, feather);
+}
+int g3d_water_style_zone_rect(int s, float x0, float z0, float x1, float z1, float feather) {
+    return ws_add_zone(s, 1, fminf(x0, x1), fminf(z0, z1), fmaxf(x0, x1), fmaxf(z0, z1), feather);
+}
+void g3d_water_style_clear_zones(void) { if (ws_nzones) { ws_nzones = 0; R.zone_rev++; } }
+
+/* A custom detail layer from the user's images. `normal_png`: a tangent-space normal map (any size, it must tile;
+   u = world X, v = world Z); `foam_png`: grey foam pattern, white foams first. Either may be NULL/"" to keep the
+   generated one. The normal map's strength is normalised (its own steepness does not matter: set_ripples does). */
+static SDL_Surface *ws_load_rgba(const char *path) {
+    if (!path || !*path) return NULL;
+    SDL_Surface *s = IMG_Load(path);
+    if (!s) { g3d_log(G3D_LOG_WARN, "water style: cannot load '%s': %s\n", path, IMG_GetError()); return NULL; }
+    SDL_Surface *c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0);
+    SDL_FreeSurface(s);
+    return c;
+}
+static void ws_sample(SDL_Surface *s, float u, float v, float out[4]) {   /* bilinear, wrapping */
+    int W = s->w, H = s->h;
+    float x = u * W - 0.5f, y = v * H - 0.5f;
+    int x0 = (int)floorf(x), y0 = (int)floorf(y);
+    float fx = x - x0, fy = y - y0;
+    const unsigned char *px = (const unsigned char *)s->pixels;
+    for (int c = 0; c < 4; c++) out[c] = 0.0f;
+    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+        int xx = ((x0 + i) % W + W) % W, yy = ((y0 + j) % H + H) % H;
+        float w = (i ? fx : 1.0f - fx) * (j ? fy : 1.0f - fy);
+        const unsigned char *p = px + (size_t)yy * s->pitch + (size_t)xx * 4;
+        for (int c = 0; c < 4; c++) out[c] += w * p[c] / 255.0f;
+    }
+}
+int g3d_water_style_set_texture(int s, const char *normal_png, const char *foam_png) {
+    if (!ws_valid(s)) return 0;
+    int has_n = normal_png && *normal_png, has_f = foam_png && *foam_png;
+    if (!has_n && !has_f) { ws_style[s].layer = 0; R.detail_rev++; return 1; }
+    SDL_Surface *ns = ws_load_rgba(normal_png), *fs = ws_load_rgba(foam_png);
+    if ((has_n && !ns) || (has_f && !fs)) { if (ns) SDL_FreeSurface(ns); if (fs) SDL_FreeSurface(fs); return 0; }
+    int n = 0;
+    unsigned char *gen = g3d_water_detail_pixels(&n);       /* what is not given comes from the generated layer */
+    if (!gen) { if (ns) SDL_FreeSurface(ns); if (fs) SDL_FreeSurface(fs); return 0; }
+    if (ns) {
+        float *sl = (float *)malloc((size_t)n * n * 2 * sizeof(float));
+        if (sl) {
+            double var = 0.0;
+            for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+                float c[4]; ws_sample(ns, (x + 0.5f) / n, (y + 0.5f) / n, c);
+                float nx = c[0] * 2.0f - 1.0f, ny = c[1] * 2.0f - 1.0f, nz = fmaxf(c[2] * 2.0f - 1.0f, 0.15f);
+                float sx = -nx / nz, sz = -ny / nz;
+                sl[((size_t)y * n + x) * 2] = sx; sl[((size_t)y * n + x) * 2 + 1] = sz;
+                var += sx * sx + sz * sz;
+            }
+            float k = (float)(0.14 / sqrt(var / (2.0 * n * n) + 1e-12));   /* one sigma of slope = 0.14, as generated */
+            for (size_t i = 0; i < (size_t)n * n; i++) {
+                float a = 0.5f + sl[i * 2] * k, b = 0.5f + sl[i * 2 + 1] * k;
+                gen[i * 4 + 0] = (unsigned char)(fminf(fmaxf(a, 0.0f), 1.0f) * 255.0f + 0.5f);
+                gen[i * 4 + 1] = (unsigned char)(fminf(fmaxf(b, 0.0f), 1.0f) * 255.0f + 0.5f);
+                gen[i * 4 + 3] = 128;
+            }
+            free(sl);
+        }
+        SDL_FreeSurface(ns);
+    }
+    if (fs) {
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+            float c[4]; ws_sample(fs, (x + 0.5f) / n, (y + 0.5f) / n, c);
+            float l = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+            gen[((size_t)y * n + x) * 4 + 2] = (unsigned char)(fminf(fmaxf(l, 0.0f), 1.0f) * 255.0f + 0.5f);
+        }
+        SDL_FreeSurface(fs);
+    }
+    int layer = ws_style[s].layer;
+    if (layer <= 0) {                                       /* a free layer, or a fresh one */
+        int used[WS_MAX] = {0};
+        for (int i = 0; i < WS_MAX; i++) if (ws_style[i].used && ws_style[i].layer > 0) used[ws_style[i].layer] = 1;
+        for (layer = 1; layer < WS_MAX && used[layer]; layer++) ;
+        if (layer >= WS_MAX) { free(gen); return 0; }
+    }
+    free(ws_layer_px[layer]);
+    ws_layer_px[layer] = gen;
+    ws_style[s].layer = layer;
+    if (layer + 1 > ws_nlayers) ws_nlayers = layer + 1;
+    R.detail_rev++;
+    return 1;
+}
+
+static int wr_ensure_detail_texture(void) {
+    if (R.detail_failed) return 0;
+    if (R.detail_rt && R.detail_built_rev == R.detail_rev) return 1;
+    int layers = ws_nlayers < 2 ? 2 : ws_nlayers;            /* an array needs >1 layer to be an array */
+    if (R.detail_rt && R.detail_layers != layers) { rhi_texture_destroy(R.detail_rt); R.detail_rt = NULL; }
+    if (!R.detail_rt) {
+        rhi_texture_desc d = {0};
+        d.format = RHI_FMT_RGBA8; d.width = d.height = WD_N; d.mip_levels = 0; d.layers = (uint32_t)layers;
+        d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.mip_mode = RHI_MIP_LINEAR;
+        d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_REPEAT;
+        R.detail_rt = rhi_texture_create(&d);
+        if (!R.detail_rt) { R.detail_failed = 1; return 0; }
+        R.detail_layers = layers;
+        if (!ws_layer_px[0]) ws_layer_px[0] = wd_build();
+        if (!ws_layer_px[0]) { R.detail_failed = 1; return 0; }
+    }
+    for (int l = 0; l < layers; l++)
+        rhi_texture_update(R.detail_rt, 0, (uint32_t)l, 0, 0, WD_N, WD_N, ws_layer_px[l] ? ws_layer_px[l] : ws_layer_px[0]);
+    rhi_texture_generate_mips(R.detail_rt);
+    R.detail_built_rev = R.detail_rev;
+    return 1;
+}
+
+/* Rasterise the zones into the two weight maps (WS_ZMAP^2 over the field, centred on the origin). */
+static int wr_ensure_zone_maps(float fsize) {
+    if (!ws_nzones) return 0;
+    if (R.zone_rt[0] && R.zone_built_rev == R.zone_rev && R.zone_built_size == fsize) return 1;
+    if (!R.zone_rt[0]) {
+        for (int k = 0; k < 2; k++) {
+            rhi_texture_desc d = {0};
+            d.format = RHI_FMT_RGBA8; d.width = d.height = WS_ZMAP; d.mip_levels = 1;
+            d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
+            R.zone_rt[k] = rhi_texture_create(&d);
+            if (!R.zone_rt[k]) return 0;
+        }
+    }
+    unsigned char *m = (unsigned char *)calloc((size_t)WS_ZMAP * WS_ZMAP * 8, 1);
+    if (!m) return 0;
+    float cell = fsize / WS_ZMAP;
+    for (int y = 0; y < WS_ZMAP; y++) for (int x = 0; x < WS_ZMAP; x++) {
+        float wx = -fsize * 0.5f + (x + 0.5f) * cell, wz = -fsize * 0.5f + (y + 0.5f) * cell;
+        float w[WS_MAX] = {0};
+        for (int i = 0; i < ws_nzones; i++) {                /* later zones paint over earlier ones */
+            const WZone *z = &ws_zone[i];
+            float d;                                          /* signed distance outside the shape */
+            if (z->rect) {
+                float dx = fmaxf(z->x0 - wx, wx - z->x1), dz = fmaxf(z->z0 - wz, wz - z->z1);
+                d = fmaxf(dx, dz);
+            } else d = sqrtf((wx - z->x0) * (wx - z->x0) + (wz - z->z0) * (wz - z->z0)) - z->x1;
+            float f = z->feather > 0.0f ? 1.0f - fminf(fmaxf((d + z->feather) / (2.0f * z->feather), 0.0f), 1.0f)
+                                        : (d <= 0.0f ? 1.0f : 0.0f);
+            f = f * f * (3.0f - 2.0f * f);
+            if (f <= 0.0f) continue;
+            for (int k = 0; k < WS_MAX; k++) w[k] *= 1.0f - f;
+            w[z->style] += f;
+        }
+        size_t o = ((size_t)y * WS_ZMAP + x) * 4;
+        for (int k = 0; k < 4; k++) {
+            m[o + k] = (unsigned char)(fminf(w[k], 1.0f) * 255.0f + 0.5f);
+            m[(size_t)WS_ZMAP * WS_ZMAP * 4 + o + k] = (unsigned char)(fminf(w[k + 4], 1.0f) * 255.0f + 0.5f);
+        }
+    }
+    rhi_texture_upload_level(R.zone_rt[0], 0, WS_ZMAP, WS_ZMAP, m, (size_t)WS_ZMAP * WS_ZMAP * 4);
+    rhi_texture_upload_level(R.zone_rt[1], 0, WS_ZMAP, WS_ZMAP, m + (size_t)WS_ZMAP * WS_ZMAP * 4, (size_t)WS_ZMAP * WS_ZMAP * 4);
+    free(m);
+    R.zone_built_rev = R.zone_rev; R.zone_built_size = fsize;
+    return 1;
+}
+
 static int wr_ensure_foam_textures(int S) {
     if (R.foam_tex[0] && R.foam_side == S) return 1;
     if (R.foam_tex[0]) { rhi_texture_destroy(R.foam_rt[0]); rhi_texture_destroy(R.foam_rt[1]); R.foam_rt[0] = R.foam_rt[1] = NULL; R.foam_tex[0] = R.foam_tex[1] = 0; }
@@ -694,6 +1067,7 @@ static void wr_foam_update(float t) {
     g3d_shader_set_int(sh, "uN", S);
     g3d_shader_set_float(sh, "uDt", dt);
     g3d_shader_set_float(sh, "uDecay", R.foam_decay);
+    g3d_shader_set_float(sh, "uRiverFoam", R.river_foam);
     g3d_shader_set_float(sh, "uTime", t);
     g3d_shader_set_float(sh, "uSurfAmount", R.surf_amount);
     g3d_shader_set_float(sh, "uSurfFreq", R.surf_freq);
@@ -1272,6 +1646,30 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_vec4(sh, "uWake", vec4_make(0.0f, 0.0f, 0.0f, 0.0f));
     }
     g3d_shader_set_int(sh, "uWakeTex", 9);
+    if (wr_ensure_detail_texture()) rhi_texture_bind(R.detail_rt, 10);
+    g3d_shader_set_int(sh, "uDetailTex", 10);
+    {   /* styles: style 0 is the default look (set_optics / set_detail) */
+        int n = ws_count();
+        char nm[32];
+        for (int i = 0; i < n; i++) {
+            const WStyle *w = &ws_style[i];
+            const float *ab = i == 0 ? R.absorb : w->absorb, *sc = i == 0 ? R.scatter : w->scatter;
+            float ro = i == 0 ? R.rough : w->rough, fo = i == 0 ? R.foam : w->foam;
+            if (!w->used) { ab = R.absorb; sc = R.scatter; ro = R.rough; fo = R.foam; }
+            snprintf(nm, sizeof nm, "uStyleAbs[%d]", i); g3d_shader_set_vec4(sh, nm, vec4_make(ab[0], ab[1], ab[2], ro));
+            snprintf(nm, sizeof nm, "uStyleSca[%d]", i); g3d_shader_set_vec4(sh, nm, vec4_make(sc[0], sc[1], sc[2], fo));
+            snprintf(nm, sizeof nm, "uStyleDet[%d]", i);
+            g3d_shader_set_vec4(sh, nm, vec4_make(w->used ? w->ripple : 1.0f, w->used ? w->scale : 1.0f, (float)(w->used ? w->layer : 0), 0.0f));
+        }
+        g3d_shader_set_int(sh, "uStyleN", n);
+        g3d_shader_set_vec3(sh, "uStyleClass", vec3_make((float)ws_class[0], (float)ws_class[1], (float)ws_class[2]));
+        int zones = n > 1 && wr_ensure_zone_maps(fsize);
+        g3d_shader_set_int(sh, "uStyleZones", zones);
+        rhi_texture_bind(zones ? R.zone_rt[0] : R.field_rt, 11);
+        rhi_texture_bind(zones ? R.zone_rt[1] : R.field_rt, 12);
+        g3d_shader_set_int(sh, "uStyleMap0", 11);
+        g3d_shader_set_int(sh, "uStyleMap1", 12);
+    }
 
     if (tess) {
         g3d_shader_set_float(sh, "uTessNear", 24.0f);
@@ -1449,6 +1847,8 @@ void g3d_water_render_set_inland(float waves) {
     R.inland_waves = waves < 0.0f ? 0.0f : (waves > 1.0f ? 1.0f : waves);
 }
 
+void g3d_water_render_set_river_foam(float amount) { R.river_foam = amount < 0.0f ? 0.0f : amount; }
+
 void g3d_water_render_set_caustics(float strength) {
     R.caustics = strength < 0.0f ? 0.0f : strength;
 }
@@ -1473,6 +1873,10 @@ void g3d_water_render_shutdown(void) {
     R.prog_flat = NULL;
     if (R.prog) { g3d_shader_free(R.prog); R.prog = NULL; }
     if (R.wake_rt) { rhi_texture_destroy(R.wake_rt); R.wake_rt = NULL; R.wake_n = 0; }
+    if (R.detail_rt) { rhi_texture_destroy(R.detail_rt); R.detail_rt = NULL; }
+    R.detail_failed = 0; R.detail_layers = 0;
+    for (int k = 0; k < 2; k++) if (R.zone_rt[k]) { rhi_texture_destroy(R.zone_rt[k]); R.zone_rt[k] = NULL; }
+    R.zone_built_rev = -1;
     rhi_geometry_destroy(R.wgeo); rhi_buffer_destroy(R.wvb); rhi_buffer_destroy(R.wib); R.wgeo = NULL; R.wvb = R.wib = NULL; R.wgeo_res = 0;
     if (R.caustics_prog) { g3d_shader_free(R.caustics_prog); R.caustics_prog = NULL; }
     if (R.under_prog) { g3d_shader_free(R.under_prog); R.under_prog = NULL; }
@@ -1503,6 +1907,19 @@ void g3d_water_render_set_falls(float s, float d, float f, float m) {
 }
 void g3d_water_render_force_tessellation(int m) { (void)m; }
 void g3d_water_render_set_inland(float w) { (void)w; }
+void g3d_water_render_set_river_foam(float a) { (void)a; }
+int g3d_water_style_create(void) { return -1; }
+void g3d_water_style_destroy(int s) { (void)s; }
+int g3d_water_style_set_optics(int s, float ar, float ag, float ab, float sr, float sg, float sb, float r) {
+    (void)s; (void)ar; (void)ag; (void)ab; (void)sr; (void)sg; (void)sb; (void)r; return 0;
+}
+int g3d_water_style_set_foam(int s, float f) { (void)s; (void)f; return 0; }
+int g3d_water_style_set_ripples(int s, float a, float b) { (void)s; (void)a; (void)b; return 0; }
+int g3d_water_style_set_texture(int s, const char *n, const char *f) { (void)s; (void)n; (void)f; return 0; }
+int g3d_water_style_set_classes(int a, int b, int c) { (void)a; (void)b; (void)c; return 0; }
+int g3d_water_style_zone(int s, float x, float z, float r, float f) { (void)s; (void)x; (void)z; (void)r; (void)f; return 0; }
+int g3d_water_style_zone_rect(int s, float a, float b, float c, float d, float f) { (void)s; (void)a; (void)b; (void)c; (void)d; (void)f; return 0; }
+void g3d_water_style_clear_zones(void) {}
 void g3d_water_render_set_sea_extent(float m) { (void)m; }
 void g3d_water_render_shutdown(void) {}
 

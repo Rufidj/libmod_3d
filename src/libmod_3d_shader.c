@@ -5,6 +5,7 @@
  */
 
 #include "libmod_3d_shader.h"
+#include "libmod_3d_gi.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_cloud_glsl.h"
@@ -406,6 +407,8 @@ uniform vec4 uClipPlane;
 // Voxel terrain: paint grass on flats and rock/wall texture on slopes / cave walls
 // (so the painted top texture doesn't stretch down vertical surfaces).
 uniform int uTriplanar;
+uniform float uWorldUV;   // > 0: the material's maps projected in world space on the 3 axis planes (triplanar), repeated uWorldUV times per meter (G3D_MATERIAL_SET_WORLD_UV): nothing stretches on slopes
+uniform float uNoTile;    // > 0: anti-repetition, each zone reads the texture at another offset (G3D_MATERIAL_SET_NOTILE)
 uniform sampler2D uWallTexture;
 uniform int uHasWallTex;
 
@@ -430,7 +433,11 @@ uniform sampler2D uBiomeSnow;
 uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// second target (MRT, Vulkan HDR pass only; elsewhere discarded): what the screen space / ray traced reflection pass
+// needs per pixel: octahedral normal (xy), roughness (z) and the specular weight already multiplied by occlusion and fog (w)
+layout(location = 1) out vec4 FragSpec;
+vec2 g3dOct(vec3 n) { n /= (abs(n.x) + abs(n.y) + abs(n.z)); vec2 o = n.xz; if (n.y < 0.0) o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0); return o; }
 
 // cheap value noise for breaking up the flat colour bands
 float biomeHash(vec2 p) {
@@ -444,6 +451,48 @@ float biomeNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Anti-repetition (I. Quilez, "texture repetition", technique 3, with a procedural noise instead of a noise texture):
+// a smooth noise picks one of 8 offsets of the texture per zone; two neighbouring offsets are read and blended where
+// they meet (favouring the one that differs least). Offsets only, no rotation: valid for normal maps too.
+vec4 ntTex(sampler2D s, vec2 uv) {
+    if (uNoTile <= 0.0) return texture(s, uv);
+    vec2 gx = dFdx(uv), gy = dFdy(uv);
+    float l = biomeNoise(uv * 1.3) * 8.0, f = fract(l), ia = floor(l);
+    vec2 oa = sin(vec2(3.0, 7.0) * ia), ob = sin(vec2(3.0, 7.0) * (ia + 1.0));
+    vec4 a = textureGrad(s, uv + uNoTile * oa, gx, gy), b = textureGrad(s, uv + uNoTile * ob, gx, gy);
+    vec4 d = a - b;
+    return mix(a, b, smoothstep(0.2, 0.8, f - 0.1 * (d.x + d.y + d.z + d.w)));
+}
+// Triplanar (uWorldUV > 0): the three planes weighted by the normal (sharp blend), each plane's u mirrored by the
+// side it faces so the texture is not reversed (B. Golus, "Normal Mapping for a Triplanar Shader")
+vec3 tpWeights(vec3 n) { vec3 w = abs(n); w *= w; w *= w; return w / (w.x + w.y + w.z); }
+vec3 tpSign(vec3 n) { return vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0); }
+vec4 matTex(sampler2D s, vec2 uv) {
+    if (uWorldUV <= 0.0) return ntTex(s, uv);
+    vec3 n = normalize(fs_in.normal), w = tpWeights(n), sg = tpSign(n), p = fs_in.position * uWorldUV;
+    return ntTex(s, vec2(p.z * sg.x, p.y)) * w.x + ntTex(s, vec2(p.x * sg.y, p.z)) * w.y + ntTex(s, vec2(-p.x * sg.z, p.y)) * w.z;
+}
+// A layer of the blended ground (splat): from above, two rotated scales mixed (k) so its repetition is not seen; on
+// slopes also the two side planes (triplanar, weights an), with derivatives taken outside any branch. Before, only the
+// rock layer was triplanar: snow, earth and grass stretched into vertical stripes down a mountain side.
+vec3 splatLayer(sampler2D L, vec2 t1, vec2 t2, float k, vec3 an, vec2 tX, vec2 tZ, vec2 dXx, vec2 dXy, vec2 dZx, vec2 dZy) {
+    vec3 top = mix(texture(L, t1).rgb, texture(L, t2).rgb, k);
+    if (an.y > 0.97) return top;
+    return top * an.y + textureGrad(L, tX, dXx, dXy).rgb * an.x + textureGrad(L, tZ, dZx, dZy).rgb * an.z;
+}
+// the normal map in triplanar: each plane's tangent normal reoriented onto the surface ("whiteout" blend)
+vec3 tpNormal(sampler2D s, vec3 N) {
+    vec3 w = tpWeights(N), sg = tpSign(N), p = fs_in.position * uWorldUV;
+    vec3 tX = ntTex(s, vec2(p.z * sg.x, p.y)).xyz * 2.0 - 1.0;
+    vec3 tY = ntTex(s, vec2(p.x * sg.y, p.z)).xyz * 2.0 - 1.0;
+    vec3 tZ = ntTex(s, vec2(-p.x * sg.z, p.y)).xyz * 2.0 - 1.0;
+    tX.x *= sg.x; tY.x *= sg.y; tZ.x *= -sg.z;
+    tX = vec3(tX.xy + N.zy, abs(tX.z) * N.x);
+    tY = vec3(tY.xy + N.xz, abs(tY.z) * N.y);
+    tZ = vec3(tZ.xy + N.xy, abs(tZ.z) * N.z);
+    return normalize(tX.zyx * w.x + tY.xzy * w.y + tZ.xyz * w.z);
+}
+
 // Sun shadow in two cascades inside an atlas (see g3d_renderer_shadow_pass): the near one takes the left 2/3 of the width; the
 // far one, the right 1/3 (bottom half of the height). They blend at the near one's edge and the far one fades out at its limit.
 float pcfAtlas(vec2 uv, float depth, float bias) {
@@ -455,9 +504,7 @@ float pcfAtlas(vec2 uv, float depth, float bias) {
     return s / 9.0;
 }
 
-float calculateShadow() {
-    if (uCastShadow == 0) return 0.0;
-
+float mapShadow() {
     // offset a bit along the normal (more in the far one, with bigger texels): no self-shadow bands on slopes under grazing sun
     vec3 sn = normalize(fs_in.normal);
     vec4 n4 = uLightSpaceMatrix * vec4(fs_in.position + sn * 0.06, 1.0);
@@ -474,6 +521,12 @@ float calculateShadow() {
     if (ef < 0.97 && fc.z <= 1.0) sF = pcfAtlas(vec2(2.0 / 3.0 + fc.x / 3.0, fc.y * 0.5), fc.z, 0.0032);           // ~1.9 m with 600 m of depth (SHADOW_FAR_DIST)
     sF *= 1.0 - smoothstep(0.78, 0.96, ef);                         // far away: the shadow fades out instead of popping in
     return mix(sN, sF, smoothstep(0.80, 0.96, en));
+}
+
+float calculateShadow() {
+    if (uCastShadow == 0) return 0.0;
+    float m = mapShadow();
+    return m;
 }
 
 float calculateFog() {
@@ -560,7 +613,7 @@ void main() {
     // zero derivatives gives NaN, or rounding noise. No relief there.
     vec2 uvStep = fwidth(fs_in.texcoord);
     bool uvVaries = dot(uvStep, uvStep) > 1e-12;
-    if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries) {
+    if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries && uWorldUV <= 0.0) {   // (relief follows the mesh's UVs: not in triplanar)
         vec3 gN = normalize(fs_in.normal);
         bool ff = (uFlipWinding == 1) ? (!gl_FrontFacing) : gl_FrontFacing;
         if (!ff) gN = -gN;
@@ -617,7 +670,7 @@ void main() {
 
     // Alpha cutout (foliage / cards): drop near-transparent texels. Opaque
     // textures (alpha=1, and the 1x1 white default) are unaffected.
-    vec4 texel = texture(uAlbedoTexture, uvp);
+    vec4 texel = matTex(uAlbedoTexture, uvp);
     if (texel.a < 0.5 && uScreen == 0) discard;   // a screen is always solid (black until its video gives a picture)
 
     // Albedo = texture * tint color (a white default texture is bound when the
@@ -700,20 +753,16 @@ void main() {
         // two rotated scales so each layer's tiling is not noticeable
         vec2 t1 = wp.xz * uBiomeTexScale;
         vec2 t2 = mat2(0.8, -0.6, 0.6, 0.8) * wp.xz * (uBiomeTexScale * 0.31) + 0.37;
-        float nz = biomeNoise(wp.xz * 0.05);
+        float nz = biomeNoise(wp.xz * 0.05), k = 0.3 + 0.4 * nz;
+        // every layer triplanar on slopes (nothing stretches on a mountain side); from above, as before
+        vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
+        vec2 tX = wp.zy * uBiomeTexScale, tZ = wp.xy * uBiomeTexScale;
+        vec2 dXx = dFdx(tX), dXy = dFdy(tX), dZx = dFdx(tZ), dZy = dFdy(tZ);
         vec3 col = vec3(0.0); float sw = 0.0;
-        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * mix(texture(uBiomeSand,  t1).rgb, texture(uBiomeSand,  t2).rgb, 0.3 + 0.4 * nz); sw += w.r; }
-        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * mix(texture(uBiomeGrass, t1).rgb, texture(uBiomeGrass, t2).rgb, 0.3 + 0.4 * nz); sw += w.g; }
-        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) {
-            // rock, triplanar: it does not stretch on slopes and cliffs; the second
-            // scale (large variation) only where the face points up
-            vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
-            vec3 rk = texture(uBiomeRock, t1).rgb * an.y
-                    + texture(uBiomeRock, wp.zy * uBiomeTexScale).rgb * an.x
-                    + texture(uBiomeRock, wp.xy * uBiomeTexScale).rgb * an.z;
-            col += w.b * mix(rk, texture(uBiomeRock, t2).rgb, (0.3 + 0.4 * nz) * an.y); sw += w.b;
-        }
-        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * mix(texture(uBiomeSnow,  t1).rgb, texture(uBiomeSnow,  t2).rgb, 0.3 + 0.4 * nz); sw += w.a; }
+        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.r; }
+        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.g; }
+        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) { col += w.b * splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.b; }
+        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.a; }
         albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
     }
 
@@ -731,8 +780,10 @@ void main() {
 
     // Tangent-space normal map WITHOUT precomputed tangents: build the TBN from the
     // screen-space derivatives of position and UV (Schuler's cotangent frame).
-    if (uHasNormalMap == 1 && uvVaries) {
-        vec3 nT = texture(uNormalMap, uvp).xyz * 2.0 - 1.0;
+    if (uHasNormalMap == 1 && uWorldUV > 0.0) {
+        normal = tpNormal(uNormalMap, normal);
+    } else if (uHasNormalMap == 1 && uvVaries) {
+        vec3 nT = ntTex(uNormalMap, uvp).xyz * 2.0 - 1.0;
         vec3 dp1 = dFdx(fs_in.position), dp2 = dFdy(fs_in.position);
         vec2 du1 = dFdx(fs_in.texcoord), du2 = dFdy(fs_in.texcoord);
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
@@ -789,22 +840,23 @@ void main() {
     vec3 V = viewDir;
     float rough = clamp(uRoughness, 0.045, 1.0);
     float metal = clamp(uMetallic, 0.0, 1.0);
-    if (uHasRoughMap == 1) rough = clamp(texture(uRoughMap, uvp).r, 0.045, 1.0);
-    if (uHasMetalMap == 1) metal = clamp(texture(uMetalMap, uvp).r, 0.0, 1.0);
+    if (uHasRoughMap == 1) rough = clamp(matTex(uRoughMap, uvp).r, 0.045, 1.0);
+    if (uHasMetalMap == 1) metal = clamp(matTex(uMetalMap, uvp).r, 0.0, 1.0);
     rough = mix(rough, rough * 0.50, wetV.x * smoothstep(0.88, 0.99, wetUp));
     rough = mix(rough, 0.18, puddle);                              // not mirror smooth: headlights would glare
     rough = mix(rough, 0.62, snowK); metal = mix(metal, 0.0, snowK);
     vec3 F0 = mix(vec3(0.04), albedo, metal);   // dielectrics ~4%, metals tint by albedo
 
-    float shadow = calculateShadow();
-    float shadowFactor = 1.0 - (shadow * 0.7);
-
-    // Direct: directional (sun)
-    vec3 Lo = vec3(0.0);
-    if (uHasLightmap == 0) {
+    // Direct: directional (sun). The shadow (with rays, the dearest thing here) only where the sun lights:
+    // facing away from it or with a lightmap, pbrDirect gives 0 whatever it is.
+    vec3 Lo = vec3(0.0), g3dSun = vec3(0.0);   // g3dSun: the sun's part (its share goes in the output alpha)
+    if (uHasLightmap == 0 && uLightIntensity > 0.0 && dot(N, normalize(-uLightDirection)) > 0.0) {
+        float shadow = calculateShadow();
+        float shadowFactor = 1.0 - (shadow * 0.7);
         vec3 L = normalize(-uLightDirection);
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
-        Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+        g3dSun = pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+        Lo += g3dSun;
     }
     // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
     //float casterMul[MAX_SC];
@@ -900,24 +952,28 @@ void main() {
     vec3 Fenv = fresnelRough(NdotV, F0, rough);
     vec3 kdA = (vec3(1.0) - Fenv) * (1.0 - metal);
     vec3 R = reflect(-V, N);
-    vec3 iblDiff, iblSpec;
+    vec3 iblDiff, iblSpec, g3dSpecW;
     if (uHasIBL == 1) {
         vec3 irradiance = texture(uIrradiance, N).rgb * uIBLIntensity;
         iblDiff = irradiance * albedo * kdA;
         vec3 pref = textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;
         vec2 ab = texture(uBRDFLUT, vec2(NdotV, rough)).rg;
-        iblSpec = pref * (Fenv * ab.x + ab.y);
+        g3dSpecW = Fenv * ab.x + ab.y;
+        iblSpec = pref * g3dSpecW;
     } else {
         iblDiff = uAmbientLight * uAmbientIntensity * albedo * kdA;
-        iblSpec = skyEnv(R) * Fenv * (1.0 - rough * 0.6);
+        g3dSpecW = Fenv * (1.0 - rough * 0.6);
+        iblSpec = skyEnv(R) * g3dSpecW;
     }
+    float g3dSpecVis = 1.0;   // how much of the environment specular reaches the pixel (reflection pass)
     {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;
         float occS = skyOcclusion(fs_in.position, gnO);
-        iblDiff *= occS; iblSpec *= occS; }
+        iblDiff *= occS; iblSpec *= occS; g3dSpecVis = occS; }
     if (uHasLightmap == 1) {   // the map's own light: no sky inside its rooms
         vec3 lm = texture(uLightmap, fs_in.lmcoord).rgb * uLightmapScale;
         iblDiff = lm * albedo * kdA;
-        iblSpec *= clamp(dot(lm, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        float lmk = clamp(dot(lm, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        iblSpec *= lmk; g3dSpecVis *= lmk;
     }
     vec3 result = iblDiff + iblSpec + Lo;
 
@@ -927,6 +983,7 @@ void main() {
         vec3 sky = (uHasIBL == 1) ? textureLod(uPrefilter, Rw, 0.6).rgb * uIBLIntensity : skyEnv(Rw);
         float fres = 0.10 + 0.80 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
         result = mix(result, sky, puddle * fres);
+        g3dSpecW = mix(g3dSpecW * g3dSpecVis, vec3(1.0), puddle * fres); g3dSpecVis = 1.0;
     }
 
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
@@ -947,7 +1004,13 @@ void main() {
     float fogFactor = calculateFog();
     result = mix(uFogColor, result, fogFactor);
 
-    FragColor = vec4(result, uOpacity);
+    // opaque: the alpha is how much of the light here is NOT straight from the sun. The occlusion pass darkens only that
+    // part (the sun has its shadows) and the contact shadows only the sun's (g3d_renderer_ssao_pass)
+    float g3dSunA = 1.0 - clamp(dot(g3dSun, vec3(0.2126, 0.7152, 0.0722)) * fogFactor / max(dot(result, vec3(0.2126, 0.7152, 0.0722)), 1e-4), 0.0, 1.0);
+    FragColor = vec4(result, uOpacity > 0.996 ? g3dSunA : uOpacity);
+    FragSpec = (uOpacity > 0.996 && uScreen == 0)
+        ? vec4(g3dOct(N), mix(rough, 0.04, puddle), dot(g3dSpecW, vec3(0.2126, 0.7152, 0.0722)) * g3dSpecVis * fogFactor)
+        : vec4(0.0);
 }
 )glsl";
 
@@ -1091,8 +1154,7 @@ static const char g3d_rt_sombra_despues[] =
 "    while (rayQueryProceedEXT(rq)) {}\n"
 "    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;\n"
 "}\n"
-"float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n"
-"    if (uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n";
+"";
 /* before main: the reflection function (needs the sky, lights and clouds already declared) */
 static const char g3d_rt_reflejo[] =
 "layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTF { float v[]; };\n"
@@ -1157,7 +1219,25 @@ static const char g3d_rt_reflejo[] =
 /* variant patches: { anchor, text, mode } (0 = replace the anchor, 1 = insert before, 2 = insert after) */
 typedef struct { const char *ancla, *texto; int modo, solo_refl; } g3d_rt_parche;
 static const g3d_rt_parche g3d_rt_parches[] = {
-    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 0, 0 },
+    /* global illumination by probes (libmod_3d_gi.c): its declarations, then the diffuse ambient taken from the probes
+       around the point (mixed in at the edges of the grid) and no sky occlusion on it (the probes already see the walls) */
+    { "vec3 skyEnv(vec3 dir) {   // cheap", g3d_gi_frag_decl, 1, 0 },
+    { "    {   vec3 gnO = normalize(fs_in.normal); if (!frontFace) gnO = -gnO;\n",
+      "    float g3dGI = 0.0;\n"
+      "    if (uGIOn >= 1) { vec4 gi = giIrr(fs_in.position, N); g3dGI = smoothstep(0.0, 0.9, gi.a); iblDiff = mix(iblDiff, gi.rgb * albedo * kdA, g3dGI);\n"
+      /* the sky's specular does not get into a room either: scaled by how much of the sky's light the probes receive */
+      "        vec3 skyI = (uHasIBL == 1) ? texture(uIrradiance, N).rgb * uIBLIntensity : uAmbientLight * uAmbientIntensity;\n"
+      "        float occG = clamp(dot(gi.rgb, vec3(0.299, 0.587, 0.114)) / max(dot(skyI, vec3(0.299, 0.587, 0.114)), 1e-3), 0.0, 1.0);\n"
+      "        iblSpec *= mix(1.0, occG, g3dGI);\n"
+      "        if (uGIOn == 2) { iblDiff = gi.rgb; iblSpec = vec3(0.0); Lo = vec3(0.0); }\n"
+      "        else if (uGIOn == 3) { iblDiff = vec3(0.0); iblSpec = vec3(0.0); }\n"
+      "        else if (uGIOn == 4) { iblDiff = vec3(0.0); Lo = vec3(0.0); } }\n", 1, 0 },   /* G3D_GI_DEBUG=1: only the probes' light, 2: only direct light, 3: only specular */
+    { "        iblDiff *= occS; iblSpec *= occS; g3dSpecVis = occS; }\n", "        iblDiff *= mix(occS, 1.0, g3dGI); iblSpec *= occS; g3dSpecVis = occS; }\n", 0, 0 },
+    /* with GI the shade gets its light from the probes: the old 30 % of sun left in it (a fake bounce) goes away */
+    { "        float shadowFactor = 1.0 - (shadow * 0.7);\n", "        float shadowFactor = 1.0 - shadow * ((uGIOn >= 1) ? 1.0 : 0.7);\n", 0, 0 },
+    { "float calculateShadow() {\n    if (uCastShadow == 0) return 0.0;\n", g3d_rt_sombra_despues, 1, 0 },
+    /* the ray only where the shadow map does not already say "fully in shadow" (the result is their union: the same) */
+    { "    float m = mapShadow();\n", "    if (m < 0.999 && uRTShadow == 1 && rtSunShadow() > 0.5) return 1.0;\n", 2, 0 },
     { "void main() {\n    if (uClipEnable == 1 &&", g3d_rt_reflejo, 1, 1 },
     /* puddles: the sky is not mixed here; its weight is recorded and the real reflection (buildings, karts, lamps, and the
        sky if the ray hits nothing) is added by the screen pass g3d_renderer_rt_refl_pass, one ray per visible pixel */
@@ -1178,8 +1258,8 @@ static const g3d_rt_parche g3d_rt_parches[] = {
        does not reflect the scene (it would be a mirror: the asphalt would not be seen) */
     { "    // Lava glows (emissive)",
       "    float g3dRefMask = (uRTRefl >= 1 && uWetGround == 1) ? g3dPuddleW : 0.0;\n", 1, 1 },
-    { "    FragColor = vec4(result, uOpacity);\n",
-      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : uOpacity);\n", 0, 1 },
+    { "    FragColor = vec4(result, uOpacity > 0.996 ? g3dSunA : uOpacity);\n",
+      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : (uOpacity > 0.996 ? g3dSunA : uOpacity));\n", 0, 1 },
 };
 static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL;
@@ -1305,6 +1385,131 @@ char *g3d_shader_rt_refl_pass_frag(void) {
     size_t n = sizeof(cab) + sizeof(g3d_rt_reflejo) + sizeof(cuerpo);
     char *f = (char *)malloc(n);
     if (f) { strcpy(f, cab); strcat(f, g3d_rt_reflejo); strcat(f, cuerpo); }
+    return f;
+}
+/* Fragment of the reflection pass (screen space reflections, plus a ray where the screen does not know: what is off
+   screen or hidden). Reads what the PBR left in the second target (normal, roughness, specular weight), marches the
+   reflected ray over the depth buffer and outputs what must be ADDED to the HDR: (reflection - environment the PBR
+   already put) x weight. Glossy surfaces jitter the ray by their roughness (GGX), TAA averages it. rt = 1: with
+   ray_query for the misses. Returns owned memory (free). */
+char *g3d_shader_ssr_frag(int rt) {
+    static const char cab_rt[] =
+        "#version 330 core\n#extension GL_EXT_ray_query : require\n"
+        "#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n#extension GL_EXT_nonuniform_qualifier : require\n"
+        "#define G3D_SSR_RT 1\n"
+        "uniform accelerationStructureEXT uTLAS;\n";
+    static const char cab_ssr[] = "#version 330 core\n";
+    static const char comun[] =
+        "in vec2 vUV; out vec4 F;\n"
+        "uniform sampler2D uDepth; uniform sampler2D uScene; uniform sampler2D uSpec;\n"
+        "uniform mat4 uProj; uniform mat4 uInvProj; uniform mat4 uView; uniform mat4 uInvView; uniform mat4 uInvViewProj;\n"
+        "uniform vec2 uTexel; uniform vec2 uSize; uniform float uFrame; uniform float uJitter; uniform float uMaxDist; uniform float uMaxRough;\n"
+        "uniform float uPrefilterMips; uniform int uDebug;\n"
+        "uniform vec3 uCameraPosition; uniform vec3 uLightDirection; uniform vec3 uLightColor; uniform float uLightIntensity;\n"
+        "uniform vec3 uAmbientLight; uniform float uAmbientIntensity;\n"
+        "uniform int uHasIBL; uniform float uIBLIntensity; uniform samplerCube uIrradiance; uniform samplerCube uPrefilter;\n"
+        "uniform int uFogEnabled; uniform vec3 uFogColor; uniform float uFogStart; uniform float uFogEnd;\n"
+        "#define MAX_PL 8\n"
+        "uniform int uNumPL; uniform int uPLType[MAX_PL]; uniform vec3 uPLPos[MAX_PL]; uniform vec3 uPLDir[MAX_PL]; uniform vec3 uPLCol[MAX_PL];\n"
+        "uniform float uPLInt[MAX_PL]; uniform float uPLRange[MAX_PL]; uniform float uPLCosIn[MAX_PL]; uniform float uPLCosOut[MAX_PL];\n"
+        "uniform float uTime; uniform vec3 uSunDir;\n";
+    static const char cuerpo[] =
+        "vec3 g3dUnOct(vec2 o) { vec3 n = vec3(o.x, 1.0 - abs(o.x) - abs(o.y), o.y); if (n.y < 0.0) n.xz = (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0); return normalize(n); }\n"
+        "float viewZ(float d) { float A = uProj[2][2], B = uProj[3][2]; return -B / ((d * 2.0 - 1.0) + A); }\n"
+        "vec3 viewPos(vec2 uv, float d) { vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return v.xyz / v.w; }\n"
+        "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+        /* screen space march of the view space ray P + R*t; returns uv of the hit and its confidence (0 = nothing) */
+        "vec3 ssrMarch(vec3 P, vec3 R, float jit) {\n"
+        "    float nearP = uProj[3][2] / (uProj[2][2] - 1.0);\n"
+        "    float L = uMaxDist;\n"
+        "    if (R.z > 0.0) L = min(L, (-nearP * 1.05 - P.z) / R.z);\n"           /* toward the camera: stop before the near plane */
+        "    if (L <= 0.0) return vec3(0.0);\n"
+        "    vec3 E = P + R * L;\n"
+        "    vec4 H0 = uProj * vec4(P, 1.0), H1 = uProj * vec4(E, 1.0);\n"
+        "    float k0 = 1.0 / H0.w, k1 = 1.0 / H1.w;\n"
+        "    vec2 S0 = H0.xy * k0 * 0.5 + 0.5, S1 = H1.xy * k1 * 0.5 + 0.5;\n"
+        "    float zk0 = P.z * k0, zk1 = E.z * k1;\n"
+        "    float pix = length((S1 - S0) * uSize);\n"
+        "    float n = clamp(pix / 6.0, 4.0, 40.0);\n"                              /* about one sample every 6 pixels, at most 40 */
+        "    float tPrev = 0.0;\n"
+        "    for (float i = 1.0; i <= 40.0; i += 1.0) {\n"
+        "        if (i > n) break;\n"
+        "        float t = (i - 1.0 + jit) / n;\n"
+        "        vec2 uv = mix(S0, S1, t);\n"
+        "        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n"
+        "        float rz = mix(zk0, zk1, t) / mix(k0, k1, t);\n"
+        "        float sd = texture(uDepth, uv).r;\n"
+        "        float sz = viewZ(sd);\n"
+        "        float thick = max(0.25, abs(sz) * 0.025) + abs(rz - mix(zk0, zk1, tPrev) / mix(k0, k1, tPrev));\n"
+        "        if (rz < sz && rz > sz - thick) {\n"
+        "            float a = tPrev, b = t;\n"                                     /* refine between the previous sample and this one */
+        "            for (int j = 0; j < 5; j++) {\n"
+        "                float m = 0.5 * (a + b); vec2 um = mix(S0, S1, m);\n"
+        "                float mz = mix(zk0, zk1, m) / mix(k0, k1, m);\n"
+        "                if (mz < viewZ(texture(uDepth, um).r)) b = m; else a = m;\n"
+        "            }\n"
+        "            uv = mix(S0, S1, b);\n"
+        "            if (texture(uDepth, uv).r >= 1.0) return vec3(0.0);\n"         /* the sky: let the environment / the ray answer */
+        "            vec2 e = min(uv, 1.0 - uv);\n"
+        "            float c = smoothstep(0.0, 0.06, min(e.x, e.y)) * (1.0 - smoothstep(0.75, 1.0, b));\n"
+        "            return vec3(uv, c);\n"
+        "        }\n"
+        "        tPrev = t;\n"
+        "    }\n"
+        "    return vec3(0.0);\n"
+        "}\n"
+        "void main() {\n"
+        "    vec4 sp = texture(uSpec, vUV);\n"
+        "    float d0 = texture(uDepth, vUV).r;\n"
+        "    float rough = sp.z, w = sp.w;\n"
+        "    F = vec4(0.0);\n"
+        "    if (d0 >= 1.0 || w < 0.004 || rough > uMaxRough || uHasIBL == 0) return;\n"
+        "    vec3 N = g3dUnOct(sp.xy);\n"
+        "    vec4 wp4 = uInvViewProj * vec4(vUV * 2.0 - 1.0, d0 * 2.0 - 1.0, 1.0); vec3 P = wp4.xyz / wp4.w;\n"
+        "    vec3 V = normalize(uCameraPosition - P);\n"
+        "    if (dot(N, V) < 0.0) N = -N;\n"
+        "    vec3 R0 = reflect(-V, N);\n"
+        /* what the PBR already added for this reflection: the prefiltered environment along the mirror direction */
+        "    vec3 env = textureLod(uPrefilter, R0, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;\n"
+        /* glossy: a GGX sample around N (one per pixel and frame; TAA averages them) */
+        "    vec3 R = R0;\n"
+        "    float a2 = rough * rough; a2 *= a2;\n"
+        "    if (uJitter > 0.5 && rough > 0.06) {\n"
+        "        vec2 xi = vec2(ign(gl_FragCoord.xy + uFrame * 5.588238), ign(gl_FragCoord.yx * 1.37 + uFrame * 3.1715 + 17.0));\n"
+        "        xi.y *= 0.85;\n"                                                    /* without the longest tail: fewer fireflies */
+        "        float phi = 6.2831853 * xi.x, ct = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y)), st = sqrt(1.0 - ct * ct);\n"
+        "        vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
+        "        vec3 tx = normalize(cross(up, N)), ty = cross(N, tx);\n"
+        "        vec3 Hh = normalize(tx * (st * cos(phi)) + ty * (st * sin(phi)) + N * ct);\n"
+        "        R = reflect(-V, Hh);\n"
+        "        if (dot(R, N) <= 0.0) R = R0;\n"
+        "    }\n"
+        "    vec3 Pv = (uView * vec4(P, 1.0)).xyz;\n"
+        "    vec3 Rv = normalize(mat3(uView) * R);\n"
+        "    vec3 h = ssrMarch(Pv + mat3(uView) * N * (0.02 + 0.002 * abs(Pv.z)), Rv, ign(gl_FragCoord.xy * 0.731 + uFrame * 2.3));\n"
+        "    vec3 refl = env; float conf = h.z;\n"
+        "    if (conf > 0.0) refl = mix(env, textureLod(uScene, h.xy, 0.0).rgb, conf);\n"
+        "#ifdef G3D_SSR_RT\n"
+        "    if (conf < 0.99) {\n"                                                  /* off screen or hidden: a real ray */
+        "        vec3 envM = textureLod(uPrefilter, R, rough * (uPrefilterMips - 1.0)).rgb * uIBLIntensity;\n"
+        "        vec3 rc = rtReflect(P, N, R, envM, 600.0, rough < 0.25);\n"
+        "        refl = mix(rc, refl, conf);\n"
+        "    }\n"
+        "#endif\n"
+        "    vec3 scene = texture(uScene, vUV).rgb;\n"
+        "    float fade = 1.0 - smoothstep(uMaxRough * 0.65, uMaxRough, rough);\n"
+        "    vec3 add = (refl - env) * w * fade;\n"
+        "    add = max(scene + add, vec3(0.0)) - scene;\n"                          /* never below black (grey weight vs tinted metal) */
+        "    F = vec4(add, 0.0);\n"
+        /* G3D_SSR_DEBUG: 1 weight (red) and roughness (green), 2 screen hit confidence, 3 what is added (x4) */
+        "    if (uDebug == 1) F = vec4(w, rough, 0.0, 1.0); else if (uDebug == 2) F = vec4(conf, 0.0, 0.0, 1.0); else if (uDebug == 3) F = vec4(add * 4.0, 1.0);\n"
+        "}\n";
+    size_t n = sizeof(cab_rt) + sizeof(comun) + sizeof(g3d_rt_reflejo) + sizeof(G3D_CLOUD_GLSL) + sizeof(cuerpo) + 16;
+    char *f = (char *)malloc(n);
+    if (!f) return NULL;
+    strcpy(f, rt ? cab_rt : cab_ssr); strcat(f, comun);
+    if (rt) { strcat(f, G3D_CLOUD_GLSL); strcat(f, g3d_rt_reflejo); }
+    strcat(f, cuerpo);
     return f;
 }
 /* GPU skinning of entities: the same shaders with the rest mesh deformed by the model's bones

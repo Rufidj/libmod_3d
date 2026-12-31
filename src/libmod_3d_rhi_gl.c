@@ -294,6 +294,15 @@ static rhi_texture *gl_texture_create(const rhi_texture_desc *d) {
             w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
         }
         if (d->mip_levels > 0) glTexParameteri(T, GL_TEXTURE_BASE_LEVEL, 0);
+    } else if (d->format == RHI_FMT_RGBA8 && d->layers > 1 && !d->cube) {
+        /* an RGBA8 array is filled layer by layer with rhi_texture_update, so it must exist first (a plain RGBA8
+           is allocated by upload_level instead) */
+        uint32_t lv = d->mip_levels ? d->mip_levels : 1;
+        uint32_t w = d->width, h = d->height;
+        for (uint32_t l = 0; l < lv; l++) {
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, (GLint)l, GL_RGBA8, (GLsizei)w, (GLsizei)h, (GLsizei)d->layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
+        }
     }
 #endif
     return t;
@@ -704,6 +713,30 @@ static void gl_image_barrier(void) {
        dispatch and looks like a broken compute instead of the missing barrier). */
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 }
+/* GPU-driven drawing: SSBOs (4.3), indirect draws (4.0) and compute. Not in WebGL/GLES 3.0 nor in old contexts. */
+#if defined(GL_SHADER_STORAGE_BUFFER) && defined(GL_DRAW_INDIRECT_BUFFER) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#define G3D_GL_GPU_DRIVEN 1
+static int gl_gpu_driven(void) {
+    static int ok = -1;
+    if (ok < 0) {
+        GLint ma = 0, mi = 0; glGetIntegerv(GL_MAJOR_VERSION, &ma); glGetIntegerv(GL_MINOR_VERSION, &mi);
+        const char *ver = (const char *)glGetString(GL_VERSION);
+        ok = (ma > 4 || (ma == 4 && mi >= 3)) && !(ver && strstr(ver, "OpenGL ES")) && !getenv("G3D_NO_GPU_DRIVEN");
+    }
+    return ok;
+}
+static void gl_buffer_bind_storage(rhi_buffer *b, int unit) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)unit, b ? b->id : 0); }
+static void gl_draw_indexed_indirect(rhi_geometry *g, rhi_topology t, rhi_buffer *args, size_t off) { glpq_draws++;
+    glBindVertexArray(g->vao);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, args->id);
+    glDrawElementsIndirect(gl_topo(t), g->index_type == RHI_INDEX_U16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (const void *)(uintptr_t)off);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+}
+static void gl_buffer_barrier(void) {
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+}
+static void gl_compute_batch(int on) { if (!on) gl_buffer_barrier(); }
+#endif
 static rhi_texture *gl_capture(rhi_texture *t, rhi_format fmt, int x, int y, int w, int h) {
     int depth = fmt == RHI_FMT_D32F;
     if (!t) {
@@ -861,6 +894,9 @@ const rhi_backend_ops rhi_gl_ops = {
     gl_target_create, gl_target_destroy, gl_target_bind, gl_target_create_view, gl_target_attach, gl_viewport, gl_clear,
     gl_program_create, gl_program_destroy, gl_program_use, gl_uniform_location,
     gl_uniform_mat4, gl_uniform_mat3, gl_uniform_f, gl_uniform_i, gl_dispatch, gl_image_barrier, gl_uniform_v4, gl_uniform_u4, gl_capture, gl_set_state, gl_read_viewport, gl_texture_id, gl_target_fbo, gl_bind_fbo, gl_current_fbo, gl_bind_tex_id, gl_buffer_id, gl_geometry_vao, gl_target_color, gl_target_depth, gl_read_state, gl_texture_set_sampler, gl_attrib_location,
+#ifdef G3D_GL_GPU_DRIVEN
+    gl_buffer_bind_storage, gl_draw_indexed_indirect, gl_buffer_barrier, gl_gpu_driven, gl_compute_batch,
+#endif
 };
 
 static uint32_t gl_buffer_id(const rhi_buffer *b) { return b ? b->id : 0; }

@@ -1508,6 +1508,8 @@ void g3d_gltf_unload(G3DModel *model) {
         }
         free(model->mesh_splat); model->mesh_splat = NULL;
     } free(model->mesh_parallax);
+    free(model->mesh_world_uv); model->mesh_world_uv = NULL;
+    free(model->mesh_notile); model->mesh_notile = NULL;
     free(model->mesh_metallic); free(model->mesh_roughness); free(model->submesh_water);
     g3d_gltf_free(model);
 }

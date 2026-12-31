@@ -191,7 +191,7 @@ int g3d_prefab_instantiate(int prefab, int scene, float x, float y, float z,
         if (!e) continue;
         e->mesh = cube;
         e->rotation = wq;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
         g3d_entity_impl_set_scale(ent, pc->scale[0], pc->scale[1], pc->scale[2]);
 
         int mat = g3d_material_impl_create();

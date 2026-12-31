@@ -116,6 +116,11 @@ typedef struct {
     uint8_t has_depth;           /* 1 = profundidad D24 propia */
     rhi_sampler_desc sampler;    /* how the color is sampled afterwards */
     uint8_t depth_sampled;       /* 1 = that depth is a sampleable texture (SSAO, clouds); implies has_depth */
+    /* second color attachment (MRT, Vulkan only; GL ignores it and rhi_target_color2 gives NULL). Only programs whose
+       fragment shader declares `layout(location = 1) out` write it, and never while blending (transparent things);
+       a color clear also clears it, to 0 */
+    uint8_t has_color2;
+    rhi_format color2_format;
 } rhi_target_desc;
 #define RHI_CLEAR_COLOR 1
 #define RHI_CLEAR_DEPTH 2
@@ -185,6 +190,13 @@ typedef struct {
     void (*read_state)(rhi_state *out);      /* reads the real API state (GL only; does nothing in Vulkan) */
     void (*texture_set_sampler)(rhi_texture *t, const rhi_sampler_desc *sd);
     int (*program_attrib_location)(rhi_program *p, const char *name);   /* vertex shader input by name; -1 = not present */
+    /* GPU-driven drawing (NULL in backends without it: rhi_gpu_driven() says 0) */
+    void (*buffer_bind_storage)(rhi_buffer *b, int unit);
+    void (*draw_indexed_indirect)(rhi_geometry *g, rhi_topology topo, rhi_buffer *args, size_t offset);
+    void (*buffer_barrier)(void);
+    int (*gpu_driven)(void);
+    void (*compute_batch)(int on);
+    rhi_texture *(*target_color2)(rhi_target *t);   /* NULL = backend without a second attachment */
 } rhi_backend_ops;
 
 /* Picks the backend (GL by default). Must be called before creating resources. 0 = ok, -1 = not available. */
@@ -235,6 +247,7 @@ rhi_target *rhi_target_create(const rhi_target_desc *d);      /* NULL if the fra
 void rhi_target_destroy(rhi_target *t);
 rhi_texture *rhi_target_depth(rhi_target *t);                 /* the sampleable depth (NULL if not requested) */
 rhi_texture *rhi_target_color(rhi_target *t);                 /* the color texture, to sample it */
+rhi_texture *rhi_target_color2(rhi_target *t);                /* the second color attachment (NULL if none or not supported) */
 void rhi_target_bind(rhi_target *t);
 /* Target without its own texture: a level/face of an existing texture is attached (IBL cubemap, shadow layers...).
    rhi_target_attach leaves the target active. Destroying the target does not destroy the texture. */
@@ -286,6 +299,22 @@ void rhi_dispatch(rhi_program *p, int gx, int gy, int gz);   /* compute: the pro
    Formats: RGBA8, RGBA16F or D32F. In Vulkan a vkCmdCopyImage between passes. */
 rhi_texture *rhi_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h);
 void rhi_image_barrier(void);                                /* compute image writes visible to later reads */
+/* ---- GPU-driven drawing ----
+   A RHI_BUFFER_STORAGE buffer is read/written from shaders as an SSBO (GLSL: layout(std430, binding = UNIT) buffer Name { ... };,
+   bound with rhi_buffer_bind_storage(b, UNIT)) and can also be the per-instance vertex buffer of a geometry and the argument
+   buffer of an indirect draw: a compute pass culls instances and writes both, the CPU never touches them.
+   Storage buffers live in GPU memory; rhi_buffer_update on them is recorded in order with the rest of the frame (resetting
+   counters before each culling pass is fine). */
+typedef struct { uint32_t index_count, instance_count, first_index; int32_t vertex_offset; uint32_t first_instance; } rhi_indexed_indirect;   /* 20 bytes, as GL and Vulkan read it */
+int  rhi_gpu_driven(void);                                    /* 1 = storage buffers + compute + indirect draws available */
+void rhi_buffer_bind_storage(rhi_buffer *b, int unit);       /* NULL = unbinds */
+/* One indexed draw whose rhi_indexed_indirect lives in `args` at `offset` (multiple of 4) */
+void rhi_draw_indexed_indirect(rhi_geometry *g, rhi_topology topo, rhi_buffer *args, size_t offset);
+/* storage buffer writes (compute) visible to what comes after: vertex fetch, indirect arguments, other dispatches */
+void rhi_buffer_barrier(void);
+/* Dispatches between rhi_compute_batch(1) and rhi_compute_batch(0) write disjoint data: no barrier between them, one at the
+   end (writes visible to draws, indirect arguments and later dispatches). Each dispatch otherwise waits for all earlier work. */
+void rhi_compute_batch(int on);
 /* counters of the uniform location cache (for the renderer PERF) */
 extern unsigned int rhi_uloc_gl_calls, rhi_uloc_full;
 
@@ -326,6 +355,13 @@ int  rhi_vk_rt_stats(int *blas_built, int *refits);                    /* instan
 void rhi_vk_resize(void);                     /* the window changed size: the swapchain is rebuilt at the start of the next frame */
 int rhi_vk_screen_flip_h(void);             /* screen height if the current target is the screen (its gl_FragCoord origin is at the top), otherwise 0 */
 void rhi_vk_begin_frame(void);
+/* Benchmark: called once per frame (a few frames late, when the GPU finished it) with what each marked stage took on the
+   GPU and the whole frame. Turns the pass timestamps on; NULL turns the callback off. */
+typedef void (*rhi_vk_pass_cb)(int n, const char *const *labels, const double *ms, double total_ms);
+void rhi_vk_set_pass_callback(rhi_vk_pass_cb cb);
+/* programs and pipelines created since the last call and the ms they took (then back to 0) */
+void rhi_vk_creation_stats(int *n, double *ms);
+void rhi_vk_gpu_mark(const char *label);   /* G3D_VK_GPUPASS=1: GPU timestamp named after the stage that just ended (outside or inside a pass) */
 void rhi_vk_screen_size(int *w, int *h);
 int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, rows top to bottom; t NULL = the screen */
 void rhi_vk_present(void);

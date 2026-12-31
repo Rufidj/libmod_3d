@@ -28,6 +28,11 @@ void g3d_cluster_build(const Mat4 *view, const Mat4 *proj);
 int  g3d_cluster_matches(const Mat4 *view, const Mat4 *proj);
 /* Binds the textures and sets the grid uniforms in a program with the PBR. */
 void g3d_cluster_bind(void *shader_program);   /* G3DShaderProgram * */
+/* The same in two halves: the textures (every draw: the units are shared by every program) and the uniforms (once per
+   program and view, they are kept); g3d_cluster_values gives what those uniforms depend on (36 floats). */
+void g3d_cluster_bind_textures(void);
+void g3d_cluster_bind_uniforms(void *shader_program);
+void g3d_cluster_values(float out[36]);
 /* index in the grid (the shader's) of game light lid; -1 if it is not in the frame */
 int  g3d_cluster_light_slot(int lid);
 /* Disables the grid (cfg/environment G3D_CLUSTERS=0): back to 16 lights per object. */

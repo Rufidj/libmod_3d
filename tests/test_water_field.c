@@ -66,6 +66,10 @@ int main(void) {
     for (int i = 20; i <= 46; i++) {
         float d = g3d_waterfield_depth_at(wx(i), 0.0f);
         if (d <= 0.5f) continue;
+        /* pooled = deep AND slow: where the stream plunges in, the water still runs fast and (with the momentum
+           solver) forms a hydraulic jump, a real step in the surface that is not part of the lake */
+        float pvx, pvz; g3d_waterfield_flow_at(wx(i), 0.0f, &pvx, &pvz);
+        if (sqrtf(pvx * pvx + pvz * pvz) > 0.5f) continue;
         float l = g3d_waterfield_level_at(wx(i), 0.0f);
         if (l < lo) lo = l;
         if (l > hi) hi = l;
@@ -109,9 +113,19 @@ int main(void) {
        the drift on floating objects, so an absurd value is very visible. */
     float speed = sqrtf(vx * vx + vz * vz);
     float depth_here = g3d_waterfield_depth_at(wx(50), 0.0f);
-    float froude_cap = 2.0f * sqrtf(9.81f * (depth_here > 0.05f ? depth_here : 0.05f));
-    snprintf(buf, sizeof(buf), "%.2f u/s, cap %.2f", speed, froude_cap);
-    check("stream speed stays physical", speed <= froude_cap + 0.01f, buf);
+    if (g3d_waterfield_get_solver() == G3D_WATER_SOLVER_SWE) {
+        /* The momentum solver has the bed's friction, so a stream runs at the speed a real one would: Manning's
+           normal flow, v = h^(2/3) sqrt(slope) / n, for this depth and slope (n = 0.03, the default). On this 31 %
+           hillside a sheet a few cm deep runs at several m/s, faster than the pipes' Froude cap -- and rightly. */
+        float slope = (g3d_waterfield_terrain_at(wx(49), 0.0f) - g3d_waterfield_terrain_at(wx(51), 0.0f)) / (wx(51) - wx(49));
+        float vn = powf(depth_here, 2.0f / 3.0f) * sqrtf(slope) / 0.03f;
+        snprintf(buf, sizeof(buf), "%.2f u/s, Manning's normal flow %.2f (depth %.3f, slope %.2f)", speed, vn, depth_here, slope);
+        check("stream speed stays physical", speed > vn * 0.6f && speed < vn * 1.4f, buf);
+    } else {
+        float froude_cap = 2.0f * sqrtf(9.81f * (depth_here > 0.05f ? depth_here : 0.05f));
+        snprintf(buf, sizeof(buf), "%.2f u/s, cap %.2f", speed, froude_cap);
+        check("stream speed stays physical", speed <= froude_cap + 0.01f, buf);
+    }
 
     printf("5. sea level floods everything below it\n");
     g3d_waterfield_clear_springs();

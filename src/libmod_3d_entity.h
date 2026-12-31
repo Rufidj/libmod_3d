@@ -42,7 +42,13 @@ typedef struct {
     /* Cached matrix */
     Mat4 world_matrix;
     int world_matrix_dirty;
-    unsigned int world_stamp;      /* PS Vita: frame in which world_matrix was computed */
+    unsigned int world_stamp;      /* frame in which world_matrix was computed (g3d_entity_world_stamp) */
+    /* world box of the mesh (min xyz, max xyz) and sphere around it (center xyz, radius), valid while box_stamp is the
+       frame's g3d_entity_world_stamp: every pass (camera, shadow cascades, spotlights) reads them instead of transforming
+       the box again. Filled in by g3d_entity_impl_prepare_frame. */
+    float wbox[6], wsph[4];
+    unsigned int box_stamp;
+    unsigned int cull_stamp; unsigned char cull_out;   /* the renderer's camera culling of this frame (see prep_cull) */
 
     /* Collision: 1 = solid box collider (uses the mesh world AABB) */
     int collider;
@@ -186,9 +192,10 @@ int g3d_entity_impl_set_part_burnt(int root, const char *name, float amount);   
 }
 #endif
 
-#ifdef __vita__
-extern unsigned int g3d_entity_world_stamp;
-#endif
+extern unsigned int g3d_entity_world_stamp;   /* != 0 while a frame is drawn: world matrices cached per frame */
+/* at the start of a frame (stamp already set): world matrix, box and sphere of every active entity, on the job threads
+   (one hierarchy level at a time, so a parent is always ready before its children) */
+void g3d_entity_impl_prepare_frame(void);
 
 int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float steer);
 int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy, float oz, float ax, float ay, float az, float ang);

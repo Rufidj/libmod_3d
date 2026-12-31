@@ -70,14 +70,31 @@ extern void g3d_skin_rt_positions(G3DMesh *mesh);
 extern G3DCamera *g3d_renderer_get_camera(void);
 static int g_rt_piel_cada = -1;
 static float g_rt_piel_cerca = 30.0f;
+/* Rebuilds of deformed meshes whose triangles changed (dents): at most this many triangles a frame (G3D_RT_REBUILD_TRIS);
+   the rest keep their previous BLAS a few frames more. Five dents in one crash rebuilt some forty pieces at once:
+   17 ms of GPU in that frame. */
+static long g_rt_rebuild_max = -1, g_rt_rebuild_used;
+static unsigned int g_rt_rebuild_frame;
+static int rt_rebuild_ok(const G3DMesh *m) {
+    if (g_rt_rebuild_max < 0) { const char *e = getenv("G3D_RT_REBUILD_TRIS"); g_rt_rebuild_max = e ? atol(e) : 40000; }
+    if (g_rt_rebuild_frame != g_rt_frame) { g_rt_rebuild_frame = g_rt_frame; g_rt_rebuild_used = 0; }
+    long t = (long)(m->index_count / 3);
+    if (g_rt_rebuild_used > 0 && g_rt_rebuild_used + t > g_rt_rebuild_max) return 0;   /* (one always fits) */
+    g_rt_rebuild_used += t;
+    return 1;
+}
 static rhi_blas *mesh_blas(G3DMesh *m, const Mat4 *w) {
     if (!m->vertices || !m->indices || m->vertex_count < 3 || m->index_count < 3) return NULL;
     int gpu = m->skinned && m->skin_gpu;
+    if (m->rt_blas && m->rt_deform && m->rt_dirty == 2) {   /* a dent split triangles: rebuilt when the budget allows */
+        if (!rt_rebuild_ok(m)) return (rhi_blas *)m->rt_blas;
+        rhi_vk_blas_destroy((rhi_blas *)m->rt_blas); m->rt_blas = NULL;
+    }
     if (!m->rt_blas) {
         if (gpu) g3d_skin_rt_positions(m);
-        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned || m->wld_dynamic);
+        m->rt_blas = rhi_vk_blas_create(&m->vertices[0].position[0], &m->vertices[0].texcoord[0], sizeof(G3DVertex), m->vertex_count, m->indices, m->index_count, m->skinned || m->wld_dynamic || m->rt_deform);
         m->rt_stamp = g_rt_frame; m->rt_dirty = 0;
-    } else if (m->wld_dynamic && m->rt_dirty) {          /* a .wld door or lift that moved: refitted (same triangles) */
+    } else if ((m->wld_dynamic || m->rt_deform) && m->rt_dirty) {   /* a .wld door or lift that moved, a dent that only moved vertices: refitted (same triangles) */
         rhi_vk_blas_update((rhi_blas *)m->rt_blas, &m->vertices[0].position[0], sizeof(G3DVertex));
         m->rt_stamp = g_rt_frame; m->rt_dirty = 0;
     } else if (m->skinned && m->rt_stamp != g_rt_frame) {

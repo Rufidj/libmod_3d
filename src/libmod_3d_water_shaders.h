@@ -847,6 +847,15 @@ static const char *g3d_water_glsl_frag =
     "uniform float uFoamAmount;\n"
     "uniform float uFoamMaxCover;\n"
     "uniform sampler2D uFoamTex;\n"
+    "uniform sampler2DArray uDetailTex;\n"   /* RG ripple slope, B foam lace, A ripple height (tileable); layer per style */
+    "uniform int  uStyleN;\n"          /* styles in use; 1 = only the default one */
+    "uniform vec4 uStyleAbs[8];\n"     /* absorption rgb, roughness */
+    "uniform vec4 uStyleSca[8];\n"     /* scatter rgb, foam amount */
+    "uniform vec4 uStyleDet[8];\n"     /* ripple strength, ripple scale, detail layer */
+    "uniform vec3 uStyleClass;\n"      /* style of the sea, of lakes, of rivers */
+    "uniform int  uStyleZones;\n"
+    "uniform sampler2D uStyleMap0;\n"  /* zone weights of styles 0-3 */
+    "uniform sampler2D uStyleMap1;\n"  /* zone weights of styles 4-7 */
     "uniform float uOpacity;\n"
     "uniform float uFallFoam;\n"     /* aeration down a waterfall */
     "uniform float uFallMist;\n"     /* the glow where it lands   */
@@ -907,41 +916,45 @@ static const char *g3d_water_glsl_frag =
     "    return min(D * gv * gl * NdotL, 40.0);\n"
     "}\n"
     "\n"
-    /* Detail ripples. Two layers scrolled along the flow at different rates and
-       cross-faded, so a river's surface moves downstream without the texture
-       visibly stretching -- the standard flow-map trick. */
-    /* Several octaves, each rotated. A SINGLE octave of value noise is a grid of
-       rounded blobs -- its lattice is plainly visible once there are no larger
-       waves to hide it -- and simply scaling octaves without rotating them keeps
-       every lattice aligned, so the grid survives. Rotating each octave by an
-       irrational-ish angle breaks the alignment and the result reads as water. */
-    "float rippleFBM(vec2 p, float t) {\n"
-    "    const mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);\n"
-    "    float sum = 0.0, amp = 0.5, norm = 0.0;\n"
-    "    vec2 q = p;\n"
-    "    for (int i = 0; i < 3; i++) {\n"
-    "        sum  += amp * valueNoise(q + vec2(t * (0.13 + 0.07 * float(i)),\n"
-    "                                          t * (-0.11 + 0.05 * float(i))));\n"
-    "        norm += amp;\n"
-    "        q = rot * q * 2.03;\n"
-    "        amp *= 0.5;\n"
-    "    }\n"
-    "    return sum / norm;\n"
+    /* Detail ripples, from uDetailTex (built by the renderer: RG = slope of an FFT ripple spectrum, B = foam
+       lace). Two copies are carried downstream at the speed of the water and cross-faded, each reset while it is
+       invisible -- the flow-map trick, so the surface travels without stretching. A second, finer and rotated
+       scale breaks the tile, and a slow drift keeps still water alive. Being a texture it is filtered by its
+       mips: distant water calms down instead of shimmering. */
+    "const mat2 kDetailRot = mat2(0.80, -0.60, 0.60, 0.80);\n"
+    "vec2 detailSample(vec2 q, vec2 jit, vec2 ls) {\n"     /* ls = layer, 1/scale */
+    "    vec2 d = uTime * vec2(0.021, 0.013);\n"
+    "    q *= ls.y;\n"
+    "    vec2 a = texture(uDetailTex, vec3(q * (1.0 / 6.0) + jit + d, ls.x)).rg - 0.5;\n"
+    "    vec2 b = texture(uDetailTex, vec3(kDetailRot * q * (1.0 / 2.3) - jit - d * 1.7, ls.x)).rg - 0.5;\n"
+    "    return (a + 0.65 * (kDetailRot * b)) * (1.0 / 0.14);\n"   /* 0.14 = one sigma of slope in the texture */
+    "}\n"
+    "vec3 detailNormal(vec2 p, vec2 flow, float strength, vec2 ls) {\n"
+    "    float t = uTime * 0.5;\n"
+    "    float ph0 = fract(t), ph1 = fract(t + 0.5);\n"
+    "    float w = abs(0.5 - ph0) * 2.0;\n"                          /* weight of layer 1: 1 when layer 0 resets */
+    "    vec2 j0 = vec2(0.31, 0.17) * floor(t), j1 = vec2(0.23, 0.41) * floor(t + 0.5) + 0.5;\n"
+    "    vec2 s0 = detailSample(p - flow * ph0 * 2.0, j0, ls);\n"
+    "    vec2 s1 = detailSample(p - flow * ph1 * 2.0, j1, ls);\n"
+    "    vec2 sl = (s0 * (1.0 - w) + s1 * w) * inversesqrt((1.0 - w) * (1.0 - w) + w * w);\n"   /* blending two fields flattens them */
+    "    sl *= 0.11 * strength;\n"
+    "    return normalize(vec3(-sl.x, 1.0, -sl.y));\n"
     "}\n"
     "\n"
-    "vec3 detailNormal(vec2 p, vec2 flow, float strength) {\n"
-    "    float t = uTime * 0.5;\n"
-    "    float phase0 = fract(t);\n"
-    "    float phase1 = fract(t + 0.5);\n"
-    "    vec2 fdir = flow * 0.35;\n"
-    "    vec2 uv0 = p * 0.35 - fdir * phase0 * 4.0;\n"
-    "    vec2 uv1 = p * 0.35 - fdir * phase1 * 4.0;\n"
-    "    float w = abs(0.5 - phase0) * 2.0;\n"
-    "    vec2 e = vec2(0.06, 0.0);\n"
-    "    float n0 = mix(rippleFBM(uv0, uTime), rippleFBM(uv1, uTime), w);\n"
-    "    float nx = mix(rippleFBM(uv0 + e.xy, uTime), rippleFBM(uv1 + e.xy, uTime), w);\n"
-    "    float nz = mix(rippleFBM(uv0 + e.yx, uTime), rippleFBM(uv1 + e.yx, uTime), w);\n"
-    "    return normalize(vec3((n0 - nx) * strength, 0.12, (n0 - nz) * strength));\n"
+    /* The texture of white water: the foam lace of uDetailTex carried by the current (same two-phase trick, its
+       own period so it never pulses with the ripples), plus a finer pass of it for the bubbles. */
+    "float flowLace(vec2 p, vec2 flow, vec2 ls) {\n"
+    "    float t = uTime * 0.6;\n"
+    "    float ph0 = fract(t), ph1 = fract(t + 0.5);\n"
+    "    float w = abs(0.5 - ph0) * 2.0;\n"
+    "    vec2 j0 = vec2(0.37, 0.13) * floor(t), j1 = vec2(0.19, 0.29) * floor(t + 0.5) + 0.5;\n"
+    "    vec2 q0 = (p - flow * ph0 / 0.6) * ls.y, q1 = (p - flow * ph1 / 0.6) * ls.y;\n"
+    "    float a = texture(uDetailTex, vec3(q0 * (1.0 / 3.5) + j0, ls.x)).b;\n"
+    "    float b = texture(uDetailTex, vec3(q1 * (1.0 / 3.5) + j1, ls.x)).b;\n"
+    "    float fa = texture(uDetailTex, vec3(kDetailRot * q0 * (1.0 / 1.3) - j0, ls.x)).b;\n"
+    "    float fb = texture(uDetailTex, vec3(kDetailRot * q1 * (1.0 / 1.3) - j1, ls.x)).b;\n"
+    "    float n = max(a, 0.6 * fa) * (1.0 - w) + max(b, 0.6 * fb) * w;\n"
+    "    return clamp(n * (1.0 + 0.6 * (1.0 - abs(w * 2.0 - 1.0))), 0.0, 1.0);\n"   /* the cross-fade dims it: give it back */
     "}\n"
     "\n"
     /* ---- Impact of the waterfalls (G3D_CASCADE_*) with the pool ----------------
@@ -1126,7 +1139,48 @@ static const char *g3d_water_glsl_frag =
     "#else\n"
     "    float detailAmt = 1.6;\n"
     "#endif\n"
-    "    vec3 dn = detailNormal(vWorldPos.xz, vFlow, detailAmt * detailFade * mix(0.4, 1.0, shoal));\n"
+    /* A river is glassy in its pools and broken in its rapids: the ripples grow with the speed of the water (inland
+       water only; the sea has its own waves). */
+    "    float flowSpeed = length(vFlow);\n"
+    "    float inland = 1.0 - waterOpenness(vBaseY);\n"
+    "    float flowRough = mix(1.0, mix(0.55, 2.4, smoothstep(0.25, 2.2, flowSpeed)), inland);\n"
+    /* --- style of this pixel: zones painted over the field, then its class (sea / lake / river) --------- */
+    "    int sA = 0, sB = 0; float wA = 1.0, wB = 0.0;\n"      /* the two strongest styles, for the detail */
+    "    vec3 wAbs = uStyleAbs[0].rgb, wSca = uStyleSca[0].rgb; float wRough = uStyleAbs[0].w, wFoam = uStyleSca[0].w;\n"
+    "    if (uStyleN > 1) {\n"
+    "        float sw[8];\n"
+    "        for (int i = 0; i < 8; i++) sw[i] = 0.0;\n"
+    "        float zt = 0.0;\n"
+    "        if (uStyleZones != 0) {\n"
+    "            vec2 fu = waterFieldUV(vWorldPos.xz);\n"
+    "            vec4 z0 = texture(uStyleMap0, fu), z1 = texture(uStyleMap1, fu);\n"
+    "            float zs = dot(z0, vec4(1.0)) + dot(z1, vec4(1.0));\n"
+    "            float k = 1.0 / max(zs, 1.0);\n"
+    "            sw[0] = z0.x * k; sw[1] = z0.y * k; sw[2] = z0.z * k; sw[3] = z0.w * k;\n"
+    "            sw[4] = z1.x * k; sw[5] = z1.y * k; sw[6] = z1.z * k; sw[7] = z1.w * k;\n"
+    "            zt = min(zs, 1.0);\n"
+    "        }\n"
+    "        float op = waterOpenness(vBaseY), rv = smoothstep(0.35, 1.2, flowSpeed), rest = 1.0 - zt;\n"
+    "        sw[int(uStyleClass.x)] += rest * op;\n"
+    "        sw[int(uStyleClass.y)] += rest * (1.0 - op) * (1.0 - rv);\n"
+    "        sw[int(uStyleClass.z)] += rest * (1.0 - op) * rv;\n"
+    "        wAbs = vec3(0.0); wSca = vec3(0.0); wRough = 0.0; wFoam = 0.0; wA = -1.0; wB = -1.0;\n"
+    "        for (int i = 0; i < 8; i++) {\n"
+    "            if (i >= uStyleN) break;\n"
+    "            float w = sw[i];\n"
+    "            wAbs += w * uStyleAbs[i].rgb; wRough += w * uStyleAbs[i].w;\n"
+    "            wSca += w * uStyleSca[i].rgb; wFoam += w * uStyleSca[i].w;\n"
+    "            if (w > wA) { wB = wA; sB = sA; wA = w; sA = i; } else if (w > wB) { wB = w; sB = i; }\n"
+    "        }\n"
+    "    }\n"
+    "    float dStr = detailAmt * detailFade * mix(0.4, 1.0, shoal) * flowRough;\n"
+    "    vec4 dA = uStyleDet[sA];\n"
+    "    vec3 dn = detailNormal(vWorldPos.xz, vFlow, dStr * dA.x, vec2(dA.z, 1.0 / dA.y));\n"
+    "    if (wB > 0.02 && sB != sA) {\n"
+    "        vec4 dB = uStyleDet[sB];\n"
+    "        vec3 dn2 = detailNormal(vWorldPos.xz, vFlow, dStr * dB.x, vec2(dB.z, 1.0 / dB.y));\n"
+    "        dn = normalize(mix(dn, dn2, wB / (wA + wB)));\n"
+    "    }\n"
     "    vec3 base = vNormal;\n"
     "#if WATER_SPECTRUM\n"
     /* Rebuild the wave normal here rather than using the interpolated one: the
@@ -1155,7 +1209,7 @@ static const char *g3d_water_glsl_frag =
     "        fCrest = clamp(hS * 2.6, -1.0, 1.0);\n"
     "    }\n"
     "#endif\n"
-    "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z));\n"
+    "    vec3 N = normalize(base + vec3(dn.x, 0.0, dn.z) / dn.y);\n"
     "    vec2 impSlope; float impFoam, impChurn;\n"
     "    waterImpacts(vWorldPos.xz, vBaseY, impSlope, impFoam, impChurn);\n"
     "    impFoam *= 1.0 - vFall; impChurn *= 1.0 - vFall;\n"
@@ -1174,7 +1228,14 @@ static const char *g3d_water_glsl_frag =
        spreading the highlight, so put the energy back as roughness. Without
        this the distant sea turns into a mirror and the sun glint aliases into
        hard sparkling dots -- the classic specular-aliasing giveaway. */
-    "    float roughDist = uRoughness + 0.28 * (1.0 - detailFade) + 0.20 * impChurn;\n"
+    "    float roughDist = wRough + 0.28 * (1.0 - detailFade) + 0.20 * impChurn + 0.10 * inland * smoothstep(0.8, 2.5, flowSpeed);\n"
+    /* the remembered foam (see the foam pass): on inland water it is the white water of the river */
+    "    float persist = texture(uFoamTex, waterFieldUV(vWorldPos.xz)).r;\n"
+    "    float lace = flowLace(vWorldPos.xz, vFlow, vec2(dA.z, 1.0 / dA.y));\n"
+    "    if (wB > 0.02 && sB != sA) lace = mix(lace, flowLace(vWorldPos.xz, vFlow, vec2(uStyleDet[sB].z, 1.0 / uStyleDet[sB].y)), wB / (wA + wB));\n"
+    "    float thr = 0.92 - 0.72 * lace;\n"
+    "    float whiteWater = smoothstep(thr - 0.10, thr + 0.06, persist) * inland * detailFade;\n"
+    "    float aerate = smoothstep(0.35, 0.85, persist) * inland;\n"
     "\n"
     /* --- how much water the view ray travels through ---------------------- */
     "    float column = vDepth;\n"
@@ -1206,24 +1267,24 @@ static const char *g3d_water_glsl_frag =
     "        }\n"
     "        refracted = texture(uSceneTex, refrUV).rgb;\n"
     "    } else {\n"
-    "        refracted = uScatterColor;\n"
+    "        refracted = wSca;\n"
     "    }\n"
     "\n"
     /* --- Beer-Lambert absorption ------------------------------------------ */
     /* Water does not have a "colour"; it absorbs red first, then green, and
        blue last. Letting the depth drive per-channel extinction is what gives
        the real turquoise-to-deep-blue gradient instead of a flat blue tint. */
-    "    vec3 T = exp(-uAbsorption * usedColumn);\n"
-    "    vec3 body = refracted * T + uScatterColor * (1.0 - T);\n"
+    "    vec3 T = exp(-wAbs * usedColumn);\n"
+    "    vec3 body = refracted * T + wSca * (1.0 - T);\n"
     /* Water full of bubbles at the foot of a waterfall: light bounces off the air and
        comes out clear and turquoise, the bottom is less visible. */
-    "    vec3 aerated = (uScatterColor * 2.6 + vec3(0.10, 0.16, 0.16)) * (uSunColor * 0.55 + uAmbient * 1.2);\n"
-    "    body = mix(body, aerated, clamp(impChurn * 0.75, 0.0, 0.85));\n"
+    "    vec3 aerated = (wSca * 2.0 + vec3(0.08, 0.11, 0.11)) * (uSunColor * 0.35 + uAmbient * 1.0);\n"
+    "    body = mix(body, aerated, clamp(max(impChurn, aerate * 0.8) * 0.75, 0.0, 0.85));\n"
     "\n"
     /* --- reflection -------------------------------------------------------- */
     "    vec3 R = reflect(-V, N);\n"
     "    R.y = abs(R.y);\n"                 /* keep it out of the ground */
-    "    vec3 reflection = uScatterColor * 1.5 + uAmbient;\n"
+    "    vec3 reflection = wSca * 1.5 + uAmbient;\n"
     "#if WATER_IBL\n"
     "    if (uHasIBL != 0) {\n"
     "        float lod = roughDist * uPrefilterMips;\n"
@@ -1246,14 +1307,16 @@ static const char *g3d_water_glsl_frag =
     /* --- sun specular + subsurface scattering ------------------------------ */
     "    vec3 L = normalize(uSunDir);\n"
     "    float spec = specGGX(N, V, L, max(roughDist, 0.02));\n"
-    "    vec3 specular = uSunColor * spec * 2.0;\n"
+    /* x2 is the sea's sun path; on a river the ripples tilt so many facets toward the sun that the same gain
+       burns the rapids into one white smear, and white water scatters instead of mirroring */
+    "    vec3 specular = uSunColor * spec * mix(2.0, 0.7, inland) * (1.0 - 0.8 * whiteWater);\n"
     "\n"
     /* Light that entered the wave, bounced around inside and came back out
        toward the viewer. Strongest looking INTO the sun through a raised crest,
        which is the glow that makes waves look like water and not glass. */
     "    float sss = pow(clamp(dot(V, -normalize(L + N * 0.6)), 0.0, 1.0), 4.0);\n"
     "    sss *= clamp(fCrest * 0.5 + 0.5, 0.0, 1.0) * shoal;\n"
-    "    vec3 scatter = uScatterColor * uSunColor * sss * 1.4;\n"
+    "    vec3 scatter = wSca * uSunColor * sss * 1.4;\n"
     "\n"
     "    vec3 color = mix(body, reflection, F) + specular + scatter;\n"
     "\n"
@@ -1302,6 +1365,9 @@ static const char *g3d_water_glsl_frag =
        water surface in the scene. */
     "    float surge = valueNoise(vWorldPos.xz * 0.12 - vec2(uTime * 0.35, uTime * 0.2));\n"
     "    shoreFoam *= 0.55 + 0.75 * surge;\n"
+    /* Running water does not keep a white rim along its banks (it is carried away): that rule is for lakes and the
+       sea. In a narrow shallow river every pixel is "near the edge", and it painted the whole channel milky. */
+    "    shoreFoam *= 1.0 - 0.8 * smoothstep(0.15, 0.7, flowSpeed) * inland;\n"
     /* Breaking surf. A wave topples when its height passes roughly 0.78 of the
        water depth, so the white line appears where the crest is large compared
        with what is left under it -- which is why breakers form on the bar and
@@ -1340,15 +1406,15 @@ static const char *g3d_water_glsl_frag =
        geometry rather than a height threshold, so foam appears on the faces that
        are actually pitching forward instead of on every high point. */
     "    float breakFoam = smoothstep(0.75, 1.35, fFold * (0.6 + 0.7 * foamNoise));\n"
-    "    float persist = texture(uFoamTex, waterFieldUV(vWorldPos.xz)).r;\n"
     /* The remembered foam is the dominant term where a wave has already gone
        through; the instantaneous ones only add the sharp edges on top. */
     "    float cov = 1.0 - (1.0 - clamp(shoreFoam,  0.0, 1.0))\n"
     "                    * (1.0 - clamp(crestFoam,  0.0, 1.0))\n"
     "                    * (1.0 - clamp(breakFoam,  0.0, 1.0))\n"
-    "                    * (1.0 - clamp(persist * 0.45, 0.0, 1.0));\n"
-    "    float foam = min(cov * uFoamAmount, uFoamMaxCover);\n"
+    "                    * (1.0 - clamp(persist * 0.45 * (1.0 - inland), 0.0, 1.0));\n"
+    "    float foam = min(cov * wFoam, uFoamMaxCover);\n"
     "    foam = max(foam, impFoam * 0.92);\n"
+    "    foam = max(foam, whiteWater * 0.97 * clamp(wFoam / 0.55, 0.0, 1.5));\n"
     "    foam = max(foam, smoothstep(0.05, 0.9, wk.y * (0.55 + 0.9 * foamNoise)) * 0.95);\n"
     "    foam = max(foam, clamp(surfWhite, 0.0, 1.0) * 0.96);\n"
     "    vec3 foamColor = (uSunColor * 0.5 + uAmbient) * (0.85 + 0.15 * foamNoise);\n"
@@ -1398,7 +1464,7 @@ static const char *g3d_water_glsl_frag =
     "        float ffoam = clamp((streak * 0.55 + 0.25) * breakup * uFallFoam, 0.0, 0.85);\n"
     "        ffoam = max(ffoam, smoothstep(0.8, 1.0, vFallV) * 0.6 * uFallFoam);\n"
     "        vec3 flight = uSunColor * 0.75 + uAmbient;\n"
-    "        vec3 fbody = uScatterColor * (0.7 + 0.6 * streak) + flight * 0.18;\n"
+    "        vec3 fbody = wSca * (0.7 + 0.6 * streak) + flight * 0.18;\n"
     "        vec3 fcolor = mix(fbody, flight * (0.85 + 0.15 * streak), ffoam);\n"
     "        float mist = smoothstep(0.82, 1.0, vFallV) * uFallMist;\n"
     "        fcolor = mix(fcolor, flight * 0.95, mist * 0.6);\n"
@@ -1423,6 +1489,7 @@ static const char *g3d_water_glsl_frag =
     "\n"
     "    if (uDebug == 1) { FragColor = vec4(shoreFoam, max(crestFoam, breakFoam), persist, 1.0); return; }\n"
     "    if (uDebug == 3) { FragColor = vec4(surfFoam, smoothstep(0.86, 1.08, fCrest * (0.7 + 0.5 * foamNoise)), breakFoam, 1.0); return; }\n"
+    "    if (uDebug == 4) { FragColor = vec4(persist, whiteWater, clamp(flowSpeed / 3.0, 0.0, 1.0), 1.0); return; }\n"
     "    if (uDebug == 2) { FragColor = vec4(impChurn, impFoam, float(uImpactN) / 8.0, 1.0); return; }\n"
     "    FragColor = vec4(color, alpha);\n"
     "}\n";
@@ -1875,6 +1942,34 @@ static const char *g3d_water_glsl_foam_comp =
     "uniform int   uN;\n"
     "uniform float uDt;\n"
     "uniform float uDecay;\n"
+    "uniform float uRiverFoam;\n"
+    "\n"
+    /* 0..1: how churned the water of this cell is, from the velocities and levels of its neighbours (one cell each way,
+       so gradients are per metre whatever the cell size). A neighbour that is dry (bank, rock) does not count for the
+       gradients: its "flow" is zero and its level is the ground, which would read as a wall of shear everywhere. */
+    "float riverAeration(vec2 uv, float depth, vec2 flow, float level) {\n"
+    "    if (depth < 0.02) return 0.0;\n"
+    "    vec2 ts = 1.0 / vec2(textureSize(uFieldTex, 0));\n"
+    "    float cell = uFieldOriginSize.z * ts.x;\n"
+    "    vec4 l = texture(uFieldTex, uv - vec2(ts.x, 0.0)), r = texture(uFieldTex, uv + vec2(ts.x, 0.0));\n"
+    "    vec4 d = texture(uFieldTex, uv - vec2(0.0, ts.y)), u = texture(uFieldTex, uv + vec2(0.0, ts.y));\n"
+    "    vec4 c = vec4(level, depth, flow);\n"
+    "    if (l.y <= 0.01) l = c; if (r.y <= 0.01) r = c; if (d.y <= 0.01) d = c; if (u.y <= 0.01) u = c;\n"
+    "    vec2 dvx = (r.zw - l.zw) / (2.0 * cell), dvz = (u.zw - d.zw) / (2.0 * cell);\n"
+    "    float speed = length(flow);\n"
+    "    float froude = speed / sqrt(9.81 * max(depth, 0.02));\n"
+    "    float conv  = max(-(dvx.x + dvz.y), 0.0);\n"
+    "    float shear = length(vec4(dvx, dvz));\n"
+    "    float slope = length(vec2(r.x - l.x, u.x - d.x)) / (2.0 * cell);\n"
+    /* Thresholds from a mountain stream (median 1.8 m/s, Froude ~1): a fast sheet that is merely fast stays clear,
+       only the most disturbed ~10-15% of it turns white -- what breaks the water is an obstacle or a sudden change. */
+    "    float moving = smoothstep(0.35, 1.2, speed);\n"
+    "    float a = smoothstep(1.0, 3.0, conv) * smoothstep(0.25, 0.9, speed);\n"
+    "    a = max(a, smoothstep(2.8, 6.0, shear) * moving * 0.8);\n"
+    "    a = max(a, smoothstep(1.8, 3.0, froude) * moving * 0.6);\n"
+    "    a = max(a, smoothstep(0.3, 0.7, slope) * moving * 0.7);\n"
+    "    return clamp(a, 0.0, 1.0) * (1.0 - waterOpenness(level));\n"
+    "}\n"
     "\n"
     "void main() {\n"
     "    ivec2 id = ivec2(gl_GlobalInvocationID.xy);\n"
@@ -1893,10 +1988,17 @@ static const char *g3d_water_glsl_foam_comp =
     "    float prev = texture(uFoamPrev, clamp(back, 0.0, 1.0)).r;\n"
     "\n"
     /* Decays over seconds, not frames, so it looks the same at any frame rate. */
-    "    float foam = prev * exp(-uDecay * uDt);\n"
+    /* River white water is air beaten into the water and pops in a second or two; the rafts a breaking sea leaves
+       behind last much longer. */
+    "    float foam = prev * exp(-(uDecay + 1.3 * (1.0 - waterOpenness(f.x))) * uDt);\n"
     "\n"
     /* Topped up where the surface is breaking right now. */
     "    if (depth > 0.0) {\n"
+    /*     White water of a river, from the flow itself (the momentum solver gives it real velocities): fast shallow
+           water near or past critical (Froude ~1), water piling up and slowing hard (in front of a rock, a hydraulic
+           jump: convergence), strong shear round obstacles, and water running down a steep stretch of surface. The
+           foam born here is then carried by the current and decays, so it trails downstream as streaks. */
+    "        foam = max(foam, uRiverFoam * riverAeration(uv, depth, flow, f.x));\n"
     "        float ph = beachPhaseAt(world, depth, uTime);\n"
     "        float crest = max(sin(ph * 6.2831853), 0.0);\n"
     "        float ratio = crest * surfBreakiness(depth);\n"
@@ -1904,7 +2006,7 @@ static const char *g3d_water_glsl_foam_comp =
     "        foam = max(foam, born);\n"
     /*     A little is also churned up in the shallows, where the water is always
            disturbed even between waves. */
-    "        foam = max(foam, (1.0 - smoothstep(0.0, 0.8, depth)) * 0.08);\n"
+    "        foam = max(foam, (1.0 - smoothstep(0.0, 0.8, depth)) * 0.08 * waterOpenness(f.x));\n"
     "    } else {\n"
     "        foam = 0.0;\n"
     "    }\n"

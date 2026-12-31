@@ -351,6 +351,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | Mapa PBR de la submalla `i` por tipo (1 normal, 2 metallic, 3 roughness). |
 | `G3D_MODEL_SET_MATERIAL_MAP` | (modelo I, material S, tipo I, textura I)→I | Asigna un mapa a las submallas de un modelo cargado cuyo material (nombre del glTF) empieza por `material` (sin distinguir mayúsculas; "" = todas): tipo 1 normal, 2 metálico, 3 rugosidad, 4 altura (relieve por paralaje; con `textura` 0 se saca del brillo de su color). Llamar antes de `G3D_MODEL_SPAWN`. Devuelve cuántas submallas cambió. |
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (modelo I, material S, profundidad F)→I | Profundidad del relieve de esas submallas (0 = sin relieve). Antes de `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (modelo I, material S, por_metro F)→I | Esas submallas en triplanar (como `G3D_MATERIAL_SET_WORLD_UV`). Antes de `G3D_MODEL_SPAWN`. Devuelve cuántas cambió. |
+| `G3D_MODEL_SET_MATERIAL_NOTILE` | (modelo I, material S, cantidad F)→I | Anti‑repetición en esas submallas (como `G3D_MATERIAL_SET_NOTILE`). Antes de `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (modelo I, submalla I)→S | Nombre del material de esa submalla. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Fija/consulta el LOD de una submalla. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Centro (x/y/z) de la AABB de la submalla `i`. |
@@ -385,6 +387,8 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Asigna textura a un *slot* `(material, slot, texture)`. |
 | `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con profundidad 0.04 si no se había fijado). |
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |
+| `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | Proyección **triplanar** `(material, repeticiones por metro)`: los mapas (color, normal, rugosidad, metálico) se leen en espacio de mundo sobre los tres planos de los ejes, mezclados según la normal; nada se estira en laderas ni paredes y no hacen falta UV. 0 = UV de la malla. Apaga el relieve por paralaje. Las capas del suelo por mezcla (`G3D_MODEL_SET_MATERIAL_SPLAT`) ya se proyectan así solas en las pendientes. |
+| `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti‑repetición** `(material, 0..1)`: cada zona lee la textura con otro desplazamiento y se funden con ruido, así no se ve el mosaico en superficies grandes. Coste: dos lecturas por mapa. Se combina con la triplanar. |
 
 ### 6.7 Luces
 
@@ -432,10 +436,13 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sol F, luces F, ambiente F)→I | Multiplicadores de cuánto aporta cada fuente a la niebla (por omisión 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
-| `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental en pantalla `(on, radio, intensidad)`. |
+| `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental `(on, radio, intensidad)`: GTAO (horizontes en la profundidad, integración exacta con la normal del PBR) y, si hay trazado de rayos, RTAO (rayos cortos: ve también lo que está fuera de pantalla; `G3D_RTAO=0` fuerza GTAO). Oscurece solo la luz que no llega directa del sol (el sol tiene sus sombras). Se apaga sola a lo lejos, donde la precisión de la profundidad ya no resuelve el radio. `G3D_AO_DEBUG=1..4`: multiplicador final, oclusión, sombra de contacto, parte de sol. |
+| `G3D_SET_CONTACT_SHADOWS` | `IF`→I | Sombras de contacto `(on, longitud en m)`: una marcha corta hacia el sol en la profundidad recoge las sombras pequeñas que el mapa de sombras pierde (ruedas, pies, base de muros). Solo con mapas de sombras (con sombras por rayos ya están). Encendidas por omisión, 0,6 m. |
+| `G3D_SET_SSR` | `IFF`→I | **Reflejos** `(on, distancia máx. en metros, rugosidad máx.)` (por omisión encendidos, 60 m, 0.6). Cada píxel opaco del PBR deja su normal, rugosidad y peso especular en un segundo destino; un pase recorre el rayo reflejado sobre la profundidad (reflejos en pantalla) y, con trazado de rayos, lanza un rayo de verdad donde la pantalla no sabe (fuera de cuadro o tapado). Superficies brillantes (pintura, metal, cristal opaco), asfalto mojado y charcos; lo rugoso se reparte con muestras GGX que promedia el TAA. Sustituye a los rayos por fragmento de antes (solo los transparentes siguen trazando en su shader). Solo Vulkan; en la PS5 a media resolución. Devuelve 0 si no está disponible. `G3D_SSR=0` lo apaga, `G3D_SSR_SCALE=2` media resolución, `G3D_SSR_DEBUG=1/2/3` peso y rugosidad / acierto en pantalla / lo que suma. |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensidad)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
-| `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling por hardware on/off. |
+| `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling on/off (encendido por defecto). Entidades: consultas de oclusión (solo OpenGL). Instancias (camino por GPU, Vulkan y GL 4.3): Hi-Z, una pirámide de la profundidad del fotograma anterior; lo que queda entero detrás de lo ya dibujado no se dibuja. Tras un salto de cámara (más de 4 m o unos 20° en un fotograma) se salta ese fotograma. `G3D_HIZ=0` apaga solo el Hi-Z. Bosque de 100.000 árboles tras un muro: 76,6 → 13,9 ms. En Vulkan las entidades usan oclusión por software: los oclusores grandes y opacos del fotograma (terreno, edificios, rocas grandes; sin texturas recortadas ni animación) se rasterizan en CPU a 256×128 y cada entidad tapada del todo no se dibuja, sin retraso. Todo lo dudoso se dibuja. `G3D_SOFTOCC=0` lo apaga, `G3D_SOFTOCC=1` lo fuerza también en GL. Coste: ~0,8 ms de CPU con un terreno de 257×257. |
+| *(banco de rendimiento)* | entorno | Sin cambiar el juego: `G3D_BENCH=informe.txt` mide `G3D_BENCH_FRAMES` fotogramas (1200 por omisión) tras `G3D_BENCH_WARMUP` (180) y escribe fps medio y 1 % bajo; tiempo de fotograma, CPU 3D y GPU (media, p50, p95, p99, máx.); llamadas de dibujo, triángulos, cada etapa de CPU del renderizador y cada pase de GPU (Vulkan, por consultas de tiempo). `G3D_BENCH_EXIT=1` cierra el programa al acabar. Al final, los 5 fotogramas más lentos de CPU (con las etapas de 1 ms o más y, en Vulkan, los programas y pipelines creados en ese fotograma) y los 5 más lentos de GPU (con sus 5 pases más caros): lo que fue cada tirón. `tools/bench_compare.py antes.txt despues.txt` compara dos informes, ordenado por lo que más cambia. `G3D_HITCH=ms` escribe en stderr cada fotograma que pase de esos ms con el mismo desglose (y en Vulkan el tiempo de GPU de los últimos fotogramas leídos). |
 | `G3D_SET_SMAA` | `I`→I | Antialias SMAA on/off. |
 | `G3D_SET_TAA` | `I`→I | Antialias temporal on/off (requiere HDR). Desplaza la cámara una fracción de píxel por fotograma y acumula; quita dientes y parpadeo de detalles finos. Lo que se mueve por su cuenta (entidades, piezas animadas, personajes con piel por GPU) lleva su propio vector de movimiento. Variable de entorno `G3D_TAA=0/1` lo fuerza; `G3D_TAA_VEL=0` quita los vectores por objeto (para comparar). |
 | `G3D_TAA_BLEND` | `F`→I | Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más estable, más = responde antes. |
@@ -445,7 +452,10 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_DLSS_MODEL` | `I`→I | Red de DLSS: 0 = la que elige NVIDIA (transformer en calidad/DLAA), 1 = ligera (CNN, ~la mitad de coste en RTX 20/30), 2 = transformer (más nítida). |
 | `G3D_SET_FSR` | `IFF`→I | FSR 1 `(on, escala_de_render, nitidez)` — reescalado espacial (escala < 1 = renderiza a menos y sube). |
 | `G3D_SET_FSR_HEIGHT` | `IIF`→I | Configura FSR por altura de render. |
-| `G3D_SET_LOD` | `F`→I | Distancia base de LOD. |
+| `G3D_SET_LOD` | `F`→I | Distancia base de LOD. La malla simplificada se genera sola: el follaje (textura con recortes y muchas hojas sueltas) se **poda** (se quita una parte de las hojas y las que quedan crecen, así la copa y su sombra siguen moteadas); lo sólido se simplifica agrupando vértices. |
+| `G3D_SET_SHADOW_LOD` | `F`→I | Distancia desde la que las **sombras** usan la malla simplificada (0 = la misma que la cámara). La sombra pierde el detalle fino de todas formas: en vegetación densa es casi todo el coste del mapa de sombras (en el demo del río, 8 m bajó la cascada cercana de 2,6 a 0,9 ms). |
+| `G3D_SET_LOD_SCREEN` | `F`→I | LOD por tamaño en pantalla: cada instancia pasa a su malla simplificada cuando ocupa menos de esa fracción de la altura de la pantalla (0 = apagado; 0.1 va bien). Lo pequeño baja de detalle antes que lo grande. `G3D_SET_LOD` sigue siendo el tope; la distancia propia de un grupo (`G3D_INSTANCES_SET_LOD`) manda sobre esto. También elige el LOD de las sombras. |
+| `G3D_SET_IMPOSTOR_SCREEN` | `F`→I | Impostores: cuando un modelo instanciado ocupa menos de esa fracción de la altura de la pantalla, cada instancia se dibuja como un solo cuadrado que muestra el modelo horneado desde 8 lados (color y normales, así recibe el mismo sol, sombra, translucidez y niebla). 0 = apagado; 0.04 va bien. El paso desde la malla se funde sin saltos. Se hornea solo, una vez por modelo. Solo en el camino de instancias por GPU (Vulkan, GL 4.3). Un bosque de 100.000 árboles: 76 → 16 ms por fotograma. |
 | `G3D_SET_CULLING` | `I`→I | Frustum culling on/off. |
 | `G3D_SET_BACKFACE_CULL` | `I`→I | Descarte de caras traseras on/off. |
 | `G3D_SET_UNDERWATER` | `IFFFF`→I | Efecto submarino `(on, r, g, b, densidad)`. |
@@ -457,8 +467,9 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | Función | Firma | Descripción |
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradiente `(cénit rgb, horizonte rgb)`. |
-| `G3D_SKY_SET_CLOUDS` | `FF`→I | Nubes `(cobertura, velocidad)`. |
-| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Nubes bajas `(cobertura, altura, tamaño, sombra)`. |
+| `G3D_SKY_SET_CLOUDS` | `FF`→I | Nubes `(cobertura 0..1, velocidad del viento)`: una capa de nubes volumétricas de verdad entre 1,5 y 4 km sobre una Tierra curva, que da sombra al suelo. Sin HDR (o con cielo panorámico) son las nubes baratas pintadas en la cúpula. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | La capa volumétrica a tu altura `(cobertura 0..1, altura de la base, grosor, viento)`: se puede atravesar; sustituye a la de `G3D_SKY_SET_CLOUDS`. Necesita HDR. |
+| `G3D_SKY_SET_CLOUD_TYPE` | `FF`→I | Forma de las nubes volumétricas `(tipo, densidad)`: tipo 0 = capas planas (estratos), 0.5 = cúmulos (por omisión), 1 = torres de tormenta (cumulonimbos); densidad 1 = normal, más = más oscuras y macizas. |
 | `G3D_SKY_SET_TEXTURE` | `I`→I | Usa una textura panorámica como cielo. |
 | `G3D_SKY_ENABLE` | `I`→I | Activa/desactiva el cielo. |
 
@@ -481,6 +492,40 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_WATER_SET_TESSELLATION` | `I`→I | Teselación de la malla de agua. |
 | `G3D_WATER_RIPPLE` | `FFF`→I | Genera una onda en `(x, z, fuerza)`. |
 | `G3D_WATER_SPLASH` | `FFFF`→I | Salpicadura `(x, y, z, fuerza)`. |
+
+#### Estilos de agua (mar, lagos, ríos, zonas)
+
+Hasta 8 aspectos de agua a la vez. El estilo 0 es el de siempre (`G3D_WATER_SET_COLOR` y compañía). Cada píxel mezcla los estilos de las zonas que lo cubren; donde no hay zona, usa el de su clase:
+- **mar**: el agua abierta a nivel del mar;
+- **lago**: el agua de interior quieta;
+- **río**: el agua de interior que corre, que entra fundida según la velocidad de la corriente, así un mismo cauce pasa de remanso a rápido solo.
+
+Con un solo estilo en uso no cuesta nada.
+
+| Función | Firma | Descripción |
+|---|---|---|
+| `G3D_WATER_STYLE_CREATE` | ``→I | Nuevo estilo (copia del 0). Devuelve su número (1-7) o -1 si no quedan. |
+| `G3D_WATER_STYLE_DESTROY` | `I`→I | Lo borra; sus clases vuelven al 0 y sus zonas desaparecen. |
+| `G3D_WATER_STYLE_SET_COLOR` | `IFFFFFFF`→I | `(estilo, absorción r,g,b, color dispersado r,g,b, rugosidad)`. La absorción es por metro: rojo alto y azul bajo = agua clara; los tres altos = agua turbia. |
+| `G3D_WATER_STYLE_SET_FOAM` | `IF`→I | Cantidad de espuma (orilla, crestas, aguas bravas); 0.55 por defecto. |
+| `G3D_WATER_STYLE_SET_RIPPLES` | `IFF`→I | `(estilo, fuerza, escala)` de las ondas pequeñas; 1, 1 por defecto. Escala > 1 = ondas más grandes. |
+| `G3D_WATER_STYLE_SET_TEXTURE` | `ISS`→I | Texturas propias `(estilo, "normales.png", "espuma.png")`: un mapa de normales que se repita (u = X, v = Z; su inclinación se normaliza, la fuerza la da `SET_RIPPLES`) y/o un patrón de espuma en grises (lo blanco espuma antes). `""` deja la generada. |
+| `G3D_WATER_SET_STYLES` | `III`→I | Estilo del mar, de los lagos y de los ríos. |
+| `G3D_WATER_STYLE_ZONE` | `IFFFF`→I | Zona circular `(estilo, x, z, radio, borde_suave)`. Las zonas se pintan en orden, las últimas encima. |
+| `G3D_WATER_STYLE_ZONE_RECT` | `IFFFFF`→I | Zona rectangular `(estilo, x0, z0, x1, z1, borde_suave)`. |
+| `G3D_WATER_STYLE_CLEAR_ZONES` | ``→I | Borra todas las zonas. |
+
+```
+rio  = G3D_WATER_STYLE_CREATE();
+lago = G3D_WATER_STYLE_CREATE();
+G3D_WATER_STYLE_SET_COLOR(rio, 0.55, 0.15, 0.28, 0.025, 0.055, 0.040, 0.05);   // río de bosque
+G3D_WATER_STYLE_SET_COLOR(lago, 0.70, 0.22, 0.30, 0.012, 0.035, 0.030, 0.03);
+G3D_WATER_STYLE_SET_RIPPLES(lago, 0.45, 1.6);                                  // lago en calma
+G3D_WATER_SET_STYLES(0, lago, rio);                                            // mar, lagos, ríos
+barro = G3D_WATER_STYLE_CREATE();
+G3D_WATER_STYLE_SET_COLOR(barro, 2.2, 2.0, 1.9, 0.30, 0.21, 0.10, 0.08);
+G3D_WATER_STYLE_ZONE(barro, 30, 0, 9, 4);                                      // charca embarrada
+```
 
 ### 6.11 Ríos y cascadas (flow)
 
@@ -595,6 +640,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_INSTANCES_SET_WIND` | `IF`→I | Balanceo por viento del grupo. |
 | `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (follaje). |
 | `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Distancia de culling/LOD del grupo. |
+| `G3D_INSTANCES_SET_SHADOW` | `IF`→I | Hasta qué distancia de la cámara proyecta sombra el grupo: 0 = nunca (la hierba: en el mapa de sombras costaba más que dibujarla), < 0 = hasta donde se dibuja (por defecto). Sigue recibiendo sombras. Además, en cada cascada se descartan solas las instancias de menos de ~2 texels. |
 | `G3D_INSTANCES_CLEAR` | `I`→I | Vacía el grupo. |
 | `G3D_INSTANCES_COUNT` | `I`→I | Nº de instancias. |
 | `G3D_SCATTER_MODEL` | `IIIFFFFI`→I | Esparce un modelo `(model, terrain, nº, área, altura_objetivo, var_escala, viento, semilla)`. |
@@ -782,8 +828,14 @@ modelo no cambian. Válido en GL y Vulkan (PC, web, PS5); no toca mallas con pie
   de pocos triángulos no se dobla y el tapizado de detrás, más fino, la atraviesa.
 - La zona es un elipsoide algo alargado en la dirección del golpe: lo que hay detrás de la chapa se hunde casi
   lo mismo y no asoma. Los pliegues (`arrugas`) dependen solo de la posición sobre la chapa.
-- Coste: unos 5–12 ms por coche y golpe (≈100 000 vértices), todo en el fotograma del golpe; a la GPU solo se suben
-  los tramos que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- Coste: unos 2–5 ms por coche y golpe (≈100 000 vértices), repartidos entre los hilos del sistema de tareas
+  (antes, en un solo hilo, 4–13 ms): las piezas se subdividen a la vez y luego todos sus vértices se hunden en
+  trozos de 4096. El resultado es idéntico con hilos y sin ellos (`test_dent`). A la GPU solo se suben los tramos
+  que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- Trazado de rayos (Vulkan): si el golpe solo mueve vértices, la estructura de la pieza (BLAS) se reajusta; si
+  subdividió triángulos, se reconstruye, como mucho `G3D_RT_REBUILD_TRIS` triángulos por fotograma (40 000 por
+  omisión) y las demás piezas usan la anterior un par de fotogramas. Reconstruir de golpe las ~40 piezas de un
+  choque costaba 17 ms de GPU en ese fotograma.
 - `G3D_DENT_LOG=1` en el entorno escribe el tiempo de cada golpe por fases (`=2`, además, cada pieza).
 
 | Función | Firma | Descripción |

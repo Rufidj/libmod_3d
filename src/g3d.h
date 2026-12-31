@@ -129,6 +129,8 @@ int64_t g3d_material_set_texture(int material_id, int texture_type, G3DTexture *
 int64_t g3d_material_set_outline(int64_t material_id, int64_t enabled);
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture);
 int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relief (POM) of the height map (type 4): depth in UV */
+int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter);   /* triplanar in world space (repeats per meter; 0 = the mesh's UVs) */
+int64_t g3d_material_set_notile(int64_t material_id, float amount);        /* anti-repetition 0..1 */
 int64_t g3d_texture_load(const char *filename);
 int64_t g3d_load_tr(const char *filename);
 int64_t g3d_model_load_gltf(const char *filename);
@@ -158,6 +160,8 @@ int64_t g3d_model_submesh(G3DModel *model, int i);
 int64_t g3d_model_submesh_map(G3DModel *model, int64_t submesh_index, int64_t map_type);
 int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, int64_t texture);   /* by material name (prefix); type 4 = height, texture 0 = from the color */
 int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float depth);
+int64_t g3d_model_set_material_world_uv(G3DModel *model, const char *name, float per_meter);
+int64_t g3d_model_set_material_notile(G3DModel *model, const char *name, float amount);
 int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass, int64_t rock, int64_t snow, float scale);
 const char *g3d_model_submesh_material_name(G3DModel *model, int i);
 int64_t g3d_model_submesh_texture(G3DModel *model, int i);
@@ -235,6 +239,8 @@ int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float fa
 int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* how far it reaches into the sky (120 m) */
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
+int64_t g3d_set_contact_shadows(int64_t enabled, float length);
+int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough);   /* reflections: screen space + rays (Vulkan) */
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
 int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);
 int64_t g3d_water_set_surf_wave(float height, float direction_deg);
@@ -246,6 +252,17 @@ int64_t g3d_culled(void);
 int64_t g3d_watersim_set_viscosity(float scale);
 int64_t g3d_water_set_caustics(float strength);
 int64_t g3d_water_set_inland(float waves);
+/* water styles (see g3d_water_style_* in libmod_3d_water_render.h) */
+int64_t g3d_water_style_new(void);
+int64_t g3d_water_style_free(int64_t style);
+int64_t g3d_water_style_color(int64_t style, float ar, float ag, float ab, float sr, float sg, float sb, float roughness);
+int64_t g3d_water_style_foam(int64_t style, float foam);
+int64_t g3d_water_style_ripples(int64_t style, float strength, float scale);
+int64_t g3d_water_style_texture(int64_t style, const char *normal_png, const char *foam_png);
+int64_t g3d_water_set_styles(int64_t sea, int64_t lake, int64_t river);
+int64_t g3d_water_style_zone_circle(int64_t style, float x, float z, float radius, float feather);
+int64_t g3d_water_style_zone_box(int64_t style, float x0, float z0, float x1, float z1, float feather);
+int64_t g3d_water_style_zones_clear(void);
 int64_t g3d_water_set_underwater_look(float visibility, float shafts);
 /* water box unknown to the field (aquarium tank underground): camera submerged inside and caustics */
 int64_t g3d_water_volume_add(float x0, float z0, float x1, float z1, float top, float bot, float caustics, float wobble, float r, float g, float b);
@@ -260,6 +277,9 @@ int64_t g3d_fluid_kind(int64_t kind);
 int64_t g3d_fluid_style(float amp, float len, float speed, float dr, float dg, float db, float sr, float sg, float sb, float opacity);
 int64_t g3d_mirror_set_distance(float dist);
 int64_t g3d_set_lod(float d);
+int64_t g3d_set_lod_screen(float fraction);
+int64_t g3d_set_impostor_screen(float fraction);
+int64_t g3d_set_shadow_lod(float dist);
 int64_t g3d_set_culling(int64_t enabled);
 int64_t g3d_set_backface_cull(int64_t enabled);
 int64_t g3d_world_rebase(float dx, float dy, float dz);

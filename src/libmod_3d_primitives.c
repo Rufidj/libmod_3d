@@ -447,3 +447,54 @@ G3DMesh *g3d_primitive_create_cliffs(int grid, float world_size, float height,
     free(heights);
     return mesh;
 }
+
+/* ---------------------------------------------------------------------------
+   Grass tuft (see the header). Cheap on purpose: a meadow is tens of thousands of these.
+   --------------------------------------------------------------------------- */
+static float gt_rand(unsigned int *s) { *s = *s * 1664525u + 1013904223u; return (float)((*s >> 8) & 0xFFFFFF) / 16777216.0f; }
+G3DMesh *g3d_primitive_grass_tuft(int blades, float height, float radius, unsigned int seed) {
+    if (blades < 1) blades = 1;
+    if (blades > 64) blades = 64;
+    const int SEG = 3;                              /* segments per blade: 2*SEG vertices + the tip */
+    int vpb = 2 * SEG + 1, tpb = 2 * SEG - 1;
+    G3DVertex *v = (G3DVertex *)calloc((size_t)blades * vpb, sizeof(G3DVertex));
+    uint32_t *ix = (uint32_t *)malloc((size_t)blades * tpb * 3 * sizeof(uint32_t));
+    if (!v || !ix) { free(v); free(ix); return NULL; }
+    unsigned int s = seed * 2654435761u + 12345u;
+    int nv = 0, ni = 0;
+    for (int b = 0; b < blades; b++) {
+        float ang = gt_rand(&s) * 6.2831853f, r = radius * sqrtf(gt_rand(&s));
+        float bx = cosf(ang) * r, bz = sinf(ang) * r;
+        float face = gt_rand(&s) * 6.2831853f;                     /* the way the flat of the blade faces */
+        float lean = 0.25f + 0.55f * gt_rand(&s);                  /* how far it bends over (fraction of its height) */
+        float h = height * (0.55f + 0.6f * gt_rand(&s)), w = 0.012f + 0.02f * gt_rand(&s);
+        float dx = cosf(ang + 0.4f * (gt_rand(&s) - 0.5f)), dz = sinf(ang + 0.4f * (gt_rand(&s) - 0.5f));   /* outwards */
+        float sx = cosf(face), sz = sinf(face);                    /* across the blade */
+        int base = nv;
+        for (int k = 0; k <= SEG; k++) {
+            float t = (float)k / SEG, y = h * t, out = lean * h * t * t;   /* a curve: more bend near the tip */
+            float half = (k == SEG) ? 0.0f : w * (1.0f - t * 0.85f);
+            float px = bx + dx * out, pz = bz + dz * out;
+            /* the normal: the flat of the blade's (sz, 0, -sx), tilted well up so a meadow lights evenly */
+            float n0x = sz * 0.35f, n0y = 1.0f, n0z = -sx * 0.35f, nl = sqrtf(n0x * n0x + n0y * n0y + n0z * n0z);
+            int cnt = (k == SEG) ? 1 : 2;
+            for (int e = 0; e < cnt; e++) {
+                float sgn = cnt == 1 ? 0.0f : (e ? 1.0f : -1.0f);
+                G3DVertex *o = &v[nv++];
+                o->position[0] = px + sx * half * sgn; o->position[1] = y; o->position[2] = pz + sz * half * sgn;
+                o->normal[0] = n0x / nl; o->normal[1] = n0y / nl; o->normal[2] = n0z / nl;
+                o->texcoord[0] = cnt == 1 ? 0.5f : (float)e; o->texcoord[1] = t;
+            }
+        }
+        for (int k = 0; k < SEG - 1; k++) {                         /* quads of the lower segments */
+            uint32_t a = base + 2 * k, c = a + 2;
+            ix[ni++] = a; ix[ni++] = a + 1; ix[ni++] = c + 1;
+            ix[ni++] = a; ix[ni++] = c + 1; ix[ni++] = c;
+        }
+        { uint32_t a = base + 2 * (SEG - 1); ix[ni++] = a; ix[ni++] = a + 1; ix[ni++] = a + 2; }   /* the tip */
+    }
+    G3DMesh *m = g3d_mesh_create("grass_tuft", v, (uint32_t)nv, ix, (uint32_t)ni);
+    free(v); free(ix);
+    if (m) g3d_mesh_calculate_bounds(m);
+    return m;
+}

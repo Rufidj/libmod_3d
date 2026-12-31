@@ -10,6 +10,7 @@
 #include "libmod_3d_mesh.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_fire.h"
+#include "libmod_3d_jobs.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +64,7 @@ int g3d_entity_impl_spawn(int scene_id, int model_id, float x, float y, float z)
     tree_dirty(entity->parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (entity->parent_id >= 0) g_entities[entity->parent_id].has_child = 1;
     entity->active = 1;
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     entity->occ_visible = 1;  /* drawn until a query proves it's hidden */
     entity->opacity = 1.0f;   /* opaque by default */
     entity->tint[0] = entity->tint[1] = entity->tint[2] = 1.0f;   /* no tint */
@@ -128,7 +129,7 @@ void g3d_entity_impl_rebase(float dx, float dy, float dz) {
         G3DEntity *e = &g_entities[i];
         if (!e->active || e->parent_id >= 0) continue;   /* children follow roots */
         e->position.x -= dx; e->position.y -= dy; e->position.z -= dz;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
 }
 
@@ -174,7 +175,7 @@ int g3d_entity_impl_set_position(int entity_id, float x, float y, float z) {
         return 0;
 
     entity->position = vec3_make(x, y, z);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -200,7 +201,7 @@ int g3d_entity_impl_set_rotation(int entity_id, float pitch, float yaw, float ro
         return 0;
 
     entity->rotation = quat_from_euler(pitch, yaw, roll);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -211,7 +212,7 @@ int g3d_entity_impl_set_rotation_quat(int entity_id, float x, float y, float z, 
         return 0;
     Quat q; q.x = x; q.y = y; q.z = z; q.w = w;
     entity->rotation = quat_normalize(q);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -228,7 +229,7 @@ int g3d_entity_impl_set_scale(int entity_id, float sx, float sy, float sz) {
         return 0;
 
     entity->scale = vec3_make(sx, sy, sz);
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -255,7 +256,7 @@ int g3d_entity_impl_set_parent(int entity_id, int parent_id) {
     entity->parent_id = parent_id;
     tree_dirty(parent_id, TREE_ALPHA | TREE_COLOR | TREE_BLEND);
     if (parent_id >= 0 && parent_id < g_entity_count) g_entities[parent_id].has_child = 1;
-    entity->world_matrix_dirty = 1;
+    entity->world_matrix_dirty = 1; entity->world_stamp = 0; entity->box_stamp = 0;
     return 1;
 }
 
@@ -348,9 +349,7 @@ int g3d_entity_impl_set_blend_custom(int entity_id, int src_rgb, int dst_rgb,
     return 1;
 }
 
-#ifdef __vita__
 unsigned int g3d_entity_world_stamp = 0;   /* != 0 while the frame is being drawn */
-#endif
 Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
     static Mat4 identity;
     G3DEntity *entity = g3d_entity_impl_get(entity_id);
@@ -361,10 +360,10 @@ Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
        its children dirty, so the cache is only safe for root (unparented) nodes. */
     if (!entity->world_matrix_dirty && entity->parent_id < 0)
         return entity->world_matrix;
-#ifdef __vita__
+    /* while a frame is drawn (stamp != 0) nothing moves the scene: a parented entity is computed once per frame, not once
+       per pass (camera, each shadow cascade, RT, occlusion...). Setters clear the stamp of what they move. */
     if (g3d_entity_world_stamp && entity->world_stamp == g3d_entity_world_stamp) return entity->world_matrix;
     entity->world_stamp = g3d_entity_world_stamp;
-#endif
 
     /* Build TRS matrix */
     Mat4 world = mat4_trs(entity->position, entity->rotation, entity->scale);
@@ -379,6 +378,60 @@ Mat4 g3d_entity_impl_get_world_matrix(int entity_id) {
     entity->world_matrix_dirty = 0;
 
     return world;
+}
+
+/* ---- per-frame preparation on the job threads ---- */
+static unsigned char *g_prep_depth; static int g_prep_cap;
+static int g_prep_level;
+static void prep_depth(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        G3DEntity *en = &g_entities[i];
+        int d = 255;
+        if (en->active) {
+            d = 0;
+            for (int p = en->parent_id; p >= 0 && p < g_entity_count && d < 250; p = g_entities[p].parent_id) d++;
+        }
+        g_prep_depth[i] = (unsigned char)d;
+    }
+}
+static void prep_level(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        if (g_prep_depth[i] != g_prep_level) continue;
+        G3DEntity *en = &g_entities[i];
+        Mat4 w = g3d_entity_impl_get_world_matrix(i);
+        G3DMesh *m = (G3DMesh *)en->mesh;
+        if (!m) continue;
+        /* box of the 8 transformed corners = center transformed +- |M| * half extent (Arvo); the sphere as the shadow passes
+           always measured it: center of the box and distance to its transformed max corner = |M * half extent| */
+        float h[3], c[3];
+        for (int a = 0; a < 3; a++) { h[a] = 0.5f * (m->aabb_max[a] - m->aabb_min[a]); c[a] = 0.5f * (m->aabb_max[a] + m->aabb_min[a]); }
+        float r2 = 0.0f;
+        for (int a = 0; a < 3; a++) {
+            float wc = w.m[a] * c[0] + w.m[4 + a] * c[1] + w.m[8 + a] * c[2] + w.m[12 + a];
+            float ext = fabsf(w.m[a]) * h[0] + fabsf(w.m[4 + a]) * h[1] + fabsf(w.m[8 + a]) * h[2];
+            float d = w.m[a] * h[0] + w.m[4 + a] * h[1] + w.m[8 + a] * h[2];
+            en->wbox[a] = wc - ext; en->wbox[3 + a] = wc + ext;
+            en->wsph[a] = wc; r2 += d * d;
+        }
+        en->wsph[3] = sqrtf(r2);
+        en->box_stamp = g3d_entity_world_stamp;
+    }
+}
+void g3d_entity_impl_prepare_frame(void) {
+    int n = g_entity_count;
+    if (!g3d_entity_world_stamp || n <= 0) return;
+    if (n > g_prep_cap) {
+        unsigned char *d = realloc(g_prep_depth, (size_t)n);
+        if (!d) return;
+        g_prep_depth = d; g_prep_cap = n;
+    }
+    g3d_jobs_parallel_for(n, 512, prep_depth, NULL);
+    int maxd = 0;
+    for (int i = 0; i < n; i++) if (g_prep_depth[i] != 255 && g_prep_depth[i] > maxd) maxd = g_prep_depth[i];
+    for (g_prep_level = 0; g_prep_level <= maxd; g_prep_level++)
+        g3d_jobs_parallel_for(n, 256, prep_level, NULL);
 }
 
 void g3d_entity_impl_shutdown(void) {
@@ -587,7 +640,7 @@ int g3d_entity_impl_set_part_axis(int root, const char *name, float ox, float oy
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the pivot stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
     return cnt;
 }
@@ -604,7 +657,7 @@ int g3d_entity_impl_set_part_turn(int root, const char *name, float spin, float 
         Vec3 r = quat_rotate_vec3(q, c);
         e->position = vec3_make(c.x - r.x, c.y - r.y, c.z - r.z);   /* the center of the wheel stays where it was */
         e->rotation = q;
-        e->world_matrix_dirty = 1;
+        e->world_matrix_dirty = 1; e->world_stamp = 0; e->box_stamp = 0;
     }
     return cnt;
 }
@@ -661,7 +714,7 @@ static void dent_restaurar(int k) {
 #else
     g3d_mesh_update_gpu(c); g3d_mesh_update_indices_gpu(c);
 #endif
-    g3d_rt_mesh_free(c);
+    c->rt_dirty = 2;                                          /* ray tracing: rebuilt as it came (spread over frames) */
     d->sucia = 0; d->dmin = 0xFFFFFFFFu; d->dmax = 0; d->dimin = 0xFFFFFFFFu;
 }
 
@@ -806,6 +859,7 @@ static G3DMesh *dent_copia(int ent, G3DEntity *e, int *slot) {
     c->rhi_vb = c->rhi_ib = NULL; c->rhi_geo = NULL;
     c->terrain_holes = NULL; c->lod = NULL; c->rt_blas = NULL; c->rt_stamp = 0;
     c->auto_n = 0; c->auto_l = NULL; c->phys_pos = NULL;
+    c->rt_deform = 1; c->rt_dirty = 0;                       /* ray tracing: refitted or rebuilt when dented (libmod_3d_rt.c) */
     c->skin_model = NULL; c->skin_vb = NULL; c->skin_geo = c->skin_geo_pos = NULL; c->skin_jrad = NULL;
     c->vertex_count = vcap; c->index_count = icap;            /* the GPU buffers are created with the full capacity already */
     int ok = g3d_mesh_upload_gpu(c);
@@ -858,6 +912,91 @@ static float dent_hg(const DentCfg *k, float qx, float qy, float qz, float *g) {
     return k->prof * F * W;
 }
 
+/* One piece of a dent: prepared on the calling thread; split on a worker (only its own copy is written); its vertices
+   dented in chunks on any worker (DentChunk); uploaded on the calling thread. */
+typedef struct {
+    G3DMesh *cm; int slot; uint32_t vcap, icap;
+    float cx, cy, cz, s, r; DentCfg K;
+    uint32_t vc_antes, imin, vmin, vmax; int tocados;
+    double ms_split, ms_dent;                                  /* (G3D_DENT_LOG) */
+} DentJob;
+/* vertices [v0, v1) of a piece: what was touched and the spans of old vertices to upload (begin, end pairs) */
+typedef struct {
+    DentJob *j; uint32_t v0, v1;
+    uint32_t vmin, vmax; int tocados; double ms;
+    uint32_t *sp; int nsp, capsp;
+} DentChunk;
+#define DENT_CHUNK 4096
+static void dent_span(DentChunk *c, uint32_t a, uint32_t b) {
+    if (c->nsp == c->capsp) {
+        int nc = c->capsp ? c->capsp * 2 : 4;
+        uint32_t *n = (uint32_t *)realloc(c->sp, (size_t)nc * 2 * sizeof(uint32_t));
+        if (!n) { if (c->nsp) { c->sp[2 * c->nsp - 1] = b; } return; }   /* (no room: the last span grows to cover it) */
+        c->sp = n; c->capsp = nc;
+    }
+    c->sp[2 * c->nsp] = a; c->sp[2 * c->nsp + 1] = b; c->nsp++;
+}
+/* triangles longer than ~7 cm (world) in the hit zone, split (per piece) */
+static void dent_split_job(void *ud, int begin, int end) {
+    DentJob *J = (DentJob *)ud;
+    const float alcance2 = 1.0f / DENT_EJE;
+    for (int q = begin; q < end; q++) {
+        DentJob *j = &J[q];
+        G3DMesh *cm = j->cm;
+        double t0 = dent_ms();
+        j->vc_antes = cm->vertex_count; j->imin = 0xFFFFFFFFu; j->vmin = 0xFFFFFFFFu; j->vmax = 0; j->tocados = 0;
+        dent_subdividir(cm, j->vcap, j->icap, 0.07f / j->s, j->cx, j->cy, j->cz, j->r * sqrtf(alcance2), &j->imin);
+        if (cm->vertex_count > j->vc_antes) { j->vmin = j->vc_antes; j->vmax = cm->vertex_count - 1; }
+        j->ms_split = dent_ms() - t0;
+    }
+}
+/* the dent on a chunk of a piece's vertices: each vertex only depends on itself */
+static void dent_chunk_job(void *ud, int begin, int end) {
+    DentChunk *C = (DentChunk *)ud;
+    for (int q = begin; q < end; q++) {
+        DentChunk *c = &C[q];
+        DentJob *j = c->j;
+        G3DMesh *cm = j->cm;
+        const DentCfg *K = &j->K;
+        float ax = K->ax, ay = K->ay, az = K->az;
+        float lim = (1.0f / DENT_EJE) * K->r2;
+        double t0 = dent_ms();
+        uint32_t vmin = 0xFFFFFFFFu, vmax = 0, vc_antes = j->vc_antes;
+        int tocados = 0;
+        uint32_t ts0 = 1, ts1 = 0;                             /* span of old touched vertices not listed yet */
+        for (uint32_t v = c->v0; v < c->v1; v++) {
+            G3DVertex *vx = &cm->vertices[v];
+            float qx = vx->position[0] - j->cx, qy = vx->position[1] - j->cy, qz = vx->position[2] - j->cz;
+            if (qx * qx + qy * qy + qz * qz >= lim) continue;
+            float g[3];
+            float h = dent_hg(K, qx, qy, qz, g);
+            if (h == 0.0f) continue;
+            float gx = g[0], gy = g[1], gz = g[2];
+            float ag = ax * gx + ay * gy + az * gz;
+            if (1.0f + ag < 0.25f) {                          /* do not let it fold (flipped normal) */
+                float k = -0.75f / ag; gx *= k; gy *= k; gz *= k; ag = -0.75f;
+            }
+            vx->position[0] += ax * h; vx->position[1] += ay * h; vx->position[2] += az * h;
+            /* normal: inverse transpose of the Jacobian (I + a g^T): n' = n - g (a.n) / (1 + a.g) */
+            float *n = vx->normal;
+            float an = (ax * n[0] + ay * n[1] + az * n[2]) / (1.0f + ag);
+            float nx = n[0] - gx * an, ny = n[1] - gy * an, nz = n[2] - gz * an;
+            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-8f) { n[0] = nx / nl; n[1] = ny / nl; n[2] = nz / nl; }
+            if (v < vmin) vmin = v;
+            if (v > vmax) vmax = v;
+            if (v < vc_antes) {                                /* the new ones are uploaded together at the end */
+                if (ts0 <= ts1 && v > ts1 + 2048) { dent_span(c, ts0, ts1); ts0 = 1; ts1 = 0; }   /* gaps over 64 KB: another upload */
+                if (ts0 > ts1) ts0 = v;
+                ts1 = v;
+            }
+            tocados++;
+        }
+        if (ts0 <= ts1) dent_span(c, ts0, ts1);
+        c->vmin = vmin; c->vmax = vmax; c->tocados = tocados; c->ms = dent_ms() - t0;
+    }
+}
+
 /* (wx,wy,wz) hit point in the world; (dx,dy,dz) where the panel sinks towards (normally the hit direction);
    radius and depth in world meters; creases 0..1 (smooth panel .. very creased). name filters the pieces like
    G3D_ENTITY_SET_PART_EMISSIVE ("" all, "!rueda" all except those starting with rueda).
@@ -870,10 +1009,12 @@ int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float
     if (prof > radio * 0.6f) prof = radio * 0.6f;              /* deeper than this the panel would fold over itself */
     if (prof < -radio * 0.6f) prof = -radio * 0.6f;
     if (arrugas < 0.0f) arrugas = 0.0f; if (arrugas > 1.0f) arrugas = 1.0f;
-    int piezas = 0;
     int prof_on = getenv("G3D_DENT_LOG") != NULL;
-    double t_ini = prof_on ? dent_ms() : 0.0, tc = 0, ts = 0, td = 0, tu = 0, t0;
+    double t_ini = prof_on ? dent_ms() : 0.0, tc = 0, t0;
     const float alcance2 = 1.0f / DENT_EJE;                    /* (how far it reaches, in r^2) */
+    /* 1) here: the pieces it reaches and their copies (a new copy creates GPU buffers) */
+    int nj = 0, capj = 0;
+    DentJob *J = NULL;
     for (int i = 0; i < g_entity_count; i++) {
         G3DEntity *e = &g_entities[i];
         if (!e->active || e->parent_id != root || !e->mesh) continue;
@@ -901,78 +1042,85 @@ int g3d_entity_impl_dent(int root, const char *nombre, float wx, float wy, float
         if (getenv("G3D_DENT_LOG") && getenv("G3D_DENT_LOG")[0] == '2') printf("G3D: DENT %s vertices=%u %s\n", m->name, cm ? cm->vertex_count : m->vertex_count,
                                            cm ? "" : (m->skinned ? "SKIPPED (skinned)" : m->anim_node >= 0 ? "SKIPPED (animated node)" : "SKIPPED"));
         if (!cm) continue;
-        /* triangles longer than ~7 cm (world) in the hit zone, split */
-        if (prof_on) t0 = dent_ms();
-        uint32_t ic_antes = cm->index_count, vc_antes = cm->vertex_count, imin = 0xFFFFFFFFu, vmin = 0xFFFFFFFFu, vmax = 0;
-        dent_subdividir(cm, g_dent[slot].vcap, g_dent[slot].icap, 0.07f / s, c.x, c.y, c.z, r * sqrtf(alcance2), &imin);
-        if (cm->vertex_count > vc_antes) { vmin = vc_antes; vmax = cm->vertex_count - 1; }
-        if (prof_on) { ts += dent_ms() - t0; t0 = dent_ms(); }
-        DentCfg K;
-        K.fase = wx * 3.1f + wy * 5.3f + wz * 1.7f;
-        K.ax = ax; K.ay = ay; K.az = az; K.r2 = r2; K.prof = p; K.arr = arrugas; K.w = 6.2832f / (0.45f / s);   /* folds of ~45 cm */
+        if (nj == capj) {
+            int nc = capj ? capj * 2 : 32;
+            DentJob *nJ = (DentJob *)realloc(J, (size_t)nc * sizeof(DentJob));
+            if (!nJ) break;
+            J = nJ; capj = nc;
+        }
+        DentJob *j = &J[nj++];
+        memset(j, 0, sizeof(*j));
+        j->cm = cm; j->slot = slot; j->vcap = g_dent[slot].vcap; j->icap = g_dent[slot].icap;
+        j->cx = c.x; j->cy = c.y; j->cz = c.z; j->s = s; j->r = r;
+        DentCfg *K = &j->K;
+        K->fase = wx * 3.1f + wy * 5.3f + wz * 1.7f;
+        K->ax = ax; K->ay = ay; K->az = az; K->r2 = r2; K->prof = p; K->arr = arrugas; K->w = 6.2832f / (0.45f / s);   /* folds of ~45 cm */
         {   /* u, v: two axes on the sheet metal */
             float tx = fabsf(ax) < 0.9f ? 1.0f : 0.0f, ty = fabsf(ax) < 0.9f ? 0.0f : 1.0f, tz = 0.0f;
-            K.ux = ay * tz - az * ty; K.uy = az * tx - ax * tz; K.uz = ax * ty - ay * tx;
-            float ul = sqrtf(K.ux * K.ux + K.uy * K.uy + K.uz * K.uz); K.ux /= ul; K.uy /= ul; K.uz /= ul;
-            K.vx = ay * K.uz - az * K.uy; K.vy = az * K.ux - ax * K.uz; K.vz = ax * K.uy - ay * K.ux;
+            K->ux = ay * tz - az * ty; K->uy = az * tx - ax * tz; K->uz = ax * ty - ay * tx;
+            float ul = sqrtf(K->ux * K->ux + K->uy * K->uy + K->uz * K->uz); K->ux /= ul; K->uy /= ul; K->uz /= ul;
+            K->vx = ay * K->uz - az * K->uy; K->vy = az * K->ux - ax * K->uz; K->vz = ax * K->uy - ay * K->ux;
         }
-        float lim = alcance2 * r2;
-        int tocados = 0;
-        uint32_t ts0 = 1, ts1 = 0;                                 /* span of old touched vertices not uploaded yet */
-        #define DENT_SUBIR_TRAMO() do { if (ts0 <= ts1) rhi_buffer_update(cm->rhi_vb, (size_t)ts0 * sizeof(G3DVertex), (size_t)(ts1 - ts0 + 1) * sizeof(G3DVertex), &cm->vertices[ts0]); } while (0)
-        for (uint32_t v = 0; v < cm->vertex_count; v++) {
-            G3DVertex *vx = &cm->vertices[v];
-            float qx = vx->position[0] - c.x, qy = vx->position[1] - c.y, qz = vx->position[2] - c.z;
-            if (qx * qx + qy * qy + qz * qz >= lim) continue;
-            float g[3];
-            float h = dent_hg(&K, qx, qy, qz, g);
-            if (h == 0.0f) continue;
-            float gx = g[0], gy = g[1], gz = g[2];
-            float ag = ax * gx + ay * gy + az * gz;
-            if (1.0f + ag < 0.25f) {                          /* do not let it fold (flipped normal) */
-                float k = -0.75f / ag; gx *= k; gy *= k; gz *= k; ag = -0.75f;
-            }
-            vx->position[0] += ax * h; vx->position[1] += ay * h; vx->position[2] += az * h;
-            /* normal: inverse transpose of the Jacobian (I + a g^T): n' = n - g (a.n) / (1 + a.g) */
-            float *n = vx->normal;
-            float an = (ax * n[0] + ay * n[1] + az * n[2]) / (1.0f + ag);
-            float nx = n[0] - gx * an, ny = n[1] - gy * an, nz = n[2] - gz * an;
-            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
-            if (nl > 1e-8f) { n[0] = nx / nl; n[1] = ny / nl; n[2] = nz / nl; }
-            if (v < vmin) vmin = v;
-            if (v > vmax) vmax = v;
-#ifndef VITA
-            if (v < vc_antes) {                                    /* the new ones are uploaded together at the end */
-                if (ts0 <= ts1 && v > ts1 + 2048) { DENT_SUBIR_TRAMO(); ts0 = 1; ts1 = 0; }   /* gaps over 64 KB: another upload */
-                if (ts0 > ts1) ts0 = v;
-                ts1 = v;
-            }
-#endif
-            tocados++;
+    }
+    /* 2) on the job threads: the pieces split at the same time (each one only writes its own copy), then all their
+       vertices dented in chunks (a big piece no longer keeps one thread busy while the rest wait) */
+    double tp = prof_on ? dent_ms() : 0.0;
+    g3d_jobs_parallel_for(nj, 1, dent_split_job, J);
+    int nch = 0;
+    for (int q = 0; q < nj; q++) nch += (int)((J[q].cm->vertex_count + DENT_CHUNK - 1) / DENT_CHUNK);
+    DentChunk *C = nch ? (DentChunk *)calloc((size_t)nch, sizeof(DentChunk)) : NULL;
+    if (nch && !C) nch = 0;
+    for (int q = 0, k = 0; q < nj && C; q++)
+        for (uint32_t v0 = 0; v0 < J[q].cm->vertex_count; v0 += DENT_CHUNK, k++) {
+            C[k].j = &J[q]; C[k].v0 = v0;
+            C[k].v1 = v0 + DENT_CHUNK < J[q].cm->vertex_count ? v0 + DENT_CHUNK : J[q].cm->vertex_count;
         }
-        if (prof_on) { td += dent_ms() - t0; t0 = dent_ms(); }
-        if (vmin <= vmax || imin != 0xFFFFFFFFu) {            /* only the spans that changed go to the GPU */
-            DentSlot *ds = &g_dent[slot];
+    g3d_jobs_parallel_for(nch, 1, dent_chunk_job, C);
+    for (int k = 0; k < nch; k++) {                           /* what each piece got */
+        DentJob *j = C[k].j;
+        if (C[k].vmin < j->vmin) j->vmin = C[k].vmin;
+        if (C[k].vmin <= C[k].vmax && C[k].vmax > j->vmax) j->vmax = C[k].vmax;
+        j->tocados += C[k].tocados; j->ms_dent += C[k].ms;
+    }
+    for (int q = 0; q < nj; q++)
+        if (J[q].vmin <= J[q].vmax || J[q].imin != 0xFFFFFFFFu) g3d_mesh_calculate_bounds(J[q].cm);
+    if (prof_on) tp = dent_ms() - tp;
+    /* 3) here: what changed goes to the GPU */
+    if (prof_on) t0 = dent_ms();
+    int piezas = 0;
+    for (int q = 0; q < nj; q++) {
+        DentJob *j = &J[q];
+        G3DMesh *cm = j->cm;
+        if (j->vmin <= j->vmax || j->imin != 0xFFFFFFFFu) {   /* only the spans that changed go to the GPU */
+            DentSlot *ds = &g_dent[j->slot];
             ds->sucia = 1;
-            if (vmin < ds->dmin) ds->dmin = vmin;
-            if (vmin <= vmax && vmax > ds->dmax) ds->dmax = vmax;
-            if (imin < ds->dimin) ds->dimin = imin;
-            g3d_mesh_calculate_bounds(cm);
+            if (j->vmin < ds->dmin) ds->dmin = j->vmin;
+            if (j->vmin <= j->vmax && j->vmax > ds->dmax) ds->dmax = j->vmax;
+            if (j->imin < ds->dimin) ds->dimin = j->imin;
 #ifndef VITA
-            DENT_SUBIR_TRAMO();
-            if (cm->vertex_count > vc_antes) rhi_buffer_update(cm->rhi_vb, (size_t)vc_antes * sizeof(G3DVertex), (size_t)(cm->vertex_count - vc_antes) * sizeof(G3DVertex), &cm->vertices[vc_antes]);
-            if (imin < cm->index_count) rhi_buffer_update(cm->rhi_ib, (size_t)imin * sizeof(uint32_t), (size_t)(cm->index_count - imin) * sizeof(uint32_t), &cm->indices[imin]);
+            for (int k = 0; k < nch; k++) {
+                if (C[k].j != j) continue;
+                for (int t = 0; t < C[k].nsp; t++)
+                    rhi_buffer_update(cm->rhi_vb, (size_t)C[k].sp[2 * t] * sizeof(G3DVertex), (size_t)(C[k].sp[2 * t + 1] - C[k].sp[2 * t] + 1) * sizeof(G3DVertex), &cm->vertices[C[k].sp[2 * t]]);
+            }
+            if (cm->vertex_count > j->vc_antes) rhi_buffer_update(cm->rhi_vb, (size_t)j->vc_antes * sizeof(G3DVertex), (size_t)(cm->vertex_count - j->vc_antes) * sizeof(G3DVertex), &cm->vertices[j->vc_antes]);
+            if (j->imin < cm->index_count) rhi_buffer_update(cm->rhi_ib, (size_t)j->imin * sizeof(uint32_t), (size_t)(cm->index_count - j->imin) * sizeof(uint32_t), &cm->indices[j->imin]);
 #else
             g3d_mesh_update_gpu(cm); g3d_mesh_update_indices_gpu(cm);
 #endif
-            g3d_rt_mesh_free(cm);                              /* ray tracing rebuilds it dented */
+            /* ray tracing: refitted if only vertices moved, rebuilt (spread over frames) if triangles were split */
+            if (cm->vertex_count > j->vc_antes || j->imin != 0xFFFFFFFFu) cm->rt_dirty = 2;
+            else if (cm->rt_dirty < 1) cm->rt_dirty = 1;
         }
-        #undef DENT_SUBIR_TRAMO
-        (void)ic_antes;
-        if (prof_on) tu += dent_ms() - t0;
-        if (tocados) piezas++;
+        if (j->tocados) piezas++;
     }
-    if (prof_on) printf("G3D: DENT root %d: %d pieces in %.2f ms (copy %.1f, subdivide %.1f, dent %.1f, upload %.1f)\n", root, piezas, dent_ms() - t_ini, tc, ts, td, tu);
+    for (int k = 0; k < nch; k++) free(C[k].sp);
+    free(C);
+    if (prof_on && getenv("G3D_DENT_LOG")[0] == '2')
+        for (int q = 0; q < nj; q++) printf("G3D: DENT   %-24s %6u vertices: split %.2f ms, dent %.2f ms\n", J[q].cm->name, J[q].cm->vertex_count, J[q].ms_split, J[q].ms_dent);
+    free(J);
+    if (prof_on) printf("G3D: DENT root %d: %d pieces in %.2f ms (copy %.1f, split+dent %.1f on %d threads, upload %.1f)\n", root, piezas,
+                        dent_ms() - t_ini, tc, tp, g3d_jobs_workers() + 1, dent_ms() - t0);
     return piezas;
 }
 

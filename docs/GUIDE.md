@@ -542,6 +542,8 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SUBMESH_MAP` | `III`→I | PBR map of submesh `i` by type (1 normal, 2 metallic, 3 roughness). |
 | `G3D_MODEL_SET_MATERIAL_MAP` | (model I, material S, type I, texture I)→I | Assigns a map to the submeshes of a loaded model whose material (glTF name) starts with `material` (case insensitive; "" = all): type 1 normal, 2 metallic, 3 roughness, 4 height (parallax occlusion mapping; with `texture` 0 it is derived from the brightness of its color). Call before `G3D_MODEL_SPAWN`. Returns how many submeshes it changed. |
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (model I, material S, depth F)→I | Relief depth of those submeshes (0 = no relief). Before `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (model I, material S, per_meter F)→I | Those submeshes in triplanar (like `G3D_MATERIAL_SET_WORLD_UV`). Before `G3D_MODEL_SPAWN`. Returns how many it changed. |
+| `G3D_MODEL_SET_MATERIAL_NOTILE` | (model I, material S, amount F)→I | Anti-tiling on those submeshes (like `G3D_MATERIAL_SET_NOTILE`). Before `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (model I, submesh I)→S | Material name of that submesh. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Sets/queries the LOD of a submesh. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Center (x/y/z) of the AABB of submesh `i`. |
@@ -578,6 +580,8 @@ Maps (`G3D_LOAD_WLD`, `_WAD`, `_BUILD`, `_BSP`, `_MAP` and the `G3D_WLD_*` / `G3
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Assigns a texture to a *slot* `(material, slot, texture)`. |
 | `G3D_MATERIAL_SET_MAP` | `III`→I | Assigns a PBR map `(material, type, texture)` — 1 normal, 2 metallic, 3 roughness, 4 height (white = high; enables the relief with depth 0.04 if none was set). |
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | *Parallax occlusion mapping* relief `(material, depth)`: depth in UV units (0.02–0.08 typical, 0 = off). Needs a height map (type 4). With sun self-shadowing inside the relief; if the material has no normal map, the normal is derived from the height. It fades out with distance (mip). Cost: ~2 ms at 720p if it covers the whole screen. |
+| `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | **Triplanar** projection `(material, repeats per meter)`: the maps (color, normal, roughness, metallic) are read in world space on the three axis planes, blended by the normal; nothing stretches on slopes or walls and no UVs are needed. 0 = the mesh UVs. Turns off parallax relief. Splat ground layers (`G3D_MODEL_SET_MATERIAL_SPLAT`) already project this way on their own on slopes. |
+| `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti-tiling** `(material, 0..1)`: each zone reads the texture at another offset and they blend with noise, so large surfaces show no visible grid. Cost: two reads per map. Combines with triplanar. |
 
 ### 6.7 Lights
 
@@ -624,7 +628,9 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
-| `G3D_SET_SSAO` | `IFF`→I | Screen space ambient occlusion `(on, radius, intensity)`. |
+| `G3D_SET_SSAO` | `IFF`→I | Ambient occlusion `(on, radius, intensity)`: GTAO (horizons in the depth, integrated exactly against the PBR normal) and, with ray tracing, RTAO (short rays: it also sees what is off screen; `G3D_RTAO=0` forces GTAO). It darkens only the light that does not come straight from the sun (the sun has its shadows). It fades out far away, where depth precision can no longer resolve the radius. `G3D_AO_DEBUG=1..4`: final multiplier, occlusion, contact shadow, sun share. |
+| `G3D_SET_CONTACT_SHADOWS` | `IF`→I | Contact shadows `(on, length in m)`: a short march towards the sun in the depth catches the small shadows the shadow map misses (wheels, feet, the foot of walls). Only with shadow maps (ray traced shadows already have them). On by default, 0.6 m. |
+| `G3D_SET_SSR` | `IFF`→I | **Reflections** `(on, max distance in meters, max roughness)` (on by default, 60 m, 0.6). Every opaque PBR pixel leaves its normal, roughness and specular weight in a second target; a pass marches the reflected ray over the depth buffer (screen space reflections) and, with ray tracing, casts a real ray where the screen does not know (off screen or hidden). Glossy surfaces (paint, metal, opaque glass), wet asphalt and puddles; rough ones are spread with GGX samples that TAA averages. Replaces the old per-fragment rays (only transparent things still trace in their shader). Vulkan only; half resolution on PS5. Returns 0 if not available. `G3D_SSR=0` turns it off, `G3D_SSR_SCALE=2` half resolution, `G3D_SSR_DEBUG=1/2/3` weight and roughness / screen hit / what it adds. |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensity)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Forces the IBL to be recomputed from the current sky. |
 | `G3D_SET_OCCLUSION` | `I`→I | Hardware occlusion culling on/off. |
@@ -649,8 +655,9 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradient `(zenith rgb, horizon rgb)`. |
-| `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage, speed)`. |
-| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | Low volumetric clouds you can fly through `(coverage 0..1, base height, thickness, wind speed)`; they cast shadows on the ground. Need HDR. |
+| `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage 0..1, wind speed)`: a layer of real volumetric clouds between 1.5 and 4 km over a curved Earth, which shades the ground. Without HDR (or with a panoramic sky) they are the cheap clouds painted on the dome. |
+| `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | The volumetric layer at your height `(coverage 0..1, base height, thickness, wind speed)`: you can fly through it; it replaces the layer of `G3D_SKY_SET_CLOUDS`. Need HDR. |
+| `G3D_SKY_SET_CLOUD_TYPE` | `FF`→I | Shape of the volumetric clouds `(type, density)`: type 0 = flat layers (stratus), 0.5 = cumulus (default), 1 = storm towers (cumulonimbus); density 1 = normal, more = darker and more solid. |
 | `G3D_CLOUD_HOLE` | `IFFFFFFFF`→I | `(slot, x0, y0, z0, x1, y1, z1, radius, heat)`: punches a tube through the low clouds from one point to the other (a comet, a plane, a missile going through), with a ragged edge; the sun shines through it onto the ground. `heat` > 0 makes its edges glow orange from inside. Two slots (0, 1); `radius` 0 closes it. Call it again every frame to make it grow or move. |
 | `G3D_SKY_SET_TEXTURE` | `I`→I | Uses a panoramic texture as the sky. |
 | `G3D_SKY_ENABLE` | `I`→I | Enables/disables the sky. |

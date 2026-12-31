@@ -96,6 +96,18 @@ void g3d_waterfield_set_evaporation(float rate);
    lava or mud. */
 void g3d_waterfield_set_viscosity(float scale);
 
+/* Which simulation moves the water. SWE (the default): the shallow-water equations with inertia -- the water carries
+   its velocity, so it piles up against a rock and splits round it leaving a wake, overshoots bends and climbs the outer
+   bank, and forms standing waves in rapids. PIPES: the older virtual-pipes model, where water only slides down the
+   slope of its surface (cheaper, no inertia). G3D_WATER_SOLVER=pipes in the environment picks it too. */
+#define G3D_WATER_SOLVER_PIPES 0
+#define G3D_WATER_SOLVER_SWE   1
+void g3d_waterfield_set_solver(int solver);
+int  g3d_waterfield_get_solver(void);
+/* Roughness of the bed for the SWE solver (Manning's n): 0.01 smooth concrete, 0.03 a natural river (default), 0.05+
+   a rocky, weedy stream. Rougher = slower, deeper water. */
+void g3d_waterfield_set_friction(float manning);
+
 /* Tune the surface the flow is routed over (defaults: 1 pass, 0.25 tolerance).
    Terrain noise makes micro-pits that trap water and stop rivers flowing, so
    the flux step routes over a smoothed copy of the terrain. `tolerance` bounds

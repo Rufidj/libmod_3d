@@ -20,6 +20,8 @@ static void fog_apply_sky(void);
 static int g_renderer_phong_rt;   /* phong_shader with ray tracing (libmod_3d_rt.c): 1 = shadows, 2 = and reflections */
 static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shadow map */
 #include "libmod_3d_renderer.h"
+#include "libmod_3d_jobs.h"
+#include "libmod_3d_gi.h"
 #include "libmod_3d_log.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_glcaps.h"
@@ -62,8 +64,11 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_post.h"
 #include "libmod_3d_cluster.h"
 #include "libmod_3d_cloud_glsl.h"
+#include "libmod_3d_clouds.h"
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
+#include "libmod_3d_softocc.h"
+#include "libmod_3d_bench.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +107,7 @@ static G3DShaderProgram *g_lm_phong[3]; static int g_lm_fail[3];
 #define G3D_LM_UNIT 24
 static G3DShaderProgram *g_skin_phong_rt;   /* the ray traced PBR for skinned meshes (the mode of g_renderer_phong_rt) */
 static int g_skin_phong_rt_modo;
+static void view_consts_forget(void);   /* see view_consts_fresh */
 static int g_skin_state = -1;      /* -1 not tried, 0 none, 1 ready */
 /* with ray tracing its skinned variant is also needed; without it skinned meshes move on the CPU */
 int g3d_renderer_gpu_skin_ok(void) { return g_skin_state == 1 && (!g_renderer_phong_rt || g_skin_phong_rt); }
@@ -154,6 +160,14 @@ static unsigned int g_vita_gen = 1;   /* frame, for the short drawing path */
  */
 
 void g3d_probe_variants(const char *when);
+#define G3D_CLOUD_SHADOW_UNIT 23   /* PBR texture unit of the cloud shadow map */
+/* this frame's layer (g3d_renderer_cloud_shadow_pass fills it at the start of the frame) */
+static struct {
+    int on; float L[6];           /* cover base thick speed type density */
+    float area[4];                /* shadow map: centre x, z, 1/size, strength */
+    rhi_target *shadow_rt;
+} g_cl;
+
 #if !defined(VITA) && !defined(__vita__)
 /* Shadow maps of the spotlights (up to 4 torches), the same size as the sun's. With G3D_SPOT_ARRAY it is a single
    4-layer texture and one target-view per layer. */
@@ -373,6 +387,7 @@ void g3d_renderer_shutdown(void) {
         return;
 
     g3d_log(G3D_LOG_INFO, "Shutting down renderer\n");
+    g3d_gi_shutdown();
 
 #ifndef VITA
     if (g_renderer.shadow_rt) { rhi_target_destroy(g_renderer.shadow_rt); g_renderer.shadow_rt = NULL; }
@@ -381,6 +396,8 @@ void g3d_renderer_shutdown(void) {
         if (g_renderer.shadow_texture) glDeleteTextures(1, &g_renderer.shadow_texture);
     }
     if (g_renderer.refl_rt) { rhi_target_destroy(g_renderer.refl_rt); g_renderer.refl_rt = NULL; }
+    if (g_cl.shadow_rt) { rhi_target_destroy(g_cl.shadow_rt); g_cl.shadow_rt = NULL; }
+    g_cl.on = 0; g3d_clouds_shutdown();
 #ifndef __vita__
     destroy_spot_shadow_targets();
 #endif
@@ -399,6 +416,7 @@ void g3d_renderer_shutdown(void) {
     if (g_skin_phong_rt) g3d_shader_free(g_skin_phong_rt);
     g_skin_phong = g_skin_shadow = g_skin_phong_rt = NULL;
     g_skin_phong_rt_modo = 0;
+    view_consts_forget();
     g_skin_state = -1;
     g3d_taa_shutdown();
     g3d_fsr3_shutdown();
@@ -553,6 +571,7 @@ void g3d_renderer_set_shadows(int enabled) {
    shadow covers a lot of terrain); raising it to 2048/4096 sharpens them. The
    texture is already mutable storage (created with glTexImage2D), so reallocating
    it at the new size is enough; the framebuffer keeps pointing to the same id. */
+uint32_t g3d_renderer_get_shadow_resolution(void) { return g_renderer.shadow_map_width; }
 void g3d_renderer_set_shadow_resolution(uint32_t resolution) {
     if (g3d_dev_cfg("shadow_res", 0)) resolution = (uint32_t)g3d_dev_cfg("shadow_res", 0);
 #ifdef __PROSPERO__
@@ -825,12 +844,17 @@ uint32_t g3d_renderer_shadow_atlas_width(void) { return g_renderer.shadow_map_wi
 /* Does the volume of the mesh (sphere enclosing its box) touch the cascade window? lsm is orthographic.
    On every platform: without this, on PC each cascade drew ALL the entities (a 6 km chunked scenery and the traffic:
    7-8 ms of shadow pass). */
-static int shadow_caster_inside(Mat4 lsm, Mat4 world, G3DMesh *m, float extent) {
-    Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
-    Vec3 c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
-    Vec3 k = mat4_transform_point(world, hi);
-    Vec3 d = vec3_sub(k, c);
-    float r = sqrtf(vec3_dot(d, d)) / extent;
+static int shadow_caster_inside(Mat4 lsm, Mat4 world, const G3DEntity *e, G3DMesh *m, float extent) {
+    Vec3 c; float r;
+    if (e->box_stamp && e->box_stamp == g3d_entity_world_stamp) {   /* prepared this frame */
+        c = vec3_make(e->wsph[0], e->wsph[1], e->wsph[2]); r = e->wsph[3] / extent;
+    } else {
+        Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
+        c = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
+        Vec3 k = mat4_transform_point(world, hi);
+        Vec3 d = vec3_sub(k, c);
+        r = sqrtf(vec3_dot(d, d)) / extent;
+    }
 #ifdef __vita__
     if (r * extent > 25.0f) return 0;      /* huge chunks (ground, track, hills): they receive shadows but do not cast them */
 #endif
@@ -901,7 +925,7 @@ static Mat4 shadow_render_cascade(Vec3 dir, Vec3 center, float extent, float dis
 #endif
         G3DMesh *m = (G3DMesh *)e->mesh;
         Mat4 world = g3d_entity_impl_get_world_matrix(entities[i]);
-        if (!shadow_caster_inside(lsm, world, m, extent)) continue;      /* outside the shadow window: not even submitted */
+        if (!shadow_caster_inside(lsm, world, e, m, extent)) continue;      /* outside the shadow window: not even submitted */
         G3DModel *smo = skin_gpu_model(m);
         rhi_geometry *sg = smo ? g3d_mesh_skin_geometry(m, 1) : NULL;
         if (sg) {   /* skinned on the GPU: its shader, then back to the normal one */
@@ -981,6 +1005,9 @@ void g3d_renderer_shadow_pass(void) {
 #ifdef __vita__
     rhi_gl_target_bind_raw((uint32_t)(0));
     return;                                           /* a single cascade */
+#endif
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_gpu_mark("r_shadow_near");   /* GPU cost: near cascade / far one */
 #endif
     static unsigned int far_n = 0;
     if (g3d_dev_cfg("far_every", 2) <= 1 || (far_n++ & 1) == 0 || far_n < 4)              /* the far one, every 2 frames (and the first times, so it exists) */
@@ -1085,11 +1112,16 @@ void g3d_renderer_spot_shadow_pass(void) {
             }
             {   /* out of the light's range it cannot cast a shadow: not even submitted (before only on PS5; on PC each spotlight
                    drew the whole scene again, several ms per spotlight) */
-                Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
-                Vec3 mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
-                Vec3 mk = mat4_transform_point(world, hi);
-                Vec3 md = vec3_sub(mk, mc), ml = vec3_sub(mc, eye);
-                float mr = sqrtf(vec3_dot(md, md)), dist = sqrtf(vec3_dot(ml, ml));
+                Vec3 mc; float mr;
+                if (e->box_stamp && e->box_stamp == g3d_entity_world_stamp) { mc = vec3_make(e->wsph[0], e->wsph[1], e->wsph[2]); mr = e->wsph[3]; }
+                else {
+                    Vec3 lo = vec3_make(m->aabb_min[0], m->aabb_min[1], m->aabb_min[2]), hi = vec3_make(m->aabb_max[0], m->aabb_max[1], m->aabb_max[2]);
+                    mc = mat4_transform_point(world, vec3_scale(vec3_add(lo, hi), 0.5f));
+                    Vec3 mk = mat4_transform_point(world, hi), md = vec3_sub(mk, mc);
+                    mr = sqrtf(vec3_dot(md, md));
+                }
+                Vec3 ml = vec3_sub(mc, eye);
+                float dist = sqrtf(vec3_dot(ml, ml));
                 if (dist - mr > range) continue;
                 /* and outside the light's view volume either: it cannot write anything into its map (what is behind or to the
                    sides of some headlights is half the scene) */
@@ -1189,6 +1221,7 @@ uint32_t g3d_renderer_capture_depth(void) {
 #endif
 }
 uint32_t g3d_renderer_scene_depth_texture(void) { return g_renderer.scene_depth_tex; }
+void g3d_renderer_scene_depth_size(int *w, int *h) { *w = (int)g_renderer.scene_depth_w; *h = (int)g_renderer.scene_depth_h; }
 /* Depth of the opaque scene for this frame, for soft particles (smoke and flames that fade where they
    meet the ground or a wall instead of cutting it with a hard line). Reuses the water's copy when it was
    already taken this frame; otherwise takes one. Returns 0 if there is none (Vita; PS5 unless
@@ -1323,7 +1356,7 @@ static const char *hdr_resolve_frag =
     "  float np = 1.0 - 0.0576 / (pk - 0.52); c *= np / pk;\n"
     "  return mix(c, vec3(np), 1.0 - 1.0 / (0.15 * (pk - np) + 1.0)); }\n"
     "void main(){\n"
-    "  float ao = (uUseAO == 1) ? mix(1.0, texture(uAO, vUV).r, 0.75) : 1.0;\n"   /* 75% strength: darken crevices, keep open areas clean */
+    "  float ao = (uUseAO >= 1) ? texture(uAO, vUV).r : 1.0;\n"   /* occlusion and contact shadows (g3d_renderer_ssao_pass) */
     "  vec2 fc = gl_FragCoord.xy; if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
     "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb; if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);\n"   /* 1:1, no bilinear softening */
     "  if (uLens.z > 0.0) { vec2 uv = (fc + 0.5) / vec2(textureSize(uHDR, 0)); vec2 d = (uv - 0.5) * uLens.z * 0.012;\n"
@@ -1347,6 +1380,7 @@ static const char *hdr_resolve_frag =
     "    c *= 1.0 - min(uLens.x, 1.0) * 0.8 * smoothstep(0.3, 1.05, r); }\n"
     "  if (uLens.y > 0.0) { float h = fract(sin(dot(fc + fract(uLens.w * 7.31) * vec2(113.0, 71.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;\n"
     "    c = clamp(c + h * uLens.y * 0.12 * (1.0 - 0.6 * dot(c, LW)), 0.0, 1.0); }\n"
+    "  if (uUseAO == 2) c = vec3(texture(uAO, vUV).r);\n"   /* G3D_AO_DEBUG */
     "  F = vec4(c, 1.0); }\n";
 
 static void ensure_hdr_targets(uint32_t w, uint32_t h) {
@@ -1357,6 +1391,7 @@ static void ensure_hdr_targets(uint32_t w, uint32_t h) {
         rhi_target_desc td = {0};
         td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F; td.depth_sampled = 1;   /* SSAO reads the depth */
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        td.has_color2 = 1; td.color2_format = RHI_FMT_RGBA16F;   /* what the PBR leaves for the reflection pass (Vulkan; GL ignores it) */
         g_renderer.hdr_rt = rhi_target_create(&td);
         if (!g_renderer.hdr_rt) g3d_log(G3D_LOG_ERROR, "HDR framebuffer incomplete\n");
         uint32_t bw = w / 2 ? w / 2 : 1, bh = h / 2 ? h / 2 : 1;
@@ -1565,7 +1600,8 @@ void g3d_renderer_resolve_hdr(void) {
     int use_ao = (g_renderer.ssao_enabled && g_renderer.ssao_blur_tex) ? 1 : 0;
     rhi_texture_bind(use_ao ? rhi_target_color(g_renderer.ssao_rt[1]) : g_renderer.white_rhi, 2);
     g3d_shader_set_int(ts, "uAO", 2);
-    g3d_shader_set_int(ts, "uUseAO", use_ao);
+    {   static int aodbg = -1; if (aodbg < 0) { const char *e = getenv("G3D_AO_DEBUG"); aodbg = e ? atoi(e) : 0; }
+        g3d_shader_set_int(ts, "uUseAO", use_ao && aodbg ? 2 : use_ao); }   /* G3D_AO_DEBUG=1: the occlusion/contact multiplier */
     g3d_shader_set_float(ts, "uExposure", g_renderer.exposure);
     g3d_shader_set_float(ts, "uBloomAmt", g_renderer.bloom_enabled ? g_renderer.bloom_amount : 0.0f);
     g3d_shader_set_int(ts, "uTonemap", g_renderer.tonemap_mode);
@@ -1621,85 +1657,205 @@ void g3d_renderer_resolve_hdr(void) {
     rhi_set_depth_test(1);
 }
 
-/* ---- SSAO (from the depth texture; normals reconstructed via derivatives) ---- */
-#define SSAO_KERNEL 32
-static const char *ssao_frag =
-    "#version 330 core\n"
+/* ---- Ambient occlusion and contact shadows (from the depth texture, at half resolution) ----
+   GTAO (Jimenez et al. 2016, as in XeGTAO): per pixel a few slices around the view direction; in each one the two
+   horizons are searched in the depth and the visible arc, cosine weighted, is integrated exactly against the normal.
+   With ray tracing (a TLAS in the scene) the occlusion is ray traced instead (RTAO: short rays around the normal, they
+   also see what is off screen or hidden). Contact shadows: a short march towards the sun in the depth catches the
+   small shadows the shadow map misses (feet on the ground, wheels, the foot of walls); not with ray traced shadows.
+   Both go in a half resolution RG target; the full resolution upsample weighs them with the share of sun light in each
+   pixel that the PBR leaves in the HDR alpha: the occlusion darkens only what does not come straight from the sun
+   (the sun has its shadows) and the contact shadow only what does. */
+static const char ssao_frag_head[] = "#version 330 core\n";
+static const char ssao_frag_head_rt[] = "#version 330 core\n#extension GL_EXT_ray_query : require\n#define G3D_RTAO 1\nuniform accelerationStructureEXT uTLAS;\n";
+static const char ssao_frag_body[] =
     "in vec2 vUV; out vec4 F;\n"
-    "uniform sampler2D uDepth; uniform sampler2D uNoise;\n"
-    "uniform mat4 uProj; uniform mat4 uInvProj;\n"
-    "uniform vec3 uKernel[32]; uniform float uNoiseScaleX; uniform float uNoiseScaleY;\n"
-    "uniform float uRadius; uniform float uPower;\n"
-    "vec3 viewpos(vec2 uv){ float d = texture(uDepth, uv).r;\n"
-    "  vec4 ndc = vec4(uv*2.0-1.0, d*2.0-1.0, 1.0); vec4 v = uInvProj*ndc; return v.xyz/v.w; }\n"
-    "void main(){\n"
-    "  float d = texture(uDepth, vUV).r;\n"
-    "  if (d >= 1.0) { F = vec4(1.0); return; }\n"           /* background: no AO */
+    "uniform sampler2D uDepth;\n"
+    "uniform mat4 uProj; uniform mat4 uInvProj; uniform mat4 uInvView;\n"
+    "uniform vec2 uFull; uniform vec2 uFullTexel;\n"           /* the depth's (full) resolution */
+    "uniform float uRadius; uniform float uPower; uniform float uFrame; uniform float uFlipY;\n"
+    "uniform vec3 uSunV; uniform int uContact; uniform float uContactLen; uniform int uRays;\n"
+    "uniform sampler2D uSpec; uniform int uHasSpec; uniform mat4 uView;\n"
+    "float viewZ(float d) { return -uProj[3][2] / ((d * 2.0 - 1.0) + uProj[2][2]); }\n"
+    /* the depth is read texel by texel (filtered, between two surfaces it would be a depth of neither: false steps) */
+    "float depthAt(vec2 uv) { return texelFetch(uDepth, clamp(ivec2(uv * uFull), ivec2(0), ivec2(uFull) - 1), 0).r; }\n"
+    "vec3 viewpos(vec2 uv) { ivec2 p = clamp(ivec2(uv * uFull), ivec2(0), ivec2(uFull) - 1); uv = (vec2(p) + 0.5) / uFull;\n"
+    "  float d = texelFetch(uDepth, p, 0).r; vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return v.xyz / v.w; }\n"
+    "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+    "float facos(float x) { float r = (-0.156583 * abs(x) + 1.5707963) * sqrt(max(1.0 - abs(x), 0.0)); return x >= 0.0 ? r : 3.14159265 - r; }\n"
+    "void main() {\n"
+    "  float d = depthAt(vUV);\n"
+    "  if (d >= 1.0) { F = vec4(1.0, 0.0, 0.0, 1.0); return; }\n"          /* background: neither */
     "  vec3 pos = viewpos(vUV);\n"
-    "  vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));\n"
-    "  if (dot(n, pos) > 0.0) n = -n;\n"
-    "  vec3 rnd = normalize(texture(uNoise, vUV*vec2(uNoiseScaleX, uNoiseScaleY)).xyz);\n"
-    "  vec3 tangent = normalize(rnd - n*dot(rnd,n));\n"
-    "  mat3 TBN = mat3(tangent, cross(n, tangent), n);\n"
-    "  float occ = 0.0;\n"
-    "  for (int i = 0; i < 32; i++) {\n"
-    "    vec3 sp = pos + (TBN * uKernel[i]) * uRadius;\n"
-    "    vec4 off = uProj * vec4(sp, 1.0); off.xyz /= off.w; off.xyz = off.xyz*0.5+0.5;\n"
-    "    if (off.x<0.0||off.x>1.0||off.y<0.0||off.y>1.0) continue;\n"
-    "    vec4 sndc = vec4(off.xy*2.0-1.0, texture(uDepth, off.xy).r*2.0-1.0, 1.0);\n"
-    "    vec4 sv = uInvProj*sndc; float sz = sv.z/sv.w;\n"
-    "    float rc = smoothstep(0.0, 1.0, uRadius / max(abs(pos.z - sz), 1e-4));\n"
-    "    occ += (sz >= sp.z + 0.045 ? 1.0 : 0.0) * rc;\n"   /* larger bias: flat bumpy ground doesn't self-occlude */
+    /* depth precision here: how far one step of the depth buffer is at this distance. Far away (hundreds of meters)
+       it grows past the radius, and the steps of a sloped plane fall at regular screen intervals: steady vertical
+       stripes on a distant mountainside. The occlusion fades out where the depth cannot resolve its radius */
+    "  vec2 uvc = (floor(vUV * uFull) + 0.5) / uFull;\n"
+    "  vec4 v2 = uInvProj * vec4(uvc * 2.0 - 1.0, (d + 2.0 / 16777216.0) * 2.0 - 1.0, 1.0);\n"
+    "  float dstep = abs(v2.z / v2.w - pos.z);\n"
+    "  float trust = 1.0 - smoothstep(0.04 * uRadius, 0.2 * uRadius, dstep);\n"
+    "  if (trust <= 0.0) { F = vec4(1.0, 0.0, 0.0, 1.0); return; }\n"
+    /* the normal: the one the PBR left (with its normal maps; Vulkan) or, if not, from the neighbours in the depth, on
+       each axis the side with the smaller step (across an edge the other side belongs to something else); two texels
+       apart: the depth of a far, grazing floor trembles from one texel to the next */
+    "  vec3 V = normalize(-pos), N;\n"
+    "  vec4 sp = uHasSpec == 1 ? texelFetch(uSpec, clamp(ivec2(vUV * uFull), ivec2(0), ivec2(uFull) - 1), 0) : vec4(0.0);\n"
+    "  if (sp.z > 0.0) {\n"                                              /* the PBR's roughness is never 0: written */
+    "    vec3 n = vec3(sp.x, 1.0 - abs(sp.x) - abs(sp.y), sp.y);\n"
+    "    if (n.y < 0.0) n.xz = (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);\n"
+    "    N = normalize(mat3(uView) * normalize(n));\n"
+    "  } else {\n"
+    "    vec2 t2 = 2.0 * uFullTexel;\n"
+    "    vec3 pl = viewpos(vUV - vec2(t2.x, 0.0)), pr = viewpos(vUV + vec2(t2.x, 0.0));\n"
+    "    vec3 pd = viewpos(vUV - vec2(0.0, t2.y)), pu = viewpos(vUV + vec2(0.0, t2.y));\n"
+    "    vec3 ddx = abs(pr.z - pos.z) < abs(pos.z - pl.z) ? pr - pos : pos - pl;\n"
+    "    vec3 ddy = abs(pu.z - pos.z) < abs(pos.z - pd.z) ? pu - pos : pos - pd;\n"
+    "    N = normalize(cross(ddx, ddy));\n"
     "  }\n"
-    "  occ = 1.0 - occ/32.0;\n"
-    "  F = vec4(vec3(pow(clamp(occ,0.0,1.0), uPower)), 1.0); }\n";
+    "  if (dot(N, V) < 0.0) N = -N;\n"
+    "  float n1 = ign(gl_FragCoord.xy + uFrame * 5.588238), n2 = ign(gl_FragCoord.yx * 1.37 + uFrame * 3.1715 + 17.0);\n"
+    "  float vis = 1.0;\n"
+    "#ifdef G3D_RTAO\n"
+    "  {   vec3 P = (uInvView * vec4(pos, 1.0)).xyz, Nw = normalize(mat3(uInvView) * N);\n"
+    "      vec3 up = abs(Nw.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
+    "      vec3 tx = normalize(cross(up, Nw)), ty = cross(Nw, tx);\n"
+    "      float R = uRadius * 2.0, occ = 0.0;\n"
+    "      vec3 o = P + Nw * (0.02 + 0.0008 * -pos.z);\n"
+    "      float tmin = 0.08 + 0.002 * -pos.z;\n"                          /* not the layer just under it (road markings over the asphalt) */
+    "      for (int k = 0; k < uRays; k++) {\n"                            /* cosine distributed around the normal */
+    "        vec2 xi = fract(vec2(n1, n2) + vec2(0.754877669, 0.569840296) * float(k + 1));\n"
+    "        float ph = 6.2831853 * xi.x, r = sqrt(xi.y);\n"
+    "        vec3 dir = tx * (r * cos(ph)) + ty * (r * sin(ph)) + Nw * sqrt(max(1.0 - xi.y, 0.0));\n"
+    "        rayQueryEXT q;\n"
+    "        rayQueryInitializeEXT(q, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, o, tmin, dir, R);\n"
+    "        while (rayQueryProceedEXT(q)) {}\n"
+    "        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {\n"
+    "          float t = rayQueryGetIntersectionTEXT(q, true) / R; occ += 1.0 - t * t; }\n"   /* near walls darken more */
+    "      }\n"
+    "      vis = 1.0 - occ / float(uRays);\n"
+    "  }\n"
+    "#else\n"
+    "  float rpx = uRadius * abs(uProj[1][1]) * 0.5 * uFull.y / max(-pos.z, 1e-3);\n"   /* the radius in pixels */
+    "  if (rpx > 1.0) {\n"
+    "    rpx = min(rpx, 0.1 * uFull.y);\n"
+    "    float fr = 0.615 * uRadius, fmul = -1.0 / fr, fadd = (uRadius - fr) / fr + 1.0;\n"   /* far samples count less */
+    "    float sum = 0.0, hb = 0.03 + 0.003 * -pos.z;\n"   /* what barely rises over the surface does not occlude (road seams, markings) */
+    "    for (int sl = 0; sl < 3; sl++) {\n"
+    "      float phi = (float(sl) + n1) * 1.04719755;\n"
+    "      vec2 om = vec2(cos(phi), sin(phi));\n"
+    "      vec3 dir = vec3(om.x, om.y * uFlipY, 0.0);\n"                 /* the same direction in view space */
+    "      vec3 ortho = dir - dot(dir, V) * V;\n"
+    "      vec3 axis = normalize(cross(ortho, V));\n"
+    "      vec3 pn = N - axis * dot(N, axis); float pnl = length(pn);\n"
+    "      float cn = clamp(dot(pn, V) / max(pnl, 1e-4), 0.0, 1.0);\n"
+    "      float nang = (dot(ortho, pn) >= 0.0 ? 1.0 : -1.0) * facos(cn);\n"
+    "      float lo0 = cos(nang + 1.5707963), lo1 = cos(nang - 1.5707963), h0c = lo0, h1c = lo1;\n"
+    "      for (int j = 0; j < 6; j++) {\n"
+    "        float t = (float(j) + fract(n2 + float(j) * 0.618034)) / 6.0;\n"
+    "        vec2 off = om * max(t * t * rpx, float(j) + 1.0) * uFullTexel;\n"
+    "        vec3 s0 = viewpos(vUV + off) - pos, s1 = viewpos(vUV - off) - pos;\n"
+    "        float l0 = length(s0), l1 = length(s1);\n"
+    "        float w0 = clamp(l0 * fmul + fadd, 0.0, 1.0) * smoothstep(hb, 2.0 * hb, dot(s0, N));\n"
+    "        float w1 = clamp(l1 * fmul + fadd, 0.0, 1.0) * smoothstep(hb, 2.0 * hb, dot(s1, N));\n"
+    "        h0c = max(h0c, mix(lo0, dot(s0, V) / max(l0, 1e-4), w0));\n"
+    "        h1c = max(h1c, mix(lo1, dot(s1, V) / max(l1, 1e-4), w1));\n"
+    "      }\n"
+    "      float h0 = -facos(h1c), h1 = facos(h0c);\n"
+    "      h0 = nang + clamp(h0 - nang, -1.5707963, 1.5707963); h1 = nang + clamp(h1 - nang, -1.5707963, 1.5707963);\n"
+    "      float sn = sin(nang);\n"
+    "      sum += pnl * ((cn + 2.0 * h0 * sn - cos(2.0 * h0 - nang)) + (cn + 2.0 * h1 * sn - cos(2.0 * h1 - nang))) * 0.25;\n"
+    "    }\n"
+    "    vis = clamp(sum / 3.0, 0.0, 1.0);\n"
+    "  }\n"
+    "#endif\n"
+    "  vis = mix(1.0, pow(clamp(vis, 0.0, 1.0), uPower), trust);\n"
+    /* contact shadow: march towards the sun; something in the depth just in front of the ray (not much thicker than an
+       object: it is not a wall far in front) shadows the pixel */
+    "  float cs = 0.0;\n"
+    "  if (uContact == 1 && dot(N, uSunV) > 0.02 && -pos.z < 80.0) {\n"
+    "    float L = uContactLen * (1.0 + 0.02 * -pos.z);\n"                  /* a pixel is bigger far away */
+    "    vec3 o = pos + N * (0.01 + 0.002 * -pos.z);\n"
+    "    float th = 0.2 + 0.02 * -pos.z, bias = 0.01 + 0.0015 * -pos.z;\n"
+    "    for (int i = 0; i < 12; i++) {\n"
+    "      float t = (float(i) + n1) / 12.0;\n"
+    "      vec3 p = o + uSunV * (L * t);\n"
+    "      vec4 h = uProj * vec4(p, 1.0); vec2 uv = h.xy / h.w * 0.5 + 0.5;\n"
+    "      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || h.w <= 0.0) break;\n"
+    "      float dz = viewZ(depthAt(uv)) - p.z;\n"     /* > 0: the depth is in front of the ray */
+    /* and it rises over the surface: not a layer lying on it (road markings drawn over the asphalt) */
+    "      if (dz > bias && dz < th && dot(viewpos(uv) - pos, N) > 0.03 + 0.002 * -pos.z) { cs = 1.0 - t * t; break; }\n"
+    "    }\n"
+    "    cs *= 1.0 - smoothstep(50.0, 80.0, -pos.z);\n"
+    "  }\n"
+    "  F = vec4(vis, cs, 0.0, 1.0); }\n";
+/* Depth-aware (bilateral) upsample + blur: each full-resolution pixel averages the 4x4 half-resolution texels around it,
+   weighted by how close their view depth is to its own: the occlusion of the background does not bleed onto the edge of
+   what is in front. Then the sun share of the pixel (HDR alpha, see above) mixes occlusion and contact shadow. */
 static const char *ssao_blur_frag =
     "#version 330 core\n"
-    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform float uTexelX; uniform float uTexelY;\n"
-    "void main(){ float r = 0.0; vec2 tx = vec2(uTexelX, uTexelY);\n"
-    "  for (int x=-2;x<2;x++) for (int y=-2;y<2;y++) r += texture(uTex, vUV + vec2(float(x),float(y))*tx).r;\n"
-    "  F = vec4(vec3(r/16.0), 1.0); }\n";
+    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform sampler2D uDepth; uniform sampler2D uScene; uniform mat4 uInvProj;\n"
+    "uniform float uTexelX; uniform float uTexelY; uniform int uSunA; uniform float uAOStr; uniform float uSunShadow; uniform int uDebug;\n"
+    "float vz(vec2 uv){ float d = texture(uDepth, uv).r; vec4 v = uInvProj * vec4(uv*2.0-1.0, d*2.0-1.0, 1.0); return v.z / v.w; }\n"
+    "void main(){\n"
+    "  if (texture(uDepth, vUV).r >= 1.0) { F = vec4(1.0); return; }\n"
+    "  float z0 = vz(vUV), tol = 0.02 * abs(z0) + 0.05; vec2 tx = vec2(uTexelX, uTexelY);\n"
+    "  vec2 r = vec2(0.0); float ws = 0.0;\n"
+    "  for (int x = -2; x < 2; x++) for (int y = -2; y < 2; y++) {\n"
+    "    vec2 uv = vUV + (vec2(float(x), float(y)) + 0.5) * tx;\n"
+    "    float w = exp(-abs(vz(uv) - z0) / tol);\n"
+    "    r += texture(uTex, uv).rg * w; ws += w; }\n"
+    "  r = ws > 1e-4 ? r / ws : vec2(1.0, 0.0);\n"
+    "  float s = uSunA == 1 ? clamp(1.0 - texture(uScene, vUV).a, 0.0, 1.0) : 0.0;\n"
+    "  float ao = mix(1.0, r.x, uAOStr);\n"
+    "  F = vec4(vec3(mix(ao, 1.0, s) * (1.0 - uSunShadow * r.y * s)), 1.0);\n"
+    /* G3D_AO_DEBUG: 2 the occlusion alone, 3 the contact shadow alone, 4 the sun share */
+    "  if (uDebug == 2) F = vec4(vec3(r.x), 1.0); else if (uDebug == 3) F = vec4(vec3(1.0 - r.y), 1.0); else if (uDebug == 4) F = vec4(vec3(s), 1.0); }\n";
+
+static int g_contact_on = 1; static float g_contact_len = 0.6f;
+void g3d_renderer_set_contact_shadows(int on, float length) {
+    g_contact_on = on ? 1 : 0;
+    if (length > 0.0f) g_contact_len = length;
+}
 
 void g3d_renderer_ssao_pass(void) {
     if (!g_renderer.hdr_active || !g_renderer.ssao_enabled || !g_renderer.hdr_ready) return;
     if (!g_renderer.active_camera) return;
-    uint32_t sw = g_renderer.render_width, sh = g_renderer.render_height;   /* render res = sharp AO */
-    if (sw == 0 || sh == 0) return;
+    /* the occlusion at half resolution (a quarter of the pixels: ~4x cheaper, what matters at 4K on PS5) and the
+       bilateral upsample at full resolution keeps edges sharp; dev cfg ssao_full 1 = all at full resolution */
+    uint32_t fw = g_renderer.render_width, fh = g_renderer.render_height;
+    if (fw == 0 || fh == 0) return;
+    int half = !g3d_dev_cfg("ssao_full", 0);
+    uint32_t sw = half ? (fw + 1) / 2 : fw, sh = half ? (fh + 1) / 2 : fh;
 
-    static float kernel[SSAO_KERNEL * 3]; static int kernel_built = 0;
-    if (!g_renderer.ssao_shader) {
-        g_renderer.ssao_shader = g3d_shader_create(post_vert, ssao_frag);
+    /* ray traced occlusion where there is a TLAS (G3D_RTAO=0 / dev cfg rtao 0: GTAO always) */
+    static int rtao_cfg = -1, fallo_rt = 0;
+    if (rtao_cfg < 0) { const char *e = getenv("G3D_RTAO"); rtao_cfg = e ? atoi(e) : g3d_dev_cfg("rtao", 1); }
+    int rt = rtao_cfg && !fallo_rt && g_renderer_phong_rt != 0;
+    static G3DShaderProgram *sh_ao_v[2];
+    if (!g_renderer.ssao_blur_shader) {
         g_renderer.ssao_blur_shader = g3d_shader_create(post_vert, ssao_blur_frag);
         ensure_fs_quad();
-        float noise[16 * 3];
-        for (int i = 0; i < 16; i++) {
-            noise[i*3+0] = (float)rand() / RAND_MAX * 2.0f - 1.0f;
-            noise[i*3+1] = (float)rand() / RAND_MAX * 2.0f - 1.0f;
-            noise[i*3+2] = 0.0f;
-        }
-        rhi_texture_desc nd = {0};
-        nd.format = RHI_FMT_RGB16F; nd.width = nd.height = 4; nd.mip_levels = 1;
-        nd.sampler.wrap_u = nd.sampler.wrap_v = RHI_WRAP_REPEAT;     /* filtro NEAREST */
-        g_renderer.noise_rhi = rhi_texture_create(&nd);
-        rhi_texture_update(g_renderer.noise_rhi, 0, 0, 0, 0, 4, 4, noise);
-        g_renderer.ssao_noise_tex = rhi_gl_texture_id(g_renderer.noise_rhi);
     }
-    if (!g_renderer.ssao_shader) return;
-    if (!kernel_built) {
-        for (int i = 0; i < SSAO_KERNEL; i++) {
-            float x = (float)rand()/RAND_MAX*2.0f-1.0f, y = (float)rand()/RAND_MAX*2.0f-1.0f, z = (float)rand()/RAND_MAX;
-            float len = sqrtf(x*x+y*y+z*z); if (len < 1e-4f) len = 1.0f;
-            float t = (float)i / SSAO_KERNEL, scale = 0.1f + (1.0f-0.1f)*t*t;   /* cluster near origin */
-            scale *= (float)rand()/RAND_MAX;
-            kernel[i*3+0] = x/len*scale; kernel[i*3+1] = y/len*scale; kernel[i*3+2] = z/len*scale;
+    if (!sh_ao_v[rt]) {
+        size_t n = sizeof(ssao_frag_head_rt) + sizeof(ssao_frag_body);
+        char *f = (char *)malloc(n);
+        if (f) { strcpy(f, rt ? ssao_frag_head_rt : ssao_frag_head); strcat(f, ssao_frag_body);
+                 sh_ao_v[rt] = g3d_shader_create(post_vert, f); free(f); }
+        if (!sh_ao_v[rt]) {
+            if (rt) { fallo_rt = 1; rt = 0; g3d_log(G3D_LOG_WARN, "no ray traced occlusion: GTAO\n"); }
+            if (!sh_ao_v[rt]) { char *f0 = (char *)malloc(n); if (f0) { strcpy(f0, ssao_frag_head); strcat(f0, ssao_frag_body); sh_ao_v[0] = g3d_shader_create(post_vert, f0); free(f0); } }
         }
-        kernel_built = 1;
     }
+    G3DShaderProgram *sh_ao = sh_ao_v[rt];
+    g_renderer.ssao_shader = sh_ao;
+    if (!sh_ao || !g_renderer.ssao_blur_shader) return;
     if (!g_renderer.ssao_rt[0] || sw != g_renderer.ssao_w || sh != g_renderer.ssao_h) {
         rhi_target_desc td = {0};
-        td.width = sw; td.height = sh; td.color_format = RHI_FMT_R8;
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
-        for (int i = 0; i < 2; i++) { rhi_target_destroy(g_renderer.ssao_rt[i]); g_renderer.ssao_rt[i] = rhi_target_create(&td); }
+        for (int i = 0; i < 2; i++) {
+            td.width = i ? fw : sw; td.height = i ? fh : sh;          /* [0] occlusion + contact shadow, [1] the result at full resolution */
+            td.color_format = i ? RHI_FMT_R8 : RHI_FMT_RG8;
+            rhi_target_destroy(g_renderer.ssao_rt[i]); g_renderer.ssao_rt[i] = rhi_target_create(&td); }
         g_renderer.ssao_fbo = rhi_gl_target_fbo(g_renderer.ssao_rt[0]);
         g_renderer.ssao_tex = rhi_gl_texture_id(rhi_target_color(g_renderer.ssao_rt[0]));
         g_renderer.ssao_blur_fbo = rhi_gl_target_fbo(g_renderer.ssao_rt[1]);
@@ -1710,33 +1866,64 @@ void g3d_renderer_ssao_pass(void) {
     Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
     if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
     Mat4 invproj = mat4_inverse(proj);
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    /* the sun, towards it in view space; the contact shadows only with shadow maps (the rays already see contacts) */
+    Vec3 sunv = vec3_make(0.0f, 1.0f, 0.0f); int have_sun = 0;
+    {   int lc = 0; int *ids = g3d_scene_impl_get_lights(&lc);
+        for (int i = 0; i < lc && ids; i++) {
+            G3DLight *l = g3d_light_impl_get(ids[i]);
+            if (!l || !l->active || l->type != G3D_LIGHT_TYPE_DIRECTIONAL || l->intensity <= 0.0f) continue;
+            float x = -l->direction.x, y = -l->direction.y, z = -l->direction.z;
+            sunv = vec3_make(view.m[0] * x + view.m[4] * y + view.m[8] * z, view.m[1] * x + view.m[5] * y + view.m[9] * z, view.m[2] * x + view.m[6] * y + view.m[10] * z);
+            float ln = sqrtf(sunv.x * sunv.x + sunv.y * sunv.y + sunv.z * sunv.z); if (ln > 1e-6f) { sunv.x /= ln; sunv.y /= ln; sunv.z /= ln; have_sun = 1; }
+            break;
+        } }
+    int contact = g_contact_on && have_sun && g_renderer_phong_rt == 0 && g_renderer.shadow_enabled;
+    static float frame = 0.0f; frame += 1.0f; if (frame > 4096.0f) frame = 0.0f;
+    int jitter = g3d_taa_enabled() || g3d_fsr3_enabled() || g3d_dlss_enabled();   /* without a temporal pass the noise stays still */
 
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
     rhi_viewport(0, 0, sw, sh);
     rhi_target_bind(g_renderer.ssao_rt[0]);
-    G3DShaderProgram *sh_ao = (G3DShaderProgram *)g_renderer.ssao_shader;
     g3d_shader_use(sh_ao);
     rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh_ao, "uDepth", 0);
-    rhi_texture_bind(g_renderer.noise_rhi, 1); g3d_shader_set_int(sh_ao, "uNoise", 1);
     g3d_shader_set_mat4(sh_ao, "uProj", proj);
     g3d_shader_set_mat4(sh_ao, "uInvProj", invproj);
-    for (int i = 0; i < SSAO_KERNEL; i++) {
-        char nm[24]; snprintf(nm, sizeof(nm), "uKernel[%d]", i);
-        g3d_shader_set_vec3(sh_ao, nm, vec3_make(kernel[i*3], kernel[i*3+1], kernel[i*3+2]));
-    }
+    g3d_shader_set_mat4(sh_ao, "uInvView", mat4_inverse(view));
+    g3d_shader_set_mat4(sh_ao, "uView", view);
+    {   rhi_texture *spec = rhi_target_color2(g_renderer.hdr_rt);   /* the PBR's normals (Vulkan) */
+        rhi_texture_bind(spec ? spec : g_renderer.white_rhi, 1); g3d_shader_set_int(sh_ao, "uSpec", 1);
+        g3d_shader_set_int(sh_ao, "uHasSpec", spec != NULL); }
+    g3d_shader_set_vec2(sh_ao, "uFull", (float)fw, (float)fh);
+    g3d_shader_set_vec2(sh_ao, "uFullTexel", 1.0f / (float)fw, 1.0f / (float)fh);
     g3d_shader_set_float(sh_ao, "uRadius", g_renderer.ssao_radius);
     g3d_shader_set_float(sh_ao, "uPower", g_renderer.ssao_power);
-    g3d_shader_set_float(sh_ao, "uNoiseScaleX", (float)sw / 4.0f);
-    g3d_shader_set_float(sh_ao, "uNoiseScaleY", (float)sh / 4.0f);
+    g3d_shader_set_float(sh_ao, "uFrame", jitter ? frame : 0.0f);
+    g3d_shader_set_float(sh_ao, "uFlipY", g_renderer.flip_y ? -1.0f : 1.0f);
+    g3d_shader_set_vec3(sh_ao, "uSunV", sunv);
+    g3d_shader_set_int(sh_ao, "uContact", contact);
+    g3d_shader_set_float(sh_ao, "uContactLen", g_contact_len);
+    g3d_shader_set_int(sh_ao, "uRays", jitter ? 2 : 4);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
-    /* blur */
+    /* bilateral upsample + blur to full resolution, with the sun share */
     rhi_target_bind(g_renderer.ssao_rt[1]);
+    rhi_viewport(0, 0, fw, fh);
     G3DShaderProgram *sh_bl = (G3DShaderProgram *)g_renderer.ssao_blur_shader;
     g3d_shader_use(sh_bl);
     rhi_texture_bind(rhi_target_color(g_renderer.ssao_rt[0]), 0); g3d_shader_set_int(sh_bl, "uTex", 0);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh_bl, "uDepth", 1);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 2); g3d_shader_set_int(sh_bl, "uScene", 2);
+    g3d_shader_set_mat4(sh_bl, "uInvProj", invproj);
     g3d_shader_set_float(sh_bl, "uTexelX", 1.0f / (float)sw);
     g3d_shader_set_float(sh_bl, "uTexelY", 1.0f / (float)sh);
+    /* the HDR alpha is the sun share, except with the old ray traced puddles (it holds their weight then) */
+    g3d_shader_set_int(sh_bl, "uSunA", !(g_renderer_phong_rt == 2 && !g3d_renderer_ssr_active()));
+    g3d_shader_set_float(sh_bl, "uAOStr", 0.75f);   /* 75 %: darken crevices, keep open areas clean */
+    g3d_shader_set_float(sh_bl, "uSunShadow", g3d_gi_active() ? 1.0f : 0.7f);   /* as much as the shadow map takes away */
+    {   static int dbg = -1; if (dbg < 0) { const char *e = getenv("G3D_AO_DEBUG"); dbg = e ? atoi(e) : 0; }
+        g3d_shader_set_int(sh_bl, "uDebug", dbg);
+        static int dicho = -1; if (dbg && dicho != rt * 2 + contact) { dicho = rt * 2 + contact; fprintf(stderr, "G3D AO: %s, contact shadows %s\n", rt ? "ray traced" : "GTAO", contact ? "on" : "off"); } }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     glActiveTexture(GL_TEXTURE0);
@@ -1759,54 +1946,96 @@ static void set_cloud_holes(G3DShaderProgram *sh) {
     g3d_shader_set_vec4(sh, "uCloudHole1B", (Vec4){ h[12], h[13], h[14], h[15] });
 }
 
-/* ---- world-space volumetric LOW clouds (fly-through, depth-aware) ---- */
+/* ---- Volumetric clouds (Nubis-like): one layer of real clouds over a curved Earth ----
+   Density from noise volumes (libmod_3d_clouds.c) shaped by a weather map and a height profile per cloud type;
+   light towards the sun with several scattering orders, two-lobe phase (silver lining + back light), "powder"
+   darkening of the thin edges, ambient from the sky above and the ground below, and aerial perspective in the
+   distance. Drawn at reduced resolution with jittered steps; the temporal pass adds the frames up. */
+#define G3D_CLOUD_UNIT_SHAPE   5
+#define G3D_CLOUD_UNIT_DETAIL  6
+#define G3D_CLOUD_UNIT_WEATHER 7
 static const char *cloud_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uDepth;\n"
     "uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
-    "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbient; uniform float uTime; uniform float uFrame;\n"
+    "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbTop; uniform vec3 uAmbBottom; uniform vec3 uHorizon;\n"
+    "uniform float uTime; uniform float uFrame; uniform float uFadeDist;\n"
     G3D_CLOUD_GLSL
-    "float hgp(float c, float g){ float g2=g*g; return (1.0-g2)/pow(1.0+g2-2.0*g*c,1.5); }\n"
+    G3D_CLOUDVOL_GLSL
+    "float hgp(float c, float g){ float g2=g*g; return (1.0-g2)/pow(max(1.0+g2-2.0*g*c,1e-4),1.5); }\n"   /* 1 = isotropic */
+    "float phase2(float c, float k){ return mix(hgp(c,0.75*k), hgp(c,-0.25*k), 0.3); }\n"
+    "vec2 sph(vec3 ro, vec3 rd, float R){ vec3 oc=ro-uClCenter; float b=dot(oc,rd); float c=dot(oc,oc)-R*R; float h=b*b-c;\n"
+    "  if (h<0.0) return vec2(-1.0); h=sqrt(h); return vec2(-b-h,-b+h); }\n"
+    "float hfrac(vec3 p){ return (length(p-uClCenter)-(CL_R+uClA.y))/uClA.z; }\n"
     "void main(){\n"
-    "  vec2 uv = vUV;\n"
-    "  vec4 nf = uInvViewProj*vec4(uv*2.0-1.0, 1.0, 1.0); vec3 far = nf.xyz/nf.w;\n"
-    "  vec3 rd = normalize(far - uCamPos);\n"
-    "  float sd = texture(uDepth, uv).r; float maxT;\n"
-    "  if (sd < 1.0){ vec4 ns=uInvViewProj*vec4(uv*2.0-1.0, sd*2.0-1.0, 1.0); vec3 ws=ns.xyz/ns.w; maxT=length(ws-uCamPos); }\n"
-    "  else maxT = 8000.0;\n"
-    "  float yb=uCloudBase-0.3*uCloudThick, yt=uCloudBase+4.0*uCloudThick;\n"   /* towers reach ~3.65x */
-    "  float T=1.0; vec3 scat=vec3(0.0);\n"
-    "  if (abs(rd.y) > 1e-4){\n"
-    "    float ta=(yb-uCamPos.y)/rd.y, tb=(yt-uCamPos.y)/rd.y;\n"
-    "    float d0=max(min(ta,tb),0.0), d1=min(max(ta,tb),maxT);\n"
-    "    if (d1>d0){\n"
-    "      int N=36+int(28.0*(1.0-abs(rd.y))); float dtS=(d1-d0)/float(N);\n"
-    /* interleaved gradient noise, a different offset every frame: the temporal pass adds them up */
-    "      float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));\n"
-    "      float jit=fract(ign+uFrame*0.618034)*dtS;\n"
-    "      vec3 sunN=normalize(uSunDir); vec3 sunC=uSunColor*3.0;\n"
-    "      float cs=dot(rd,sunN); float phase=0.6+0.4*min(mix(hgp(cs,0.6),hgp(cs,-0.25),0.3),3.0);\n"   /* silver lining + a little back light */
-    "      for(int i=0;i<N;i++){\n"
-    "        float t=d0+(float(i)+0.5)*dtS+jit; vec3 p=uCamPos+rd*t;\n"
-    "        float dens=lowCloudDensity(p);\n"
-    "        if (dens>0.01){\n"
-    /* light towards the sun in growing steps; Beer + a softer term for the light scattered many times
-       (without it the inside of a big cloud is black and flat); powder: thin edges hold less light */
-    "          float ls=0.0; float lstep=uCloudThick*0.08; float lt=0.0;\n"
-    "          for(int j=0;j<4;j++){ float st=lstep*float(j+1); lt+=st; ls+=lowCloudDensity(p+sunN*(lt-0.5*st))*st; }\n"
-    "          float light=max(exp(-ls*0.2), 0.16*exp(-ls*0.03));\n"
-    "          light*=0.45+0.55*(1.0-exp(-dens*6.0));\n"
-    "          float hh=clamp((p.y-yb)/(1.4*uCloudThick),0.0,1.0);\n"                   /* darker bases, bright tops */
-    "          vec3 cc=uAmbient*mix(0.45,1.1,hh*hh*(3.0-2.0*hh)) + sunC*light*phase*0.65 + vec3(6.0,2.2,0.6)*cloudHoleHeat(p);\n"
-    "          float a=1.0-exp(-dens*dtS*0.08);\n"                       /* energy-conserving step */
-    "          scat += T*a*cc; T*=1.0-a;\n"
-    "          if (T<0.02) break;\n"
-    "        }\n"
+    "  vec4 nf = uInvViewProj*vec4(vUV*2.0-1.0, 1.0, 1.0); vec3 rd = normalize(nf.xyz/nf.w - uCamPos);\n"
+    "  float sd = texture(uDepth, vUV).r; float maxT = 60000.0;\n"
+    "  if (sd < 1.0){ vec4 ns=uInvViewProj*vec4(vUV*2.0-1.0, sd*2.0-1.0, 1.0); maxT=length(ns.xyz/ns.w-uCamPos); }\n"
+    "  float Rin=CL_R+uClA.y, Rout=Rin+uClA.z, hc=length(uCamPos-uClCenter);\n"
+    "  vec2 si=sph(uCamPos,rd,Rin), so=sph(uCamPos,rd,Rout); float t0, t1;\n"
+    "  if (hc<Rin){ t0=si.y; t1=so.y; }\n"
+    "  else if (hc<=Rout){ t0=0.0; t1=si.x>0.0 ? si.x : so.y; }\n"
+    "  else { if (so.x<0.0){ F=vec4(0.0,0.0,0.0,1.0); return; } t0=so.x; t1=si.x>0.0 ? si.x : so.y; }\n"
+    "  t1=min(t1, maxT);\n"
+    "  if (t1<=t0){ F=vec4(0.0,0.0,0.0,1.0); return; }\n"
+    /* more steps along long grazing paths; the first ones are short so near clouds keep their shape */
+    "  float len=t1-t0; int N=int(clamp(len/(uClA.z*0.04), 40.0, 112.0)); float dt=len/float(N);\n"
+    "  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));\n"
+    "  float t=t0+fract(ign+uFrame*0.618034)*dt;\n"
+    "  vec3 sunN=normalize(uSunDir); float cs=dot(rd,sunN);\n"
+    "  float ph0=phase2(cs,1.0), ph1=phase2(cs,0.5), ph2=phase2(cs,0.25);\n"
+    "  float T=1.0; vec3 scat=vec3(0.0); float dsum=0.0, wsum=0.0;\n"
+    "  float lstep=uClA.z*0.045;\n"
+    "  for(int i=0;i<N;i++){\n"
+    "    if (t>t1) break;\n"
+    "    vec3 p=uCamPos+rd*t; float hf=hfrac(p);\n"
+    "    float dc=clDensity(p,hf,false);\n"
+    "    if (dc>0.0){\n"
+    "      float d=clDensity(p,hf,true);\n"
+    "      if (d>0.001){\n"
+    /* optical depth towards the sun: 6 growing steps (the cone of light that reaches this point) */
+    "        float od=0.0, lt=0.0, st=lstep;\n"
+    "        for(int j=0;j<6;j++){ lt+=st; vec3 q=p+sunN*(lt-0.5*st); od+=clDensity(q,hfrac(q),false)*st; st*=1.55; }\n"
+    "        od*=CL_EXT;\n"
+    /* scattering orders (each one weaker, less absorbed and more isotropic): the inside of a big cloud is not black */
+    "        float E = exp(-od)*ph0 + 0.5*exp(-od*0.25)*ph1 + 0.25*exp(-od*0.0625)*ph2;\n"
+    "        float sig=d*CL_EXT;\n"
+    "        float powder=1.0-exp(-sig*90.0);\n"                                  /* thin edges hold less light */
+    "        E*=mix(1.0, powder, 0.55*(0.5-0.5*cs));\n"
+    "        vec3 amb=mix(uAmbBottom, uAmbTop, clamp(hf*1.4,0.0,1.0));\n"
+    "        vec3 S=(uSunColor*E + amb + vec3(6.0,2.2,0.6)*cloudHoleHeat(p))*sig;\n"
+    "        float Tr=exp(-sig*dt);\n"
+    "        scat+=T*(S-S*Tr)/max(sig,1e-6);\n"                                 /* energy-conserving step */
+    "        float a=T*(1.0-Tr); dsum+=t*a; wsum+=a;\n"
+    "        T*=Tr;\n"
+    "        if (T<0.01) break;\n"
     "      }\n"
-    "    }\n"
+    "      t+=dt;\n"
+    "    } else t+=dt*1.6;\n"                                                    /* empty air: longer strides */
     "  }\n"
+    /* aerial perspective: far away the clouds melt into the horizon */
+    "  float dist = wsum>0.0 ? dsum/wsum : t1;\n"
+    "  float f=1.0-exp(-dist*dist/(uFadeDist*uFadeDist));\n"
+    "  float keep=1.0-0.6*f;\n"
+    "  scat=mix(scat, uHorizon*(1.0-T), f*0.7)*keep; T=1.0-(1.0-T)*keep;\n"
     "  F = vec4(scat, T);\n"                 /* blend GL_ONE, GL_SRC_ALPHA -> dst*T + scat */
+    "}\n";
+
+/* Transmittance of the clouds towards the sun on a grid around the camera (seen from height 0): the scene
+   reads it in cloudShadow() instead of marching the clouds at every pixel. */
+static const char *cloud_shadow_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform vec3 uSunDir; uniform vec4 uArea;\n"
+    G3D_CLOUD_GLSL
+    G3D_CLOUDVOL_GLSL
+    "void main(){\n"
+    "  vec3 s=normalize(uSunDir); if (s.y<0.03){ F=vec4(1.0); return; }\n"
+    "  vec3 p0=vec3(uArea.x+(vUV.x-0.5)*uArea.z, 0.0, uArea.y+(vUV.y-0.5)*uArea.z);\n"
+    "  float ta=uClA.y/s.y, tb=(uClA.y+uClA.z)/s.y; const int N=14; float dt=(tb-ta)/float(N); float od=0.0;\n"
+    "  for(int i=0;i<N;i++){ vec3 p=p0+s*(ta+(float(i)+0.5)*dt); od+=clDensity(p,(p.y-uClA.y)/uClA.z,false)*dt; }\n"
+    "  F=vec4(exp(-od*CL_EXT*0.6));\n"
     "}\n";
 
 /* Temporal accumulation of the clouds: this frame's raymarch (few steps, jittered) mixed with the history moved
@@ -1822,7 +2051,7 @@ static const char *cloud_temporal_frag =
     "  vec4 cur=texture(uCur,vUV); vec4 mn=cur, mx=cur;\n"
     "  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec4 s=texture(uCur,vUV+vec2(x,y)*uTexel); mn=min(mn,s); mx=max(mx,s); }\n"
     "  vec4 nf=uInvViewProj*vec4(vUV*2.0-1.0,1.0,1.0); vec3 rd=normalize(nf.xyz/nf.w-uCamPos);\n"
-    "  float t=abs(rd.y)>1e-4 ? (uCloudMid-uCamPos.y)/rd.y : 4000.0; if (t<=0.0) t=4000.0;\n"
+    "  float t=abs(rd.y)>1e-4 ? (uCloudMid-uCamPos.y)/rd.y : 40000.0; if (t<=0.0) t=40000.0; t=min(t,60000.0);\n"
     "  float sd=texture(uDepth,vUV).r;\n"
     "  if (sd<1.0){ vec4 ns=uInvViewProj*vec4(vUV*2.0-1.0,sd*2.0-1.0,1.0); t=min(t,length(ns.xyz/ns.w-uCamPos)); }\n"
     "  vec4 pc=uPrevViewProj*vec4(uCamPos+rd*t,1.0); vec2 puv=pc.xy/pc.w*0.5+0.5;\n"
@@ -1832,7 +2061,7 @@ static const char *cloud_temporal_frag =
     "}\n";
 static rhi_target *g_cl_hist[2]; static int g_cl_cur, g_cl_hist_ok; static Mat4 g_cl_prev_vp; static float g_cl_frame;
 
-/* Upscale composite: samples the half-res (scat,T) target; the GL_ONE,GL_SRC_ALPHA
+/* Upscale composite: samples the reduced (scat,T) target; the GL_ONE,GL_SRC_ALPHA
    blend then does dst*T + scat, identical to the full-res path. */
 static const char *cloud_composite_frag =
     "#version 330 core\n"
@@ -1840,19 +2069,88 @@ static const char *cloud_composite_frag =
     "uniform sampler2D uClouds;\n"
     "void main(){ F = texture(uClouds, vUV); }\n";
 
-void g3d_renderer_cloud_pass(void) {
-    if (!g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
-    float cover, base, thick, speed;
-    if (!g3d_sky_low_clouds(&cover, &base, &thick, &speed)) return;   /* off -> skip */
 
-    static G3DShaderProgram *sh = NULL, *csh = NULL, *tsh = NULL;
+/* size of the shape noise tile: about 4 layer thicknesses (cumulus as wide as tall), at most 4 km (cells of ~1 km) */
+static float cloud_tile(void) { float t = g_cl.L[2] * 4.0f; return t < 48.0f ? 48.0f : t > 4000.0f ? 4000.0f : t; }
+static void cloud_set_layer(G3DShaderProgram *sh, Vec3 cam) {
+    float *L = g_cl.L, tile = cloud_tile();
+    float tm = (float)g3d_ticks() / 1000.0f, sp = L[3];
+    g3d_shader_set_vec4(sh, "uClA", (Vec4){ L[0], L[1], L[2], L[5] });
+    g3d_shader_set_vec4(sh, "uClB", (Vec4){ L[4], 1.0f / tile, 8.0f / tile, 1.0f / (tile * 8.0f) });
+    g3d_shader_set_vec4(sh, "uClWind", (Vec4){ fmodf(tm * sp * 9.0f, tile * 64.0f), fmodf(tm * sp * 3.0f, tile * 64.0f),
+                                                fmodf(tm * sp * 6.0f, tile * 64.0f), fmodf(tm * sp * 2.0f, tile * 64.0f) });
+    g3d_shader_set_vec3(sh, "uClCenter", vec3_make(cam.x, -6360000.0f, cam.z));
+    g3d_clouds_bind(G3D_CLOUD_UNIT_SHAPE, G3D_CLOUD_UNIT_DETAIL, G3D_CLOUD_UNIT_WEATHER);
+    g3d_shader_set_int(sh, "uCloudShape", G3D_CLOUD_UNIT_SHAPE);
+    g3d_shader_set_int(sh, "uCloudDetail", G3D_CLOUD_UNIT_DETAIL);
+    g3d_shader_set_sampler2d(sh, "uCloudWeather", G3D_CLOUD_UNIT_WEATHER);
+    set_cloud_holes(sh);
+}
+
+/* For every shader that includes G3D_CLOUD_GLSL and lights with the sun: the cloud shadow map */
+static void cloud_shadow_bind(G3DShaderProgram *sh) {
+    if (g_cl.shadow_rt) rhi_texture_bind(rhi_target_color(g_cl.shadow_rt), G3D_CLOUD_SHADOW_UNIT);
+    g3d_shader_set_sampler2d(sh, "uCloudShadowTex", G3D_CLOUD_SHADOW_UNIT);
+    g3d_shader_set_vec4(sh, "uCloudShadowArea", g_cl.shadow_rt && g_cl.on ? (Vec4){ g_cl.area[0], g_cl.area[1], g_cl.area[2], g_cl.area[3] } : (Vec4){ 0, 0, 0, 0 });
+}
+
+/* Start of the frame, before the opaque things: decides whether there are clouds and makes their shadow map. */
+void g3d_renderer_cloud_shadow_pass(void) {
+    static G3DShaderProgram *sh = NULL; static int fallo = 0;
+    g_cl.on = 0;
+    if (!g_renderer.hdr_active || !g_renderer.active_camera || fallo) { g3d_sky_set_volumetric(0); return; }
+    {   static int off = -1; if (off < 0) { const char *e = getenv("G3D_CLOUDS"); off = (e && e[0] == '0') ? 1 : 0; }
+        if (off || !g3d_sky_cloud_layer(g_cl.L) || !g3d_clouds_ready()) { g3d_sky_set_volumetric(0); return; } }
+    if (!sh) { sh = g3d_shader_create(post_vert, cloud_shadow_frag); ensure_fs_quad(); if (!sh) { fallo = 1; g3d_sky_set_volumetric(0); return; } }
+    if (!g_cl.shadow_rt) {
+        rhi_target_desc td = {0};
+        td.width = td.height = 256; td.color_format = RHI_FMT_R8;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        g_cl.shadow_rt = rhi_target_create(&td);
+        if (!g_cl.shadow_rt) { fallo = 1; g3d_sky_set_volumetric(0); return; }
+    }
+    g_cl.on = 1;
+    g3d_sky_set_volumetric(1);
+    Mat4 invview = mat4_inverse(g3d_camera_get_view(g_renderer.active_camera));
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+    float size = cloud_tile() * 3.0f, texel = size / 256.0f;   /* 3 tiles (12 km) around the camera, snapped to its texels (no swimming) */
+    g_cl.area[0] = floorf(cam.x / texel) * texel; g_cl.area[1] = floorf(cam.z / texel) * texel;
+    g_cl.area[2] = 1.0f / size; g_cl.area[3] = 0.85f;
+    float sdir[3], scol[3]; g3d_sky_get_sun(sdir, scol);
+    rhi_target_bind(g_cl.shadow_rt);
+    rhi_viewport(0, 0, 256, 256);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(sh);
+    cloud_set_layer(sh, cam);
+    g3d_shader_set_vec3(sh, "uSunDir", vec3_make(sdir[0], sdir[1], sdir[2]));
+    g3d_shader_set_vec4(sh, "uArea", (Vec4){ g_cl.area[0], g_cl.area[1], size, 0.0f });
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_set_depth_test(1);
+}
+
+void g3d_renderer_cloud_pass(void) {
+    if (!g_cl.on || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+
+    static G3DShaderProgram *sh = NULL, *csh = NULL, *tsh = NULL; static int fallo = 0;
+    if (fallo) return;
     if (!sh)  { sh = g3d_shader_create(post_vert, cloud_frag); ensure_fs_quad(); }
     if (!csh) { csh = g3d_shader_create(post_vert, cloud_composite_frag); }
     if (!tsh) { tsh = g3d_shader_create(post_vert, cloud_temporal_frag); }
-    if (!sh || !csh) return;
+    if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no volumetric clouds (shader)\n"); return; }
 
-    /* Half-res target (1/4 the pixels for the expensive raymarch). */
-    uint32_t hw = g_renderer.render_width / 2, hh = g_renderer.render_height / 2;
+    /* Reduced target: G3D_CLOUD_SCALE / clouds_scale = 1/N of the width and height. 3 by default (1/9 of the
+       pixels: 0.75 ms at 720p on an RTX 2070 SUPER, hardly softer than 2, which costs twice); 4 on the console at 4K. */
+    static int esc = 0;
+    if (!esc) { const char *e = getenv("G3D_CLOUD_SCALE"); esc = e ? atoi(e) : g3d_dev_cfg("clouds_scale",
+#ifdef __PROSPERO__
+            4
+#else
+            3
+#endif
+        ); if (esc < 1) esc = 1; if (esc > 4) esc = 4; }
+    uint32_t hw = g_renderer.render_width / (uint32_t)esc, hh = g_renderer.render_height / (uint32_t)esc;
     if (hw < 1) hw = 1; if (hh < 1) hh = 1;
     if (!g_renderer.cloud_rt || g_renderer.cloud_w != hw || g_renderer.cloud_h != hh) {
         rhi_target_destroy(g_renderer.cloud_rt);
@@ -1874,11 +2172,18 @@ void g3d_renderer_cloud_pass(void) {
     Mat4 invvp = mat4_inverse(vp);
     Mat4 invview = mat4_inverse(view);
     Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);   /* world camera pos */
-    float sdir[3], scol[3], amb[3];
+    float sdir[3], scol[3], hz[3];
     g_cl_frame += 1.0f; if (g_cl_frame > 4096.0f) g_cl_frame = 0.0f;
-    g3d_sky_get_sun(sdir, scol); g3d_sky_get_ambient(amb);
+    g3d_sky_get_sun(sdir, scol);
+    if (!g3d_sky_horizon_color(hz)) g3d_sky_get_ambient(hz);
+    float top[3], bot[3];
+    {   float a[3]; g3d_sky_get_ambient(a);
+        for (int i = 0; i < 3; i++) { top[i] = a[i] * 1.15f; bot[i] = hz[i] * 0.45f; } }
+    {   float sy = sdir[1] / sqrtf(sdir[0] * sdir[0] + sdir[1] * sdir[1] + sdir[2] * sdir[2] + 1e-12f);   /* sun behind the hills: */
+        float k = sy < -0.02f ? 0.0f : sy < 0.08f ? (sy + 0.02f) / 0.1f : 1.0f;                               /* no direct light */
+        for (int i = 0; i < 3; i++) scol[i] *= k; }
 
-    /* Pass 1: raymarch into the half-res target (overwrite, no blend). */
+    /* Pass 1: raymarch into the reduced target (overwrite, no blend). */
     rhi_target_bind(g_renderer.cloud_rt);
     rhi_viewport(0, 0, hw, hh);
     rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
@@ -1889,16 +2194,14 @@ void g3d_renderer_cloud_pass(void) {
     g3d_shader_set_vec3(sh, "uCamPos", cam);
     g3d_shader_set_vec3(sh, "uSunDir", vec3_make(sdir[0], sdir[1], sdir[2]));
     g3d_shader_set_vec3(sh, "uSunColor", vec3_make(scol[0], scol[1], scol[2]));
-    g3d_shader_set_vec3(sh, "uAmbient", vec3_make(amb[0], amb[1], amb[2]));
+    g3d_shader_set_vec3(sh, "uAmbTop", vec3_make(top[0], top[1], top[2]));
+    g3d_shader_set_vec3(sh, "uAmbBottom", vec3_make(bot[0], bot[1], bot[2]));
+    g3d_shader_set_vec3(sh, "uHorizon", vec3_make(hz[0], hz[1], hz[2]));
     g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f);
-    g3d_shader_set_float(sh, "uCloudCover", cover);
-    g3d_shader_set_float(sh, "uCloudSpeed", speed);
-    g3d_shader_set_float(sh, "uCloudBase", base);
-    g3d_shader_set_float(sh, "uCloudThick", thick);
     g3d_shader_set_float(sh, "uFrame", g_cl_frame);
-    set_cloud_holes(sh);
+    g3d_shader_set_float(sh, "uFadeDist", 30000.0f);
+    cloud_set_layer(sh, cam);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
-
     /* Pass 1b: temporal accumulation into the history (ping-pong) */
     rhi_target *acc = g_renderer.cloud_rt;
     static int taa_on = -1;
@@ -1914,7 +2217,7 @@ void g3d_renderer_cloud_pass(void) {
         g3d_shader_set_mat4(tsh, "uInvViewProj", invvp);
         g3d_shader_set_mat4(tsh, "uPrevViewProj", g_cl_hist_ok ? g_cl_prev_vp : vp);
         g3d_shader_set_vec3(tsh, "uCamPos", cam);
-        g3d_shader_set_float(tsh, "uCloudMid", base + 1.0f * thick);
+        g3d_shader_set_float(tsh, "uCloudMid", g_cl.L[1] + 0.35f * g_cl.L[2]);
         g3d_shader_set_vec2(tsh, "uTexel", 1.0f / (float)hw, 1.0f / (float)hh);
         g3d_shader_set_float(tsh, "uHistOK", g_cl_hist_ok ? 1.0f : 0.0f);
         rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
@@ -1936,58 +2239,9 @@ void g3d_renderer_cloud_pass(void) {
     rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
     rhi_set_depth_test(1);
 }
-/* ---- Ray traced reflections of the wet ground (PBR variant with reflections) ----
-   The PBR leaves in the HDR alpha how much each pixel reflects; here one ray is cast per visible pixel (not per drawn
-   fragment) and blended. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 traces it at half resolution. */
-void g3d_renderer_rt_refl_pass(void) {
-    if (g_renderer_phong_rt != 2 || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
-    static G3DShaderProgram *sh = NULL, *csh = NULL; static int fallo = 0;
-    static rhi_target *rt = NULL; static uint32_t rw = 0, rh = 0; static int escala = 0, ver = -1;
-    if (fallo) return;
-    if (!sh) {
-        char *f = g3d_shader_rt_refl_pass_frag();
-        sh = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
-        csh = g3d_shader_create(post_vert, cloud_composite_frag);
-        ensure_fs_quad();
-        if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no ray-traced reflection pass\n"); return; }
-    }
-    if (!escala) { const char *e = getenv("G3D_RT_REFL_ESCALA"); escala = e ? atoi(e) : g3d_dev_cfg("raytracing_refl_scale",
-#ifdef __PROSPERO__
-            2   /* consola: 4K, a media resolucion */
-#else
-            1
-#endif
-            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
-    if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
-    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
-    if (w < 1) w = 1; if (h < 1) h = 1;
-    if (!rt || rw != w || rh != h) {
-        rhi_target_destroy(rt);
-        rhi_target_desc td = {0};
-        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
-        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
-        rt = rhi_target_create(&td); rw = w; rh = h;
-        if (!rt) return;
-    }
-    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
-    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
-    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
-    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
-    Mat4 invview = mat4_inverse(view);
-    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
-
-    /* 1: the ray of each pixel (reflected color + weight) */
-    rhi_target_bind(rt);
-    rhi_viewport(0, 0, w, h);
-    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
-    g3d_shader_use(sh);
-    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh, "uDepth", 0);
-    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh, "uScene", 1);
-    g3d_shader_set_mat4(sh, "uInvViewProj", invvp);
-    g3d_shader_set_vec2(sh, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
-    g3d_shader_set_vec3(sh, "uCameraPosition", cam);
-    g3d_shader_set_int(sh, "uVer", ver);
-    /* sun light, ambient, IBL, fog, clouds and point lights: the same as the PBR sees (render_mesh) */
+/* sun light, ambient, IBL, fog, clouds and point lights for a screen pass that shades ray hits (rtReflect): the same
+   as the PBR sees (render_mesh) */
+static void refl_light_uniforms(G3DShaderProgram *sh) {
     g3d_shader_set_vec3(sh, "uLightDirection", vec3_make(0.0f, -1.0f, 0.0f)); g3d_shader_set_float(sh, "uLightIntensity", 0.0f);
     g3d_shader_set_vec3(sh, "uLightColor", vec3_make(1, 1, 1));
     Vec3 sun_toward = vec3_make(0.0f, 1.0f, 0.0f);
@@ -2036,7 +2290,155 @@ void g3d_renderer_rt_refl_pass(void) {
         g3d_sky_low_clouds(&cover, &base, &thick, &speed);
         g3d_shader_set_float(sh, "uTime", (float)g3d_ticks() / 1000.0f); g3d_shader_set_vec3(sh, "uSunDir", sun_toward);
         g3d_shader_set_float(sh, "uCloudCover", cover); g3d_shader_set_float(sh, "uCloudBase", base);
-        g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); set_cloud_holes(sh); }
+        g3d_shader_set_float(sh, "uCloudThick", thick); g3d_shader_set_float(sh, "uCloudSpeed", speed); set_cloud_holes(sh); cloud_shadow_bind(sh); }
+}
+/* ---- Reflections: screen space, plus rays for what the screen does not hold (G3D_SET_SSR) ----
+   Every opaque PBR pixel leaves normal, roughness and specular weight in the second HDR target. Here, per pixel, the
+   reflected ray is marched over the depth buffer (SSR); what it misses (off screen, hidden) is asked to the ray traced
+   scene if there is ray tracing, otherwise it stays as the environment the PBR already put. Output: what to ADD to the
+   HDR, blended on top. It replaces the old ways: per fragment rays on glossy surfaces (paid again for every overdrawn
+   fragment) and the puddle-only pass. Off: G3D_SSR=0 / G3D_SET_SSR(0). Vulkan only (GL has no second target). */
+static int g_ssr_want = -1;          /* -1 = not decided yet (env G3D_SSR, dev cfg "ssr", on by default) */
+static float g_ssr_dist = 60.0f, g_ssr_rough = 0.6f;
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough) {
+    g_ssr_want = on ? 1 : 0;
+    if (max_dist > 0.0f) g_ssr_dist = max_dist;
+    if (max_rough > 0.0f) g_ssr_rough = max_rough > 1.0f ? 1.0f : max_rough;
+}
+static int ssr_active(void) {
+    if (g_ssr_want < 0) { const char *e = getenv("G3D_SSR"); g_ssr_want = e ? atoi(e) != 0 : g3d_dev_cfg("ssr", 1) != 0; }
+    return g_ssr_want && g_renderer.hdr_active && g_renderer.hdr_rt && rhi_target_color2(g_renderer.hdr_rt) != NULL;
+}
+int g3d_renderer_ssr_active(void) { return ssr_active(); }
+void g3d_renderer_ssr_pass(void) {
+    if (!ssr_active() || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    int rt = (g_renderer_phong_rt == 2);   /* ray traced variant with reflections: rays for the misses */
+    static G3DShaderProgram *sh[2], *csh; static int fallo[2];
+    static rhi_target *out; static uint32_t ow, oh; static int escala = 0; static float frame = 0.0f;
+    if (fallo[rt]) { if (!rt || fallo[0]) return; rt = 0; }
+    if (!sh[rt]) {
+        char *f = g3d_shader_ssr_frag(rt);
+        sh[rt] = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
+        if (!csh) csh = g3d_shader_create(post_vert, cloud_composite_frag);
+        ensure_fs_quad();
+        if (!sh[rt] || !csh) { fallo[rt] = 1; g3d_log(G3D_LOG_WARN, "no reflection pass (%s)\n", rt ? "rays" : "screen space"); return; }
+    }
+    if (!g3d_ibl_bind(15, 16, 17)) return;   /* what it subtracts is the IBL environment */
+    if (!escala) { const char *e = getenv("G3D_SSR_SCALE"); escala = e ? atoi(e) : g3d_dev_cfg("ssr_scale",
+#ifdef __PROSPERO__
+            2   /* console: 4K, at half resolution */
+#else
+            1
+#endif
+            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
+    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
+    if (w < 1) w = 1; if (h < 1) h = 1;
+    if (!out || ow != w || oh != h) {
+        rhi_target_destroy(out);
+        rhi_target_desc td = {0};
+        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        out = rhi_target_create(&td); ow = w; oh = h;
+        if (!out) return;
+    }
+    G3DShaderProgram *p = sh[rt];
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invview = mat4_inverse(view);
+    frame += 1.0f; if (frame > 4096.0f) frame = 0.0f;
+
+    rhi_target_bind(out);
+    rhi_viewport(0, 0, w, h);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(p);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(p, "uDepth", 0);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(p, "uScene", 1);
+    rhi_texture_bind(rhi_target_color2(g_renderer.hdr_rt), 2); g3d_shader_set_int(p, "uSpec", 2);
+    g3d_shader_set_mat4(p, "uProj", proj);
+    g3d_shader_set_mat4(p, "uInvProj", mat4_inverse(proj));
+    g3d_shader_set_mat4(p, "uView", view);
+    g3d_shader_set_mat4(p, "uInvView", invview);
+    g3d_shader_set_mat4(p, "uInvViewProj", mat4_inverse(mat4_multiply(proj, view)));
+    g3d_shader_set_vec2(p, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
+    g3d_shader_set_vec2(p, "uSize", (float)g_renderer.render_width, (float)g_renderer.render_height);
+    g3d_shader_set_vec3(p, "uCameraPosition", vec3_make(invview.m[12], invview.m[13], invview.m[14]));
+    g3d_shader_set_float(p, "uFrame", frame);
+    g3d_shader_set_float(p, "uJitter", g3d_taa_enabled() ? 1.0f : 0.0f);   /* without TAA a jittered ray is only noise */
+    g3d_shader_set_float(p, "uMaxDist", g_ssr_dist);
+    g3d_shader_set_float(p, "uMaxRough", g_ssr_rough);
+    g3d_shader_set_float(p, "uPrefilterMips", g3d_ibl_prefilter_mips());
+    static int dbg = -1; if (dbg < 0) { const char *e = getenv("G3D_SSR_DEBUG"); dbg = e ? atoi(e) : 0; }
+    g3d_shader_set_int(p, "uDebug", dbg);
+    refl_light_uniforms(p);   /* (also IBL and fog; the ray hits are shaded with them) */
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+
+    /* added on top of the scene */
+    rhi_target_bind(g_renderer.hdr_rt);
+    rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
+    rhi_set_blend(dbg ? RHI_BLEND_NONE : RHI_BLEND_ONE_ONE);
+    g3d_shader_use(csh);
+    rhi_texture_bind(rhi_target_color(out), 0); g3d_shader_set_int(csh, "uClouds", 0);
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_set_blend(RHI_BLEND_NONE);
+    glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
+    rhi_set_depth_test(1);
+}
+/* ---- Ray traced reflections of the wet ground (PBR variant with reflections) ----
+   The PBR leaves in the HDR alpha how much each pixel reflects; here one ray is cast per visible pixel (not per drawn
+   fragment) and blended. G3D_RT_REFL_ESCALA / raytracing_refl_scale = 2 traces it at half resolution. */
+void g3d_renderer_rt_refl_pass(void) {
+    if (g_renderer_phong_rt != 2 || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    if (ssr_active()) return;   /* the reflection pass already does puddles (g3d_renderer_ssr_pass) */
+    static G3DShaderProgram *sh = NULL, *csh = NULL; static int fallo = 0;
+    static rhi_target *rt = NULL; static uint32_t rw = 0, rh = 0; static int escala = 0, ver = -1;
+    if (fallo) return;
+    if (!sh) {
+        char *f = g3d_shader_rt_refl_pass_frag();
+        sh = f ? g3d_shader_create(post_vert, f) : NULL; free(f);
+        csh = g3d_shader_create(post_vert, cloud_composite_frag);
+        ensure_fs_quad();
+        if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no ray-traced reflection pass\n"); return; }
+    }
+    if (!escala) { const char *e = getenv("G3D_RT_REFL_ESCALA"); escala = e ? atoi(e) : g3d_dev_cfg("raytracing_refl_scale",
+#ifdef __PROSPERO__
+            2   /* consola: 4K, a media resolucion */
+#else
+            1
+#endif
+            ); if (escala < 1) escala = 1; if (escala > 4) escala = 4; }
+    if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
+    uint32_t w = g_renderer.render_width / (uint32_t)escala, h = g_renderer.render_height / (uint32_t)escala;
+    if (w < 1) w = 1; if (h < 1) h = 1;
+    if (!rt || rw != w || rh != h) {
+        rhi_target_destroy(rt);
+        rhi_target_desc td = {0};
+        td.width = w; td.height = h; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        rt = rhi_target_create(&td); rw = w; rh = h;
+        if (!rt) return;
+    }
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 invview = mat4_inverse(view);
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+
+    /* 1: the ray of each pixel (reflected color + weight) */
+    rhi_target_bind(rt);
+    rhi_viewport(0, 0, w, h);
+    rhi_set_depth_test(0); rhi_set_cull(RHI_CULL_NONE); rhi_set_blend(RHI_BLEND_NONE);
+    g3d_shader_use(sh);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh, "uDepth", 0);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh, "uScene", 1);
+    g3d_shader_set_mat4(sh, "uInvViewProj", invvp);
+    g3d_shader_set_vec2(sh, "uTexel", 1.0f / (float)g_renderer.render_width, 1.0f / (float)g_renderer.render_height);
+    g3d_shader_set_vec3(sh, "uCameraPosition", cam);
+    g3d_shader_set_int(sh, "uVer", ver);
+    refl_light_uniforms(sh);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     /* 2: the blend over the scene is left pending: the clouds pass does it in its pass over the HDR (or
@@ -2324,8 +2726,14 @@ void g3d_renderer_set_volumetric_fog(int on, float density, float height, float 
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}
+void g3d_renderer_set_contact_shadows(int on, float length) { (void)on; (void)length; }
 void g3d_renderer_cloud_pass(void) {}
+void g3d_renderer_cloud_shadow_pass(void) {}
+static void cloud_shadow_bind(G3DShaderProgram *sh) { (void)sh; }
 void g3d_renderer_rt_refl_pass(void) {}
+void g3d_renderer_ssr_pass(void) {}
+void g3d_renderer_set_ssr(int on, float max_dist, float max_rough) { (void)on; (void)max_dist; (void)max_rough; }
+int g3d_renderer_ssr_active(void) { return 0; }
 static void rt_refl_composite_pending(void) {}
 #endif
 
@@ -2417,8 +2825,51 @@ void g3d_renderer_reflection_pass_plane(float px, float py, float pz,
 static float g_detail_cull_px = 0.0f;
 void g3d_renderer_set_detail_cull(float px) { g_detail_cull_px = px > 0.0f ? px : 0.0f; }
 
+/* ---- camera culling on the job threads (see g3d_renderer_render): frustum and size on screen of every prepared box,
+   for the camera of the frame. draw_scene_entities reads the answer while that camera and its planes are the same. ---- */
+static struct { G3DCamera *cam; float planes[6][4]; Vec3 pos; float fov, detail; int *ids; } g_pc;
+static int detail_culled(G3DCamera *camera, Vec3 wmin, Vec3 wmax) {
+    if (!(g_detail_cull_px > 0.0f && camera->fov > 1.0f)) return 0;
+    float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
+    float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
+    float cx = 0.5f * (wmin.x + wmax.x) - camera->position.x, cy = 0.5f * (wmin.y + wmax.y) - camera->position.y,
+          cz = 0.5f * (wmin.z + wmax.z) - camera->position.z;
+    float d = sqrtf(cx*cx + cy*cy + cz*cz) - r;
+    return d > 1.0f && r * 540.0f < g_detail_cull_px * d * tanf(camera->fov * 0.5f * 0.01745329f);
+}
+static void prep_cull(void *ud, int b, int e) {
+    (void)ud;
+    for (int i = b; i < e; i++) {
+        G3DEntity *en = g3d_entity_impl_get(g_pc.ids[i]);
+        if (!en || !en->mesh || en->box_stamp != g3d_entity_world_stamp) continue;
+        Vec3 lo = vec3_make(en->wbox[0], en->wbox[1], en->wbox[2]), hi = vec3_make(en->wbox[3], en->wbox[4], en->wbox[5]);
+        en->cull_out = !g3d_camera_frustum_contains_aabb(g_pc.cam, lo, hi) || detail_culled(g_pc.cam, lo, hi);
+        en->cull_stamp = g3d_entity_world_stamp;
+    }
+}
+static void renderer_prepare_cull(void) {
+    G3DCamera *cam = g_renderer.active_camera;
+    g_pc.cam = NULL;
+    if (!cam || !g_renderer.frustum_culling_enabled) return;
+    g3d_camera_update_frustum(cam);   /* here: the threads only read the planes */
+    int n = 0;
+    g_pc.ids = g3d_scene_impl_get_entities(&n);
+    if (!g_pc.ids || n <= 0) return;
+    g_pc.cam = cam; memcpy(g_pc.planes, cam->frustum_planes, sizeof g_pc.planes);
+    g_pc.pos = cam->position; g_pc.fov = cam->fov; g_pc.detail = g_detail_cull_px;
+    g3d_jobs_parallel_for(n, 256, prep_cull, NULL);
+}
+static int prepared_cull_valid(G3DCamera *camera) {
+    return camera && camera == g_pc.cam && camera->frustum_valid && !memcmp(camera->frustum_planes, g_pc.planes, sizeof g_pc.planes)
+        && camera->position.x == g_pc.pos.x && camera->position.y == g_pc.pos.y && camera->position.z == g_pc.pos.z
+        && camera->fov == g_pc.fov && g_detail_cull_px == g_pc.detail;
+}
+
+/* 1 while the opaque entities of the main camera are drawn with this frame's software occlusion (libmod_3d_softocc.c) */
+static int g_soft_now;
 static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_count,
                                 int want_transparent) {
+    int pc_ok = g3d_entity_world_stamp && prepared_cull_valid(camera);
     for (int i = 0; i < entity_count; i++) {
         int entity_id = entities[i];
         G3DEntity *entity = g3d_entity_impl_get(entity_id);
@@ -2487,7 +2938,10 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
 
         /* Frustum culling: transform the mesh AABB's 8 corners to world space,
            build a world AABB and test it against the camera frustum. */
-        if (g_renderer.frustum_culling_enabled) {
+        if (g_renderer.frustum_culling_enabled && pc_ok && entity->cull_stamp == g3d_entity_world_stamp
+            && entity->box_stamp == g3d_entity_world_stamp) {   /* already answered on the job threads */
+            if (entity->cull_out) { g_renderer.entities_culled++; continue; }
+        } else if (g_renderer.frustum_culling_enabled) {
             G3DMesh *cm = (G3DMesh *)entity->mesh;
             Vec3 wmin, wmax;
             int first = 1, esquinas = 8;
@@ -2501,6 +2955,11 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
                 }
             }
 #endif
+            if (esquinas && entity->box_stamp && entity->box_stamp == g3d_entity_world_stamp) {   /* prepared this frame */
+                wmin = vec3_make(entity->wbox[0], entity->wbox[1], entity->wbox[2]);
+                wmax = vec3_make(entity->wbox[3], entity->wbox[4], entity->wbox[5]);
+                esquinas = 0;
+            }
             for (int c = 0; c < esquinas; c++) {
                 Vec3 corner = vec3_make(
                     (c & 1) ? cm->aabb_max[0] : cm->aabb_min[0],
@@ -2520,16 +2979,9 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
             }
             /* Culling by size on screen (g3d_set_detail_cull): what covers less than N pixels from afar (measured on a
                1080-line screen) is not submitted. Removes thousands of draws of distant details on modest GPUs. */
-            if (g_detail_cull_px > 0.0f && camera->fov > 1.0f) {
-                float ex = wmax.x - wmin.x, ey = wmax.y - wmin.y, ez = wmax.z - wmin.z;
-                float r = 0.5f * sqrtf(ex*ex + ey*ey + ez*ez);
-                float cx = 0.5f * (wmin.x + wmax.x) - camera->position.x, cy = 0.5f * (wmin.y + wmax.y) - camera->position.y,
-                      cz = 0.5f * (wmin.z + wmax.z) - camera->position.z;
-                float d = sqrtf(cx*cx + cy*cy + cz*cz) - r;
-                if (d > 1.0f && r * 540.0f < g_detail_cull_px * d * tanf(camera->fov * 0.5f * 0.01745329f)) {
-                    g_renderer.entities_culled++;
-                    continue;
-                }
+            if (detail_culled(camera, wmin, wmax)) {
+                g_renderer.entities_culled++;
+                continue;
             }
 #ifdef __vita__
             /* Draw distance: if the closest point of the box is already beyond the end of the fog, the mesh would come out
@@ -2557,7 +3009,7 @@ static void draw_scene_entities(G3DCamera *camera, int *entities, int entity_cou
         /* Hidden behind other geometry last frame (see libmod_3d_occlusion.c). Not for screens: they sit just in front of
            the model's own panel, which would show through for the frames the answer lags behind. */
         G3DMaterial *occ_m = entity->material_id >= 0 ? g3d_material_impl_get(entity->material_id) : NULL;
-        if (!(occ_m && occ_m->screen) && !g3d_occlusion_visible(entity)) {
+        if (!(occ_m && occ_m->screen) && (g_soft_now ? !entity->occ_visible : !g3d_occlusion_visible(entity))) {
             g_renderer.entities_culled++;
             continue;
         }
@@ -2661,9 +3113,17 @@ void g3d_renderer_forward_pass(void) {
     if (!entities || entity_count == 0)
         return;
 
+    /* Where there are no occlusion queries (Vulkan), the entities hidden behind the big occluders of this very frame
+       (terrain, buildings, rocks) are found on the CPU. G3D_SOFTOCC=1 forces it (GL too), 0 turns it off. */
+    {   static int so_env = -2;
+        if (so_env == -2) { const char *e = getenv("G3D_SOFTOCC"); so_env = e ? atoi(e) : -1; }
+        int want = so_env >= 0 ? so_env : (rhi_backend_current() == RHI_BACKEND_VULKAN);
+        g_soft_now = want && g3d_occlusion_enabled() && g3d_softocc_frame(camera, entities, entity_count);
+    }
     /* Opaque only. Transparent entities are drawn later (after the sky) so the
        sky doesn't repaint them where there's no opaque geometry behind. */
     draw_scene_entities(camera, entities, entity_count, 0);
+    g_soft_now = 0;
     g_draw_opacity = 1.0f; g_draw_snow = 1.0f;
     g_draw_tint[0] = g_draw_tint[1] = g_draw_tint[2] = 1.0f;
 }
@@ -2782,6 +3242,11 @@ void g3d_prof_mark_pub(const char *name) { (void)name; }
 #define G3D_STG(n) do { if (g_stg_frame < 3) { GLenum e_ = glGetError(); printf("G3D: STAGE f%d %s glerr=0x%x\n", g_stg_frame, n, (unsigned)e_); } } while (0)
 #else
 #define G3D_STG_MAX 40
+#ifdef G3D_HAVE_VULKAN
+#define G3D_STG_GPU(n) do { if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_gpu_mark(n); } while (0)
+#else
+#define G3D_STG_GPU(n) do { } while (0)
+#endif
 static const char *g_stg_name[G3D_STG_MAX]; static double g_stg_acc[G3D_STG_MAX]; static int g_stg_n = 0;
 static double g_stg_fr[G3D_STG_MAX];   /* this frame's (G3D_HITCH) */
 static double g_stg_last = 0, g_stg_t0 = 0;
@@ -2793,7 +3258,7 @@ static int g_stg_fin = -1;
     if (g_stg_frame < 4 && g3d_dev_cfg("glerr", 0)) { GLenum e_ = glGetError(); printf("G3D: STAGE f%d %s glerr=0x%x\n", g_stg_frame, n, (unsigned)e_); } \
     double t_ = g_stg_now(); \
     if (idx_ < 0 && g_stg_n < G3D_STG_MAX) { idx_ = g_stg_n++; g_stg_name[idx_] = n; } \
-    if (idx_ >= 0) { g_stg_acc[idx_] += t_ - g_stg_last; g_stg_fr[idx_] += t_ - g_stg_last; } g_stg_last = t_; } while (0)
+    if (idx_ >= 0) { g_stg_acc[idx_] += t_ - g_stg_last; g_stg_fr[idx_] += t_ - g_stg_last; } g_stg_last = t_; G3D_STG_GPU(n); } while (0)
 void g3d_prof_mark_pub(const char *name) {
     int idx = -1;
     for (int i = 0; i < g_stg_n; i++) if (g_stg_name[i] == name) { idx = i; break; }
@@ -2804,14 +3269,34 @@ void g3d_prof_mark_pub(const char *name) {
 }
 /* G3D_HITCH=<ms>: each frame over that time is reported on stderr with what each part cost (the hitches the
    G3D: PERF averages hide). */
+static double g_hitch_gpu[4]; static int g_hitch_ngpu;   /* (G3D_HITCH, Vulkan) GPU time of the last frames read back (they arrive 2-3 frames late) */
+#ifdef G3D_HAVE_VULKAN
+static void hitch_gpu_cb(int n, const char *const *labels, const double *ms, double total) {
+    (void)n; (void)labels; (void)ms;
+    memmove(g_hitch_gpu, g_hitch_gpu + 1, sizeof(double) * 3); g_hitch_gpu[3] = total; g_hitch_ngpu++;
+}
+#endif
 static void g_stg_hitch(void) {
+    int cr_n = 0; double cr_ms = 0.0;           /* programs and pipelines created in the frame (Vulkan) */
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_creation_stats(&cr_n, &cr_ms);
+#endif
+    g3d_bench_frame(g_stg_n, g_stg_name, g_stg_fr, "OUTSIDE_3d(script+2d+present)", g3d_renderer_get_draw_calls(),
+                    g3d_renderer_get_triangle_count(), (int)g_renderer.render_width, (int)g_renderer.render_height, cr_n, cr_ms);
     static double umbral = -1.0;
-    if (umbral < 0.0) { const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0; }
+    if (umbral < 0.0) {
+        const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0;
+#ifdef G3D_HAVE_VULKAN
+        if (umbral > 0.0 && !g3d_bench_active() && rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_set_pass_callback(hitch_gpu_cb);
+#endif
+    }
     if (umbral > 0.0) {
         double tot = 0.0; for (int i = 0; i < g_stg_n; i++) tot += g_stg_fr[i];
         if (tot > umbral) {
             fprintf(stderr, "G3D-HITCH f%d %.1f ms:", g_stg_frame, tot);
             for (int i = 0; i < g_stg_n; i++) if (g_stg_fr[i] >= 1.0) fprintf(stderr, " %s=%.1f", g_stg_name[i], g_stg_fr[i]);
+            if (cr_n) fprintf(stderr, " | created %d programs/pipelines in %.1f ms", cr_n, cr_ms);
+            if (g_hitch_ngpu >= 4) fprintf(stderr, " | gpu of the last frames read: %.1f %.1f %.1f %.1f", g_hitch_gpu[0], g_hitch_gpu[1], g_hitch_gpu[2], g_hitch_gpu[3]);
             fprintf(stderr, "\n");
         }
     }
@@ -2910,7 +3395,10 @@ static void g3d_debug_lines_render(G3DCamera *camera, int flip_y) {
 
 void g3d_renderer_render(void) {
     if (g_fog_sky > 0.0f) fog_apply_sky();   /* the sky may have changed after G3D_SET_FOG */
-    /* The live water steps on another thread while the shadows and the scene are drawn; it is waited for before drawing it. */
+    /* The live water steps on another thread: the step is launched right after the water is drawn (below) and runs
+       through the rest of the frame, the game's logic and the next frame's shadows and scene; it is waited for before
+       the water is drawn again. Launched here, at the start of the frame, it had less time than it takes on a big map,
+       and the frame waited for it (~12 % of the main thread). Here only its time step is measured. */
     g_wsim_dt = 0.0f;
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
         static unsigned int wsim_last = 0;
@@ -2919,7 +3407,6 @@ void g3d_renderer_render(void) {
         wsim_last = now;
         if (dt > 0.1f) dt = 0.1f;
         g_wsim_dt = dt;
-        if (dt > 0.0f) g3d_waterfield_step_async(dt);
     }
     if (g3d_water_wake_active()) {           /* the wake of what moves through the water (with the effects clock) */
         static unsigned int wk_last = 0;
@@ -2942,7 +3429,12 @@ void g3d_renderer_render(void) {
     g3d_smaa_set_enabled(0); g3d_ibl_set_enabled(0); g3d_occlusion_set_enabled(0);
     g_vita_gen++;
     {   extern void g3d_vita_sectores_fotograma(unsigned int f); g3d_vita_sectores_fotograma(g_vita_gen); }
-    g3d_entity_world_stamp = g_vita_gen;      /* while drawing nobody moves anything: each world matrix is computed once */
+#endif
+    {   static unsigned int gen = 0; if (++gen == 0) gen = 1;   /* while drawing nobody moves anything: each world matrix is computed once */
+        g3d_entity_world_stamp = gen; }
+#ifndef __vita__
+    g3d_entity_impl_prepare_frame();   /* world matrices, boxes and spheres of every entity, on the job threads */
+    renderer_prepare_cull();           /* and what the camera does not see */
 #endif
 #ifdef __vita__
     /* PS Vita: the shadow BEFORE touching the screen. If the screen is cleared, then the shadow map is drawn and then the
@@ -2993,6 +3485,8 @@ void g3d_renderer_render(void) {
         g3d_wld_set_listener(lp, lr);
     }
     G3D_STG("r_frame_lights");
+    g3d_renderer_cloud_shadow_pass();   /* are there clouds this frame + their shadow on the scene (before anything reads it) */
+    G3D_STG("r_cloud_shadow");
 #ifndef __vita__
     if (g_renderer.active_camera) {   /* clustered lights: the grid of the main camera (the rasterization view and projection) */
         g3d_camera_update(g_renderer.active_camera);   /* the view is recomputed here if the camera moved (otherwise, the previous frame's) */
@@ -3022,6 +3516,17 @@ void g3d_renderer_render(void) {
         }
 #endif
         if (g_renderer_phong_rt) g3d_rt_frame();
+        if (g_renderer_phong_rt) {   /* global illumination by probes, with this frame's TLAS (libmod_3d_gi.c) */
+            int nl = 0; int *li = g3d_scene_impl_get_lights(&nl);
+            Vec3 sd = vec3_make(0.0f, -1.0f, 0.0f), sc = vec3_make(0.0f, 0.0f, 0.0f);
+            for (int i = 0; li && i < nl; i++) {
+                G3DLight *l = g3d_light_impl_get(li[i]);
+                if (l && l->type == G3D_LIGHT_TYPE_DIRECTIONAL) { sd = l->direction; sc = vec3_scale(vec3_make(l->color[0], l->color[1], l->color[2]), l->intensity); break; }
+            }
+            g3d_gi_frame(g_renderer.active_camera, sd, sc,
+                         vec3_scale(vec3_make(g_renderer.ambient_color[0], g_renderer.ambient_color[1], g_renderer.ambient_color[2]), g_renderer.ambient_intensity));
+        }
+        view_consts_forget();   /* (the programs may have changed just now) */
         G3D_STG("r_rt_tlas");
     }
     if (g3d_water_reflection_enabled()) {
@@ -3034,6 +3539,7 @@ void g3d_renderer_render(void) {
     /* Visible/near mirrors render the scene mirrored into their textures */
     g3d_mirror_render_reflections(g_renderer.active_camera);
     G3D_STG("g3d_mirror_render_reflections");
+    g3d_instances_prepare();      /* impostors still to bake: their own target, before the scene pass */
     g3d_renderer_forward_pass();
     G3D_STG("r_forward_pass");
     /* Instanced vegetation/props (opaque, one draw call per group) */
@@ -3067,6 +3573,8 @@ void g3d_renderer_render(void) {
     /* World-space volumetric low clouds (fly-through), composited over opaque + sky */
     /* ray traced reflections of the wet ground: the ray goes after SSAO (the depth reads one after the other, without
        turning it back into a target in between) and the blend with the clouds', in the same pass over the HDR */
+    g3d_renderer_ssr_pass();   /* reflections: screen space + rays */
+    G3D_STG("r_ssr_pass");
     g3d_renderer_rt_refl_pass();
     G3D_STG("r_rt_refl_pass");
     g3d_renderer_cloud_pass();
@@ -3122,7 +3630,7 @@ void g3d_renderer_render(void) {
        On voxel terrain the 3D voxel water owns everything -> don't draw the 2.5D. */
     if (g3d_watersim_active() && !g3d_voxterrain_active()) {
         float dt = g_wsim_dt;
-        g3d_waterfield_join();            /* the step was launched at the start of the frame, on another thread */
+        g3d_waterfield_join();            /* the step launched after the water of the previous frame, on another thread */
     G3D_STG("watersim_step");
         /* Droplets at the foot of the falls and off anything solid standing in
            moving water. Before the particle pass below, so they are drawn the
@@ -3130,6 +3638,7 @@ void g3d_renderer_render(void) {
         g3d_water_splash_tick(dt);
         if (field_in_view) g3d_watersim_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("watersim_render");
+        if (dt > 0.0f) g3d_waterfield_step_async(dt);   /* the next step, while everything else goes on */
     }
     /* 3D voxel water (fills caves, waterfalls): advance + draw */
     if (g3d_voxwater_active()) {
@@ -3149,20 +3658,21 @@ void g3d_renderer_render(void) {
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
-    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* the game's smoke, flames and sparks */
-    g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
-    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
-    g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("fire");
+    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* the game's smoke, flames and sparks */
+    G3D_STG("fx");
+    g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
+    G3D_STG("heat");
+    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
+    G3D_STG("weather");
+    g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");
     g3d_renderer_resolve_hdr();       /* HDR + bloom -> host FBO (no-op if HDR off) */
     g3d_taa_jitter_off();
     G3D_STG("resolve_hdr");
     g3d_renderer_end_frame();
-#ifdef __vita__
     g3d_entity_world_stamp = 0;
-#endif
     G3D_STG("r_end_frame");
     g_stg_frame++;
 #ifndef G3D_STAGE_TRACE
@@ -3280,6 +3790,62 @@ static void vita_dibuja_malla(G3DShaderProgram *s, G3DMesh *m, G3DMaterial *mat,
 }
 #endif
 
+/* ---- the uniforms that are the same for every draw of a view (camera, sun, sky, fog, shadows) are sent only when they
+   changed for that program: a mesh sent ~110 uniforms by name, most of them these, and looking the names up was a quarter
+   of the frame's CPU. The program keeps them (in GL and in Vulkan). What they depend on is hashed; the epoch changes
+   when a PBR program is made or freed (a new one may get the address of an old one) or someone else writes them. ---- */
+#define G3D_VSIG_MAX (16 * 3 + 3 + 4 + 3 + 4 + 10 + 5 + 16 + 36 + 33 + 1 + G3D_MAX_SC * 18 + 5 + 6 + 4 + 5 + 8)
+static uint32_t g_vsig_epoch = 1;
+/* the values themselves, compared with memcmp: a hash of ~300 floats one after the other was ~900 cycles per draw */
+static struct { const void *prog; int n; float v[G3D_VSIG_MAX]; } g_vsig[16];
+static int g_vsig_next;
+static void view_consts_forget(void) { g_vsig_epoch++; }
+static int view_consts_fresh(const void *prog, const float *v, int n) {
+    if (n > G3D_VSIG_MAX) n = G3D_VSIG_MAX;
+    for (int i = 0; i < 16; i++)
+        if (g_vsig[i].prog == prog) {
+            if (g_vsig[i].n == n && !memcmp(g_vsig[i].v, v, (size_t)n * sizeof(float))) return 1;
+            g_vsig[i].n = n; memcpy(g_vsig[i].v, v, (size_t)n * sizeof(float)); return 0;
+        }
+    g_vsig[g_vsig_next].prog = prog; g_vsig[g_vsig_next].n = n; memcpy(g_vsig[g_vsig_next].v, v, (size_t)n * sizeof(float));
+    g_vsig_next = (g_vsig_next + 1) % 16;
+    return 0;
+}
+
+/* ---- the material's uniforms (and the mesh's lightmap/turbulence ones) are written down first and sent only when they
+   differ from what the same program got last: consecutive draws of one material cost ~35 lookups less each. Texture
+   binds are not part of this (units are shared by every program): they are made at every draw. ---- */
+typedef struct { const char *n; int t, c; float v[4]; } MRec;   /* t: 0 float x c, 1 int */
+typedef struct { int n; uint32_t epoch; G3DShaderProgram *sh; MRec r[64]; } MRecList;
+static struct { const void *prog; MRecList l; } g_msig[8];
+static int g_msig_next;
+static void mrec_apply(G3DShaderProgram *shader, const MRec *r) {
+    if (r->t == 1) { int v; memcpy(&v, &r->v[0], sizeof v); g3d_shader_set_int(shader, r->n, v); }
+    else if (r->c == 1) g3d_shader_set_float(shader, r->n, r->v[0]);
+    else if (r->c == 3) g3d_shader_set_vec3(shader, r->n, vec3_make(r->v[0], r->v[1], r->v[2]));
+    else g3d_shader_set_vec4(shader, r->n, vec4_make(r->v[0], r->v[1], r->v[2], r->v[3]));
+}
+static void mrec_add(MRecList *l, const char *name, int t, int c, const float *v) {
+    MRec r; memset(&r, 0, sizeof r);
+    r.n = name; r.t = t; r.c = c; memcpy(r.v, v, (size_t)c * sizeof(float));
+    if (l->n >= (int)(sizeof l->r / sizeof l->r[0])) { mrec_apply(l->sh, &r); return; }   /* full (should not happen): right away */
+    l->r[l->n++] = r;
+}
+static void mrec_i(MRecList *l, const char *name, int v) { float f; memcpy(&f, &v, sizeof f); mrec_add(l, name, 1, 1, &f); }
+static void mrec_f(MRecList *l, const char *name, float v) { mrec_add(l, name, 0, 1, &v); }
+static void mrec_v3(MRecList *l, const char *name, Vec3 v) { float f[3] = { v.x, v.y, v.z }; mrec_add(l, name, 0, 3, f); }
+static void mrec_v4(MRecList *l, const char *name, Vec4 v) { float f[4] = { v.x, v.y, v.z, v.w }; mrec_add(l, name, 0, 4, f); }
+static void mrec_send(G3DShaderProgram *shader, MRecList *l) {
+    l->epoch = g_vsig_epoch;
+    int slot = -1;
+    for (int i = 0; i < 8; i++) if (g_msig[i].prog == shader) { slot = i; break; }
+    if (slot >= 0 && g_msig[slot].l.n == l->n && g_msig[slot].l.epoch == l->epoch
+        && !memcmp(g_msig[slot].l.r, l->r, (size_t)l->n * sizeof(MRec))) return;   /* the program already has them */
+    for (int i = 0; i < l->n; i++) mrec_apply(shader, &l->r[i]);
+    if (slot < 0) { slot = g_msig_next; g_msig_next = (g_msig_next + 1) % 8; g_msig[slot].prog = shader; }
+    g_msig[slot].l.n = l->n; g_msig[slot].l.epoch = l->epoch; memcpy(g_msig[slot].l.r, l->r, (size_t)l->n * sizeof(MRec));
+}
+
 void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
                               Mat4 normal_matrix) {
     if (!mesh || !g_renderer.initialized || !g_renderer.active_camera)
@@ -3308,7 +3874,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     if (!skin_mo && g3d_mesh->lm_uv && g3d_mesh->lightmap && !g_lm_fail[g_renderer_phong_rt]) {   /* baked light */
         int k = g_renderer_phong_rt;
         if (!g_lm_phong[k]) {
-            g_lm_phong[k] = g3d_shader_load_phong_lm(k);
+            g_lm_phong[k] = g3d_shader_load_phong_lm(k); view_consts_forget();
             if (!g_lm_phong[k]) { g_lm_fail[k] = 1; g3d_log(G3D_LOG_WARN, "no PBR with lightmaps: baked light is not drawn\n"); }
         }
         rhi_geometry *lg = g_lm_phong[k] ? g3d_mesh_lm_geometry(g3d_mesh) : NULL;
@@ -3346,18 +3912,80 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         proj.m[13] = -proj.m[13];
     }
 
+    /* what the view's uniforms depend on (see view_consts_fresh) */
+    int light_count = 0;
+    int *light_ids = g3d_scene_impl_get_lights(&light_count);
+    G3DLight *sun = NULL;
+    for (int i = 0; light_ids && i < light_count && !sun; i++) {
+        G3DLight *light = g3d_light_impl_get(light_ids[i]);
+        if (light && light->type == G3D_LIGHT_TYPE_DIRECTIONAL) sun = light;
+    }
+    Vec3 sun_toward = sun ? vec3_scale(vec3_normalize(sun->direction), -1.0f) : vec3_make(0.0f, 1.0f, 0.0f);   /* for cloud shadows */
+    float cl_cover = 0.0f, cl_base = 0.0f, cl_thick = 1.0f, cl_speed = 1.0f;
+    g3d_sky_low_clouds(&cl_cover, &cl_base, &cl_thick, &cl_speed);
+    float wet[4];
+    g3d_weather_get_wetness(wet);
+    int ibl_on = g3d_ibl_bind(15, 16, 17);   /* (its textures are bound at every draw) */
+    int clustered = g3d_cluster_matches(&view, &proj);
+    int nsc = (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) ? g_renderer.num_shadow_casters : 0;
+    int fresh;
+    {
+        float vs[G3D_VSIG_MAX];
+        int n = 0;
+        memcpy(vs + n, view.m, 64); n += 16;
+        memcpy(vs + n, proj.m, 64); n += 16;
+        Vec3 cp = g_renderer.active_camera->position;
+        vs[n++] = cp.x; vs[n++] = cp.y; vs[n++] = cp.z;
+        for (int i = 0; i < 3; i++) vs[n++] = g_renderer.ambient_color[i];
+        vs[n++] = g_renderer.ambient_intensity;
+        vs[n++] = (float)ibl_on; vs[n++] = ibl_on ? g3d_ibl_intensity() : 0.0f; vs[n++] = ibl_on ? g3d_ibl_prefilter_mips() : 0.0f;
+        for (int i = 0; i < 4; i++) vs[n++] = wet[i];
+        if (sun) {
+            vs[n++] = sun->direction.x; vs[n++] = sun->direction.y; vs[n++] = sun->direction.z;
+            for (int i = 0; i < 3; i++) vs[n++] = sun->color[i];
+            vs[n++] = sun->intensity;
+        } else { for (int i = 0; i < 7; i++) vs[n++] = -9.0f; }
+        vs[n++] = sun_toward.x; vs[n++] = sun_toward.y; vs[n++] = sun_toward.z;
+        vs[n++] = cl_cover; vs[n++] = cl_base; vs[n++] = cl_thick; vs[n++] = cl_speed; vs[n++] = (float)g3d_ticks() / 1000.0f;
+        memcpy(vs + n, g3d_cloud_holes(), 16 * sizeof(float)); n += 16;
+        vs[n++] = (float)g_cl.on; for (int i = 0; i < 4; i++) vs[n++] = g_cl.area[i];
+        vs[n++] = (float)clustered;
+        g3d_cluster_values(vs + n); n += 36;
+        vs[n++] = (float)g_renderer.shadow_enabled;
+        memcpy(vs + n, g_renderer.light_space_matrix.m, 64); n += 16;
+        memcpy(vs + n, g_renderer.light_space_matrix2.m, 64); n += 16;
+        vs[n++] = (float)nsc;
+        for (int k = 0; k < nsc && k < G3D_MAX_SC; k++) {
+            vs[n++] = (float)g_renderer.shadow_caster_id[k];
+            vs[n++] = clustered ? (float)g3d_cluster_light_slot(g_renderer.shadow_caster_id[k]) : -2.0f;
+            memcpy(vs + n, g_renderer.spot_light_space_matrix[k].m, 64); n += 16;
+        }
+        vs[n++] = (float)g_renderer.clip_enabled;
+        for (int i = 0; i < 4; i++) vs[n++] = g_renderer.clip_plane[i];
+        vs[n++] = (float)g_renderer.fog_enabled;
+        for (int i = 0; i < 3; i++) vs[n++] = g_renderer.fog_color[i];
+        vs[n++] = g_renderer.fog_start; vs[n++] = g_renderer.fog_end;
+        vs[n++] = (float)g_renderer.flip_y; vs[n++] = (float)g_renderer_phong_rt; vs[n++] = (float)g_vsig_epoch;
+        g3d_gi_values(vs + n); n += 8;
+        fresh = view_consts_fresh(shader, vs, n);
+    }
+
     g3d_shader_set_mat4(shader, "uModel", model_matrix);
-    g3d_shader_set_mat4(shader, "uView", view);
-    g3d_shader_set_mat4(shader, "uProjection", proj);
+    if (!fresh) {
+        g3d_shader_set_mat4(shader, "uView", view);
+        g3d_shader_set_mat4(shader, "uProjection", proj);
+        g3d_shader_set_sampler2d(shader, "uLightmap", G3D_LM_UNIT);
+        g3d_shader_set_sampler2d(shader, "uAlbedoTexture", 0);
+    }
     if (skin_mo) skin_set_bones(shader, skin_mo);
     /* baked light: its lightmap, or white (an unset sampler would point to another unit's texture) */
-    g3d_shader_set_int(shader, "uHasLightmap", lightmap != NULL);
-    g3d_shader_set_int(shader, "uTurb", g3d_mesh->turb);
+    MRecList mr; mr.n = 0; mr.sh = shader;
+    mrec_i(&mr, "uHasLightmap", lightmap != NULL);
+    mrec_i(&mr, "uTurb", g3d_mesh->turb);
     if (lightmap) {
         g3d_texture_bind(lightmap, G3D_LM_UNIT);
-        g3d_shader_set_float(shader, "uLightmapScale", g3d_mesh->lm_scale > 0.0f ? g3d_mesh->lm_scale : 1.0f);
+        mrec_f(&mr, "uLightmapScale", g3d_mesh->lm_scale > 0.0f ? g3d_mesh->lm_scale : 1.0f);
     } else rhi_texture_bind(g_renderer.white_rhi, G3D_LM_UNIT);
-    g3d_shader_set_sampler2d(shader, "uLightmap", G3D_LM_UNIT);
     glActiveTexture(GL_TEXTURE0);
 
     /* Normal matrix (inverse transpose of model matrix) */
@@ -3369,23 +3997,25 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     if (g3d_material) {
         Vec3 albedo = vec3_make(g3d_material->color[0], g3d_material->color[1],
                                 g3d_material->color[2]);
-        g3d_shader_set_vec3(shader, "uAlbedoColor", albedo);
-        g3d_shader_set_float(shader, "uMetallic", g3d_material->metallic);
-        g3d_shader_set_float(shader, "uRoughness", g3d_material->roughness);
+        mrec_v3(&mr, "uAlbedoColor", albedo);
+        mrec_f(&mr, "uMetallic", g3d_material->metallic);
+        mrec_f(&mr, "uRoughness", g3d_material->roughness);
 
         /* Use the material's albedo map if assigned */
         G3DTexture *albedo_tex = (G3DTexture *)g3d_material->albedo_texture;
         if (albedo_tex && albedo_tex->gl_handle)
             albedo_sel = albedo_tex;
-        g3d_shader_set_int(shader, "uTriplanar", g3d_material->triplanar);
-        g3d_shader_set_int(shader, "uScreen", g3d_material->screen);
+        mrec_i(&mr, "uTriplanar", g3d_material->triplanar);
+        mrec_f(&mr, "uWorldUV", g3d_material->world_uv);
+        mrec_f(&mr, "uNoTile", g3d_material->notile);
+        mrec_i(&mr, "uScreen", g3d_material->screen);
         if (g3d_material->screen) {
-            g3d_shader_set_float(shader, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
-            g3d_shader_set_int(shader, "uScreenAces", g_renderer.tonemap_mode == 1);
+            mrec_f(&mr, "uScreenGain", g_renderer.exposure > 0.01f ? 1.0f / g_renderer.exposure : 1.0f);
+            mrec_i(&mr, "uScreenAces", g_renderer.tonemap_mode == 1);
         }
-        g3d_shader_set_int(shader, "uBiome", g3d_material->biome);
-        g3d_shader_set_float(shader, "uBiomeAmp", g3d_material->biome_amp);
-        g3d_shader_set_float(shader, "uBiomeSea", g3d_material->biome_sea);
+        mrec_i(&mr, "uBiome", g3d_material->biome);
+        mrec_f(&mr, "uBiomeAmp", g3d_material->biome_amp);
+        mrec_f(&mr, "uBiomeSea", g3d_material->biome_sea);
         /* Optional per-biome textures on units 11..14 (sand/grass/rock/snow). Each
            band is independent: bands without a texture keep the flat colour, and
            their unit gets the default white texture so the sampler stays valid. */
@@ -3395,86 +4025,91 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         G3DSplatSet *spl = (G3DSplatSet *)g3d_material->splat;
         G3DTexture *splmap = spl ? (G3DTexture *)spl->map : NULL;
         int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
-        g3d_shader_set_int(shader, "uSplat", splat_on);
-        if (splat_on) { g3d_texture_bind(splmap, 22); g3d_shader_set_sampler2d(shader, "uSplatMap", 22); }
+        mrec_i(&mr, "uSplat", splat_on);
+        if (splat_on) { g3d_texture_bind(splmap, 22); mrec_i(&mr, "uSplatMap", 22); }
         if (g3d_material->biome || splat_on) {
             for (int b = 0; b < 4; b++) {
                 G3DTexture *bt = (G3DTexture *)(splat_on ? spl->layer[b] : g3d_material->biome_tex[b]);
                 if (bt && bt->gl_handle) { bmask[b] = 1.0f; any_biome_tex = 1; g3d_texture_bind(bt, 11 + b); }
                 else rhi_texture_bind(g_renderer.white_rhi, 11 + b);
-                g3d_shader_set_sampler2d(shader, bn[b], 11 + b);
+                mrec_i(&mr, bn[b], 11 + b);
             }
             glActiveTexture(GL_TEXTURE0);
         }
-        g3d_shader_set_int(shader, "uHasBiomeTex", any_biome_tex);
+        mrec_i(&mr, "uHasBiomeTex", any_biome_tex);
         if (any_biome_tex) {
-            g3d_shader_set_float(shader, "uBiomeTexScale", splat_on ? spl->scale : g3d_material->biome_tex_scale);
-            g3d_shader_set_vec4(shader, "uBiomeTexMask",
+            mrec_f(&mr, "uBiomeTexScale", splat_on ? spl->scale : g3d_material->biome_tex_scale);
+            mrec_v4(&mr, "uBiomeTexMask",
                                 vec4_make(bmask[0], bmask[1], bmask[2], bmask[3]));
         }
         G3DTexture *wall_tex = (G3DTexture *)g3d_material->wall_texture;
         if (g3d_material->triplanar && wall_tex && wall_tex->gl_handle) {
             g3d_texture_bind(wall_tex, 3);
-            g3d_shader_set_sampler2d(shader, "uWallTexture", 3);
-            g3d_shader_set_int(shader, "uHasWallTex", 1);
+            mrec_i(&mr, "uWallTexture", 3);
+            mrec_i(&mr, "uHasWallTex", 1);
             glActiveTexture(GL_TEXTURE0);
         } else {
-            g3d_shader_set_int(shader, "uHasWallTex", 0);
+            mrec_i(&mr, "uHasWallTex", 0);
         }
         /* PBR maps: normal (unit 8) / metallic (9) / roughness (10) */
         G3DTexture *ntex = (G3DTexture *)g3d_material->normal_texture;
         G3DTexture *mtex = (G3DTexture *)g3d_material->metallic_texture;
         G3DTexture *rtex = (G3DTexture *)g3d_material->roughness_texture;
-        if (ntex && ntex->gl_handle) { g3d_texture_bind(ntex, 8); g3d_shader_set_sampler2d(shader, "uNormalMap", 8); g3d_shader_set_int(shader, "uHasNormalMap", 1); }
-        else g3d_shader_set_int(shader, "uHasNormalMap", 0);
-        if (mtex && mtex->gl_handle) { g3d_texture_bind(mtex, 9); g3d_shader_set_sampler2d(shader, "uMetalMap", 9); g3d_shader_set_int(shader, "uHasMetalMap", 1); }
-        else g3d_shader_set_int(shader, "uHasMetalMap", 0);
-        if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); g3d_shader_set_sampler2d(shader, "uRoughMap", 10); g3d_shader_set_int(shader, "uHasRoughMap", 1); }
-        else g3d_shader_set_int(shader, "uHasRoughMap", 0);
+        if (ntex && ntex->gl_handle) { g3d_texture_bind(ntex, 8); mrec_i(&mr, "uNormalMap", 8); mrec_i(&mr, "uHasNormalMap", 1); }
+        else mrec_i(&mr, "uHasNormalMap", 0);
+        if (mtex && mtex->gl_handle) { g3d_texture_bind(mtex, 9); mrec_i(&mr, "uMetalMap", 9); mrec_i(&mr, "uHasMetalMap", 1); }
+        else mrec_i(&mr, "uHasMetalMap", 0);
+        if (rtex && rtex->gl_handle) { g3d_texture_bind(rtex, 10); mrec_i(&mr, "uRoughMap", 10); mrec_i(&mr, "uHasRoughMap", 1); }
+        else mrec_i(&mr, "uHasRoughMap", 0);
         G3DTexture *htex = (G3DTexture *)g3d_material->height_texture;   /* parallax occlusion mapping (unit 21) */
         if (htex && htex->gl_handle && g3d_material->parallax > 0.0f) {
-            g3d_texture_bind(htex, 21); g3d_shader_set_sampler2d(shader, "uHeightMap", 21);
-            g3d_shader_set_int(shader, "uHasHeightMap", 1); g3d_shader_set_float(shader, "uParallax", g3d_material->parallax);
-        } else g3d_shader_set_int(shader, "uHasHeightMap", 0);
+            g3d_texture_bind(htex, 21); mrec_i(&mr, "uHeightMap", 21);
+            mrec_i(&mr, "uHasHeightMap", 1); mrec_f(&mr, "uParallax", g3d_material->parallax);
+        } else mrec_i(&mr, "uHasHeightMap", 0);
         glActiveTexture(GL_TEXTURE0);
     } else {
         /* No material: render with white albedo so geometry stays visible */
-        g3d_shader_set_vec3(shader, "uAlbedoColor", vec3_make(1, 1, 1));
-        g3d_shader_set_float(shader, "uMetallic", 0.0f);
-        g3d_shader_set_float(shader, "uRoughness", 0.5f);
-        g3d_shader_set_int(shader, "uTriplanar", 0);
-        g3d_shader_set_int(shader, "uScreen", 0);
-        g3d_shader_set_int(shader, "uBiome", 0);
-        g3d_shader_set_int(shader, "uSplat", 0);
-        g3d_shader_set_int(shader, "uHasBiomeTex", 0);
-        g3d_shader_set_int(shader, "uHasWallTex", 0);
-        g3d_shader_set_int(shader, "uHasNormalMap", 0);
-        g3d_shader_set_int(shader, "uHasMetalMap", 0);
-        g3d_shader_set_int(shader, "uHasRoughMap", 0);
-        g3d_shader_set_int(shader, "uHasHeightMap", 0);
+        mrec_v3(&mr, "uAlbedoColor", vec3_make(1, 1, 1));
+        mrec_f(&mr, "uMetallic", 0.0f);
+        mrec_f(&mr, "uRoughness", 0.5f);
+        mrec_i(&mr, "uTriplanar", 0);
+        mrec_f(&mr, "uWorldUV", 0.0f);
+        mrec_f(&mr, "uNoTile", 0.0f);
+        mrec_i(&mr, "uScreen", 0);
+        mrec_i(&mr, "uBiome", 0);
+        mrec_i(&mr, "uSplat", 0);
+        mrec_i(&mr, "uHasBiomeTex", 0);
+        mrec_i(&mr, "uHasWallTex", 0);
+        mrec_i(&mr, "uHasNormalMap", 0);
+        mrec_i(&mr, "uHasMetalMap", 0);
+        mrec_i(&mr, "uHasRoughMap", 0);
+        mrec_i(&mr, "uHasHeightMap", 0);
     }
 
-    /* Ambient light (applied every frame so it never gets lost) */
-    g3d_shader_set_vec3(shader, "uAmbientLight",
-                        vec3_make(g_renderer.ambient_color[0],
-                                  g_renderer.ambient_color[1],
-                                  g_renderer.ambient_color[2]));
-    g3d_shader_set_float(shader, "uAmbientIntensity", g_renderer.ambient_intensity);
+    if (!fresh) {
+        /* Ambient light (applied every frame so it never gets lost) */
+        g3d_shader_set_vec3(shader, "uAmbientLight",
+                            vec3_make(g_renderer.ambient_color[0],
+                                      g_renderer.ambient_color[1],
+                                      g_renderer.ambient_color[2]));
+        g3d_shader_set_float(shader, "uAmbientIntensity", g_renderer.ambient_intensity);
 
-    /* Image based lighting from the sky: irradiance (diffuse) + prefiltered
-       chain and BRDF LUT (specular). Units 15..17 — 0..14 are taken by albedo,
-       shadow, wall, spot shadows, normal/metal/rough and the biome maps. */
-    if (g3d_ibl_bind(15, 16, 17)) {
-        g3d_shader_set_int(shader, "uHasIBL", 1);
-        g3d_shader_set_int(shader, "uIrradiance", 15);
-        g3d_shader_set_int(shader, "uPrefilter", 16);
-        g3d_shader_set_sampler2d(shader, "uBRDFLUT", 17);
-        g3d_shader_set_float(shader, "uIBLIntensity", g3d_ibl_intensity());
-        g3d_shader_set_float(shader, "uPrefilterMips", g3d_ibl_prefilter_mips());
-        glActiveTexture(GL_TEXTURE0);
-    } else {
-        g3d_shader_set_int(shader, "uHasIBL", 0);
+        /* Image based lighting from the sky: irradiance (diffuse) + prefiltered
+           chain and BRDF LUT (specular). Units 15..17 — 0..14 are taken by albedo,
+           shadow, wall, spot shadows, normal/metal/rough and the biome maps (bound above). */
+        g3d_gi_set_uniforms(shader);   /* probe GI (only the ray traced PBR has these uniforms) */
+        if (ibl_on) {
+            g3d_shader_set_int(shader, "uHasIBL", 1);
+            g3d_shader_set_int(shader, "uIrradiance", 15);
+            g3d_shader_set_int(shader, "uPrefilter", 16);
+            g3d_shader_set_sampler2d(shader, "uBRDFLUT", 17);
+            g3d_shader_set_float(shader, "uIBLIntensity", g3d_ibl_intensity());
+            g3d_shader_set_float(shader, "uPrefilterMips", g3d_ibl_prefilter_mips());
+        } else {
+            g3d_shader_set_int(shader, "uHasIBL", 0);
+        }
     }
+    glActiveTexture(GL_TEXTURE0);
 
     /* Bind albedo texture (real or 1x1 white fallback) to unit 0 */
     glActiveTexture(GL_TEXTURE0);
@@ -3482,92 +4117,80 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     glBindTexture(GL_TEXTURE_2D, albedo_sel ? albedo_sel->gl_handle : g_renderer.default_white_tex);
 #else
     if (albedo_sel) g3d_texture_bind(albedo_sel, 0); else rhi_texture_bind(g_renderer.white_rhi, 0);
+    g3d_gi_bind_texture();
 #endif
-    g3d_shader_set_sampler2d(shader, "uAlbedoTexture", 0);
 
-    /* Camera position for specular */
-    Vec3 cam_pos = g_renderer.active_camera->position;
-    g3d_shader_set_vec3(shader, "uCameraPosition", cam_pos);
-    /* GRAPH render (flip_y) inverts triangle winding -> tell the shader so its
-       gl_FrontFacing two-sided normal flip stays correct. */
-    g3d_shader_set_int(shader, "uFlipWinding", g_renderer.flip_y);
-    g3d_shader_set_float(shader, "uOpacity", g_draw_opacity);
+    if (!fresh) {
+        /* Camera position for specular */
+        Vec3 cam_pos = g_renderer.active_camera->position;
+        g3d_shader_set_vec3(shader, "uCameraPosition", cam_pos);
+        /* GRAPH render (flip_y) inverts triangle winding -> tell the shader so its
+           gl_FrontFacing two-sided normal flip stays correct. */
+        g3d_shader_set_int(shader, "uFlipWinding", g_renderer.flip_y);
+    }
+    mrec_f(&mr, "uOpacity", g_draw_opacity);
     {   /* wetness and puddles (weather): puddles only appear on big meshes (ground, track), not on karts or objects */
-        float wet[4];
         int ground = 0;
-        g3d_weather_get_wetness(wet);
         if (wet[1] > 0.001f) {
             float ex = g3d_mesh->aabb_max[0] - g3d_mesh->aabb_min[0], ez = g3d_mesh->aabb_max[2] - g3d_mesh->aabb_min[2];
             float sx = sqrtf(model_matrix.m[0] * model_matrix.m[0] + model_matrix.m[1] * model_matrix.m[1] + model_matrix.m[2] * model_matrix.m[2]);
             float sz = sqrtf(model_matrix.m[8] * model_matrix.m[8] + model_matrix.m[9] * model_matrix.m[9] + model_matrix.m[10] * model_matrix.m[10]);
             ground = (ex * sx > 5.0f && ez * sz > 5.0f);
         }
-        g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
-        g3d_shader_set_int(shader, "uWetGround", ground);
-        {   float sn = g3d_weather_get_snow() * g_draw_snow; g3d_shader_set_float(shader, "uSnow", sn > 1.0f ? 1.0f : sn); }
+        if (!fresh) g3d_shader_set_vec4(shader, "uWet", vec4_make(wet[0], wet[1], wet[2], wet[3]));
+        mrec_i(&mr, "uWetGround", ground);
+        {   float sn = g3d_weather_get_snow() * g_draw_snow; mrec_f(&mr, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
-            g3d_shader_set_vec3(shader, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
+            mrec_v3(&mr, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
         if (g_renderer_phong_rt == 2) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
-            g3d_shader_set_int(shader, "uRTRefl", ver ? 2 : 1);
+            /* with the reflection pass, opaque things leave theirs to it (only transparent ones, glass, trace here) */
+            mrec_i(&mr, "uRTRefl", (g3d_renderer_ssr_active() && g_draw_opacity > 0.996f) ? 0 : (ver ? 2 : 1));
         }
         {   extern float g3d_weather_sky_occlusion(void);   /* under a roof: dry and without the sky's light */
             if (wet[0] > 0.001f || wet[1] > 0.001f || g3d_weather_get_snow() > 0.001f || g3d_weather_sky_occlusion() > 0.001f) g3d_weather_roof_bind(shader, 18);
             else g3d_shader_set_float(shader, "uRoofOn", 0.0f); }
     }
-    g3d_shader_set_vec3(shader, "uEntityColor",
+    mrec_v3(&mr, "uEntityColor",
                         vec3_make(g_draw_tint[0], g_draw_tint[1], g_draw_tint[2]));
 
-    /* Get lights from active scene */
-    int light_count = 0;
-    int *light_ids = g3d_scene_impl_get_lights(&light_count);
-
-    /* Main directional light (carries the shadow). Default to "off" so a scene
-       with only point/spot lights doesn't get lit by stale uniforms. */
-    g3d_shader_set_vec3(shader, "uLightDirection", vec3_make(0.0f, -1.0f, 0.0f));
-    g3d_shader_set_vec3(shader, "uLightColor", vec3_make(1.0f, 1.0f, 1.0f));
-    g3d_shader_set_float(shader, "uLightIntensity", 0.0f);
-
-    Vec3 sun_toward = vec3_make(0.0f, 1.0f, 0.0f);   /* toward-sun dir for cloud shadows */
-    if (light_count > 0 && light_ids) {
-        for (int i = 0; i < light_count; i++) {
-            G3DLight *light = g3d_light_impl_get(light_ids[i]);
-            if (light && light->type == G3D_LIGHT_TYPE_DIRECTIONAL) {
-                g3d_shader_set_vec3(shader, "uLightDirection", light->direction);
-                g3d_shader_set_vec3(shader, "uLightColor",
-                                    vec3_make(light->color[0], light->color[1],
-                                              light->color[2]));
-                g3d_shader_set_float(shader, "uLightIntensity", light->intensity);
-                sun_toward = vec3_scale(vec3_normalize(light->direction), -1.0f);
-                break;
-            }
+    if (!fresh) {
+        /* Main directional light (carries the shadow). "Off" when there is none, so a scene
+           with only point/spot lights doesn't get lit by stale uniforms. */
+        if (sun) {
+            g3d_shader_set_vec3(shader, "uLightDirection", sun->direction);
+            g3d_shader_set_vec3(shader, "uLightColor", vec3_make(sun->color[0], sun->color[1], sun->color[2]));
+            g3d_shader_set_float(shader, "uLightIntensity", sun->intensity);
+        } else {
+            g3d_shader_set_vec3(shader, "uLightDirection", vec3_make(0.0f, -1.0f, 0.0f));
+            g3d_shader_set_vec3(shader, "uLightColor", vec3_make(1.0f, 1.0f, 1.0f));
+            g3d_shader_set_float(shader, "uLightIntensity", 0.0f);
         }
-    }
-
-    /* cloud-shadow field on the sun (identical params to the volumetric cloud pass) */
-    {
-        float cover = 0.0f, base = 0.0f, thick = 1.0f, speed = 1.0f;
-        g3d_sky_low_clouds(&cover, &base, &thick, &speed);
+        /* cloud-shadow field on the sun (identical params to the volumetric cloud pass) */
         g3d_shader_set_float(shader, "uTime", (float)g3d_ticks() / 1000.0f);
         g3d_shader_set_vec3(shader, "uSunDir", sun_toward);
-        g3d_shader_set_float(shader, "uCloudCover", cover);
-        g3d_shader_set_float(shader, "uCloudBase", base);
-        g3d_shader_set_float(shader, "uCloudThick", thick);
-        g3d_shader_set_float(shader, "uCloudSpeed", speed);
+        g3d_shader_set_float(shader, "uCloudCover", cl_cover);
+        g3d_shader_set_float(shader, "uCloudBase", cl_base);
+        g3d_shader_set_float(shader, "uCloudThick", cl_thick);
+        g3d_shader_set_float(shader, "uCloudSpeed", cl_speed);
         set_cloud_holes(shader);
-    }
+        cloud_shadow_bind(shader);
+    } else if (g_cl.shadow_rt) rhi_texture_bind(rhi_target_color(g_cl.shadow_rt), G3D_CLOUD_SHADOW_UNIT);
 
     /* Extra point / spot lights: with the cluster grid (the view of this draw is the main camera's), each pixel walks
        only those of its cell; otherwise (mirrors, reflections, another camera), the 16 that reach the mesh most (MAX_PL). */
     int pl_lightid[G3D_FRAME_PL];
     int npl_total = 0;
-    int clustered = g3d_cluster_matches(&view, &proj);
-    g3d_shader_set_int(shader, "uClustered", clustered);
     if (clustered) {
-        g3d_cluster_bind(shader);
-        g3d_shader_set_int(shader, "uNumPL", 0);
+        g3d_cluster_bind_textures();
+        if (!fresh) {
+            g3d_shader_set_int(shader, "uClustered", 1);
+            g3d_cluster_bind_uniforms(shader);
+            g3d_shader_set_int(shader, "uNumPL", 0);
+        }
         glActiveTexture(GL_TEXTURE0);
     } else {
+        g3d_shader_set_int(shader, "uClustered", 0);
         int npl = 0;
         int pick[G3D_FRAME_PL];   /* those reaching this mesh, the closest to the camera first */
         int npick = g3d_frame_lights_pick(g3d_mesh->aabb_min, g3d_mesh->aabb_max, model_matrix.m, pick, G3D_FRAME_PL);
@@ -3614,8 +4237,8 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 
     /* Shadow mapping: bind the depth map (unit 1) and the light-space matrix */
 #ifdef __vita__
-    g3d_shader_set_sampler2d(shader, "uShadowMap", 1);       /* always: the sampler cannot stay on the color unit */
-    g3d_shader_set_float(shader, "uExposure", g_renderer.exposure);
+    mrec_i(&mr, "uShadowMap", 1);       /* always: the sampler cannot stay on the color unit */
+    mrec_f(&mr, "uExposure", g_renderer.exposure);
 #endif
     if (g_renderer.shadow_enabled) {
 #ifdef __vita__
@@ -3624,41 +4247,46 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
 #else
         rhi_texture_bind(rhi_target_color(g_renderer.shadow_rt), 1);
 #endif
-        g3d_shader_set_sampler2d(shader, "uShadowMap", 1);
-        g3d_shader_set_mat4(shader, "uLightSpaceMatrix",
-                            g_renderer.light_space_matrix);
-        g3d_shader_set_mat4(shader, "uLightSpaceMatrix2",
-                            g_renderer.light_space_matrix2);
-        g3d_shader_set_int(shader, "uCastShadow", 1);
-        g3d_shader_set_int(shader, "uRTShadow", g_renderer_phong_rt != 0);
+        if (!fresh) {
+            g3d_shader_set_sampler2d(shader, "uShadowMap", 1);
+            g3d_shader_set_mat4(shader, "uLightSpaceMatrix",
+                                g_renderer.light_space_matrix);
+            g3d_shader_set_mat4(shader, "uLightSpaceMatrix2",
+                                g_renderer.light_space_matrix2);
+            g3d_shader_set_int(shader, "uCastShadow", 1);
+            g3d_shader_set_int(shader, "uRTShadow", g_renderer_phong_rt != 0);
+        }
         glActiveTexture(GL_TEXTURE0);
-    } else {
+    } else if (!fresh) {
         g3d_shader_set_int(shader, "uCastShadow", 0);
     }
 
     /* Dynamic shadow maps (units 4..7): up to 4 torches/spotlights, each shadowing the
        point-light slot whose id matches. */
-    if (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) {
-        int nsc = g_renderer.num_shadow_casters;
-        g3d_shader_set_int(shader, "uSpotShadowEnabled", 1);
-        g3d_shader_set_int(shader, "uNumShadowCasters", nsc);
+    /* (their uniforms with the view's, except without the grid: then each mesh has its own light slots) */
+    int spot_u = !fresh || !clustered;
+    if (nsc > 0) {
+        if (spot_u) {
+            g3d_shader_set_int(shader, "uSpotShadowEnabled", 1);
+            g3d_shader_set_int(shader, "uNumShadowCasters", nsc);
+        }
         for (int k = 0; k < nsc; k++) {
+            char name[40];
+#ifdef G3D_SPOT_ARRAY
+            if (k == 0) {
+                rhi_texture_bind(g_renderer.spot_rhi, 4);
+                if (spot_u) g3d_shader_set_sampler2d(shader, "uSpotShadowMap", 4);
+            }
+#else
+            rhi_texture_bind(rhi_target_color(g_renderer.spot_rt[k]), 4 + k);
+            if (spot_u) { snprintf(name, sizeof(name), "uSpotShadowMap[%d]", k); g3d_shader_set_sampler2d(shader, name, 4 + k); }
+#endif
+            if (!spot_u) continue;
             /* find this caster's slot in the uPL arrays (with clusters, its index in the grid) */
             int slot = -1;
             if (clustered) slot = g3d_cluster_light_slot(g_renderer.shadow_caster_id[k]);
             else for (int p = 0; p < npl_total; p++)
                 if (pl_lightid[p] == g_renderer.shadow_caster_id[k]) { slot = p; break; }
-            char name[40];
-#ifdef G3D_SPOT_ARRAY
-            if (k == 0) {
-                rhi_texture_bind(g_renderer.spot_rhi, 4);
-                g3d_shader_set_sampler2d(shader, "uSpotShadowMap", 4);
-            }
-#else
-            rhi_texture_bind(rhi_target_color(g_renderer.spot_rt[k]), 4 + k);
-            snprintf(name, sizeof(name), "uSpotShadowMap[%d]", k);
-            g3d_shader_set_sampler2d(shader, name, 4 + k);
-#endif
             snprintf(name, sizeof(name), "uSpotLightSpaceMatrix[%d]", k);
             g3d_shader_set_mat4(shader, name, g_renderer.spot_light_space_matrix[k]);
             snprintf(name, sizeof(name), "uCasterSlot[%d]", k);
@@ -3666,12 +4294,14 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         }
         glActiveTexture(GL_TEXTURE0);
     } else {
-        g3d_shader_set_int(shader, "uSpotShadowEnabled", 0);
-        g3d_shader_set_int(shader, "uNumShadowCasters", 0);
+        if (!fresh) {
+            g3d_shader_set_int(shader, "uSpotShadowEnabled", 0);
+            g3d_shader_set_int(shader, "uNumShadowCasters", 0);
+        }
 #ifdef G3D_SPOT_ARRAY
         /* an unassigned sampler2DArray points to unit 0, where there is a 2D texture: GL rejects it when drawing */
         rhi_texture_bind(g_renderer.spot_rhi, 4);
-        g3d_shader_set_sampler2d(shader, "uSpotShadowMap", 4);
+        if (!fresh) g3d_shader_set_sampler2d(shader, "uSpotShadowMap", 4);
         glActiveTexture(GL_TEXTURE0);
 #endif
     }
@@ -3680,10 +4310,10 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     /* Every element of uSpotShadowMap[] needs a 2D map, also the ones the shader will not read: an unset sampler
        points to unit 0, which may hold a cube map, and Vulkan rejects that when drawing. */
     {
-        int used = (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) ? g_renderer.num_shadow_casters : 0;
+        int used = nsc;
         if (used < G3D_MAX_SC && g_renderer.spot_rt[0]) {
             rhi_texture_bind(rhi_target_color(g_renderer.spot_rt[0]), 4);
-            for (int k = used; k < G3D_MAX_SC; k++) {
+            for (int k = used; k < G3D_MAX_SC && !fresh; k++) {
                 char name[40];
                 snprintf(name, sizeof(name), "uSpotShadowMap[%d]", k);
                 g3d_shader_set_sampler2d(shader, name, 4);
@@ -3693,21 +4323,23 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     }
 #endif
 
-    /* Clip plane (used by the reflection pass to drop geometry behind a mirror) */
-    g3d_shader_set_int(shader, "uClipEnable", g_renderer.clip_enabled);
-    g3d_shader_set_vec4(shader, "uClipPlane",
-                        vec4_make(g_renderer.clip_plane[0], g_renderer.clip_plane[1],
-                                  g_renderer.clip_plane[2], g_renderer.clip_plane[3]));
+    if (!fresh) {
+        /* Clip plane (used by the reflection pass to drop geometry behind a mirror) */
+        g3d_shader_set_int(shader, "uClipEnable", g_renderer.clip_enabled);
+        g3d_shader_set_vec4(shader, "uClipPlane",
+                            vec4_make(g_renderer.clip_plane[0], g_renderer.clip_plane[1],
+                                      g_renderer.clip_plane[2], g_renderer.clip_plane[3]));
 
-    /* Linear fog */
-    g3d_shader_set_int(shader, "uFogEnabled", g_renderer.fog_enabled);
-    if (g_renderer.fog_enabled) {
-        g3d_shader_set_vec3(shader, "uFogColor",
-                            vec3_make(g_renderer.fog_color[0],
-                                      g_renderer.fog_color[1],
-                                      g_renderer.fog_color[2]));
-        g3d_shader_set_float(shader, "uFogStart", g_renderer.fog_start);
-        g3d_shader_set_float(shader, "uFogEnd", g_renderer.fog_end);
+        /* Linear fog */
+        g3d_shader_set_int(shader, "uFogEnabled", g_renderer.fog_enabled);
+        if (g_renderer.fog_enabled) {
+            g3d_shader_set_vec3(shader, "uFogColor",
+                                vec3_make(g_renderer.fog_color[0],
+                                          g_renderer.fog_color[1],
+                                          g_renderer.fog_color[2]));
+            g3d_shader_set_float(shader, "uFogStart", g_renderer.fog_start);
+            g3d_shader_set_float(shader, "uFogEnd", g_renderer.fog_end);
+        }
     }
 
     /* TOON OUTLINE: the black shell is an enlarged copy of the model. Drawn
@@ -3722,6 +4354,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
     /* Bind and render mesh */
     int screen = g3d_material && g3d_material->screen;
     if (screen) { rhi_set_depth_bias(-1.0f, -8.0f); }   /* wins over the panel behind at any distance */
+    mrec_send(shader, &mr);   /* the material's and the draw's own uniforms, only if they changed (see mrec_send) */
     rhi_draw_indexed(draw_geo, RHI_TOPO_TRIANGLES, g3d_mesh->index_count, 0);
     if (screen) { rhi_set_depth_bias(0.0f, 0.0f); }
     rhi_geometry_unbind();
@@ -3787,6 +4420,7 @@ void g3d_renderer_set_directional_light(Vec3 direction, Vec3 color,
         return;
 
     G3DShaderProgram *shader = (G3DShaderProgram *)g_renderer.phong_shader;
+    view_consts_forget();   /* it writes one of the view's uniforms */
     g3d_shader_use(shader);
     g3d_shader_set_vec3(shader, "uLightDirection", direction);
     g3d_shader_set_vec3(shader, "uLightColor", color);

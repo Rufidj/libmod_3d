@@ -22,6 +22,8 @@ SIZES = {  # type: (size, alignment) in std140 for a loose value
 OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage)')
 # storage images (compute): layout(format, binding = unit) [readonly|writeonly...] uniform image2D name;
 IMG = re.compile(r'(?<![\w])layout[ \t]*\(([^)]*)\)[ \t]*((?:(?:readonly|writeonly|coherent|restrict|volatile|highp|mediump|lowp)[ \t]+)*)uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?([iu]?image\w+)[ \t]+(\w+)[ \t]*;')
+# storage buffers (SSBO): layout(std430, binding = unit) [readonly|writeonly...] buffer Name { ... } [instance];
+SSBO = re.compile(r'(?<![\w])layout[ \t]*\(([^)]*)\)[ \t]*((?:(?:readonly|writeonly|coherent|restrict|volatile)[ \t]+)*)buffer[ \t]+(\w+)[ \t]*\{')
 DECL = re.compile(r'(?<![\w])uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(\w+)[ \t]+([^;{}]+);')
 IFACE = re.compile(r'(?<![\w])([ \t]*)((?:layout[ \t]*\([^)]*\)[ \t]*)?(?:(?:flat|smooth|noperspective|centroid|patch)[ \t]+)*)(in|out)([ \t]+)((?:highp|mediump|lowp)[ \t]+)?(\w+)([ \t]+)(\w+)((?:\[[^\]]*\])?)[ \t]*;', re.M)
 IFBLOCK = re.compile(r'(?<![\w])([ \t]*)((?:patch[ \t]+)?(?:in|out))[ \t]+(\w+)[ \t]*\{([^}]*)\}')
@@ -130,6 +132,26 @@ def build_program(srcs):
         bnd = len(binds)
         binds.append({'name': n, 'type': 'accelerationStructureEXT', 'count': 0, 'binding': bnd, 'accel': 1})
         decl_op.append('layout(set = 1, binding = %d) uniform accelerationStructureEXT %s;' % (bnd, n))
+    # storage buffers: declared where they are (only the stages that use them), moved to set 1 with their own binding.
+    # Not the ones that already say their set (the ray tracing table, set 2) nor buffer_reference types (pointers).
+    def plain_ssbo(m):
+        lay = m.group(1).replace(' ', '')
+        return 'buffer_reference' not in lay and 'set=' not in lay
+    ssbo = {}   # block name -> binding in set 1
+    for e in EXT:
+        if e not in pps: continue
+        for m in SSBO.finditer(pps[e]):
+            nm = m.group(3)
+            if nm in ssbo or not plain_ssbo(m): continue
+            lay = [x.strip() for x in m.group(1).split(',')]
+            unit = next((int(x.split('=')[1]) for x in lay if x.replace(' ', '').startswith('binding=')), 0)
+            ssbo[nm] = len(binds)
+            binds.append({'name': nm, 'type': 'buffer', 'count': 0, 'binding': ssbo[nm], 'unit': unit, 'ssbo': 1})
+    def ssbo_sub(m):
+        if not plain_ssbo(m): return m.group(0)
+        lay = [x.strip() for x in m.group(1).split(',') if not x.replace(' ', '').startswith('binding=') and not x.replace(' ', '').startswith('set=')]
+        return 'layout(%s) %sbuffer %s {' % (', '.join(lay + ['set = 1', 'binding = %d' % ssbo[m.group(3)]]), m.group(2), m.group(3))
+    pps = {e: SSBO.sub(ssbo_sub, t) for e, t in pps.items()}
     rq = any('GL_EXT_ray_query' in t for t in pps.values())   # ray queries: GLSL 460 and SPIR-V 1.4+ (Vulkan 1.2)
     header = ''
     if decl:
@@ -211,6 +233,7 @@ def main():
                 for u in meta['uniforms']: mf.write('u %s %s %d %d %d\n' % (u['name'], u['type'], u['count'], u['offset'], u['stride']))
                 for sm in meta['samplers']:
                     if sm.get('accel'): mf.write('a %s %d\n' % (sm['name'], sm['binding']))
+                    elif sm.get('ssbo'): mf.write('b %s %d %d\n' % (sm['name'], sm['binding'], sm['unit']))
                     elif sm.get('image'): mf.write('i %s %s %d %d\n' % (sm['name'], sm['type'], sm['binding'], sm['unit']))
                     else: mf.write('s %s %s %d %d\n' % (sm['name'], sm['type'], sm['count'], sm['binding']))
             ok += 1
