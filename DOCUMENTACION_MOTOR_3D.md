@@ -418,7 +418,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_AMBIENT_LIGHT` | `FFFF`→I | Luz ambiente `(r,g,b,intensidad)`. |
 | `G3D_SET_FOG` | `IFFFFF`→I | Niebla `(on, r, g, b, inicio, fin)`. |
 | `G3D_WEATHER_SET` | `IF`→I | **Clima**: `(tipo, intensidad)`. tipo 0 = nada, 1 = nieve, 2 = lluvia; intensidad 0..1 (cuántas partículas se ven: sube y baja poco a poco para entrar y salir de una zona). Las partículas las calcula la GPU alrededor de la cámara (no hay que emitirlas) y las paredes las tapan. |
-| `G3D_WEATHER_WIND` | `FF`→I | Viento horizontal `(x, z)` en m/s: los copos derivan; la lluvia, un poco. |
+| `G3D_WEATHER_WIND` | `FF`→I | Viento horizontal `(x, z)` en m/s: los copos derivan; la lluvia, un poco. También es el viento de los árboles y la hierba: su dirección y su fuerza (5 m/s = 1; sin viento, una brisa de 1). |
 | `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(tamaño, velocidad_caída, r, g, b, lado_caja)`: multiplicadores (1 = normal), color y lado en m de la caja que sigue a la cámara (50 por defecto). Sin llamarla: nieve blanca y lluvia azulada. |
 | `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, cuánto está a cubierto ese punto (túnel, techo, puente, cueva). Bajo techo el motor ya no dibuja gotas ni moja el suelo; sirve para que el juego tampoco salpique allí. Solo se sabe cerca de la cámara (unos 90 m) y mientras llueve, nieva o el suelo está mojado (si no, 0). Necesita el nivel en Jolt. |
 | `G3D_WEATHER_SHELTER` | `""`→F | 0..1: cuánto está a cubierto la cámara (media de unos 6 m alrededor, cambia poco a poco al entrar en un túnel): para bajar el sonido de la lluvia. |
@@ -444,6 +444,8 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_GRASS_PARAMS` | (pendiente máx.° F, y mín. F, y máx. F, viento F)→I | Pendiente más empinada con hierba (35°), alturas del mundo donde crece (p. ej. por encima del agua), viento 0..2 (1). |
 | `G3D_GRASS_GROUND` | (entidad I, peso F)→I | Marca una entidad como suelo: peso > 0 = hierba por toda ella, 0 = suelo pelado que tapa lo de debajo, < 0 = vuelve a lo normal (su mapa de mezcla). |
 | `G3D_GRASS_REFRESH` | →I | El suelo cambió (nivel nuevo, carreteras): vuelve a tomar la foto del suelo. |
+| `G3D_GRASS_PUSHER` | (entidad I, radio F)→I | Esa entidad aplasta la hierba a menos de `radio` m (un coche, un personaje): se tumba y se queda así un rato (hasta 16; radio 0 = deja de hacerlo). Solo cerca del suelo. Cuesta una pasada de 256×256 por fotograma mientras haya alguno. |
+| `G3D_GRASS_TRAIL` | `F`→I | Segundos que tarda la hierba aplastada en levantarse (6 por omisión; 0 = solo se dobla mientras la empujan). |
 | `G3D_SET_EXPOSURE` | `F`→I | Exposición HDR. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, umbral, intensidad)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Oclusión ambiental `(on, radio, intensidad)`: GTAO (horizontes en la profundidad, integración exacta con la normal del PBR) y, si hay trazado de rayos, RTAO (rayos cortos: ve también lo que está fuera de pantalla; `G3D_RTAO=0` fuerza GTAO). Oscurece solo la luz que no llega directa del sol (el sol tiene sus sombras). Se apaga sola a lo lejos, donde la precisión de la profundidad ya no resuelve el radio. `G3D_AO_DEBUG=1..4`: multiplicador final, oclusión, sombra de contacto, parte de sol. |
@@ -649,7 +651,7 @@ G3D_WATER_STYLE_ZONE(barro, 30, 0, 9, 4);                                      /
 | `G3D_INSTANCES_CREATE_SKINNED` | `III`→I | Grupo de instancias con animación (skinned). |
 | `G3D_INSTANCES_ADD` | `IFFFFF`→I | Añade una instancia `(pos, rot, escala…)`. |
 | `G3D_INSTANCES_SET` | `IIFFFFF`→I | Modifica la instancia `i`. |
-| `G3D_INSTANCES_SET_WIND` | `IF`→I | Balanceo por viento del grupo. |
+| `G3D_INSTANCES_SET_WIND` | `IF`→I | Cuánto se mueve el grupo con el viento (0 = una roca, 0,4 = un árbol). Por niveles: el tronco se dobla con el cuadrado de la altura, las rachas recorren el bosque, las ramas se mueven más cuanto más lejos del tronco y las hojas (grupos con recorte alfa) tiemblan; la sombra se mueve con él. Unos pocos senos por vértice. |
 | `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (follaje). |
 | `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Distancia de culling/LOD del grupo. |
 | `G3D_INSTANCES_SET_SHADOW` | `IF`→I | Hasta qué distancia de la cámara proyecta sombra el grupo: 0 = nunca (la hierba: en el mapa de sombras costaba más que dibujarla), < 0 = hasta donde se dibuja (por defecto). Sigue recibiendo sombras. Además, en cada cascada se descartan solas las instancias de menos de ~2 texels. |

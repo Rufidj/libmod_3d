@@ -1466,6 +1466,8 @@ int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float 
 int64_t g3d_grass_params(float max_slope_deg, float min_y, float max_y, float wind) { g3d_grass_params_impl(max_slope_deg, min_y, max_y, wind); return 1; }
 int64_t g3d_grass_ground(int64_t entity, float weight) { return g3d_grass_ground_impl((int)entity, weight); }
 int64_t g3d_grass_refresh(void) { g3d_grass_refresh_impl(); return 1; }
+int64_t g3d_grass_pusher(int64_t entity, float radius) { return g3d_grass_pusher_impl((int)entity, radius); }
+int64_t g3d_grass_trail(float seconds) { g3d_grass_trail_impl(seconds); return 1; }
 int64_t g3d_set_volumetric_fog_distance(float dist) { g3d_renderer_set_volumetric_fog_distance(dist); return 1; }
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient) { g3d_renderer_set_volumetric_fog_light(sun, lights, ambient); return 1; }
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {

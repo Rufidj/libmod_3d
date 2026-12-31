@@ -29,6 +29,31 @@
 
 #define MAX_GROUPS 256
 
+/* Wind of the trees, by levels: the trunk bends with the height squared, gusts cross the forest (phase by position along
+   the wind), the branches move more the farther from the trunk, the leaves flutter (alpha-cut groups). uWindV = global
+   direction (unit) and strength (G3D_WEATHER_WIND), uWind = how much this species moves (0 = rock). Same code in the
+   shadow shaders: the shadow does not come off the tree. A few sines per vertex. */
+static void set_wind_v(G3DShaderProgram *sp);
+#define INST_WIND_GLSL \
+    "uniform vec4 uWindV;\n" \
+    "uniform float uLeaf;\n" \
+    "vec3 g3dTreeWind(vec3 wp, vec3 base, float k, float t) {\n" \
+    "    if (k <= 0.0) return wp;\n" \
+    "    vec2 d = uWindV.xy; float s = uWindV.z * k;\n" \
+    "    float h = max(wp.y - base.y, 0.0);\n" \
+    "    float ph = dot(base.xz, d) * 0.035;\n" \
+    "    float gust = 0.55 + 0.3 * sin(t * 0.9 - ph) + 0.15 * sin(t * 2.3 - ph * 2.1 + base.x * 0.13);\n" \
+    "    float bend = s * gust * h * h * 0.006;\n" \
+    "    float sw = s * h * 0.012 * sin(t * 1.7 + base.x * 0.31 + base.z * 0.17);\n" \
+    "    vec2 off = d * (bend + sw);\n" \
+    "    float r = length(wp.xz - base.xz);\n" \
+    "    vec3 q = wp * 0.45;\n" \
+    "    float br = s * min(r, 6.0) * 0.035 * sin(t * 3.1 + q.x + q.y * 0.7 + q.z);\n" \
+    "    off += vec2(-d.y, d.x) * br * 0.6 + d * br;\n" \
+    "    float fl = uLeaf * s * 0.025 * sin(t * 11.0 + dot(wp, vec3(2.7, 3.1, 1.9)));\n" \
+    "    return wp + vec3(off.x + fl * 0.7, fl - dot(off, off) / (2.0 * max(h, 1.0)), off.y - fl * 0.5);\n" \
+    "}\n"
+
 /* Instanced Phong-ish shader: per-instance model matrix in attribs 3..6,
    directional + ambient light, optional wind sway by object height. */
 static const char *inst_vert =
@@ -44,18 +69,14 @@ static const char *inst_vert =
     "uniform mat4 uProjection;\n"
     "uniform float uTime;\n"
     "uniform float uWind;\n"
+    INST_WIND_GLSL
     "out vec3 vN;\n"
     "out vec2 vUV;\n"
     "out vec3 vWP;\n"
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    /* height above the instance base in world meters (not model units: a tree modeled at 1000 units swayed meters)
-       and a phase per instance (per vertex, the canopy waved out of step) */
-    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
-    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
-    "    wp.x += sway;\n"
-    "    wp.z += sway * 0.5;\n"
+    "    wp.xyz = g3dTreeWind(wp.xyz, iM3.xyz, uWind, uTime);\n"
     "    gl_Position = uProjection * uView * wp;\n"
     "    vN = normalize(mat3(M) * normal);\n"
     "    vUV = texcoord;\n"
@@ -149,14 +170,11 @@ static const char *inst_depth_vert =
     "uniform mat4 uLightSpace;\n"
     "uniform float uTime;\n"
     "uniform float uWind;\n"
+    INST_WIND_GLSL
     "void main() {\n"
     "    mat4 M = mat4(iM0, iM1, iM2, iM3);\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    /* height above the instance base in world meters (not model units: a tree modeled at 1000 units swayed meters)
-       and a phase per instance (per vertex, the canopy waved out of step) */
-    "    float sway = sin(uTime * 1.6 + iM3.x * 0.25 + iM3.z * 0.25)\n"
-    "               * uWind * max(wp.y - iM3.y, 0.0) * 0.04;\n"
-    "    wp.x += sway; wp.z += sway * 0.5;\n"
+    "    wp.xyz = g3dTreeWind(wp.xyz, iM3.xyz, uWind, uTime);\n"
     "    gl_Position = uLightSpace * wp;\n"
     "}\n";
 static const char *inst_depth_frag =
@@ -598,6 +616,7 @@ static const char *gd_vert =
     "uniform mat4 uProjection;\n"
     "uniform float uTime;\n"
     "uniform float uWind;\n"
+    INST_WIND_GLSL
     "out vec3 vN;\n"
     "out vec2 vUV;\n"
     "out vec3 vWP;\n"
@@ -605,10 +624,7 @@ static const char *gd_vert =
     "void main() {\n"
     "    mat4 M = mats[int(iRef.x)];\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + M[3].x * 0.25 + M[3].z * 0.25)\n"
-    "               * uWind * max(wp.y - M[3].y, 0.0) * 0.04;\n"
-    "    wp.x += sway;\n"
-    "    wp.z += sway * 0.5;\n"
+    "    wp.xyz = g3dTreeWind(wp.xyz, M[3].xyz, uWind, uTime);\n"
     "    gl_Position = uProjection * uView * wp;\n"
     "    vN = normalize(mat3(M) * normal);\n"
     "    vUV = texcoord;\n"
@@ -623,12 +639,11 @@ static const char *gd_depth_vert =
     "uniform mat4 uLightSpace;\n"
     "uniform float uTime;\n"
     "uniform float uWind;\n"
+    INST_WIND_GLSL
     "void main() {\n"
     "    mat4 M = mats[int(iRef.x)];\n"
     "    vec4 wp = M * vec4(position, 1.0);\n"
-    "    float sway = sin(uTime * 1.6 + M[3].x * 0.25 + M[3].z * 0.25)\n"
-    "               * uWind * max(wp.y - M[3].y, 0.0) * 0.04;\n"
-    "    wp.x += sway; wp.z += sway * 0.5;\n"
+    "    wp.xyz = g3dTreeWind(wp.xyz, M[3].xyz, uWind, uTime);\n"
     "    gl_Position = uLightSpace * wp;\n"
     "}\n";
 static const char *gd_depth_frag =
@@ -1575,6 +1590,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
     g3d_shader_use(g_inst.depth_shader);
     g3d_shader_set_mat4(g_inst.depth_shader, "uLightSpace", light_space);
     g3d_shader_set_float(g_inst.depth_shader, "uTime", now);
+    set_wind_v(g_inst.depth_shader);
     g3d_shader_use(g_inst.skin_depth_shader);
     g3d_shader_set_mat4(g_inst.skin_depth_shader, "uLightSpace", light_space);
 
@@ -1602,12 +1618,13 @@ void g3d_instances_render_depth(Mat4 light_space) {
         g3d_shader_use(gd_depth);
         g3d_shader_set_mat4(gd_depth, "uLightSpace", light_space);
         g3d_shader_set_float(gd_depth, "uTime", now);
+        set_wind_v(gd_depth);
         for (int i = 1; i < MAX_GROUPS; i++) {
             Group *p = &g_inst.g[i];
             if (!p->gd_master) continue;
             Group *m = &g_inst.g[p->gd_master];
             if (m->gd_shmax <= 0.0f) continue;
-            g3d_shader_set_float(gd_depth, "uWind", p->wind);
+            g3d_shader_set_float(gd_depth, "uWind", p->wind); g3d_shader_set_float(gd_depth, "uLeaf", p->alpha_cut ? 1.0f : 0.0f);
             rhi_buffer_bind_storage(m->gd_mats, 0);
             int nk = m->gd_shlod ? 3 : m->gd_lod ? 2 : 1;
             for (int k = 0; k < nk; k++) rhi_draw_indexed_indirect(gd_geom(p, m, k, 1), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 1 + c, k));
@@ -1697,7 +1714,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
             }
             }   /* end of the cell loop */
             g3d_shader_use(g_inst.depth_shader);
-            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
+            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind); g3d_shader_set_float(g_inst.depth_shader, "uLeaf", gr->alpha_cut ? 1.0f : 0.0f);
             if (nn > 0) {
                 rhi_buffer_respecify(gr->sh_vbo[c], (size_t)nn * 64, gr->sh_near);
                 rhi_draw_indexed_instanced(gr->vao_sh[c], RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)nn);
@@ -1762,7 +1779,7 @@ void g3d_instances_render_depth(Mat4 light_space) {
             g3d_shader_set_int(g_inst.skin_depth_shader, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
         } else {
             g3d_shader_use(g_inst.depth_shader);
-            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind);
+            g3d_shader_set_float(g_inst.depth_shader, "uWind", gr->wind); g3d_shader_set_float(g_inst.depth_shader, "uLeaf", gr->alpha_cut ? 1.0f : 0.0f);
         }
         rhi_draw_indexed_instanced(gr->vao_shadow, RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)gr->count);
     }
@@ -1772,6 +1789,11 @@ void g3d_instances_render_depth(Mat4 light_space) {
 
 /* The sun, the sky's ambient, the fog and the shadow cascades on one of these programs: the same light for every kind of
    instance (and for the grass of libmod_3d_grass.c, which draws with a variant of inst_frag). */
+static void set_wind_v(G3DShaderProgram *sp) {
+    extern void g3d_weather_wind_dir(float out[4]);
+    float w[4]; g3d_weather_wind_dir(w);
+    g3d_shader_set_vec4(sp, "uWindV", (Vec4){ w[0], w[1], w[2], w[3] });
+}
 static void inst_lighting(G3DShaderProgram *sp, G3DCamera *camera, Mat4 view, Mat4 proj, int skinned) {
     Vec3 ldir = vec3_make(-0.4f, -0.8f, -0.4f);
     Vec3 lcol = vec3_make(1.0f, 1.0f, 0.95f);
@@ -1790,6 +1812,7 @@ static void inst_lighting(G3DShaderProgram *sp, G3DCamera *camera, Mat4 view, Ma
     g3d_shader_set_mat4(sp, "uView", view);
     g3d_shader_set_mat4(sp, "uProjection", proj);
     g3d_shader_set_float(sp, "uTime", now);
+    set_wind_v(sp);
     {   extern float g3d_weather_get_snow(void);
         g3d_shader_set_float(sp, "uSnow", !skinned ? g3d_weather_get_snow() : 0.0f); }
     g3d_shader_set_vec3(sp, "uLightDir", ldir);
@@ -1881,7 +1904,7 @@ void g3d_instances_render_all(G3DCamera *camera, int flip_y) {
             if (p->tex) { rhi_texture_bind_gl(p->tex, 0); g3d_shader_set_int(sp, "uTex", 0); g3d_shader_set_int(sp, "uHasTex", 1); }
             else g3d_shader_set_int(sp, "uHasTex", 0);
             rhi_buffer_bind_storage(m->gd_mats, 0);
-            g3d_shader_set_float(sp, "uWind", p->wind);
+            g3d_shader_set_float(sp, "uWind", p->wind); g3d_shader_set_float(sp, "uLeaf", p->alpha_cut ? 1.0f : 0.0f);
             rhi_draw_indexed_indirect(gd_geom(p, m, 0, 0), RHI_TOPO_TRIANGLES, g_gd_args, gd_cmd_off(p, 0, 0));
             if (m->gd_lod) {   /* far ones: no sway, as on the CPU path */
                 g3d_shader_set_float(sp, "uWind", 0.0f);
@@ -2020,7 +2043,7 @@ subir_al_gpu:
                 g3d_shader_set_mat4_array(sp, "uBones", gr->skin_model->joint_matrix, gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
                 g3d_shader_set_vec3(sp, "uSkinOffset", vec3_make(gr->skin_model->skin_offset[0], gr->skin_model->skin_offset[1], gr->skin_model->skin_offset[2]));
                 g3d_shader_set_int(sp, "uBoneCount", gr->skin_model->joint_count < INST_MAX_BONES ? gr->skin_model->joint_count : INST_MAX_BONES);
-            } else g3d_shader_set_float(sp, "uWind", gr->wind);
+            } else g3d_shader_set_float(sp, "uWind", gr->wind); g3d_shader_set_float(sp, "uLeaf", gr->alpha_cut ? 1.0f : 0.0f);
             rhi_draw_indexed_instanced(gr->vao, RHI_TOPO_TRIANGLES, gr->mesh->index_count, 0, (uint32_t)vis);
             g3d_renderer_add_stats(1, (gr->mesh->index_count / 3) * (uint32_t)vis);
         }

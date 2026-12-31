@@ -441,6 +441,8 @@ int64_t g3d_grass_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_grass_params_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_grass_ground_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_grass_refresh_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_pusher_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_trail_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
@@ -1232,6 +1234,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_GRASS_PARAMS", "FFFF", TYPE_INT, g3d_grass_params_bgd),
     FUNC("G3D_GRASS_GROUND", "IF", TYPE_INT, g3d_grass_ground_bgd),
     FUNC("G3D_GRASS_REFRESH", "", TYPE_INT, g3d_grass_refresh_bgd),
+    FUNC("G3D_GRASS_PUSHER", "IF", TYPE_INT, g3d_grass_pusher_bgd),
+    FUNC("G3D_GRASS_TRAIL", "F", TYPE_INT, g3d_grass_trail_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_DISTANCE", "F", TYPE_INT, g3d_set_volumetric_fog_distance_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_LIGHT", "FFF", TYPE_INT, g3d_set_volumetric_fog_light_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),

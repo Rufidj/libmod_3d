@@ -38,6 +38,11 @@ void g3d_grass_params_impl(float max_slope_deg, float min_y, float max_y, float 
 int  g3d_grass_ground_impl(int entity, float weight);
 /* the ground changed (a level was loaded, a road was built): take the picture again */
 void g3d_grass_refresh_impl(void);
+/* an entity that tramples the grass (a car, a character): within `radius` m of it the grass lies down and stays so
+   for a while (up to 16 of them; radius 0 = no longer). Costs a 256x256 pass per frame only while there is one. */
+int  g3d_grass_pusher_impl(int entity, float radius);
+/* seconds the trampled grass takes to stand up again (default 6; 0 = it does not stay lying, only while pushed) */
+void g3d_grass_trail_impl(float seconds);
 int  g3d_grass_active(void);
 
 /* renderer: before the scene pass (may take the picture of the ground), and in the opaque pass */

@@ -251,6 +251,8 @@ int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float 
 int64_t g3d_grass_params(float max_slope_deg, float min_y, float max_y, float wind);
 int64_t g3d_grass_ground(int64_t entity, float weight);
 int64_t g3d_grass_refresh(void);
+int64_t g3d_grass_pusher(int64_t entity, float radius);   /* tramples the grass around it (0 = no longer) */
+int64_t g3d_grass_trail(float seconds);                   /* how long the trampled grass takes to stand up */
 int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* how far it reaches into the sky (120 m) */
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);

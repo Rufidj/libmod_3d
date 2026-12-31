@@ -22,6 +22,8 @@
 #define CAP_RES   512          /* texels per side of the picture of the ground */
 #define RINGS     3
 #define MAX_MARKS 512
+#define TRAIL_RES  256
+#define TRAIL_HALF 40.0f       /* m: the trails are kept this far from the camera */
 
 extern void  g3d_instances_bind_lighting(G3DShaderProgram *sp, G3DCamera *camera, Mat4 view, Mat4 proj);
 extern char *g3d_instances_frag_variant(const char *decl, const char *albedo);
@@ -44,6 +46,13 @@ static struct {
     rhi_buffer *road_vb;
     rhi_geometry *road_geo;
     int road_cap;
+    /* trampled grass: who pushes it, and a picture of the trails around the camera that fades */
+    int push_e[16]; float push_r[16]; int n_push;
+    float trail_recover;   /* 0 = default (6 s), < 0 = it does not stay lying */
+    rhi_target *trail[2]; int trail_cur, trail_ok, trail_ok_once;
+    float trail_x, trail_z;
+    G3DShaderProgram *trail_sh;
+    rhi_buffer *tri_vb; rhi_geometry *tri;
     /* marked entities */
     int mark_e[MAX_MARKS]; float mark_w[MAX_MARKS]; int n_marks;
 } G = { 0, 60.0f, 0.45f, 50.0f, { 0.10f, 0.20f, 0.04f }, { 0.42f, 0.58f, 0.16f }, 0.819f, -1e9f, 1e9f, 1.0f };
@@ -75,6 +84,32 @@ static const char *cap_frag =
     "  FragColor = vec4(vY, abs(n.y), w, 1.0);\n"
     "}\n";
 
+/* ---- the trails: each frame the previous picture, moved with the camera and faded, plus a disc under each pusher
+   that is near the ground ---- */
+static const char *trail_vert =
+    "#version 330 core\n"
+    "layout(location=0) in vec2 p;\n"
+    "out vec2 vUV;\n"
+    "void main(){ vUV = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+static const char *trail_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uPrev; uniform sampler2D uCap; uniform mat4 uCapVP; uniform float uCapY;\n"
+    "uniform vec4 uT;\n"                 /* center x, z now; fade factor; half side */
+    "uniform vec2 uPrevC;\n"             /* center of the previous picture */
+    "uniform vec4 uPush[16]; uniform int uNPush;\n"   /* x, y (bottom), z, radius */
+    "void main() {\n"
+    "  vec2 xz = uT.xy + (vUV - 0.5) * 2.0 * uT.w;\n"
+    "  vec2 pu = (xz - uPrevC) / (2.0 * uT.w) + 0.5;\n"
+    "  float v = (pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0) ? texture(uPrev, pu).r * uT.z : 0.0;\n"
+    "  vec2 cu = (uCapVP * vec4(xz.x, 0.0, xz.y, 1.0)).xy * 0.5 + 0.5;\n"
+    "  float gy = texture(uCap, cu).r + uCapY;\n"
+    "  for (int i = 0; i < 16; i++) { if (i >= uNPush) break;\n"
+    "    vec4 q = uPush[i]; float d = length(xz - q.xz);\n"
+    "    if (q.y - gy < 1.5) v = max(v, 1.0 - smoothstep(q.w * 0.55, q.w, d)); }\n"
+    "  F = vec4(v, 0.0, 0.0, 1.0);\n"
+    "}\n";
+
 /* ---- the blades ---- */
 static const char *draw_vert =
     "#version 330 core\n"
@@ -89,6 +124,7 @@ static const char *draw_vert =
     "uniform vec2 uYRange;\n"
     "uniform vec3 uRoot; uniform vec3 uTip;\n"
     "uniform int uDbg;\n"
+    "uniform sampler2D uTrail; uniform vec4 uTrailP;\n"   /* center x, z, 1 / side, on */
     "out vec3 vN; out vec2 vUV; out vec3 vWP; out vec3 vCol;\n"
     /* integer hash: the cells of a big world are tens of thousands, and sin() of such numbers is noise on the GPU */
     "float h1(vec2 p) { uvec2 q = uvec2(ivec2(floor(p))) * uvec2(1597334673u, 3812015801u);\n"
@@ -131,6 +167,9 @@ static const char *draw_vert =
     "  float gust = vn(xz * 0.03 - wd * t * 0.25);\n"
     "  float bend = uWind.z * (0.15 + 0.55 * wave * wave + 0.5 * gust) + 0.1 * sin(t * 3.1 + r1 * 30.0) * uWind.z;\n"
     "  vec2 b = lean + wd * bend;\n"
+    "  if (uTrailP.w > 0.5) { vec2 tu = (xz - uTrailP.xy) * uTrailP.z + 0.5;\n"
+    "    float tr = (tu.x > 0.0 && tu.y > 0.0 && tu.x < 1.0 && tu.y < 1.0) ? textureLod(uTrail, tu, 0.0).r : 0.0;\n"
+    "    b = mix(b, normalize(lean + vec2(0.001)) * 1.5, tr); h *= 1.0 - 0.45 * tr; }\n"
     "  float s = aB.y;\n"
     "  vec3 base = vec3(xz.x, y - 0.03, xz.y);\n"
     "  vec3 up = vec3(b.x * pow(s, 1.7), (1.0 - 0.35 * dot(b, b) * s * s) * s, b.y * pow(s, 1.7)) * h;\n"
@@ -200,6 +239,20 @@ int g3d_grass_ground_impl(int entity, float weight) {
     return 1;
 }
 void g3d_grass_refresh_impl(void) { G.dirty = 1; }
+/* an entity that tramples the grass (a car, a character): radius m; 0 = no longer */
+int g3d_grass_pusher_impl(int entity, float radius) {
+    for (int i = 0; i < G.n_push; i++) if (G.push_e[i] == entity) {
+        if (radius <= 0.0f) { G.n_push--; G.push_e[i] = G.push_e[G.n_push]; G.push_r[i] = G.push_r[G.n_push]; }
+        else G.push_r[i] = radius;
+        return 1;
+    }
+    if (radius <= 0.0f) return 1;
+    if (G.n_push >= 16) return 0;
+    G.push_e[G.n_push] = entity; G.push_r[G.n_push] = radius; G.n_push++;
+    return 1;
+}
+/* seconds the trampled grass takes to stand up again (default 6; 0 = it does not stay lying, it only bends while pushed) */
+void g3d_grass_trail_impl(float seconds) { G.trail_recover = seconds > 0.0f ? seconds : -1.0f; }
 int  g3d_grass_active(void) { return G.on; }
 
 static float total_radius(void) { return G.radius; }
@@ -348,12 +401,64 @@ static void capture(G3DCamera *cam) {
     g3d_log(G3D_LOG_DEBUG, "grass: ground picture at (%.0f, %.0f), %d pieces, %d road triangles\n", cx, cz, drawn, nr / 3);
 }
 
+static void trail_update(G3DCamera *cam) {
+    G.trail_ok = 0;
+    if (G.n_push == 0 || !G.cap_ok) return;
+    if (!G.trail_sh) {
+        G.trail_sh = g3d_shader_create(trail_vert, trail_frag);
+        float tri[] = { -1, -1, 3, -1, -1, 3 }; int comps[1] = { 2 };
+        G.tri = rhi_geometry_create_floats(RHI_USAGE_STATIC, tri, sizeof(tri), 1, comps, &G.tri_vb);
+        rhi_target_desc td = {0};
+        td.width = td.height = TRAIL_RES; td.color_format = RHI_FMT_R8;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        for (int i = 0; i < 2; i++) G.trail[i] = rhi_target_create(&td);
+        if (!G.trail_sh || !G.tri || !G.trail[0] || !G.trail[1]) { g3d_log(G3D_LOG_WARN, "grass: no trails\n"); G.n_push = 0; return; }
+        G.trail_x = cam->position.x; G.trail_z = cam->position.z;
+    }
+    static unsigned int t_prev = 0;
+    unsigned int now = g3d_ticks();
+    float dt = t_prev ? (float)(now - t_prev) / 1000.0f : 0.016f; t_prev = now;
+    if (dt > 0.25f) dt = 0.25f;
+    float rec = G.trail_recover < 0.0f ? 0.05f : G.trail_recover > 0.0f ? G.trail_recover : 6.0f;
+    float texel = 2.0f * TRAIL_HALF / TRAIL_RES;
+    float cx = floorf(cam->position.x / texel + 0.5f) * texel, cz = floorf(cam->position.z / texel + 0.5f) * texel;
+    Vec4 pu[16]; int np = 0;
+    for (int i = 0; i < G.n_push; i++) {
+        G3DEntity *e = g3d_entity_impl_get(G.push_e[i]);
+        if (!e || !e->active) continue;
+        Mat4 m = g3d_entity_impl_get_world_matrix(G.push_e[i]);
+        pu[np++] = (Vec4){ m.m[12], m.m[13] - 0.5f, m.m[14], G.push_r[i] };
+    }
+    int prev_vp[4]; uint32_t prev_fbo = rhi_gl_target_current(); rhi_get_viewport(prev_vp);
+    int dst = G.trail_cur ^ 1;
+    rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE); rhi_set_depth_test(0); rhi_set_scissor(0, 0, 0, 0, 0);
+    rhi_begin_pass(G.trail[dst], 0, 0, TRAIL_RES, TRAIL_RES, 0, 0, 0, 0, 0);
+    G3DShaderProgram *sh = G.trail_sh;
+    g3d_shader_use(sh);
+    rhi_texture_bind(rhi_target_color(G.trail[G.trail_cur]), 0); g3d_shader_set_int(sh, "uPrev", 0);
+    rhi_texture_bind(rhi_target_color(G.cap), 1); g3d_shader_set_int(sh, "uCap", 1);
+    g3d_shader_set_mat4(sh, "uCapVP", G.cap_vp);
+    g3d_shader_set_float(sh, "uCapY", G.cap_y);
+    /* fades to 5% in `rec` seconds; the first time there is no previous picture */
+    g3d_shader_set_vec4(sh, "uT", (Vec4){ cx, cz, G.trail_ok_once ? expf(-dt / rec * 3.0f) : 0.0f, TRAIL_HALF });
+    g3d_shader_set_vec2(sh, "uPrevC", G.trail_x, G.trail_z);
+    g3d_shader_set_int(sh, "uNPush", np);
+    for (int i = 0; i < np; i++) { char n[16]; snprintf(n, sizeof n, "uPush[%d]", i); g3d_shader_set_vec4(sh, n, pu[i]); }
+    rhi_draw(G.tri, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_geometry_unbind();
+    rhi_gl_target_bind_raw(prev_fbo);
+    rhi_viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    rhi_set_depth_test(1);
+    G.trail_cur = dst; G.trail_x = cx; G.trail_z = cz; G.trail_ok = 1; G.trail_ok_once = 1;
+}
+
 void g3d_grass_prepare(G3DCamera *cam) {
     if (!G.on || !cam || !make_shaders()) return;
     float dx = cam->position.x - G.cap_x, dz = cam->position.z - G.cap_z;
     float lim = G.cap_half - total_radius() - 4.0f;
     if (!G.cap_ok || G.dirty || fabsf(dx) > lim || fabsf(dz) > lim || fabsf(cam->position.y - G.cap_y) > 400.0f)
         capture(cam);
+    trail_update(cam);
 }
 
 void g3d_grass_render(G3DCamera *cam, int flip_y) {
@@ -365,6 +470,8 @@ void g3d_grass_render(G3DCamera *cam, int flip_y) {
     g3d_instances_bind_lighting(sh, cam, view, proj);   /* (leaves it in use) */
     g3d_shader_set_int(sh, "uAlphaCut", 1);             /* the sun through the blades */
     g3d_shader_set_int(sh, "uHasTex", 0);
+    rhi_texture_bind(rhi_target_color(G.trail_ok ? G.trail[G.trail_cur] : G.cap), 3); g3d_shader_set_int(sh, "uTrail", 3);
+    g3d_shader_set_vec4(sh, "uTrailP", (Vec4){ G.trail_x, G.trail_z, 1.0f / (2.0f * TRAIL_HALF), G.trail_ok ? 1.0f : 0.0f });
     g3d_shader_set_int(sh, "uDbg", getenv("G3D_GRASS_DBG") ? 1 : 0);   /* G3D_GRASS_DBG=1: every blade, red = how much grass the picture says */
     rhi_texture_bind(rhi_target_color(G.cap), 2);
     g3d_shader_set_int(sh, "uCap", 2);
@@ -375,7 +482,9 @@ void g3d_grass_render(G3DCamera *cam, int flip_y) {
     g3d_shader_set_vec3(sh, "uRoot", vec3_make(G.root[0], G.root[1], G.root[2]));
     g3d_shader_set_vec3(sh, "uTip", vec3_make(G.tip[0], G.tip[1], G.tip[2]));
     float t = (float)fmod((double)g3d_ticks() / 1000.0, 3600.0);
-    g3d_shader_set_vec4(sh, "uWind", (Vec4){ 0.8f, 0.6f, G.wind * 0.35f, 0.0f });
+    {   extern void g3d_weather_wind_dir(float out[4]);   /* the same wind as the trees (G3D_WEATHER_WIND) */
+        float w[4]; g3d_weather_wind_dir(w);
+        g3d_shader_set_vec4(sh, "uWind", (Vec4){ w[0], w[1], G.wind * 0.35f * w[2], 0.0f }); }
     rhi_set_depth_test(1); rhi_set_depth_func(RHI_DEPTH_LEQUAL); rhi_set_depth_write(1);
     rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
     float s0 = 1.0f / sqrtf(G.density);
@@ -404,6 +513,10 @@ void g3d_grass_shutdown(void) {
     if (G.road_geo) rhi_geometry_destroy(G.road_geo);
     if (G.road_vb) rhi_buffer_destroy(G.road_vb);
     if (G.cap) rhi_target_destroy(G.cap);
+    for (int i = 0; i < 2; i++) { if (G.trail[i]) rhi_target_destroy(G.trail[i]); G.trail[i] = NULL; }
+    if (G.tri) rhi_geometry_destroy(G.tri);
+    if (G.tri_vb) rhi_buffer_destroy(G.tri_vb);
+    G.tri = NULL; G.tri_vb = NULL; G.trail_sh = NULL; G.trail_ok = G.trail_ok_once = 0;
     G.blade = NULL; G.blade_vb = G.blade_ib = NULL; G.road_geo = NULL; G.road_vb = NULL; G.cap = NULL; G.road_cap = 0;
     G.cap_ok = 0;
     /* the programs belong to the shader cache, which is freed with the renderer */
@@ -415,6 +528,8 @@ void g3d_grass_set(int on, float density, float height, float radius) { (void)on
 void g3d_grass_color_impl(float rr, float rg, float rb, float tr, float tg, float tb) { (void)rr; (void)rg; (void)rb; (void)tr; (void)tg; (void)tb; }
 void g3d_grass_params_impl(float a, float b, float c, float d) { (void)a; (void)b; (void)c; (void)d; }
 int  g3d_grass_ground_impl(int entity, float weight) { (void)entity; (void)weight; return 0; }
+int  g3d_grass_pusher_impl(int entity, float radius) { (void)entity; (void)radius; return 0; }
+void g3d_grass_trail_impl(float seconds) { (void)seconds; }
 void g3d_grass_refresh_impl(void) {}
 int  g3d_grass_active(void) { return 0; }
 void g3d_grass_prepare(G3DCamera *camera) { (void)camera; }

@@ -610,7 +610,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_AMBIENT_LIGHT` | `FFFF`→I | Ambient light `(r,g,b,intensity)`. |
 | `G3D_SET_FOG` | `IFFFFF`→I | Fog `(on, r, g, b, start, end)`. |
 | `G3D_WEATHER_SET` | `IF`→I | **Weather**: `(type, intensity)`. type 0 = none, 1 = snow, 2 = rain; intensity 0..1 (how many particles are visible: raise and lower it gradually to enter and leave an area). The GPU computes the particles around the camera (no need to emit them) and walls hide them. |
-| `G3D_WEATHER_WIND` | `FF`→I | Horizontal wind `(x, z)` in m/s: flakes drift; rain, a little. |
+| `G3D_WEATHER_WIND` | `FF`→I | Horizontal wind `(x, z)` in m/s: flakes drift; rain, a little. It is also the wind of the trees and the grass: its direction, and its strength (5 m/s = 1; without wind, a breeze of 1). |
 | `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(size, fall_speed, r, g, b, box_side)`: multipliers (1 = normal), color and side in m of the box that follows the camera (50 by default). Without calling it: white snow and bluish rain. |
 | `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, how sheltered that point is (tunnel, roof, bridge, cave). Under a roof the engine no longer draws drops or wets the ground; this lets the game skip splashes there too. Only known near the camera (about 90 m) and while it rains, snows or the ground is wet (otherwise 0). Needs the level in Jolt. |
 | `G3D_WEATHER_SHELTER` | `""`→F | 0..1: how sheltered the camera is (average over about 6 m around, changes gradually when entering a tunnel): to lower the rain sound. |
@@ -636,6 +636,8 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_GRASS_PARAMS` | (max slope° F, min y F, max y F, wind F)→I | Steepest slope with grass (35°), world height range where it grows (e.g. above the water), wind 0..2 (1). |
 | `G3D_GRASS_GROUND` | (entity I, weight F)→I | Marks an entity as ground: weight > 0 = grass all over it, 0 = bare ground that hides what is below, < 0 = back to the default (its blend map). |
 | `G3D_GRASS_REFRESH` | →I | The ground changed (new level, roads): take the picture of the ground again. |
+| `G3D_GRASS_PUSHER` | (entity I, radius F)→I | That entity tramples the grass within `radius` m (a car, a character): it lies down and stays so for a while (up to 16; radius 0 = no longer). Only near the ground. Costs a 256×256 pass per frame while there is one. |
+| `G3D_GRASS_TRAIL` | `F`→I | Seconds the trampled grass takes to stand up again (default 6; 0 = it only bends while pushed). |
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Ambient occlusion `(on, radius, intensity)`: GTAO (horizons in the depth, integrated exactly against the PBR normal) and, with ray tracing, RTAO (short rays: it also sees what is off screen; `G3D_RTAO=0` forces GTAO). It darkens only the light that does not come straight from the sun (the sun has its shadows). It fades out far away, where depth precision can no longer resolve the radius. `G3D_AO_DEBUG=1..4`: final multiplier, occlusion, contact shadow, sun share. |
@@ -829,7 +831,7 @@ a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the d
 | `G3D_INSTANCES_CREATE_SKINNED` | `III`→I | Instance group with animation (skinned). |
 | `G3D_INSTANCES_ADD` | `IFFFFF`→I | Adds an instance `(pos, rot, scale…)`. |
 | `G3D_INSTANCES_SET` | `IIFFFFF`→I | Modifies instance `i`. |
-| `G3D_INSTANCES_SET_WIND` | `IF`→I | Wind sway of the group. |
+| `G3D_INSTANCES_SET_WIND` | `IF`→I | How much the group moves in the wind (0 = a rock, 0.4 = a tree). By levels: the trunk bends with the height squared, gusts cross the forest, branches move more the farther from the trunk and the leaves (alpha-cut groups) flutter; the shadow moves with it. A few sines per vertex. |
 | `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (foliage). |
 | `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Culling/LOD distance of the group. |
 | `G3D_INSTANCES_CLEAR` | `I`→I | Empties the group. |
