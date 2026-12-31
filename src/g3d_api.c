@@ -1460,6 +1460,7 @@ int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur
 int64_t g3d_set_motion_blur(int64_t on, float strength) { g3d_post_set_motion_blur((int)on, strength); return 1; }
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy) {
     g3d_renderer_set_volumetric_fog((int)on, density, height, falloff, anisotropy); return 1; }
+int64_t g3d_set_volumetric_quality(int64_t fog_steps, int64_t cloud_steps) { g3d_renderer_set_volumetric_quality((int)fog_steps, (int)cloud_steps); return 1; }
 int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { g3d_renderer_set_volumetric_fog_noise(amount, size, wind_x, wind_z); return 1; }
 int64_t g3d_set_grass(int64_t on, float density, float height, float radius) { g3d_grass_set((int)on, density, height, radius); return 1; }
 int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float tb) { g3d_grass_color_impl(rr, rg, rb, tr, tg, tb); return 1; }

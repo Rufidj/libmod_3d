@@ -295,9 +295,9 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
 static struct {
     int dof_on; float focus, aperture, max_blur;
     int mb_on; float mb_strength;
-    rhi_target *half[2], *full[2], *tile[2], *focus_rt[2];
+    rhi_target *half[2], *full[2], *tile[2], *focus_rt[2], *tile4;   /* tile4: the velocity max in 4x4 blocks */
     int hw, hh, fw, fh, tw, th, fcur, fhave;
-    G3DShaderProgram *pre_sh, *bokeh_sh, *tent_sh, *comb_sh, *af_sh, *tmax_sh, *nmax_sh, *mb_sh;
+    G3DShaderProgram *pre_sh, *bokeh_sh, *tent_sh, *comb_sh, *af_sh, *tmax_sh, *nmax_sh, *mb_sh, *bmax_sh;
     int failed;
 } D = { 0, 0.0f, 1.0f, 12.0f, 0, 0.5f };
 
@@ -368,8 +368,17 @@ static const char *tmax_frag =
     "#version 330 core\n"
     "out vec4 F; uniform int uTS;\n" MB_VEL
     "void main(){ vec2 b = floor(gl_FragCoord.xy) * float(uTS); vec2 m = vec2(0.0); float ml = 0.0;\n"
-    "  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) { if (x >= uTS || y >= uTS) continue;\n"
+    "  for (int y = 0; y < uTS; y++) for (int x = 0; x < uTS; x++) {\n"
     "    vec2 v = vel((b + vec2(float(x), float(y)) + 0.5) / uOut); float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
+    "  F = vec4(m, 0.0, 1.0); }\n";
+/* the 16x16 tiles from the 4x4 blocks: two short reductions instead of 256 reads in a row per tile (a tile pass has
+   few pixels, and a long loop on each one left the GPU waiting) */
+static const char *bmax_frag =
+    "#version 330 core\n"
+    "out vec4 F; uniform sampler2D uTile;\n"
+    "void main(){ ivec2 b = ivec2(gl_FragCoord.xy) * 4; ivec2 n = textureSize(uTile, 0) - 1; vec2 m = vec2(0.0); float ml = 0.0;\n"
+    "  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec2 v = texelFetch(uTile, min(b + ivec2(x, y), n), 0).rg;\n"
+    "    float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
     "  F = vec4(m, 0.0, 1.0); }\n";
 static const char *nmax_frag =
     "#version 330 core\n"
@@ -410,8 +419,9 @@ static int fx_init(void) {
     D.tent_sh = g3d_shader_create(ae_vert, tent_frag); D.comb_sh = g3d_shader_create(ae_vert, comb_frag);
     D.af_sh = g3d_shader_create(ae_vert, af_frag);     D.tmax_sh = g3d_shader_create(ae_vert, tmax_frag);
     D.nmax_sh = g3d_shader_create(ae_vert, nmax_frag); D.mb_sh = g3d_shader_create(ae_vert, mb_frag);
+    D.bmax_sh = g3d_shader_create(ae_vert, bmax_frag);
     for (int i = 0; i < 2; i++) D.focus_rt[i] = post_rt(1, 1, RHI_FMT_RGBA16F, 0);
-    if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
+    if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.bmax_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
         g3d_log(G3D_LOG_WARN, "depth of field / motion blur not available\n");
         D.failed = 1; return 0;
     }
@@ -420,14 +430,16 @@ static int fx_init(void) {
 static int fx_size(int w, int h) {
     if (w != D.fw || h != D.fh || !D.full[0]) {
         for (int i = 0; i < 2; i++) { if (D.full[i]) rhi_target_destroy(D.full[i]); if (D.half[i]) rhi_target_destroy(D.half[i]); if (D.tile[i]) rhi_target_destroy(D.tile[i]); D.full[i] = D.half[i] = D.tile[i] = NULL; }
+        if (D.tile4) { rhi_target_destroy(D.tile4); D.tile4 = NULL; }
         D.fw = w; D.fh = h; D.hw = (w + 1) / 2; D.hh = (h + 1) / 2; D.tw = (w + 15) / 16; D.th = (h + 15) / 16;
         for (int i = 0; i < 2; i++) {
             D.full[i] = post_rt(w, h, RHI_FMT_RGBA16F, 1);
             D.half[i] = post_rt(D.hw, D.hh, RHI_FMT_RGBA16F, 1);
             D.tile[i] = post_rt(D.tw, D.th, RHI_FMT_RG16F, 0);
         }
+        D.tile4 = post_rt(D.tw * 4, D.th * 4, RHI_FMT_RG16F, 0);
     }
-    return D.full[0] && D.full[1] && D.half[0] && D.half[1] && D.tile[0] && D.tile[1];
+    return D.full[0] && D.full[1] && D.half[0] && D.half[1] && D.tile[0] && D.tile[1] && D.tile4;
 }
 static void fx_pass(rhi_target *t, int w, int h, G3DShaderProgram *sh) {
     rhi_target_bind(t); rhi_viewport(0, 0, w, h); g3d_shader_use(sh);
@@ -491,11 +503,14 @@ void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, i
         float sc = 0.5f * D.mb_strength * (1.0f / 60.0f) / post_dt;
         float maxr = 32.0f * scale_px;
         rhi_texture *mv = (rhi_texture *)mv_tex;
-        fx_pass(D.tile[0], D.tw, D.th, D.tmax_sh);
+        fx_pass(D.tile4, D.tw * 4, D.th * 4, D.tmax_sh);
         rhi_texture_bind(mv, 0); g3d_shader_set_int(D.tmax_sh, "uMV", 0);
         g3d_shader_set_vec2(D.tmax_sh, "uOut", (float)w, (float)h);
         g3d_shader_set_float(D.tmax_sh, "uScale", sc); g3d_shader_set_float(D.tmax_sh, "uMaxR", maxr);
-        g3d_shader_set_int(D.tmax_sh, "uTS", 16);
+        g3d_shader_set_int(D.tmax_sh, "uTS", 4);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.tile[0], D.tw, D.th, D.bmax_sh);
+        rhi_texture_bind(rhi_target_color(D.tile4), 0); g3d_shader_set_int(D.bmax_sh, "uTile", 0);
         rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
         fx_pass(D.tile[1], D.tw, D.th, D.nmax_sh);
         rhi_texture_bind(rhi_target_color(D.tile[0]), 0); g3d_shader_set_int(D.nmax_sh, "uTile", 0);
@@ -524,8 +539,9 @@ static void fx_shutdown(void) {
         if (D.focus_rt[i]) rhi_target_destroy(D.focus_rt[i]);
         D.full[i] = D.half[i] = D.tile[i] = D.focus_rt[i] = NULL;
     }
-    G3DShaderProgram **sh[8] = { &D.pre_sh, &D.bokeh_sh, &D.tent_sh, &D.comb_sh, &D.af_sh, &D.tmax_sh, &D.nmax_sh, &D.mb_sh };
-    for (int i = 0; i < 8; i++) { if (*sh[i]) g3d_shader_free(*sh[i]); *sh[i] = NULL; }
+    if (D.tile4) { rhi_target_destroy(D.tile4); D.tile4 = NULL; }
+    G3DShaderProgram **sh[9] = { &D.pre_sh, &D.bokeh_sh, &D.tent_sh, &D.comb_sh, &D.af_sh, &D.tmax_sh, &D.nmax_sh, &D.mb_sh, &D.bmax_sh };
+    for (int i = 0; i < 9; i++) { if (*sh[i]) g3d_shader_free(*sh[i]); *sh[i] = NULL; }
     D.fw = D.fh = 0; D.fhave = 0; D.failed = 0;
 }
 

@@ -520,7 +520,7 @@ void g3d_renderer_set_viewport_physical(uint32_t x, uint32_t y, uint32_t w, uint
     g_renderer.vp_h = h;
 }
 
-/* ---- Dev tuning file: /app0/data/g3d.cfg, lines "key=value" (read once). Lets us
+/* ---- Dev tuning file: /app0/data/g3d.cfg (or G3D_CFG=file), lines "key=value" (read once). Lets us
    try quality/perf variants on the console by uploading a text file instead of a
    new build. Missing file or key = default (feature unchanged). ---- */
 static int g3d_dev_cfg(const char *key, int def) {
@@ -528,7 +528,8 @@ static int g3d_dev_cfg(const char *key, int def) {
     static char keys[16][24]; static int vals[16];
     if (!loaded) {
         loaded = 1;
-        FILE *f = fopen("/app0/data/g3d.cfg", "rb");
+        const char *cp = getenv("G3D_CFG");   /* on the PC: G3D_CFG=file, to compare variants */
+        FILE *f = fopen(cp && *cp ? cp : "/app0/data/g3d.cfg", "rb");
         if (f) {
             char line[96];
             while (n < 16 && fgets(line, sizeof line, f)) {
@@ -1959,6 +1960,7 @@ void g3d_renderer_ssao_pass(void) {
 }
 
 /* ray traced reflections (g3d_renderer_rt_refl_pass): their blend over the HDR goes in the clouds pass */
+static int g_cl_steps;   /* most steps of the volumetric clouds (0 = default; G3D_SET_VOLUMETRIC_QUALITY) */
 static struct { rhi_target *rt; G3DShaderProgram *csh; int pend; } g_rt_refl;
 static void rt_refl_composite_draw(void);
 
@@ -1986,6 +1988,7 @@ static const char *cloud_frag =
     "uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
     "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbTop; uniform vec3 uAmbBottom; uniform vec3 uHorizon;\n"
     "uniform float uTime; uniform float uFrame; uniform float uFadeDist;\n"
+    "uniform vec3 uClSteps;\n"   /* fewest and most steps, step length x (quality) */
     G3D_CLOUD_GLSL
     G3D_CLOUDVOL_GLSL
     "float hgp(float c, float g){ float g2=g*g; return (1.0-g2)/pow(max(1.0+g2-2.0*g*c,1e-4),1.5); }\n"   /* 1 = isotropic */
@@ -2005,7 +2008,7 @@ static const char *cloud_frag =
     "  t1=min(t1, maxT);\n"
     "  if (t1<=t0){ F=vec4(0.0,0.0,0.0,1.0); return; }\n"
     /* more steps along long grazing paths; the first ones are short so near clouds keep their shape */
-    "  float len=t1-t0; int N=int(clamp(len/(uClA.z*0.04), 40.0, 112.0)); float dt=len/float(N);\n"
+    "  float len=t1-t0; int N=int(clamp(len/(uClA.z*0.04*uClSteps.z), uClSteps.x, uClSteps.y)); float dt=len/float(N);\n"
     "  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));\n"
     "  float t=t0+fract(ign+uFrame*0.618034)*dt;\n"
     "  vec3 sunN=normalize(uSunDir); float cs=dot(rd,sunN);\n"
@@ -2101,6 +2104,10 @@ static void cloud_set_layer(G3DShaderProgram *sh, Vec3 cam) {
     float *L = g_cl.L, tile = cloud_tile();
     float tm = (float)g3d_ticks() / 1000.0f, sp = L[3];
     g3d_shader_set_vec4(sh, "uClA", (Vec4){ L[0], L[1], L[2], L[5] });
+    {   /* the accumulation over time fills in between: 64 by default looks as 112 did and costs 0.3 ms less (720p) */
+        float mx = (float)(g_cl_steps > 0 ? g_cl_steps : g3d_dev_cfg("clouds_steps", 64)); if (mx < 16.0f) mx = 16.0f;
+        g3d_shader_set_vec3(sh, "uClSteps", vec3_make(mx * 0.357f, mx, 112.0f / mx));
+    }
     g3d_shader_set_vec4(sh, "uClB", (Vec4){ L[4], 1.0f / tile, 8.0f / tile, 1.0f / (tile * 8.0f) });
     g3d_shader_set_vec4(sh, "uClWind", (Vec4){ fmodf(tm * sp * 9.0f, tile * 64.0f), fmodf(tm * sp * 3.0f, tile * 64.0f),
                                                 fmodf(tm * sp * 6.0f, tile * 64.0f), fmodf(tm * sp * 2.0f, tile * 64.0f) });
@@ -2498,7 +2505,7 @@ static void rt_refl_composite_pending(void) {
    cascaded shadow, lights of the cluster grid, ambient) and the transmittance. The blend (an edge-aware upscale by depth)
    does dst*T + light. */
 static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb;
-                 float noise, nsize, wind_x, wind_z; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
+                 float noise, nsize, wind_x, wind_z; int steps; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) {
     g_vf.on = on ? 1 : 0;
     g_vf.density = density > 0.0f ? density : 0.0f;
@@ -2508,6 +2515,10 @@ void g3d_renderer_set_volumetric_fog(int on, float density, float height, float 
 }
 /* Wisps: the density varies in patches of `size` meters (amount 0 = uniform, 1 = from nothing to twice as dense) that the
    wind (m/s) drags along */
+void g3d_renderer_set_volumetric_quality(int fog_steps, int cloud_steps) {
+    g_vf.steps = fog_steps <= 0 ? 0 : (fog_steps < 8 ? 8 : (fog_steps > 64 ? 64 : fog_steps));
+    g_cl_steps = cloud_steps <= 0 ? 0 : (cloud_steps < 16 ? 16 : (cloud_steps > 160 ? 160 : cloud_steps));
+}
 void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) {
     g_vf.noise = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
     g_vf.nsize = size > 0.1f ? size : 0.1f; g_vf.wind_x = wind_x; g_vf.wind_z = wind_z;
@@ -2528,6 +2539,7 @@ static const char *volfog_frag =
     "uniform vec4 uFog;\n"            /* density, height, falloff with height, anisotropy */
     "uniform float uFogDist; uniform int uUseCl; uniform vec3 uK;\n"
     "uniform vec4 uNoise;\n"          /* amount, 1/size, wind offset x, z (m) */
+    "uniform int uSteps;\n"            /* steps along the ray (quality) */
     "uniform sampler2D uCloudShadowTex; uniform vec4 uCloudShadowArea;\n"   /* the clouds' shadow: sun beams through them */
     G3D_CLUSTER_GLSL
     "float sunVis(vec3 p){\n"
@@ -2569,7 +2581,7 @@ static const char *volfog_frag =
     "  if (uHasIBL == 1) amb += (texture(uIrradiance, vec3(0.0, 1.0, 0.0)).rgb + texture(uIrradiance, vec3(0.0, -1.0, 0.0)).rgb) * 0.5 * uIBLIntensity;\n"
     "  amb *= uK.z;\n"
     "  float phSun = hg(dot(rd, uSunL), uFog.w) * uK.x;\n"
-    "  const int N = 32;\n"
+    "  int N = uSteps;\n"
     "  float T = 1.0, tPrev = 0.0; vec3 S = vec3(0.0);\n"
     "  for (int i = 0; i < N; i++) {\n"
     "    float u = (float(i) + jit) / float(N); float t = maxT * u * u;\n"     /* more steps near the camera */
@@ -2725,6 +2737,7 @@ void g3d_renderer_volfog_pass(void) {
         float ns = g_vf.nsize > 0.1f ? g_vf.nsize : 30.0f;
         float wx = fmodf(-g_vf.wind_x * tm, ns * 512.0f), wz = fmodf(-g_vf.wind_z * tm, ns * 512.0f);
         g3d_shader_set_vec4(sh, "uNoise", vec4_make(g_vf.noise, 1.0f / ns, wx, wz)); }
+        g3d_shader_set_int(sh, "uSteps", g_vf.steps > 0 ? g_vf.steps : g3d_dev_cfg("volfog_steps", 24));   /* 24: the time accumulation hides the rest (32 = +0.3 ms at 720p) */
     cloud_shadow_bind(sh);
     if (!g_vf_k_set) { g_vf.k_sun = g_vf.k_lights = g_vf.k_amb = 1.0f; g_vf_k_set = 1; }
     g3d_shader_set_vec3(sh, "uK", vec3_make(g_vf.k_sun, g_vf.k_lights, g_vf.k_amb));
@@ -2792,6 +2805,7 @@ void g3d_renderer_aerial_pass(void) {}
 static int volfog_wants_shadow(void) { return 0; }
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) { (void)on; (void)density; (void)height; (void)falloff; (void)aniso; }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
+void g3d_renderer_set_volumetric_quality(int fog_steps, int cloud_steps) { (void)fog_steps; (void)cloud_steps; }
 void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { (void)amount; (void)size; (void)wind_x; (void)wind_z; }
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}

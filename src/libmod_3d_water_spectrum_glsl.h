@@ -208,6 +208,37 @@ static const char *g3d_wspec_glsl_fft =
     "}\n";
 
 /* ---------------------------------------------------------------------------
+   The whole 1D transform of a row (or column) in one dispatch: one workgroup per
+   line, one invocation per element, the stages in shared memory. Same butterfly
+   table and the same arithmetic as the pass above, without a dispatch and a full
+   barrier per stage. FFT_N is defined in front (the size of the shared arrays).
+   --------------------------------------------------------------------------- */
+static const char *g3d_wspec_glsl_fft_line =
+    "layout(local_size_x = FFT_N) in;\n"
+    "layout(rgba32f, binding = 0) readonly  uniform image2D uSrc;\n"
+    "layout(rgba32f, binding = 1) writeonly uniform image2D uDst;\n"
+    "layout(rgba32f, binding = 2) readonly  uniform image2D uButterfly;\n"
+    "uniform int uVertical;\n"
+    "uniform int uStages;\n"
+    "shared vec4 sLine[2 * FFT_N];\n"
+    "vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }\n"
+    "void main() {\n"
+    "    int i = int(gl_LocalInvocationID.x), line = int(gl_WorkGroupID.y);\n"
+    "    ivec2 p = (uVertical == 0) ? ivec2(i, line) : ivec2(line, i);\n"
+    "    sLine[i] = imageLoad(uSrc, p);\n"
+    "    memoryBarrierShared(); barrier();\n"
+    "    int src = 0;\n"
+    "    for (int st = 0; st < uStages; st++) {\n"
+    "        vec4 bf = imageLoad(uButterfly, ivec2(st, i));\n"
+    "        vec4 a = sLine[src + int(bf.z)], b = sLine[src + int(bf.w)];\n"
+    "        sLine[(FFT_N - src) + i] = vec4(a.xy + cmul(bf.xy, b.xy), a.zw + cmul(bf.xy, b.zw));\n"
+    "        memoryBarrierShared(); barrier();\n"
+    "        src = FFT_N - src;\n"
+    "    }\n"
+    "    imageStore(uDst, p, sLine[src + i]);\n"
+    "}\n";
+
+/* ---------------------------------------------------------------------------
    Final pass: undo the centring, normalise, and pack the cascade's outputs.
    --------------------------------------------------------------------------- */
 static const char *g3d_wspec_glsl_assemble =

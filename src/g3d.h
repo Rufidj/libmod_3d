@@ -245,6 +245,7 @@ int64_t g3d_set_lut(const char *path, float strength);
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
 int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = 180 degree shutter */
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* light shafts: sun with shadow and point lights */
+int64_t g3d_set_volumetric_quality(int64_t fog_steps, int64_t cloud_steps);  /* steps per ray: fog 8..64 (24), clouds 16..160 (64); 0 = default */
 int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z);  /* wisps: patches of `size` m dragged by the wind (m/s) */
 int64_t g3d_set_grass(int64_t on, float density, float height, float radius);   /* dense GPU grass where the ground's blend map has grass */
 int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float tb);

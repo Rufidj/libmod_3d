@@ -631,6 +631,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Maximum distance the fog covers (default 120 m). |
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
 | `G3D_SET_VOLUMETRIC_FOG_NOISE` | (amount F, size F, wind_x F, wind_z F)→I | Breaks the fog into drifting patches: `amount` 0..1 (0 = smooth, default), `size` in meters of each patch, `wind_x`/`wind_z` in m/s. The shadows of the sky clouds (`G3D_SKY_SET_CLOUDS`) also darken the shafts. |
+| `G3D_SET_VOLUMETRIC_QUALITY` | (fog_steps I, cloud_steps I)→I | **Quality / cost** of the volumes: steps along each ray of the volumetric fog (8..64, default 24) and most steps of the volumetric clouds (16..160, default 64); 0 = default. Both accumulate over time, so the defaults look as 32 / 112 did (about 0.3 ms less each at 720p on an RTX 2070 SUPER). Lower them for weak GPUs. |
 | `G3D_SET_GRASS` | (on I, density F, height F, radius F)→I | Dense grass drawn entirely by the GPU around the camera: `density` blades per m² near the camera (default 60), `height` m (0.45), `radius` m (50). It grows where the ground's blend map has grass (the G layer of `G3D_MODEL_SET_MATERIAL_SPLAT`), not on the engine's roads; rings of detail, wind, the sun through the blades. Nothing per blade is stored on the CPU. |
 | `G3D_GRASS_COLOR` | (root r,g,b F, tip r,g,b F)→I | Color at the root and at the tip (linear 0..1). |
 | `G3D_GRASS_PARAMS` | (max slope° F, min y F, max y F, wind F)→I | Steepest slope with grass (35°), world height range where it grows (e.g. above the water), wind 0..2 (1). |
@@ -741,7 +742,7 @@ Smoke, flames and water fade where they meet the ground or a wall (soft particle
 scene) and go into the fog. The air above fires, big flames and explosions shimmers (heat haze: one copy of the
 scene per frame while one of them is in view). [`examples/effects.prg`](../examples/effects.prg) shows all of it:
 a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the depth copy for this is off unless the water already made one (it costs ~2 ms there); a line
-`fx_depth=1` in `/app0/data/g3d.cfg` turns it on.
+`fx_depth=1` in `/app0/data/g3d.cfg` turns it on (on the PC the same tuning file can be given with `G3D_CFG=file`, to compare variants with the benchmark).
 
 ### 6.13 Mirrors
 

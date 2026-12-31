@@ -15,6 +15,7 @@
 #include "libmod_3d_water_spectrum_glsl.h"
 #include "libmod_3d_glcaps.h"
 #include "libmod_3d_shader.h"
+extern int g3d_dev_cfg_pub(const char *key, int def);   /* dev tuning (libmod_3d_renderer.c) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,7 @@ static struct {
     int N, stages;
 
     G3DShaderProgram *cs_butterfly, *cs_h0, *cs_spectrum, *cs_fft, *cs_assemble;
+    G3DShaderProgram *cs_line;   /* whole lines in shared memory (NULL: one dispatch per stage) */
 
     rhi_texture *butterfly;
     rhi_texture *h0[G3D_WATER_CASCADES];
@@ -179,6 +181,17 @@ int g3d_water_spectrum_init(int resolution) {
     S.cs_h0        = build_cs(g3d_wspec_glsl_h0,        "h0");
     S.cs_spectrum  = build_cs(g3d_wspec_glsl_spectrum,  "spectrum");
     S.cs_fft       = build_cs(g3d_wspec_glsl_fft,       "fft");
+    /* one dispatch per direction instead of one per stage: up to 1024 elements a line (the workgroup) and
+       2 x N x 16 bytes of shared memory (16 KB at 512, the minimum Vulkan guarantees) */
+    S.cs_line = NULL;
+    if (n <= 512 && g3d_dev_cfg_pub("water_fft_line", 1)) {
+        size_t m = strlen(g3d_wspec_glsl_fft_line) + 32;
+        char *b = (char *)malloc(m);
+        if (b) { snprintf(b, m, "#define FFT_N %d\n%s", n, g3d_wspec_glsl_fft_line);
+                 char *src = cs_src(b); free(b);
+                 if (src) { S.cs_line = g3d_shader_create_compute(src); free(src); } }
+        if (!S.cs_line) g3d_log(G3D_LOG_WARN, "water spectrum: the shared memory FFT did not build, one pass per stage\n");
+    }
     S.cs_assemble  = build_cs(g3d_wspec_glsl_assemble,  "assemble");
     if (!S.cs_butterfly || !S.cs_h0 || !S.cs_spectrum || !S.cs_fft || !S.cs_assemble) {
         g3d_water_spectrum_shutdown();
@@ -259,6 +272,17 @@ void g3d_water_spectrum_tile_sizes(float *out) {
    Returns the index of the buffer holding the result. */
 static int fft_direction(rhi_texture **pp, int start, int vertical) {
     int src = start;
+    if (S.cs_line) {
+        g3d_shader_use(S.cs_line);
+        g3d_shader_set_int(S.cs_line, "uVertical", vertical);
+        g3d_shader_set_int(S.cs_line, "uStages", S.stages);
+        rhi_texture_bind_image(pp[src], 0, RHI_ACCESS_READ, 0, 0);
+        rhi_texture_bind_image(pp[1 - src], 1, RHI_ACCESS_WRITE, 0, 0);
+        rhi_texture_bind_image(S.butterfly, 2, RHI_ACCESS_READ, 0, 0);
+        g3d_shader_dispatch(S.cs_line, 1, S.N, 1);
+        g3d_shader_image_barrier();
+        return 1 - src;
+    }
     for (int stage = 0; stage < S.stages; stage++) {
         g3d_shader_set_int(S.cs_fft, "uStage", stage);
         g3d_shader_set_int(S.cs_fft, "uVertical", vertical);
@@ -331,6 +355,7 @@ void g3d_water_spectrum_shutdown(void) {
     if (S.cs_h0)        { g3d_shader_free(S.cs_h0);        S.cs_h0 = NULL; }
     if (S.cs_spectrum)  { g3d_shader_free(S.cs_spectrum);  S.cs_spectrum = NULL; }
     if (S.cs_fft)       { g3d_shader_free(S.cs_fft);       S.cs_fft = NULL; }
+    if (S.cs_line)      { g3d_shader_free(S.cs_line);      S.cs_line = NULL; }
     if (S.cs_assemble)  { g3d_shader_free(S.cs_assemble);  S.cs_assemble = NULL; }
     spectrum_free_gl();
     S.ready = 0;
