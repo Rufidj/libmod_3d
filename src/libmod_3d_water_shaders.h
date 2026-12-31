@@ -1486,6 +1486,7 @@ static const char *g3d_water_glsl_frag =
     "        float fogT = clamp((viewDist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
     "        color = mix(color, uFogColor, fogT);\n"
     "    }\n"
+    "    color = g3dAerial(vWorldPos - uCameraPos, color);\n"   /* the physical sky's air (G3D_SET_ATMOSPHERE) */
     "\n"
     "    if (uDebug == 1) { FragColor = vec4(shoreFoam, max(crestFoam, breakFoam), persist, 1.0); return; }\n"
     "    if (uDebug == 3) { FragColor = vec4(surfFoam, smoothstep(0.86, 1.08, fCrest * (0.7 + 0.5 * foamNoise)), breakFoam, 1.0); return; }\n"

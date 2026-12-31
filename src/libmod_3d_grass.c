@@ -154,7 +154,9 @@ static const char *draw_vert =
     "  float amount = g.b * smoothstep(uBlade.z - 0.06, uBlade.z + 0.06, g.g) * mix(0.55, 1.25, pat);\n"
     "  if (r3 > amount && uDbg == 0) { hide(); return; }\n"
     "  float dist = length(xz - uCam.xz);\n"
-    "  float fade = uRing.z > 0.5 ? 1.0 - smoothstep(uRing.y * 0.7, uRing.y * 0.97, cheb) : 1.0;\n"
+    "  float fade = uRing.z > 0.5 ? 1.0 - smoothstep(uRing.y * 0.55, uRing.y * 0.97, cheb) : 1.0;\n"
+    /* far away the meadow is seen as a carpet: one tone, no dark roots, so the last blades melt into the ground */
+    "  float far = uRing.z > 0.5 ? smoothstep(uRing.y * 0.3, uRing.y * 0.9, cheb) : 0.0;\n"
     "  float h = uBlade.x * (0.55 + 0.9 * r2) * mix(0.7, 1.2, pat) * fade * clamp(amount * 1.5, 0.35, 1.0);\n"
     "  if (h < 0.02) { hide(); return; }\n"
     "  float w = uBlade.y / sqrt(keep);\n"
@@ -181,7 +183,9 @@ static const char *draw_vert =
     "  vUV = vec2(aB.x, s); vWP = wp;\n"
     "  vec3 c = mix(uRoot, uTip, smoothstep(0.0, 1.0, s)) * (0.8 + 0.4 * r4);\n"
     "  c = mix(c, uTip * vec3(1.35, 1.15, 0.55), smoothstep(0.55, 0.95, vn(xz * 0.07 + 11.0)) * 0.6);\n"   /* drier patches */
-    "  vCol = uDbg == 1 ? vec3(g.b * 4.0, 0.0, 0.0) : c * mix(0.35, 1.0, s);\n"                 /* the root in the shade of the others */
+    /* the root in the shade of the others: darker where the grass is thick */
+    "  float ao = mix(mix(0.6, 0.3, clamp(amount, 0.0, 1.0)), 1.0, s);\n"
+    "  vCol = uDbg == 1 ? vec3(g.b * 4.0, 0.0, 0.0) : c * mix(ao, 0.8, far);\n"
     "  gl_Position = uProjection * uView * vec4(wp, 1.0);\n"
     "}\n";
 
