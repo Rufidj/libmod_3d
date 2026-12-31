@@ -1554,6 +1554,9 @@ int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_ssao(params[0], *(float *)&params[1], *(float *)&params[2]);
     return __r;
 }
+int64_t g3d_set_contact_shadows_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_contact_shadows(params[0], *(float *)&params[1]);
+}
 int64_t g3d_set_ssr_bgd(INSTANCE *my, int64_t *params) {
     return g3d_set_ssr(params[0], *(float *)&params[1], *(float *)&params[2]);
 }

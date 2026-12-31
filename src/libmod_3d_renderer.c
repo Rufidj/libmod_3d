@@ -1356,7 +1356,7 @@ static const char *hdr_resolve_frag =
     "  float np = 1.0 - 0.0576 / (pk - 0.52); c *= np / pk;\n"
     "  return mix(c, vec3(np), 1.0 - 1.0 / (0.15 * (pk - np) + 1.0)); }\n"
     "void main(){\n"
-    "  float ao = (uUseAO == 1) ? mix(1.0, texture(uAO, vUV).r, 0.75) : 1.0;\n"   /* 75% strength: darken crevices, keep open areas clean */
+    "  float ao = (uUseAO >= 1) ? texture(uAO, vUV).r : 1.0;\n"   /* occlusion and contact shadows (g3d_renderer_ssao_pass) */
     "  vec2 fc = gl_FragCoord.xy; if (uFlipH > 0.0) fc.y = uFlipH - fc.y;\n"
     "  vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb; if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);\n"   /* 1:1, no bilinear softening */
     "  if (uLens.z > 0.0) { vec2 uv = (fc + 0.5) / vec2(textureSize(uHDR, 0)); vec2 d = (uv - 0.5) * uLens.z * 0.012;\n"
@@ -1380,6 +1380,7 @@ static const char *hdr_resolve_frag =
     "    c *= 1.0 - min(uLens.x, 1.0) * 0.8 * smoothstep(0.3, 1.05, r); }\n"
     "  if (uLens.y > 0.0) { float h = fract(sin(dot(fc + fract(uLens.w * 7.31) * vec2(113.0, 71.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;\n"
     "    c = clamp(c + h * uLens.y * 0.12 * (1.0 - 0.6 * dot(c, LW)), 0.0, 1.0); }\n"
+    "  if (uUseAO == 2) c = vec3(texture(uAO, vUV).r);\n"   /* G3D_AO_DEBUG */
     "  F = vec4(c, 1.0); }\n";
 
 static void ensure_hdr_targets(uint32_t w, uint32_t h) {
@@ -1599,7 +1600,8 @@ void g3d_renderer_resolve_hdr(void) {
     int use_ao = (g_renderer.ssao_enabled && g_renderer.ssao_blur_tex) ? 1 : 0;
     rhi_texture_bind(use_ao ? rhi_target_color(g_renderer.ssao_rt[1]) : g_renderer.white_rhi, 2);
     g3d_shader_set_int(ts, "uAO", 2);
-    g3d_shader_set_int(ts, "uUseAO", use_ao);
+    {   static int aodbg = -1; if (aodbg < 0) { const char *e = getenv("G3D_AO_DEBUG"); aodbg = e ? atoi(e) : 0; }
+        g3d_shader_set_int(ts, "uUseAO", use_ao && aodbg ? 2 : use_ao); }   /* G3D_AO_DEBUG=1: the occlusion/contact multiplier */
     g3d_shader_set_float(ts, "uExposure", g_renderer.exposure);
     g3d_shader_set_float(ts, "uBloomAmt", g_renderer.bloom_enabled ? g_renderer.bloom_amount : 0.0f);
     g3d_shader_set_int(ts, "uTonemap", g_renderer.tonemap_mode);
@@ -1655,64 +1657,165 @@ void g3d_renderer_resolve_hdr(void) {
     rhi_set_depth_test(1);
 }
 
-/* ---- SSAO (from the depth texture; normals reconstructed via derivatives) ---- */
-#define SSAO_KERNEL 32
-static const char *ssao_frag =
-    "#version 330 core\n"
+/* ---- Ambient occlusion and contact shadows (from the depth texture, at half resolution) ----
+   GTAO (Jimenez et al. 2016, as in XeGTAO): per pixel a few slices around the view direction; in each one the two
+   horizons are searched in the depth and the visible arc, cosine weighted, is integrated exactly against the normal.
+   With ray tracing (a TLAS in the scene) the occlusion is ray traced instead (RTAO: short rays around the normal, they
+   also see what is off screen or hidden). Contact shadows: a short march towards the sun in the depth catches the
+   small shadows the shadow map misses (feet on the ground, wheels, the foot of walls); not with ray traced shadows.
+   Both go in a half resolution RG target; the full resolution upsample weighs them with the share of sun light in each
+   pixel that the PBR leaves in the HDR alpha: the occlusion darkens only what does not come straight from the sun
+   (the sun has its shadows) and the contact shadow only what does. */
+static const char ssao_frag_head[] = "#version 330 core\n";
+static const char ssao_frag_head_rt[] = "#version 330 core\n#extension GL_EXT_ray_query : require\n#define G3D_RTAO 1\nuniform accelerationStructureEXT uTLAS;\n";
+static const char ssao_frag_body[] =
     "in vec2 vUV; out vec4 F;\n"
-    "uniform sampler2D uDepth; uniform sampler2D uNoise;\n"
-    "uniform mat4 uProj; uniform mat4 uInvProj;\n"
-    "uniform vec3 uKernel[32]; uniform float uNoiseScaleX; uniform float uNoiseScaleY;\n"
-    "uniform float uRadius; uniform float uPower;\n"
-    "vec3 viewpos(vec2 uv){ float d = texture(uDepth, uv).r;\n"
-    "  vec4 ndc = vec4(uv*2.0-1.0, d*2.0-1.0, 1.0); vec4 v = uInvProj*ndc; return v.xyz/v.w; }\n"
-    "void main(){\n"
-    "  float d = texture(uDepth, vUV).r;\n"
-    "  if (d >= 1.0) { F = vec4(1.0); return; }\n"           /* background: no AO */
+    "uniform sampler2D uDepth;\n"
+    "uniform mat4 uProj; uniform mat4 uInvProj; uniform mat4 uInvView;\n"
+    "uniform vec2 uFull; uniform vec2 uFullTexel;\n"           /* the depth's (full) resolution */
+    "uniform float uRadius; uniform float uPower; uniform float uFrame; uniform float uFlipY;\n"
+    "uniform vec3 uSunV; uniform int uContact; uniform float uContactLen; uniform int uRays;\n"
+    "uniform sampler2D uSpec; uniform int uHasSpec; uniform mat4 uView;\n"
+    "float viewZ(float d) { return -uProj[3][2] / ((d * 2.0 - 1.0) + uProj[2][2]); }\n"
+    /* the depth is read texel by texel (filtered, between two surfaces it would be a depth of neither: false steps) */
+    "float depthAt(vec2 uv) { return texelFetch(uDepth, clamp(ivec2(uv * uFull), ivec2(0), ivec2(uFull) - 1), 0).r; }\n"
+    "vec3 viewpos(vec2 uv) { ivec2 p = clamp(ivec2(uv * uFull), ivec2(0), ivec2(uFull) - 1); uv = (vec2(p) + 0.5) / uFull;\n"
+    "  float d = texelFetch(uDepth, p, 0).r; vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return v.xyz / v.w; }\n"
+    "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+    "float facos(float x) { float r = (-0.156583 * abs(x) + 1.5707963) * sqrt(max(1.0 - abs(x), 0.0)); return x >= 0.0 ? r : 3.14159265 - r; }\n"
+    "void main() {\n"
+    "  float d = depthAt(vUV);\n"
+    "  if (d >= 1.0) { F = vec4(1.0, 0.0, 0.0, 1.0); return; }\n"          /* background: neither */
     "  vec3 pos = viewpos(vUV);\n"
     /* depth precision here: how far one step of the depth buffer is at this distance. Far away (hundreds of meters)
-       it grows past the AO radius and the bias, and the steps of a sloped plane fall at regular screen intervals:
-       steady vertical stripes on a distant mountainside. The bias follows the step and the AO fades out where the
-       depth cannot resolve its radius (it would only be quantization there) */
-    "  vec4 v2 = uInvProj * vec4(vUV*2.0-1.0, (d + 2.0/16777216.0)*2.0-1.0, 1.0);\n"
-    "  float dstep = abs(v2.z/v2.w - pos.z);\n"
-    "  float trust = 1.0 - smoothstep(0.04*uRadius, 0.2*uRadius, dstep);\n"
-    "  float bias = 0.045 + 4.0*dstep;\n"
-    "  vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));\n"
-    "  if (dot(n, pos) > 0.0) n = -n;\n"
-    "  if (trust <= 0.0) { F = vec4(1.0); return; }\n"      /* after the derivatives: they need the whole quad */
-    "  vec3 rnd = normalize(texture(uNoise, vUV*vec2(uNoiseScaleX, uNoiseScaleY)).xyz);\n"
-    "  vec3 tangent = normalize(rnd - n*dot(rnd,n));\n"
-    "  mat3 TBN = mat3(tangent, cross(n, tangent), n);\n"
-    "  float occ = 0.0;\n"
-    "  for (int i = 0; i < 32; i++) {\n"
-    "    vec3 sp = pos + (TBN * uKernel[i]) * uRadius;\n"
-    "    vec4 off = uProj * vec4(sp, 1.0); off.xyz /= off.w; off.xyz = off.xyz*0.5+0.5;\n"
-    "    if (off.x<0.0||off.x>1.0||off.y<0.0||off.y>1.0) continue;\n"
-    "    vec4 sndc = vec4(off.xy*2.0-1.0, texture(uDepth, off.xy).r*2.0-1.0, 1.0);\n"
-    "    vec4 sv = uInvProj*sndc; float sz = sv.z/sv.w;\n"
-    "    float rc = smoothstep(0.0, 1.0, uRadius / max(abs(pos.z - sz), 1e-4));\n"
-    "    occ += (sz >= sp.z + bias ? 1.0 : 0.0) * rc;\n"   /* larger bias: flat bumpy ground doesn't self-occlude */
+       it grows past the radius, and the steps of a sloped plane fall at regular screen intervals: steady vertical
+       stripes on a distant mountainside. The occlusion fades out where the depth cannot resolve its radius */
+    "  vec2 uvc = (floor(vUV * uFull) + 0.5) / uFull;\n"
+    "  vec4 v2 = uInvProj * vec4(uvc * 2.0 - 1.0, (d + 2.0 / 16777216.0) * 2.0 - 1.0, 1.0);\n"
+    "  float dstep = abs(v2.z / v2.w - pos.z);\n"
+    "  float trust = 1.0 - smoothstep(0.04 * uRadius, 0.2 * uRadius, dstep);\n"
+    "  if (trust <= 0.0) { F = vec4(1.0, 0.0, 0.0, 1.0); return; }\n"
+    /* the normal: the one the PBR left (with its normal maps; Vulkan) or, if not, from the neighbours in the depth, on
+       each axis the side with the smaller step (across an edge the other side belongs to something else); two texels
+       apart: the depth of a far, grazing floor trembles from one texel to the next */
+    "  vec3 V = normalize(-pos), N;\n"
+    "  vec4 sp = uHasSpec == 1 ? texelFetch(uSpec, clamp(ivec2(vUV * uFull), ivec2(0), ivec2(uFull) - 1), 0) : vec4(0.0);\n"
+    "  if (sp.z > 0.0) {\n"                                              /* the PBR's roughness is never 0: written */
+    "    vec3 n = vec3(sp.x, 1.0 - abs(sp.x) - abs(sp.y), sp.y);\n"
+    "    if (n.y < 0.0) n.xz = (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);\n"
+    "    N = normalize(mat3(uView) * normalize(n));\n"
+    "  } else {\n"
+    "    vec2 t2 = 2.0 * uFullTexel;\n"
+    "    vec3 pl = viewpos(vUV - vec2(t2.x, 0.0)), pr = viewpos(vUV + vec2(t2.x, 0.0));\n"
+    "    vec3 pd = viewpos(vUV - vec2(0.0, t2.y)), pu = viewpos(vUV + vec2(0.0, t2.y));\n"
+    "    vec3 ddx = abs(pr.z - pos.z) < abs(pos.z - pl.z) ? pr - pos : pos - pl;\n"
+    "    vec3 ddy = abs(pu.z - pos.z) < abs(pos.z - pd.z) ? pu - pos : pos - pd;\n"
+    "    N = normalize(cross(ddx, ddy));\n"
     "  }\n"
-    "  occ = 1.0 - occ/32.0 * trust;\n"
-    "  F = vec4(vec3(pow(clamp(occ,0.0,1.0), uPower)), 1.0); }\n";
-/* Depth-aware (bilateral) upsample + blur: each full-resolution pixel averages the 4x4 half-resolution AO texels
-   around it (the noise tile is 4x4), weighted by how close their view depth is to its own: the AO of the background
-   does not bleed onto the edge of what is in front (the old box blur left a dark halo around everything). */
+    "  if (dot(N, V) < 0.0) N = -N;\n"
+    "  float n1 = ign(gl_FragCoord.xy + uFrame * 5.588238), n2 = ign(gl_FragCoord.yx * 1.37 + uFrame * 3.1715 + 17.0);\n"
+    "  float vis = 1.0;\n"
+    "#ifdef G3D_RTAO\n"
+    "  {   vec3 P = (uInvView * vec4(pos, 1.0)).xyz, Nw = normalize(mat3(uInvView) * N);\n"
+    "      vec3 up = abs(Nw.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
+    "      vec3 tx = normalize(cross(up, Nw)), ty = cross(Nw, tx);\n"
+    "      float R = uRadius * 2.0, occ = 0.0;\n"
+    "      vec3 o = P + Nw * (0.02 + 0.0008 * -pos.z);\n"
+    "      float tmin = 0.08 + 0.002 * -pos.z;\n"                          /* not the layer just under it (road markings over the asphalt) */
+    "      for (int k = 0; k < uRays; k++) {\n"                            /* cosine distributed around the normal */
+    "        vec2 xi = fract(vec2(n1, n2) + vec2(0.754877669, 0.569840296) * float(k + 1));\n"
+    "        float ph = 6.2831853 * xi.x, r = sqrt(xi.y);\n"
+    "        vec3 dir = tx * (r * cos(ph)) + ty * (r * sin(ph)) + Nw * sqrt(max(1.0 - xi.y, 0.0));\n"
+    "        rayQueryEXT q;\n"
+    "        rayQueryInitializeEXT(q, uTLAS, gl_RayFlagsOpaqueEXT, 0xFF, o, tmin, dir, R);\n"
+    "        while (rayQueryProceedEXT(q)) {}\n"
+    "        if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {\n"
+    "          float t = rayQueryGetIntersectionTEXT(q, true) / R; occ += 1.0 - t * t; }\n"   /* near walls darken more */
+    "      }\n"
+    "      vis = 1.0 - occ / float(uRays);\n"
+    "  }\n"
+    "#else\n"
+    "  float rpx = uRadius * abs(uProj[1][1]) * 0.5 * uFull.y / max(-pos.z, 1e-3);\n"   /* the radius in pixels */
+    "  if (rpx > 1.0) {\n"
+    "    rpx = min(rpx, 0.1 * uFull.y);\n"
+    "    float fr = 0.615 * uRadius, fmul = -1.0 / fr, fadd = (uRadius - fr) / fr + 1.0;\n"   /* far samples count less */
+    "    float sum = 0.0, hb = 0.03 + 0.003 * -pos.z;\n"   /* what barely rises over the surface does not occlude (road seams, markings) */
+    "    for (int sl = 0; sl < 3; sl++) {\n"
+    "      float phi = (float(sl) + n1) * 1.04719755;\n"
+    "      vec2 om = vec2(cos(phi), sin(phi));\n"
+    "      vec3 dir = vec3(om.x, om.y * uFlipY, 0.0);\n"                 /* the same direction in view space */
+    "      vec3 ortho = dir - dot(dir, V) * V;\n"
+    "      vec3 axis = normalize(cross(ortho, V));\n"
+    "      vec3 pn = N - axis * dot(N, axis); float pnl = length(pn);\n"
+    "      float cn = clamp(dot(pn, V) / max(pnl, 1e-4), 0.0, 1.0);\n"
+    "      float nang = (dot(ortho, pn) >= 0.0 ? 1.0 : -1.0) * facos(cn);\n"
+    "      float lo0 = cos(nang + 1.5707963), lo1 = cos(nang - 1.5707963), h0c = lo0, h1c = lo1;\n"
+    "      for (int j = 0; j < 6; j++) {\n"
+    "        float t = (float(j) + fract(n2 + float(j) * 0.618034)) / 6.0;\n"
+    "        vec2 off = om * max(t * t * rpx, float(j) + 1.0) * uFullTexel;\n"
+    "        vec3 s0 = viewpos(vUV + off) - pos, s1 = viewpos(vUV - off) - pos;\n"
+    "        float l0 = length(s0), l1 = length(s1);\n"
+    "        float w0 = clamp(l0 * fmul + fadd, 0.0, 1.0) * smoothstep(hb, 2.0 * hb, dot(s0, N));\n"
+    "        float w1 = clamp(l1 * fmul + fadd, 0.0, 1.0) * smoothstep(hb, 2.0 * hb, dot(s1, N));\n"
+    "        h0c = max(h0c, mix(lo0, dot(s0, V) / max(l0, 1e-4), w0));\n"
+    "        h1c = max(h1c, mix(lo1, dot(s1, V) / max(l1, 1e-4), w1));\n"
+    "      }\n"
+    "      float h0 = -facos(h1c), h1 = facos(h0c);\n"
+    "      h0 = nang + clamp(h0 - nang, -1.5707963, 1.5707963); h1 = nang + clamp(h1 - nang, -1.5707963, 1.5707963);\n"
+    "      float sn = sin(nang);\n"
+    "      sum += pnl * ((cn + 2.0 * h0 * sn - cos(2.0 * h0 - nang)) + (cn + 2.0 * h1 * sn - cos(2.0 * h1 - nang))) * 0.25;\n"
+    "    }\n"
+    "    vis = clamp(sum / 3.0, 0.0, 1.0);\n"
+    "  }\n"
+    "#endif\n"
+    "  vis = mix(1.0, pow(clamp(vis, 0.0, 1.0), uPower), trust);\n"
+    /* contact shadow: march towards the sun; something in the depth just in front of the ray (not much thicker than an
+       object: it is not a wall far in front) shadows the pixel */
+    "  float cs = 0.0;\n"
+    "  if (uContact == 1 && dot(N, uSunV) > 0.02 && -pos.z < 80.0) {\n"
+    "    float L = uContactLen * (1.0 + 0.02 * -pos.z);\n"                  /* a pixel is bigger far away */
+    "    vec3 o = pos + N * (0.01 + 0.002 * -pos.z);\n"
+    "    float th = 0.2 + 0.02 * -pos.z, bias = 0.01 + 0.0015 * -pos.z;\n"
+    "    for (int i = 0; i < 12; i++) {\n"
+    "      float t = (float(i) + n1) / 12.0;\n"
+    "      vec3 p = o + uSunV * (L * t);\n"
+    "      vec4 h = uProj * vec4(p, 1.0); vec2 uv = h.xy / h.w * 0.5 + 0.5;\n"
+    "      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || h.w <= 0.0) break;\n"
+    "      float dz = viewZ(depthAt(uv)) - p.z;\n"     /* > 0: the depth is in front of the ray */
+    /* and it rises over the surface: not a layer lying on it (road markings drawn over the asphalt) */
+    "      if (dz > bias && dz < th && dot(viewpos(uv) - pos, N) > 0.03 + 0.002 * -pos.z) { cs = 1.0 - t * t; break; }\n"
+    "    }\n"
+    "    cs *= 1.0 - smoothstep(50.0, 80.0, -pos.z);\n"
+    "  }\n"
+    "  F = vec4(vis, cs, 0.0, 1.0); }\n";
+/* Depth-aware (bilateral) upsample + blur: each full-resolution pixel averages the 4x4 half-resolution texels around it,
+   weighted by how close their view depth is to its own: the occlusion of the background does not bleed onto the edge of
+   what is in front. Then the sun share of the pixel (HDR alpha, see above) mixes occlusion and contact shadow. */
 static const char *ssao_blur_frag =
     "#version 330 core\n"
-    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform sampler2D uDepth; uniform mat4 uInvProj;\n"
-    "uniform float uTexelX; uniform float uTexelY;\n"
+    "in vec2 vUV; out vec4 F; uniform sampler2D uTex; uniform sampler2D uDepth; uniform sampler2D uScene; uniform mat4 uInvProj;\n"
+    "uniform float uTexelX; uniform float uTexelY; uniform int uSunA; uniform float uAOStr; uniform float uSunShadow; uniform int uDebug;\n"
     "float vz(vec2 uv){ float d = texture(uDepth, uv).r; vec4 v = uInvProj * vec4(uv*2.0-1.0, d*2.0-1.0, 1.0); return v.z / v.w; }\n"
     "void main(){\n"
     "  if (texture(uDepth, vUV).r >= 1.0) { F = vec4(1.0); return; }\n"
     "  float z0 = vz(vUV), tol = 0.02 * abs(z0) + 0.05; vec2 tx = vec2(uTexelX, uTexelY);\n"
-    "  float r = 0.0, ws = 0.0;\n"
+    "  vec2 r = vec2(0.0); float ws = 0.0;\n"
     "  for (int x = -2; x < 2; x++) for (int y = -2; y < 2; y++) {\n"
     "    vec2 uv = vUV + (vec2(float(x), float(y)) + 0.5) * tx;\n"
     "    float w = exp(-abs(vz(uv) - z0) / tol);\n"
-    "    r += texture(uTex, uv).r * w; ws += w; }\n"
-    "  F = vec4(vec3(ws > 1e-4 ? r / ws : 1.0), 1.0); }\n";
+    "    r += texture(uTex, uv).rg * w; ws += w; }\n"
+    "  r = ws > 1e-4 ? r / ws : vec2(1.0, 0.0);\n"
+    "  float s = uSunA == 1 ? clamp(1.0 - texture(uScene, vUV).a, 0.0, 1.0) : 0.0;\n"
+    "  float ao = mix(1.0, r.x, uAOStr);\n"
+    "  F = vec4(vec3(mix(ao, 1.0, s) * (1.0 - uSunShadow * r.y * s)), 1.0);\n"
+    /* G3D_AO_DEBUG: 2 the occlusion alone, 3 the contact shadow alone, 4 the sun share */
+    "  if (uDebug == 2) F = vec4(vec3(r.x), 1.0); else if (uDebug == 3) F = vec4(vec3(1.0 - r.y), 1.0); else if (uDebug == 4) F = vec4(vec3(s), 1.0); }\n";
+
+static int g_contact_on = 1; static float g_contact_len = 0.6f;
+void g3d_renderer_set_contact_shadows(int on, float length) {
+    g_contact_on = on ? 1 : 0;
+    if (length > 0.0f) g_contact_len = length;
+}
 
 void g3d_renderer_ssao_pass(void) {
     if (!g_renderer.hdr_active || !g_renderer.ssao_enabled || !g_renderer.hdr_ready) return;
@@ -1724,41 +1827,34 @@ void g3d_renderer_ssao_pass(void) {
     int half = !g3d_dev_cfg("ssao_full", 0);
     uint32_t sw = half ? (fw + 1) / 2 : fw, sh = half ? (fh + 1) / 2 : fh;
 
-    static float kernel[SSAO_KERNEL * 3]; static int kernel_built = 0;
-    if (!g_renderer.ssao_shader) {
-        g_renderer.ssao_shader = g3d_shader_create(post_vert, ssao_frag);
+    /* ray traced occlusion where there is a TLAS (G3D_RTAO=0 / dev cfg rtao 0: GTAO always) */
+    static int rtao_cfg = -1, fallo_rt = 0;
+    if (rtao_cfg < 0) { const char *e = getenv("G3D_RTAO"); rtao_cfg = e ? atoi(e) : g3d_dev_cfg("rtao", 1); }
+    int rt = rtao_cfg && !fallo_rt && g_renderer_phong_rt != 0;
+    static G3DShaderProgram *sh_ao_v[2];
+    if (!g_renderer.ssao_blur_shader) {
         g_renderer.ssao_blur_shader = g3d_shader_create(post_vert, ssao_blur_frag);
         ensure_fs_quad();
-        float noise[16 * 3];
-        for (int i = 0; i < 16; i++) {
-            noise[i*3+0] = (float)rand() / RAND_MAX * 2.0f - 1.0f;
-            noise[i*3+1] = (float)rand() / RAND_MAX * 2.0f - 1.0f;
-            noise[i*3+2] = 0.0f;
-        }
-        rhi_texture_desc nd = {0};
-        nd.format = RHI_FMT_RGB16F; nd.width = nd.height = 4; nd.mip_levels = 1;
-        nd.sampler.wrap_u = nd.sampler.wrap_v = RHI_WRAP_REPEAT;     /* filtro NEAREST */
-        g_renderer.noise_rhi = rhi_texture_create(&nd);
-        rhi_texture_update(g_renderer.noise_rhi, 0, 0, 0, 0, 4, 4, noise);
-        g_renderer.ssao_noise_tex = rhi_gl_texture_id(g_renderer.noise_rhi);
     }
-    if (!g_renderer.ssao_shader) return;
-    if (!kernel_built) {
-        for (int i = 0; i < SSAO_KERNEL; i++) {
-            float x = (float)rand()/RAND_MAX*2.0f-1.0f, y = (float)rand()/RAND_MAX*2.0f-1.0f, z = (float)rand()/RAND_MAX;
-            float len = sqrtf(x*x+y*y+z*z); if (len < 1e-4f) len = 1.0f;
-            float t = (float)i / SSAO_KERNEL, scale = 0.1f + (1.0f-0.1f)*t*t;   /* cluster near origin */
-            scale *= (float)rand()/RAND_MAX;
-            kernel[i*3+0] = x/len*scale; kernel[i*3+1] = y/len*scale; kernel[i*3+2] = z/len*scale;
+    if (!sh_ao_v[rt]) {
+        size_t n = sizeof(ssao_frag_head_rt) + sizeof(ssao_frag_body);
+        char *f = (char *)malloc(n);
+        if (f) { strcpy(f, rt ? ssao_frag_head_rt : ssao_frag_head); strcat(f, ssao_frag_body);
+                 sh_ao_v[rt] = g3d_shader_create(post_vert, f); free(f); }
+        if (!sh_ao_v[rt]) {
+            if (rt) { fallo_rt = 1; rt = 0; g3d_log(G3D_LOG_WARN, "no ray traced occlusion: GTAO\n"); }
+            if (!sh_ao_v[rt]) { char *f0 = (char *)malloc(n); if (f0) { strcpy(f0, ssao_frag_head); strcat(f0, ssao_frag_body); sh_ao_v[0] = g3d_shader_create(post_vert, f0); free(f0); } }
         }
-        kernel_built = 1;
     }
+    G3DShaderProgram *sh_ao = sh_ao_v[rt];
+    g_renderer.ssao_shader = sh_ao;
+    if (!sh_ao || !g_renderer.ssao_blur_shader) return;
     if (!g_renderer.ssao_rt[0] || sw != g_renderer.ssao_w || sh != g_renderer.ssao_h) {
         rhi_target_desc td = {0};
-        td.width = sw; td.height = sh; td.color_format = RHI_FMT_R8;
         td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
         for (int i = 0; i < 2; i++) {
-            td.width = i ? fw : sw; td.height = i ? fh : sh;          /* [0] the raw AO, [1] the result at full resolution */
+            td.width = i ? fw : sw; td.height = i ? fh : sh;          /* [0] occlusion + contact shadow, [1] the result at full resolution */
+            td.color_format = i ? RHI_FMT_R8 : RHI_FMT_RG8;
             rhi_target_destroy(g_renderer.ssao_rt[i]); g_renderer.ssao_rt[i] = rhi_target_create(&td); }
         g_renderer.ssao_fbo = rhi_gl_target_fbo(g_renderer.ssao_rt[0]);
         g_renderer.ssao_tex = rhi_gl_texture_id(rhi_target_color(g_renderer.ssao_rt[0]));
@@ -1770,36 +1866,64 @@ void g3d_renderer_ssao_pass(void) {
     Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
     if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
     Mat4 invproj = mat4_inverse(proj);
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    /* the sun, towards it in view space; the contact shadows only with shadow maps (the rays already see contacts) */
+    Vec3 sunv = vec3_make(0.0f, 1.0f, 0.0f); int have_sun = 0;
+    {   int lc = 0; int *ids = g3d_scene_impl_get_lights(&lc);
+        for (int i = 0; i < lc && ids; i++) {
+            G3DLight *l = g3d_light_impl_get(ids[i]);
+            if (!l || !l->active || l->type != G3D_LIGHT_TYPE_DIRECTIONAL || l->intensity <= 0.0f) continue;
+            float x = -l->direction.x, y = -l->direction.y, z = -l->direction.z;
+            sunv = vec3_make(view.m[0] * x + view.m[4] * y + view.m[8] * z, view.m[1] * x + view.m[5] * y + view.m[9] * z, view.m[2] * x + view.m[6] * y + view.m[10] * z);
+            float ln = sqrtf(sunv.x * sunv.x + sunv.y * sunv.y + sunv.z * sunv.z); if (ln > 1e-6f) { sunv.x /= ln; sunv.y /= ln; sunv.z /= ln; have_sun = 1; }
+            break;
+        } }
+    int contact = g_contact_on && have_sun && g_renderer_phong_rt == 0 && g_renderer.shadow_enabled;
+    static float frame = 0.0f; frame += 1.0f; if (frame > 4096.0f) frame = 0.0f;
+    int jitter = g3d_taa_enabled() || g3d_fsr3_enabled() || g3d_dlss_enabled();   /* without a temporal pass the noise stays still */
 
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
     rhi_viewport(0, 0, sw, sh);
     rhi_target_bind(g_renderer.ssao_rt[0]);
-    G3DShaderProgram *sh_ao = (G3DShaderProgram *)g_renderer.ssao_shader;
     g3d_shader_use(sh_ao);
     rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 0); g3d_shader_set_int(sh_ao, "uDepth", 0);
-    rhi_texture_bind(g_renderer.noise_rhi, 1); g3d_shader_set_int(sh_ao, "uNoise", 1);
     g3d_shader_set_mat4(sh_ao, "uProj", proj);
     g3d_shader_set_mat4(sh_ao, "uInvProj", invproj);
-    for (int i = 0; i < SSAO_KERNEL; i++) {
-        char nm[24]; snprintf(nm, sizeof(nm), "uKernel[%d]", i);
-        g3d_shader_set_vec3(sh_ao, nm, vec3_make(kernel[i*3], kernel[i*3+1], kernel[i*3+2]));
-    }
+    g3d_shader_set_mat4(sh_ao, "uInvView", mat4_inverse(view));
+    g3d_shader_set_mat4(sh_ao, "uView", view);
+    {   rhi_texture *spec = rhi_target_color2(g_renderer.hdr_rt);   /* the PBR's normals (Vulkan) */
+        rhi_texture_bind(spec ? spec : g_renderer.white_rhi, 1); g3d_shader_set_int(sh_ao, "uSpec", 1);
+        g3d_shader_set_int(sh_ao, "uHasSpec", spec != NULL); }
+    g3d_shader_set_vec2(sh_ao, "uFull", (float)fw, (float)fh);
+    g3d_shader_set_vec2(sh_ao, "uFullTexel", 1.0f / (float)fw, 1.0f / (float)fh);
     g3d_shader_set_float(sh_ao, "uRadius", g_renderer.ssao_radius);
     g3d_shader_set_float(sh_ao, "uPower", g_renderer.ssao_power);
-    g3d_shader_set_float(sh_ao, "uNoiseScaleX", (float)sw / 4.0f);
-    g3d_shader_set_float(sh_ao, "uNoiseScaleY", (float)sh / 4.0f);
+    g3d_shader_set_float(sh_ao, "uFrame", jitter ? frame : 0.0f);
+    g3d_shader_set_float(sh_ao, "uFlipY", g_renderer.flip_y ? -1.0f : 1.0f);
+    g3d_shader_set_vec3(sh_ao, "uSunV", sunv);
+    g3d_shader_set_int(sh_ao, "uContact", contact);
+    g3d_shader_set_float(sh_ao, "uContactLen", g_contact_len);
+    g3d_shader_set_int(sh_ao, "uRays", jitter ? 2 : 4);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
-    /* bilateral upsample + blur to full resolution */
+    /* bilateral upsample + blur to full resolution, with the sun share */
     rhi_target_bind(g_renderer.ssao_rt[1]);
     rhi_viewport(0, 0, fw, fh);
     G3DShaderProgram *sh_bl = (G3DShaderProgram *)g_renderer.ssao_blur_shader;
     g3d_shader_use(sh_bl);
     rhi_texture_bind(rhi_target_color(g_renderer.ssao_rt[0]), 0); g3d_shader_set_int(sh_bl, "uTex", 0);
     rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 1); g3d_shader_set_int(sh_bl, "uDepth", 1);
+    rhi_texture_bind(rhi_target_color(g_renderer.hdr_rt), 2); g3d_shader_set_int(sh_bl, "uScene", 2);
     g3d_shader_set_mat4(sh_bl, "uInvProj", invproj);
     g3d_shader_set_float(sh_bl, "uTexelX", 1.0f / (float)sw);
     g3d_shader_set_float(sh_bl, "uTexelY", 1.0f / (float)sh);
+    /* the HDR alpha is the sun share, except with the old ray traced puddles (it holds their weight then) */
+    g3d_shader_set_int(sh_bl, "uSunA", !(g_renderer_phong_rt == 2 && !g3d_renderer_ssr_active()));
+    g3d_shader_set_float(sh_bl, "uAOStr", 0.75f);   /* 75 %: darken crevices, keep open areas clean */
+    g3d_shader_set_float(sh_bl, "uSunShadow", g3d_gi_active() ? 1.0f : 0.7f);   /* as much as the shadow map takes away */
+    {   static int dbg = -1; if (dbg < 0) { const char *e = getenv("G3D_AO_DEBUG"); dbg = e ? atoi(e) : 0; }
+        g3d_shader_set_int(sh_bl, "uDebug", dbg);
+        static int dicho = -1; if (dbg && dicho != rt * 2 + contact) { dicho = rt * 2 + contact; fprintf(stderr, "G3D AO: %s, contact shadows %s\n", rt ? "ray traced" : "GTAO", contact ? "on" : "off"); } }
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     glActiveTexture(GL_TEXTURE0);
@@ -2602,6 +2726,7 @@ void g3d_renderer_set_volumetric_fog(int on, float density, float height, float 
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}
+void g3d_renderer_set_contact_shadows(int on, float length) { (void)on; (void)length; }
 void g3d_renderer_cloud_pass(void) {}
 void g3d_renderer_cloud_shadow_pass(void) {}
 static void cloud_shadow_bind(G3DShaderProgram *sh) { (void)sh; }

@@ -197,6 +197,8 @@ void g3d_renderer_set_exposure(float exposure);         /* default 1.0 */
 void g3d_renderer_set_bloom(int enabled, float amount, float threshold);
 void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 = ACES filmic */
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
+/* contact shadows (a short march towards the sun in the depth; only with shadow maps): on/off and length in metres (<= 0 keeps it) */
+void g3d_renderer_set_contact_shadows(int on, float length);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* volumetric clouds (G3D_SKY_SET_CLOUDS / _LOW_CLOUDS) */
 void g3d_renderer_cloud_shadow_pass(void);              /* start of the frame: are there clouds + their shadow map */

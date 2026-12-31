@@ -849,13 +849,14 @@ void main() {
 
     // Direct: directional (sun). The shadow (with rays, the dearest thing here) only where the sun lights:
     // facing away from it or with a lightmap, pbrDirect gives 0 whatever it is.
-    vec3 Lo = vec3(0.0);
+    vec3 Lo = vec3(0.0), g3dSun = vec3(0.0);   // g3dSun: the sun's part (its share goes in the output alpha)
     if (uHasLightmap == 0 && uLightIntensity > 0.0 && dot(N, normalize(-uLightDirection)) > 0.0) {
         float shadow = calculateShadow();
         float shadowFactor = 1.0 - (shadow * 0.7);
         vec3 L = normalize(-uLightDirection);
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
-        Lo += pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+        g3dSun = pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
+        Lo += g3dSun;
     }
     // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
     //float casterMul[MAX_SC];
@@ -1003,7 +1004,10 @@ void main() {
     float fogFactor = calculateFog();
     result = mix(uFogColor, result, fogFactor);
 
-    FragColor = vec4(result, uOpacity);
+    // opaque: the alpha is how much of the light here is NOT straight from the sun. The occlusion pass darkens only that
+    // part (the sun has its shadows) and the contact shadows only the sun's (g3d_renderer_ssao_pass)
+    float g3dSunA = 1.0 - clamp(dot(g3dSun, vec3(0.2126, 0.7152, 0.0722)) * fogFactor / max(dot(result, vec3(0.2126, 0.7152, 0.0722)), 1e-4), 0.0, 1.0);
+    FragColor = vec4(result, uOpacity > 0.996 ? g3dSunA : uOpacity);
     FragSpec = (uOpacity > 0.996 && uScreen == 0)
         ? vec4(g3dOct(N), mix(rough, 0.04, puddle), dot(g3dSpecW, vec3(0.2126, 0.7152, 0.0722)) * g3dSpecVis * fogFactor)
         : vec4(0.0);
@@ -1254,8 +1258,8 @@ static const g3d_rt_parche g3d_rt_parches[] = {
        does not reflect the scene (it would be a mirror: the asphalt would not be seen) */
     { "    // Lava glows (emissive)",
       "    float g3dRefMask = (uRTRefl >= 1 && uWetGround == 1) ? g3dPuddleW : 0.0;\n", 1, 1 },
-    { "    FragColor = vec4(result, uOpacity);\n",
-      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : uOpacity);\n", 0, 1 },
+    { "    FragColor = vec4(result, uOpacity > 0.996 ? g3dSunA : uOpacity);\n",
+      "    FragColor = vec4(result, (uRTRefl >= 1 && uOpacity > 0.996) ? 1.0 - g3dRefMask : (uOpacity > 0.996 ? g3dSunA : uOpacity));\n", 0, 1 },
 };
 static G3DShaderProgram *phong_rt_con(const char *vert, int refl) {
     const char *src = g3d_shader_phong_frag_gl33, *vv = strstr(src, "#version"), *nl = vv ? strchr(vv, '\n') : NULL;
