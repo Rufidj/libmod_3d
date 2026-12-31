@@ -323,10 +323,13 @@ static void gpu_ts_open(void) {
 }
 /* G3D_VK_GPUPASS=1: a timestamp when closing each pass; every 2 s it lists what each one cost (including the preceding barriers) */
 #define PQ 320
-static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print; static char pq_lab[FRAMES][PQ][40];
+static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print, pq_env = -1; static char pq_lab[FRAMES][PQ][40];
+static rhi_vk_pass_cb pq_cb;   /* receives every frame's pass times (benchmark) */
+void rhi_vk_set_pass_callback(rhi_vk_pass_cb cb) { pq_cb = cb; if (cb && pq_on == 0) pq_on = -1; }
 static void pq_init(void) {
     if (pq_on >= 0) return;
-    pq_on = getenv("G3D_VK_GPUPASS") != NULL;
+    if (pq_env < 0) pq_env = getenv("G3D_VK_GPUPASS") != NULL;
+    pq_on = pq_env || pq_cb;
     if (pq_on) { VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, 0, 0, VK_QUERY_TYPE_TIMESTAMP, PQ * FRAMES }; if (vkCreateQueryPool(V.dev, &qi, NULL, &pq_pool) != VK_SUCCESS) pq_on = 0; }
 }
 static void pq_mark(const char *lab) {
@@ -337,10 +340,18 @@ static void pq_mark(const char *lab) {
 static void pq_open(void) {
     pq_init(); if (pq_on <= 0) return;
     int f = V.cur, n = pq_n[f];
-    if (n > 1 && pq_print) { uint64_t ts[PQ];
+    if (n > 1 && ((pq_print && pq_env) || pq_cb)) { uint64_t ts[PQ];
         if (vkGetQueryPoolResults(V.dev, pq_pool, (uint32_t)(PQ * f), (uint32_t)n, sizeof(ts), ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-            fprintf(stderr, "VK-GPUPASS total=%.2fms marks=%d%s\n", (double)(ts[n - 1] - ts[0]) * V.props.limits.timestampPeriod / 1e6, n, n >= PQ ? " (FULL: the rest is not listed)" : "");
-            for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) * V.props.limits.timestampPeriod / 1e6; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, pq_lab[f][i]); }
+            double per = V.props.limits.timestampPeriod / 1e6;
+            if (pq_print && pq_env) {
+                fprintf(stderr, "VK-GPUPASS total=%.2fms marks=%d%s\n", (double)(ts[n - 1] - ts[0]) * per, n, n >= PQ ? " (FULL: the rest is not listed)" : "");
+                for (int i = 1; i < n; i++) { double ms = (double)(ts[i] - ts[i - 1]) * per; if (ms >= 0.05) fprintf(stderr, "  %6.2fms %s\n", ms, pq_lab[f][i]); }
+            }
+            if (pq_cb) {
+                static const char *lab[PQ]; static double ms[PQ];
+                for (int i = 1; i < n; i++) { lab[i - 1] = pq_lab[f][i]; ms[i - 1] = (double)(ts[i] - ts[i - 1]) * per; }
+                pq_cb(n - 1, lab, ms, (double)(ts[n - 1] - ts[0]) * per);
+            }
         } pq_print = 0; }
     vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start");
 }

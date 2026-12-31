@@ -68,6 +68,7 @@ int rhi_vk_screen_flip_h(void);
 #include "libmod_3d_mirror.h"
 #include "libmod_3d_instance.h"
 #include "libmod_3d_softocc.h"
+#include "libmod_3d_bench.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3032,6 +3033,8 @@ void g3d_prof_mark_pub(const char *name) {
 /* G3D_HITCH=<ms>: each frame over that time is reported on stderr with what each part cost (the hitches the
    G3D: PERF averages hide). */
 static void g_stg_hitch(void) {
+    g3d_bench_frame(g_stg_n, g_stg_name, g_stg_fr, "OUTSIDE_3d(script+2d+present)", g3d_renderer_get_draw_calls(),
+                    g3d_renderer_get_triangle_count(), (int)g_renderer.render_width, (int)g_renderer.render_height);
     static double umbral = -1.0;
     if (umbral < 0.0) { const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0; }
     if (umbral > 0.0) {

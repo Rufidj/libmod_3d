@@ -52,6 +52,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_ibl.c
     src/libmod_3d_occlusion.c
     src/libmod_3d_softocc.c
+    src/libmod_3d_bench.c
     src/libmod_3d_smaa.c
     src/libmod_3d_fsr.c
     src/libmod_3d_anim.c

@@ -348,6 +348,10 @@ int  rhi_vk_rt_stats(int *blas_built, int *refits);                    /* instan
 void rhi_vk_resize(void);                     /* the window changed size: the swapchain is rebuilt at the start of the next frame */
 int rhi_vk_screen_flip_h(void);             /* screen height if the current target is the screen (its gl_FragCoord origin is at the top), otherwise 0 */
 void rhi_vk_begin_frame(void);
+/* Benchmark: called once per frame (a few frames late, when the GPU finished it) with what each marked stage took on the
+   GPU and the whole frame. Turns the pass timestamps on; NULL turns the callback off. */
+typedef void (*rhi_vk_pass_cb)(int n, const char *const *labels, const double *ms, double total_ms);
+void rhi_vk_set_pass_callback(rhi_vk_pass_cb cb);
 void rhi_vk_gpu_mark(const char *label);   /* G3D_VK_GPUPASS=1: GPU timestamp named after the stage that just ended (outside or inside a pass) */
 void rhi_vk_screen_size(int *w, int *h);
 int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, rows top to bottom; t NULL = the screen */
