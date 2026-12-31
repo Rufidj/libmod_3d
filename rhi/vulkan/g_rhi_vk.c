@@ -301,6 +301,11 @@ static uint16_t f2h(float f) {
    rhi_vk_begin_frame (IBL, maps...), and those commands are recorded in the same buffer. */
 /* debug counters (G3D_VK_FPS=1) */
 static int vk_trace(void) { static int t = -1; if (t < 0) t = getenv("G3D_VK_TRACE") != NULL; return t; }
+/* what was created during the frame (programs and pipelines) and how long it took: a hitch the first time something
+   is drawn (G3D_HITCH and G3D_BENCH show it in the slow frames) */
+static int cr_n; static double cr_ms;
+static double cr_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+void rhi_vk_creation_stats(int *n, double *ms) { if (n) *n = cr_n; if (ms) *ms = cr_ms; cr_n = 0; cr_ms = 0.0; }
 static int dbg_t_on = -1;   /* the clocks only with G3D_VK_FPS: four clock reads per draw were a visible part of the CPU of a frame with thousands */
 static double dbg_now(void) {
     if (dbg_t_on < 0) dbg_t_on = getenv("G3D_VK_FPS") != NULL;
@@ -937,7 +942,13 @@ static int vk_spv_autogen(const rhi_program_desc *d, const char *dir) {
     fclose(r); return 1;
 }
 #endif
-static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size_t errn) {
+static rhi_program *vk_program_create_(const rhi_program_desc *d, char *err, size_t errn);
+static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size_t errn) {   /* (timed: it may compile SPIR-V) */
+    double cr0 = cr_now(); rhi_program *p = vk_program_create_(d, err, errn);
+    cr_n++; cr_ms += cr_now() - cr0;
+    return p;
+}
+static rhi_program *vk_program_create_(const rhi_program_desc *d, char *err, size_t errn) {
     const char *dir = getenv("G3D_SPV_DIR");
 #ifdef G3D_VK_PS5
     if (!dir) dir = "/app0/spv";
@@ -1225,7 +1236,8 @@ static VkPipeline get_pipeline_(rhi_geometry *g, rhi_topology topo, rhi_target *
     VkFormat cf = (VkFormat)k.cfmt;
     VkPipelineRenderingCreateInfo pr = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, 0, 0, k.has_c ? 1u : 0u, &cf, (VkFormat)k.dfmt, VK_FORMAT_UNDEFINED };
     VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &pr, 0, (uint32_t)ns, ss, &vi, &ia, V.prog->tess ? &ts : NULL, &vp, &rs, &ms, k.has_d ? &dss : NULL, &cb, &ds, V.prog->pl, VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0 };
-    dbg_pipes_new++; VkPipeline pipe = VK_NULL_HANDLE; VKC(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &pipe));
+    dbg_pipes_new++; VkPipeline pipe = VK_NULL_HANDLE; double cr0 = cr_now(); VKC(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &pipe));
+    cr_n++; cr_ms += cr_now() - cr0;
     if (V.npipes < MAX_PIPES) { memcpy(V.pipes[V.npipes].key, &k, sizeof(k)); V.pipes[V.npipes].klen = (int)sizeof(k); V.pipes[V.npipes].h = h; V.pipes[V.npipes].pipe = pipe; V.npipes++; }
     return pipe;
 }
@@ -1361,7 +1373,8 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     if (!p->cpipe) {
         VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0,
             { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_COMPUTE_BIT, p->mod[4], "main", NULL }, p->pl, VK_NULL_HANDLE, -1 };
-        VKC(vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p->cpipe));
+        double cr0 = cr_now(); VKC(vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p->cpipe));
+        cr_n++; cr_ms += cr_now() - cr0;
         if (!p->cpipe) return;
     }
     rhi_texture *tx[MAX_SAMP][8]; memset(tx, 0, sizeof(tx));

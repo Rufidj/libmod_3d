@@ -3032,16 +3032,34 @@ void g3d_prof_mark_pub(const char *name) {
 }
 /* G3D_HITCH=<ms>: each frame over that time is reported on stderr with what each part cost (the hitches the
    G3D: PERF averages hide). */
+static double g_hitch_gpu[4]; static int g_hitch_ngpu;   /* (G3D_HITCH, Vulkan) GPU time of the last frames read back (they arrive 2-3 frames late) */
+#ifdef G3D_HAVE_VULKAN
+static void hitch_gpu_cb(int n, const char *const *labels, const double *ms, double total) {
+    (void)n; (void)labels; (void)ms;
+    memmove(g_hitch_gpu, g_hitch_gpu + 1, sizeof(double) * 3); g_hitch_gpu[3] = total; g_hitch_ngpu++;
+}
+#endif
 static void g_stg_hitch(void) {
+    int cr_n = 0; double cr_ms = 0.0;           /* programs and pipelines created in the frame (Vulkan) */
+#ifdef G3D_HAVE_VULKAN
+    if (rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_creation_stats(&cr_n, &cr_ms);
+#endif
     g3d_bench_frame(g_stg_n, g_stg_name, g_stg_fr, "OUTSIDE_3d(script+2d+present)", g3d_renderer_get_draw_calls(),
-                    g3d_renderer_get_triangle_count(), (int)g_renderer.render_width, (int)g_renderer.render_height);
+                    g3d_renderer_get_triangle_count(), (int)g_renderer.render_width, (int)g_renderer.render_height, cr_n, cr_ms);
     static double umbral = -1.0;
-    if (umbral < 0.0) { const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0; }
+    if (umbral < 0.0) {
+        const char *e = getenv("G3D_HITCH"); umbral = e ? atof(e) : 0.0;
+#ifdef G3D_HAVE_VULKAN
+        if (umbral > 0.0 && !g3d_bench_active() && rhi_backend_current() == RHI_BACKEND_VULKAN) rhi_vk_set_pass_callback(hitch_gpu_cb);
+#endif
+    }
     if (umbral > 0.0) {
         double tot = 0.0; for (int i = 0; i < g_stg_n; i++) tot += g_stg_fr[i];
         if (tot > umbral) {
             fprintf(stderr, "G3D-HITCH f%d %.1f ms:", g_stg_frame, tot);
             for (int i = 0; i < g_stg_n; i++) if (g_stg_fr[i] >= 1.0) fprintf(stderr, " %s=%.1f", g_stg_name[i], g_stg_fr[i]);
+            if (cr_n) fprintf(stderr, " | created %d programs/pipelines in %.1f ms", cr_n, cr_ms);
+            if (g_hitch_ngpu >= 4) fprintf(stderr, " | gpu of the last frames read: %.1f %.1f %.1f %.1f", g_hitch_gpu[0], g_hitch_gpu[1], g_hitch_gpu[2], g_hitch_gpu[3]);
             fprintf(stderr, "\n");
         }
     }
@@ -3326,10 +3344,13 @@ void g3d_renderer_render(void) {
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
-    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* the game's smoke, flames and sparks */
-    g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
-    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
     G3D_STG("fire");
+    g3d_fx_render(g_renderer.active_camera, g_renderer.flip_y);     /* the game's smoke, flames and sparks */
+    G3D_STG("fx");
+    g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
+    G3D_STG("heat");
+    g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
+    G3D_STG("weather");
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");
     g3d_renderer_resolve_hdr();       /* HDR + bloom -> host FBO (no-op if HDR off) */

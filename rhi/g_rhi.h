@@ -352,6 +352,8 @@ void rhi_vk_begin_frame(void);
    GPU and the whole frame. Turns the pass timestamps on; NULL turns the callback off. */
 typedef void (*rhi_vk_pass_cb)(int n, const char *const *labels, const double *ms, double total_ms);
 void rhi_vk_set_pass_callback(rhi_vk_pass_cb cb);
+/* programs and pipelines created since the last call and the ms they took (then back to 0) */
+void rhi_vk_creation_stats(int *n, double *ms);
 void rhi_vk_gpu_mark(const char *label);   /* G3D_VK_GPUPASS=1: GPU timestamp named after the stage that just ended (outside or inside a pass) */
 void rhi_vk_screen_size(int *w, int *h);
 int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, rows top to bottom; t NULL = the screen */

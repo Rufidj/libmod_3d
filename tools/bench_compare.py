@@ -18,6 +18,8 @@ def parse(path):
                 cur = "cpu"; continue
             if s.startswith("gpu passes"):
                 cur = "gpu"; continue
+            if s.startswith("slowest"):                 # (each run has its own: not compared)
+                cur = None; continue
             m = re.match(r"^\s+([0-9.]+)\s{2}(.+)$", s)
             if cur and m:
                 sections[cur][m.group(2)] = float(m.group(1)); continue

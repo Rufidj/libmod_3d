@@ -436,7 +436,7 @@ Hasta 1024 luces por juego. Las de punto y foco se reparten cada fotograma en un
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensidad)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Fuerza recomputar el IBL desde el cielo actual. |
 | `G3D_SET_OCCLUSION` | `I`→I | Occlusion culling on/off (encendido por defecto). Entidades: consultas de oclusión (solo OpenGL). Instancias (camino por GPU, Vulkan y GL 4.3): Hi-Z, una pirámide de la profundidad del fotograma anterior; lo que queda entero detrás de lo ya dibujado no se dibuja. Tras un salto de cámara (más de 4 m o unos 20° en un fotograma) se salta ese fotograma. `G3D_HIZ=0` apaga solo el Hi-Z. Bosque de 100.000 árboles tras un muro: 76,6 → 13,9 ms. En Vulkan las entidades usan oclusión por software: los oclusores grandes y opacos del fotograma (terreno, edificios, rocas grandes; sin texturas recortadas ni animación) se rasterizan en CPU a 256×128 y cada entidad tapada del todo no se dibuja, sin retraso. Todo lo dudoso se dibuja. `G3D_SOFTOCC=0` lo apaga, `G3D_SOFTOCC=1` lo fuerza también en GL. Coste: ~0,8 ms de CPU con un terreno de 257×257. |
-| *(banco de rendimiento)* | entorno | Sin cambiar el juego: `G3D_BENCH=informe.txt` mide `G3D_BENCH_FRAMES` fotogramas (1200 por omisión) tras `G3D_BENCH_WARMUP` (180) y escribe fps medio y 1 % bajo; tiempo de fotograma, CPU 3D y GPU (media, p50, p95, p99, máx.); llamadas de dibujo, triángulos, cada etapa de CPU del renderizador y cada pase de GPU (Vulkan, por consultas de tiempo). `G3D_BENCH_EXIT=1` cierra el programa al acabar. `tools/bench_compare.py antes.txt despues.txt` compara dos informes, ordenado por lo que más cambia. |
+| *(banco de rendimiento)* | entorno | Sin cambiar el juego: `G3D_BENCH=informe.txt` mide `G3D_BENCH_FRAMES` fotogramas (1200 por omisión) tras `G3D_BENCH_WARMUP` (180) y escribe fps medio y 1 % bajo; tiempo de fotograma, CPU 3D y GPU (media, p50, p95, p99, máx.); llamadas de dibujo, triángulos, cada etapa de CPU del renderizador y cada pase de GPU (Vulkan, por consultas de tiempo). `G3D_BENCH_EXIT=1` cierra el programa al acabar. Al final, los 5 fotogramas más lentos de CPU (con las etapas de 1 ms o más y, en Vulkan, los programas y pipelines creados en ese fotograma) y los 5 más lentos de GPU (con sus 5 pases más caros): lo que fue cada tirón. `tools/bench_compare.py antes.txt despues.txt` compara dos informes, ordenado por lo que más cambia. `G3D_HITCH=ms` escribe en stderr cada fotograma que pase de esos ms con el mismo desglose (y en Vulkan el tiempo de GPU de los últimos fotogramas leídos). |
 | `G3D_SET_SMAA` | `I`→I | Antialias SMAA on/off. |
 | `G3D_SET_TAA` | `I`→I | Antialias temporal on/off (requiere HDR). Desplaza la cámara una fracción de píxel por fotograma y acumula; quita dientes y parpadeo de detalles finos. Lo que se mueve por su cuenta (entidades, piezas animadas, personajes con piel por GPU) lleva su propio vector de movimiento. Variable de entorno `G3D_TAA=0/1` lo fuerza; `G3D_TAA_VEL=0` quita los vectores por objeto (para comparar). |
 | `G3D_TAA_BLEND` | `F`→I | Peso del fotograma nuevo (0.02–1, por defecto 0.1): menos = más estable, más = responde antes. |
@@ -822,8 +822,14 @@ modelo no cambian. Válido en GL y Vulkan (PC, web, PS5); no toca mallas con pie
   de pocos triángulos no se dobla y el tapizado de detrás, más fino, la atraviesa.
 - La zona es un elipsoide algo alargado en la dirección del golpe: lo que hay detrás de la chapa se hunde casi
   lo mismo y no asoma. Los pliegues (`arrugas`) dependen solo de la posición sobre la chapa.
-- Coste: unos 5–12 ms por coche y golpe (≈100 000 vértices), todo en el fotograma del golpe; a la GPU solo se suben
-  los tramos que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- Coste: unos 2–5 ms por coche y golpe (≈100 000 vértices), repartidos entre los hilos del sistema de tareas
+  (antes, en un solo hilo, 4–13 ms): las piezas se subdividen a la vez y luego todos sus vértices se hunden en
+  trozos de 4096. El resultado es idéntico con hilos y sin ellos (`test_dent`). A la GPU solo se suben los tramos
+  que cambian. Con `G3D_ENTITY_DENT_PREPARE` al cargar, el primer golpe no tiene que crear las copias.
+- Trazado de rayos (Vulkan): si el golpe solo mueve vértices, la estructura de la pieza (BLAS) se reajusta; si
+  subdividió triángulos, se reconstruye, como mucho `G3D_RT_REBUILD_TRIS` triángulos por fotograma (40 000 por
+  omisión) y las demás piezas usan la anterior un par de fotogramas. Reconstruir de golpe las ~40 piezas de un
+  choque costaba 17 ms de GPU en ese fotograma.
 - `G3D_DENT_LOG=1` en el entorno escribe el tiempo de cada golpe por fases (`=2`, además, cada pieza).
 
 | Función | Firma | Descripción |

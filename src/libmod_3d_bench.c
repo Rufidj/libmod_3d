@@ -19,6 +19,7 @@
 #include <string.h>
 
 #define B_MAXLAB 96
+#define B_WORST 5
 
 typedef struct { char name[48]; double sum; } BLab;
 static struct {
@@ -30,6 +31,8 @@ static struct {
     BLab cs[B_MAXLAB]; int ncs;  /* CPU stages */
     BLab gs[B_MAXLAB]; int ngs;  /* GPU passes */
     int rw, rh;
+    struct { double ms; int at; char what[400]; } worst[B_WORST];   /* the slowest frames and what took the time */
+    struct { double ms; int at; char what[400]; } gworst[B_WORST];  /* the same on the GPU: the passes that took the most */
 } B;
 
 static BLab *lab_find(BLab *t, int *n, const char *name) {
@@ -41,6 +44,27 @@ static BLab *lab_find(BLab *t, int *n, const char *name) {
 #ifdef G3D_HAVE_VULKAN
 static void gpu_cb(int n, const char *const *labels, const double *ms, double total) {
     if (B.state != 2 || B.gpu_got >= B.n) return;
+    {   /* among the slowest on the GPU? keeps its five most expensive passes */
+        int m = 0;
+        for (int i = 1; i < B_WORST; i++) if (B.gworst[i].ms < B.gworst[m].ms) m = i;
+        if (total > B.gworst[m].ms) {
+            B.gworst[m].ms = total; B.gworst[m].at = B.gpu_got;
+            int o = 0, used[5] = { -1, -1, -1, -1, -1 };
+            B.gworst[m].what[0] = 0;
+            for (int t = 0; t < 5; t++) {
+                int b = -1;
+                for (int i = 0; i < n; i++) {
+                    int skip = 0; for (int u = 0; u < t; u++) if (used[u] == i) skip = 1;
+                    if (!skip && (b < 0 || ms[i] > ms[b])) b = i;
+                }
+                if (b < 0 || ms[b] < 0.5) break;
+                used[t] = b;
+                int w = snprintf(B.gworst[m].what + o, sizeof(B.gworst[m].what) - (size_t)o, "%s%s=%.1f", o ? " " : "", labels[b], ms[b]);
+                if (w < 0 || o + w >= (int)sizeof(B.gworst[m].what)) break;
+                o += w;
+            }
+        }
+    }
     B.gpu[B.gpu_got++] = total;
     for (int i = 0; i < n; i++) {
         /* the cascades and the targets carry numbers that change from frame to frame: grouped by their first words */
@@ -93,6 +117,7 @@ static void finish(void) {
     FILE *f = fopen(B.path, "w");
     if (!f) { g3d_log(G3D_LOG_WARN, "benchmark: cannot write %s\n", B.path); return; }
     int n = B.got;
+    if (n <= 0) { fclose(f); return; }
     double fa = avg(B.frame, n);
     fprintf(f, "G3D benchmark: %d frames measured after %d of warm-up, %s, render %dx%d\n", n, B.warm, rhi_backend_name(), B.rw, B.rh);
     {   /* 1 %% low: the average fps of the slowest 1 %% of frames */
@@ -114,13 +139,39 @@ static void finish(void) {
         fprintf(f, "\ngpu passes (avg ms per frame):\n");
         for (int i = 0; i < B.ngs; i++) if (B.gs[i].sum / B.gpu_got >= 0.01) fprintf(f, "  %7.3f  %s\n", B.gs[i].sum / B.gpu_got, B.gs[i].name);
     }
+    {   /* the slowest frames, each with the stages that took 1 ms or more: what a hitch was */
+        int k = 0; for (int i = 0; i < B_WORST; i++) if (B.worst[i].ms > 0.0) k++;
+        if (k) {
+            fprintf(f, "\nslowest frames (ms, frame after the warm-up: stages of 1 ms or more):\n");
+            for (int i = 0; i < B_WORST; i++) {          /* slowest first */
+                int b = -1;
+                for (int j = 0; j < B_WORST; j++) if (B.worst[j].ms > 0.0 && (b < 0 || B.worst[j].ms > B.worst[b].ms)) b = j;
+                if (b < 0) break;
+                fprintf(f, "  %7.2f  f%-6d %s\n", B.worst[b].ms, B.worst[b].at, B.worst[b].what);
+                B.worst[b].ms = 0.0;
+            }
+        }
+    }
+    {   /* the slowest GPU frames, with their five most expensive passes */
+        int k = 0; for (int i = 0; i < B_WORST; i++) if (B.gworst[i].ms > 0.0) k++;
+        if (k) {
+            fprintf(f, "\nslowest gpu frames (ms, frame: the passes that took the most):\n");
+            for (int i = 0; i < B_WORST; i++) {
+                int b = -1;
+                for (int j = 0; j < B_WORST; j++) if (B.gworst[j].ms > 0.0 && (b < 0 || B.gworst[j].ms > B.gworst[b].ms)) b = j;
+                if (b < 0) break;
+                fprintf(f, "  %7.2f  f%-6d %s\n", B.gworst[b].ms, B.gworst[b].at, B.gworst[b].what);
+                B.gworst[b].ms = 0.0;
+            }
+        }
+    }
     fclose(f);
     g3d_log(G3D_LOG_INFO, "benchmark: written %s (%.1f fps)\n", B.path, fa > 0 ? 1000.0 / fa : 0.0);
     if (B.exit_after) { fflush(NULL); exit(0); }
 }
 
 void g3d_bench_frame(int nstage, const char *const *names, const double *ms, const char *outside_name,
-                     unsigned int draws, unsigned int tris, int rw, int rh) {
+                     unsigned int draws, unsigned int tris, int rw, int rh, int created, double created_ms) {
     if (B.state == 0) start();
     if (B.state != 1 && B.state != 2) return;
     if (B.state == 1) { if (++B.seen < B.warm) return; B.state = 2; return; }
@@ -130,6 +181,22 @@ void g3d_bench_frame(int nstage, const char *const *names, const double *ms, con
         tot += ms[i];
         if (!(outside_name && !strcmp(names[i], outside_name))) cpu += ms[i];
         BLab *l = lab_find(B.cs, &B.ncs, names[i]); if (l) l->sum += ms[i];
+    }
+    {   /* among the slowest? (replaces the fastest of the ones kept) */
+        int m = 0;
+        for (int i = 1; i < B_WORST; i++) if (B.worst[i].ms < B.worst[m].ms) m = i;
+        if (tot > B.worst[m].ms) {
+            B.worst[m].ms = tot; B.worst[m].at = B.got;
+            int o = 0; B.worst[m].what[0] = 0;
+            for (int i = 0; i < nstage && o < (int)sizeof(B.worst[m].what) - 1; i++)
+                if (names[i] && ms[i] >= 1.0) {
+                    int w = snprintf(B.worst[m].what + o, sizeof(B.worst[m].what) - (size_t)o, "%s%s=%.1f", o ? " " : "", names[i], ms[i]);
+                    if (w < 0) break;
+                    o += w;
+                }
+            if (created && o < (int)sizeof(B.worst[m].what) - 1)    /* programs/pipelines made in that frame */
+                snprintf(B.worst[m].what + o, sizeof(B.worst[m].what) - (size_t)o, "%screated %d programs/pipelines in %.1f ms", o ? " | " : "", created, created_ms);
+        }
     }
     B.frame[B.got] = tot; B.cpu[B.got] = cpu; B.got++;
     B.draws += draws; B.tris += tris; B.rw = rw; B.rh = rh;

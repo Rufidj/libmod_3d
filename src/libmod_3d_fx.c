@@ -9,6 +9,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_sky.h"
 #include "libmod_3d_heat.h"
 #include "libmod_3d_light.h"
+#include "libmod_3d_jobs.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -384,11 +385,11 @@ static float bake_fbm(float x, float y, int oct, unsigned salt) {   /* x, y in c
     for (int o = 0; o < oct; o++, amp *= 0.5f, per *= 2, x *= 2.0f, y *= 2.0f) s += amp * bake_gn(x, y, per, salt + (unsigned)o * 7u);
     return s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
 }
-static void fx_bake_noise(void) {
-    enum { N = 128 };
-    unsigned char *px = (unsigned char *)malloc(N * N * 4);
-    if (!px) return;
-    for (int y = 0; y < N; y++)
+enum { FX_NOISE_N = 128 };
+static void fx_noise_rows(void *ud, int y0, int y1) {   /* rows [y0, y1) of the noise (each row on its own: any thread) */
+    enum { N = FX_NOISE_N };
+    unsigned char *px = (unsigned char *)ud;
+    for (int y = y0; y < y1; y++)
         for (int x = 0; x < N; x++) {
             float u = x * 8.0f / N, v = y * 8.0f / N;
             unsigned char *d = &px[(y * N + x) * 4];
@@ -397,6 +398,14 @@ static void fx_bake_noise(void) {
             d[2] = (unsigned char)(bake_fbm(u, v, 3, 211u) * 255.0f + 0.5f);
             d[3] = (unsigned char)(bake_fbm(u, v, 2, 307u) * 255.0f + 0.5f);
         }
+}
+/* Made the first time there is smoke or fire: 11 ms on one thread was a visible hitch when the first car caught
+   fire; the rows are shared out among the job threads. */
+static void fx_bake_noise(void) {
+    enum { N = FX_NOISE_N };
+    unsigned char *px = (unsigned char *)malloc(N * N * 4);
+    if (!px) return;
+    g3d_jobs_parallel_for(N, 8, fx_noise_rows, px);
     rhi_texture_desc td; memset(&td, 0, sizeof(td));
     td.format = RHI_FMT_RGBA8; td.width = N; td.height = N; td.mip_levels = 0;
     td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.mip_mode = RHI_MIP_LINEAR;
