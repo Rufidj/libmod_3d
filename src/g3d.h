@@ -66,6 +66,7 @@
 #include "libmod_3d_paint.h"
 #include "libmod_3d_cloth.h"
 #include "libmod_3d_rope.h"
+#include "libmod_3d_animator.h"
 #include "libmod_3d_sprite.h"
 #include "libmod_3d_handle.h"     /* g3d_last_error, g3d_set_strict */
 #include "libmod_3d_log.h"        /* g3d_set_log_level */
