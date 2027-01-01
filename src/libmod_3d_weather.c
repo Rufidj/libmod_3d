@@ -191,6 +191,17 @@ static void roof_update(Vec3 cam) {
     int ccx = (int)floorf(cam.x / ROOF_CS), ccz = (int)floorf(cam.z / ROOF_CS), x0 = ccx - ROOF_N / 2, z0 = ccz - ROOF_N / 2;
     float ytop = cam.y + 400.0f, ymin = cam.y - 300.0f;
     int budget = ROOF_RAYS;
+    /* first forget every texel that now stands for another world cell: the shader reads them all, and one waiting
+       for its ray would darken the ground with what is over a place left behind */
+    for (int jj = 0; jj < ROOF_N; jj++) {
+        int Z = z0 + jj, j = roof_mod(Z);
+        for (int ii = 0; ii < ROOF_N; ii++) {
+            int X = x0 + ii, t = j * ROOF_N + roof_mod(X);
+            if (g_roof_cx[t] != X || g_roof_cz[t] != Z) {
+                g_roof_cx[t] = X; g_roof_cz[t] = Z; g_roof_ok[t] = 0; g_roof[t] = ROOF_NADA; g_roof_dirty = 1;
+            }
+        }
+    }
     for (int pass = 0; pass < 3 && budget > 0; pass++) {
         int rad = pass == 0 ? 12 : (pass == 1 ? 40 : ROOF_N);    /* first the surroundings, then what is visible, then the rest */
         int ja = pass == 2 ? 0 : ROOF_N / 2 - rad, jb = pass == 2 ? ROOF_N : ROOF_N / 2 + rad;
@@ -199,7 +210,6 @@ static void roof_update(Vec3 cam) {
             int Z = z0 + jj, j = roof_mod(Z);
             for (int ii = ja; ii < jb && budget > 0; ii++) {
                 int X = x0 + ii, t = j * ROOF_N + roof_mod(X);
-                if (g_roof_cx[t] != X || g_roof_cz[t] != Z) { g_roof_cx[t] = X; g_roof_cz[t] = Z; g_roof_ok[t] = 0; g_roof[t] = ROOF_NADA; }
                 if (g_roof_ok[t]) continue;
                 float y = g3d_jolt_ground_below(((float)X + 0.5f) * ROOF_CS, ((float)Z + 0.5f) * ROOF_CS, ytop, ymin);
                 g_roof[t] = (y > -1.0e29f) ? y : ROOF_NADA; g_roof_ok[t] = 1; budget--; g_roof_dirty = 1;
