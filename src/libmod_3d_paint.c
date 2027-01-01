@@ -66,7 +66,9 @@ G3DPaintCanvas *g3d_paint_create(int width, int height) {
         d.format = RHI_FMT_RGBA8; d.width = (uint32_t)width; d.height = (uint32_t)height; d.mip_levels = 1;
         d.sampler.min_filter = d.sampler.mag_filter = RHI_FILTER_LINEAR; d.sampler.wrap_u = d.sampler.wrap_v = RHI_WRAP_CLAMP;
         c->rhi = rhi_texture_create(&d);
-        rhi_texture_update(c->rhi, 0, 0, 0, 0, (uint32_t)width, (uint32_t)height, c->pixels);
+        /* upload_level allocates it: in GL a plain RGBA8 has no storage until then, and rhi_texture_update on it
+           failed (GL_INVALID_OPERATION), which left the editor's painted terrain black */
+        rhi_texture_upload_level(c->rhi, 0, (uint32_t)width, (uint32_t)height, c->pixels, (size_t)width * height * 4);
         c->gl_handle = rhi_gl_texture_id(c->rhi);
     }
     c->gpu_uploaded = 1;
@@ -199,6 +201,7 @@ void *g3d_paint_get_texture(G3DPaintCanvas *c) {
         t->height = (uint32_t)c->height;
         t->channels = 4;
         t->gl_handle = c->gl_handle;
+        t->rhi = c->rhi;            /* bound through the RHI like any texture (a bare GL id was lost by the RHI's own binding, and does not exist in Vulkan) */
         t->gpu_uploaded = 1;
         g3d_handle_add(G3D_HT_G3DTexture, t);
         c->cached_tex = t;
