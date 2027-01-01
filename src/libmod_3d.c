@@ -2398,7 +2398,7 @@ int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params) {
     G3DTexture *t = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
-    g3d_cloth_set_texture((int)params[0], t ? t->gl_handle : 0);
+    g3d_cloth_set_texture_tex((int)params[0], t);
     return 1;
 }
 int64_t g3d_rope_create_bgd(INSTANCE *my, int64_t *params) {

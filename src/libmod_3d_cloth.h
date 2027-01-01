@@ -10,6 +10,8 @@
 #ifndef __LIBMOD_3D_CLOTH_H
 #define __LIBMOD_3D_CLOTH_H
 
+#include "libmod_3d_texture.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -43,6 +45,7 @@ int  g3d_cloth_push_capsule(float ax, float ay, float az,
                             float bx, float by, float bz, float radius);
 void g3d_cloth_clear_collider(int cloth);
 void g3d_cloth_set_texture(int cloth, unsigned int gl_handle);
+void g3d_cloth_set_texture_tex(int cloth, G3DTexture *tex);
 
 /* Step the simulation by dt seconds and re-upload the mesh. */
 void g3d_cloth_update(int cloth, float dt);

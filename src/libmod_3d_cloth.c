@@ -243,6 +243,15 @@ void g3d_cloth_set_texture(int cloth, unsigned int gl_handle) {
     m->albedo_texture = gl_handle ? &wrap[cloth] : NULL;
 }
 
+/* The texture itself (as g3d_load_texture gives it). Better than the GL handle: under
+   Vulkan the handle alone is not enough (the wrapper has no RHI resource, so the cloth
+   came out white or with another texture). */
+void g3d_cloth_set_texture_tex(int cloth, G3DTexture *tex) {
+    Cloth *c = get(cloth); if (!c) return;
+    G3DMaterial *m = g3d_material_impl_get(c->material);
+    if (m) m->albedo_texture = tex;
+}
+
 static void satisfy(Cloth *c, int a, int b, float rest) {
     Vec3 d = vec3_sub(c->pos[b], c->pos[a]);
     float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
