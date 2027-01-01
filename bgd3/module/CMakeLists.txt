@@ -1,4 +1,4 @@
-# libmod_3d: 3D engine (engine/ = this repository, cloned there). BennuGD3 does not carry it: this file and libmod_3d.bgdn are kept in
+# libmod_3d: 3D engine (engine/ = this repository, cloned there). BennuGD3 does not carry it: this file is kept in
 # engine/bgd3/module/ and copied to bgdmodules/libmod_3d/ of a BennuGD3 tree. Third party module: it does not go inside
 # libbgdmod nor touch the core; it only uses the public API of libbgd3core/libbgd3rtm (like bgdmodules/libmod_example).
 #
@@ -136,6 +136,7 @@ endif()
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(G3D_NATIVE_WRAP ${CMAKE_CURRENT_BINARY_DIR}/g3d_native_wrap.c)
 add_custom_command(OUTPUT ${G3D_NATIVE_WRAP}
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/libmod_3d.bgdn
     COMMAND ${Python3_EXECUTABLE} ${G3D_SRC}/bgd3/gen_native.py ${CMAKE_CURRENT_BINARY_DIR} "\${DIR}/.."
     DEPENDS ${G3D_SRC}/bgd3/gen_native.py ${G3D_ENGINE}/libmod_3d_exports.h ${G3D_ENGINE}/libmod_3d.c
     VERBATIM)  # VERBATIM: without it, make passes ${DIR} to the shell, which empties it, and the .bgdn came out with @libdir /
@@ -145,9 +146,12 @@ add_library(g3dnative SHARED ${G3D_NATIVE_SOURCES} ${G3D_NATIVE_WRAP})
 g3d_target(g3dnative)
 target_compile_definitions(g3dnative PRIVATE G3D_NATIVE)
 target_link_libraries(g3dnative bgdcore)
-# libmod_3d.bgdn is in engine/bgd3/module/ (bgdc picks up the copy next to this file when configuring). If the module's functions
-# change, regenerate it in the same commit, from engine/, and copy it here again:
-#   python3 bgd3/gen_native.py /tmp/g3d '${DIR}/..' && cp /tmp/g3d/libmod_3d.bgdn bgd3/module/
+# libmod_3d.bgdn is generated with the wrappers, so it always matches the functions of the engine. It goes next to bgd3c,
+# in <bin>/bgdn/, where bgd3c -t c looks for it.
+add_custom_command(TARGET g3dnative POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:g3dnative>/bgdn
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/libmod_3d.bgdn $<TARGET_FILE_DIR:g3dnative>/bgdn/
+    VERBATIM)
 
 # Tests of the engine (tests/ of the submodule), off by default. The list mirrors the CMakeLists.txt of the submodule
 # (the BennuGD2 build). Contributed by SplinterGU.
