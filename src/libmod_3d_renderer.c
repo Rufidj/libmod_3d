@@ -3401,6 +3401,81 @@ static void g_stg_report(void) {
 }
 #endif
 static float g_wsim_dt;
+/* Debug lines (G3D_DEBUG_LINE): the list stays until it is cleared and is drawn over the finished scene, full where
+   the line is in sight and faint where something hides it. */
+#define DBG_LINE_MAX 20000
+static float *g_line_data;
+static int g_line_verts, g_line_dirty, g_line_fail;
+static G3DShaderProgram *g_line_sh[2];
+static rhi_geometry *g_line_geo;
+static rhi_buffer *g_line_vb;
+
+int g3d_debug_line(float x0, float y0, float z0, float x1, float y1, float z1, int r, int g, int b) {
+    if (!g_line_data) {
+        g_line_data = (float *)calloc((size_t)DBG_LINE_MAX * 2 * 7, sizeof(float));
+        if (!g_line_data) return 0;
+    }
+    if (g_line_verts >= DBG_LINE_MAX * 2) return 0;
+    float *v = &g_line_data[g_line_verts * 7];
+    v[0] = x0; v[1] = y0; v[2] = z0;
+    v[7] = x1; v[8] = y1; v[9] = z1;
+    v[3] = v[10] = r / 255.0f; v[4] = v[11] = g / 255.0f; v[5] = v[12] = b / 255.0f; v[6] = v[13] = 1.0f;
+    g_line_verts += 2;
+    g_line_dirty = 1;
+    return 1;
+}
+
+void g3d_debug_clear(void) {
+    g_line_verts = 0;
+}
+
+static void g3d_debug_lines_render(G3DCamera *camera, int flip_y) {
+    static const char *vert =
+        "#version 330 core\n"
+        "layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol;\n"
+        "uniform mat4 uVP; out vec4 vCol;\n"
+        "void main(){ vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); }\n";
+    static const char *frag[2] = {
+        "#version 330 core\nin vec4 vCol; out vec4 F;\nvoid main(){ F = vCol; }\n",
+        "#version 330 core\nin vec4 vCol; out vec4 F;\nvoid main(){ F = vec4(vCol.rgb, vCol.a * 0.3); }\n"
+    };
+    if (!g_line_verts || !camera || g_line_fail) return;
+    if (!g_line_sh[0]) {
+        g_line_sh[0] = g3d_shader_create(vert, frag[0]);
+        g_line_sh[1] = g3d_shader_create(vert, frag[1]);
+        if (!g_line_sh[0] || !g_line_sh[1]) { g_line_fail = 1; return; }
+    }
+    if (!g_line_geo) {
+        int comps[2] = { 3, 4 };
+        g_line_geo = rhi_geometry_create_floats(RHI_USAGE_DYNAMIC, g_line_data,
+                                                (size_t)DBG_LINE_MAX * 2 * 7 * sizeof(float), 2, comps, &g_line_vb);
+        if (!g_line_geo) { g_line_fail = 1; return; }
+        g_line_dirty = 0;
+    }
+    if (g_line_dirty) {
+        rhi_buffer_update(g_line_vb, 0, (size_t)g_line_verts * 7 * sizeof(float), g_line_data);
+        g_line_dirty = 0;
+    }
+    Mat4 view = g3d_camera_get_view(camera), proj = g3d_camera_get_projection(camera);
+    if (flip_y) { proj.m[1] = -proj.m[1]; proj.m[5] = -proj.m[5]; proj.m[9] = -proj.m[9]; proj.m[13] = -proj.m[13]; }
+    Mat4 vp = mat4_multiply(proj, view);
+    rhi_state prev; rhi_get_state(&prev);
+    rhi_set_blend(RHI_BLEND_ALPHA);
+    rhi_set_cull(RHI_CULL_NONE);
+    rhi_set_depth_write(0);
+    for (int pass = 0; pass < 2; pass++) {      /* 0: what is in sight; 1: everything, faintly */
+        g3d_shader_use(g_line_sh[pass]);
+        g3d_shader_set_mat4(g_line_sh[pass], "uVP", vp);
+        rhi_set_depth_test(pass == 0);
+        rhi_set_depth_func(RHI_DEPTH_LEQUAL);
+        rhi_draw(g_line_geo, RHI_TOPO_LINES, 0, (uint32_t)g_line_verts);
+    }
+    rhi_geometry_unbind();
+    rhi_set_depth_write(!prev.depth_write_off); rhi_set_depth_func((rhi_depth_func)prev.depth_func);
+    rhi_set_depth_test(prev.depth_test);
+    rhi_set_blend((rhi_blend)prev.blend); rhi_set_cull((rhi_cull)prev.cull);
+}
+
 void g3d_renderer_render(void) {
     if (g_fog_sky > 0.0f) fog_apply_sky();   /* the sky may have changed after G3D_SET_FOG */
     /* The live water steps on another thread: the step is launched right after the water is drawn (below) and runs
@@ -3680,6 +3755,7 @@ void g3d_renderer_render(void) {
     g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
     G3D_STG("heat");
     g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
+    g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("weather");
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");

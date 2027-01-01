@@ -27,6 +27,10 @@ int  g3d_cascade_add(float x, float y, float z, float dx, float dz, float width,
 void g3d_cascade_set_style(int id, float caudal, float niebla, float espuma);
 /* speed m/s: thrown in an arc at that speed (over a road, e.g.); 0 = from the flow */
 void g3d_cascade_set_launch(int id, float speed);
+/* half thickness in metres: the fall is drawn as a body of water (ray marched) instead of sheets; 0 = sheets */
+void g3d_cascade_set_volume(int id, float thickness);
+/* who stands under a body of water: (x, y, z) the top, radius of the gap it opens below; 0 = nobody */
+void g3d_cascade_set_obstacle(int id, float x, float y, float z, float radius);
 void g3d_cascade_set_color(int id, float r, float g, float b);   /* water tint (light greenish blue by default) */
 void g3d_cascade_remove(int id);
 void g3d_cascade_clear(void);

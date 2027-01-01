@@ -351,6 +351,17 @@ static void solve_two_bone(Animator *a, AnIK *k) {
     Quat na = local_from_global(m->node_cur_r[r], a_gr, g2);
     m->node_cur_r[r] = k->w >= 0.999f ? na : quat_slerp(m->node_cur_r[r], na, k->w);
     m->node_cur_r[b] = k->w >= 0.999f ? nb : quat_slerp(m->node_cur_r[b], nb, k->w);
+    if (!k->has_pole) return;
+    /* (3) with hip and foot in place the knee can still be anywhere on a circle around the line between them:
+       swivel the whole leg around that line until the knee is on the side of the pole */
+    g3d_anim_globals(m);
+    Vec3 hip = gpos(m, r), line = vnorm(vec3_sub(gpos(m, c), hip));
+    Vec3 knee = vec3_sub(gpos(m, b), hip), aim = vec3_sub(to_model(a, k->pole), hip);
+    knee = vec3_sub(knee, vec3_scale(line, vec3_dot(knee, line)));
+    aim = vec3_sub(aim, vec3_scale(line, vec3_dot(aim, line)));
+    if (vlen(knee) < eps || vlen(aim) < eps) return;            /* straight leg, or the pole on the line: any side will do */
+    Quat swivel = quat_from_axis_angle(line, atan2f(vec3_dot(vec3_cross(knee, aim), line), vec3_dot(knee, aim)) * k->w);
+    m->node_cur_r[r] = local_from_global(m->node_cur_r[r], quat_normalize(mat4_get_rotation(m->node_global[r])), swivel);
 }
 
 /* Look-at: the node axis that points to the model's front (+Z) in the rest pose is rotated towards the target */
