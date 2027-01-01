@@ -547,7 +547,9 @@ static void held_shape(Rope *r, float dt) {
     if (grip > r->n - 1) grip = r->n - 1;
     float low = r->floor + r->radio;
     int loose = r->n;                            /* the first point under the waist, or under the feet */
-    float held_to = fmaxf(r->hang_len * 0.5f, h->feet);
+    /* clamped, it is taut through the whole stretch the feet are on, or that one would swing off them */
+    float taut = (h->feet > 0.0f) ? h->feet + r->seg * 0.999f : 0.0f;
+    float held_to = fmaxf(r->hang_len * 0.5f, taut);
     Vec3 line = h->body ? vec3_scale(h->up, -1.0f) : h->down;
     for (int i = 1; i < r->n; i++) {
         float below = r->seg * i - h->s;
@@ -555,7 +557,7 @@ static void held_shape(Rope *r, float dt) {
         Vec3 p;
         if (i <= grip) {
             p = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), (float)i / grip));
-        } else if (below <= h->feet) {               /* taut between the hands and the feet: it bears him there too */
+        } else if (below <= taut) {                  /* taut between the hands and the feet: it bears him there too */
             p = vec3_add(h->hand, vec3_scale(line, below));
             Vec3 was = vec3_add(h->hand, vec3_sub(r->pos[i], h->last_hand));
             if (h->laid) p = vec3_add(was, vec3_scale(vec3_sub(p, was), 0.35f));
