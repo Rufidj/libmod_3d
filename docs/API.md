@@ -48,6 +48,9 @@ Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (
 - `G3D_ANIMATOR_IK_POLE(int, int, float, float, float)` → int
 - `G3D_ANIMATOR_LOOK_AT(int, int, int, float, float, float, float, float)` → int
 - `G3D_ANIMATOR_MASK(int, int, int)` → int
+- `G3D_ANIMATOR_NODE_X(int, int)` → float
+- `G3D_ANIMATOR_NODE_Y(int, int)` → float
+- `G3D_ANIMATOR_NODE_Z(int, int)` → float
 - `G3D_ANIMATOR_PLAY(int, int, int, float, int)` → int
 - `G3D_ANIMATOR_ROOT_DX(int)` → float
 - `G3D_ANIMATOR_ROOT_DY(int)` → float
@@ -559,6 +562,7 @@ Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (
 - `G3D_ROPE_GRAB(float, float, float, float, float, float, float, float)` → int
 - `G3D_ROPE_HANG(int, float, float, float, float)` → int
 - `G3D_ROPE_HANG_BODY(int, float, float, float, float, float)` → int
+- `G3D_ROPE_HANG_CAPSULE(int, int, float, float, float, float, float, float, float)` → int
 - `G3D_ROPE_HANG_PUSH(int, float, float)` → int
 - `G3D_ROPE_POINTS(int)` → int
 - `G3D_ROPE_RELEASE(int)` → int
@@ -576,7 +580,8 @@ One rope does it all; what it does is set with `G3D_ROPE_SET(rope, property, val
 `CLIMB_SPEED`, `HANG_LENGTH`, `FLOOR`, `DAMPING`. A rope pinned at both ends is a level one (hand over hand, and round
 the top); pinned only at the first, a hanging one (climbing and swinging). `G3D_ROPE_GRAB` takes hold, `G3D_ROPE_HANG`
 steps the one hanging (before `G3D_ROPE_UPDATE`), `G3D_ROPE_GET` gives where the hands are, the swing and the speed on
-letting go, `G3D_ROPE_RELEASE` lets go. `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
+letting go, `G3D_ROPE_RELEASE` lets go. Under the hands the rope
+swings by its own weight and rests on the capsules given with `G3D_ROPE_HANG_CAPSULE` (bone places: `G3D_ANIMATOR_NODE_X/Y/Z`). `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
 
 ## G3D_SCATTER
 

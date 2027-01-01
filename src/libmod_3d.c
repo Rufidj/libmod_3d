@@ -2420,6 +2420,21 @@ int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_rope_hang_body_bgd(INSTANCE *my, int64_t *params) {
     g3d_rope_hang_body((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]); return 1;
 }
+int64_t g3d_rope_hang_capsule_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_hang_capsule((int)params[0], (int)params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7], *(float *)&params[8]); return 1;
+}
+int64_t g3d_animator_node_x_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 0);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_y_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 1);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_z_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 2);
+    return (int64_t) * (int32_t *)&__r;
+}
 int64_t g3d_rope_release_bgd(INSTANCE *my, int64_t *params) {
     g3d_rope_release((int)params[0]); return 1;
 }

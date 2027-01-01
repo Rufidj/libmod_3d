@@ -69,7 +69,7 @@ enum {
 int   g3d_rope_set(int rope, int what, float value);
 float g3d_rope_get(int rope, int what);
 /* Draws the rope by repeating a model, one per segment, in place of the tube. The model
-   runs from its origin along +Y for one segment. NULL: the tube again. */
+   runs from its origin along +Y; it is stretched to each segment. NULL: the tube again. */
 int   g3d_rope_set_model(int rope, void *model);
 
 /* Takes hold of the grabbable rope within 'reach' of (x,y,z), where the hands are.
@@ -82,9 +82,11 @@ int  g3d_rope_grab(float x, float y, float z, float vx, float vy, float vz, floa
 void g3d_rope_hang(int rope, float push_x, float push_z, float move, float dt);
 /* The body ran into something: (x,z) is the way out of it. */
 void g3d_rope_hang_push(int rope, float x, float z);
-/* The line of the body under the hands, so that the loose rope runs down clear of it:
-   its way up and its front. Optional: by default it hangs along the swing. */
+/* Where the body under the hands faces (fx,fz), and its way up: the side the rope is kept on. */
 void g3d_rope_hang_body(int rope, float ux, float uy, float uz, float fx, float fz);
+/* The shape of that body: capsule 'slot' (0..11) from a to b, which a hanging rope rests on under the hands.
+   Say them every frame; radius 0 takes one away. */
+void g3d_rope_hang_capsule(int rope, int slot, float ax, float ay, float az, float bx, float by, float bz, float radius);
 void g3d_rope_release(int rope);
 void g3d_rope_destroy(int rope);
 void g3d_rope_shutdown(void);
