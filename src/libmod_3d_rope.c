@@ -18,10 +18,29 @@
 #include <string.h>
 #include <math.h>
 #include <SDL.h>
+#include "g3d.h"            /* g3d_model_spawn */
 
 #define MAX_ROPES 32
 #define LADOS     6          /* tube sides: with 6 it already looks round */
 #define ITERS     6          /* with the end-to-end sweep a few are enough */
+#define SWING_G   12.0f      /* the pendulum of who hangs: a little quicker than true, it reads better */
+#define STEP      0.4f       /* how far a hand reaches along a level rope */
+#define MD        57295.78f  /* millidegrees in a radian */
+
+/* who hangs from a rope */
+typedef struct {
+    int held, level;
+    float wait;                          /* just let go: not taken again at once */
+    float s;                             /* how far along the rope */
+    Vec3 hand, before, down, vel;        /* where held, where a step ago, hands to feet, let-go speed */
+    float dt;
+    /* level: across it, the swing round it, and how far the weight drags it down */
+    float px, pz, angle, spin, depth, depth_v, w, side;
+    float angle_0, spin_0, s_0;          /* a step ago, to undo it */
+    float hs[2], from[2], to[2], ht[2];  /* the hands along it */
+    int trav, lead; float trav_t, dir, lean;
+    Vec3 up, front; int body;            /* the line of the body, if told */
+} Hang;
 
 typedef struct {
     int active;
@@ -35,6 +54,12 @@ typedef struct {
     int entity, material;
     Vec3 wind; float windStr;
     float gravity, damp;
+    /* properties */
+    int grabbable, swing, full_turn, climbable, solid;
+    float push, max_angle, climb, hang_len, floor;
+    float *sag0;             /* its drop at each point when it was grabbed */
+    int *piece;              /* the entities of the model that draws it */
+    Hang h;
 } Rope;
 
 static Rope g_ropes[MAX_ROPES];
@@ -61,6 +86,8 @@ int g3d_rope_create(float ax, float ay, float az,
     r->radio = grosor;
     r->gravity = 9.8f;
     r->damp = 0.995f;
+    r->swing = r->full_turn = r->climbable = r->solid = 1;
+    r->push = 1.0f; r->max_angle = 70000.0f; r->climb = 1.1f; r->hang_len = 1.9f; r->floor = -1.0e9f;
 
     Vec3 a = vec3_make(ax, ay, az), b = vec3_make(bx, by, bz);
     Vec3 ab = vec3_sub(b, a);
@@ -74,11 +101,14 @@ int g3d_rope_create(float ax, float ay, float az,
     r->pinPos = (Vec3 *)malloc(r->n * sizeof(Vec3));
     r->pinned = (unsigned char *)calloc(r->n, 1);
     r->carga  = (float *)calloc(r->n, sizeof(float));
+    r->sag0   = (float *)calloc(r->n, sizeof(float));
     for (int i = 0; i < r->n; i++) {
         float t = (float)i / (r->n - 1);
         Vec3 p = vec3_add(a, vec3_scale(ab, t));
-        /* it starts with some sag already, so it does not whip on the first frame */
-        p.y -= sinf(t * 3.14159265f) * dist * holgura * 0.5f;
+        /* it starts near the sag its spare length gives, so that it does not fall and bounce:
+           for a shallow curve, about span * sqrt(3 slack / 8) in the middle */
+        float level = 1.0f - fabsf(ab.y) / dist;            /* a hanging one has nowhere to sag */
+        p.y -= sinf(t * 3.14159265f) * dist * fminf(0.5f, sqrtf(holgura * 0.375f)) * level;
         r->pos[i] = r->prev[i] = r->pinPos[i] = p;
     }
     /* both ends pinned: the normal case for a stretched rope */
@@ -101,7 +131,7 @@ int g3d_rope_create(float ax, float ay, float az,
         }
     r->mesh = g3d_mesh_create("rope", verts, nv, idx, ic);
     free(verts); free(idx);
-    if (!r->mesh) { free(r->pos); free(r->prev); free(r->pinPos); free(r->pinned); return -1; }
+    if (!r->mesh) { free(r->pos); free(r->prev); free(r->pinPos); free(r->pinned); free(r->carga); free(r->sag0); return -1; }
     g3d_mesh_upload_gpu(r->mesh);
 
     r->material = g3d_material_impl_create();
@@ -164,6 +194,384 @@ int g3d_rope_point(int rope, int punto, float *x, float *y, float *z) {
     return 1;
 }
 
+/* ------------------------------------------------------------------ hanging from it */
+
+static float clampf(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+static float rest_length(const Rope *r) { return r->seg * (r->n - 1); }
+static float span_of(const Rope *r) {
+    Vec3 d = vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]);
+    return sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+}
+
+/* the point at 's' of the straight line between the two ends of a level rope */
+static Vec3 on_span(const Rope *r, float s) {
+    return vec3_add(r->pinPos[0], vec3_scale(vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]), s / span_of(r)));
+}
+
+/* how far a weight at 's' drags a level rope down: it barely stretches, so it goes
+   where its two straight halves allow */
+static float loaded_drop(const Rope *r, float s) {
+    float len = span_of(r), total = rest_length(r);
+    if (total < len * 1.03f) total = len * 1.03f;
+    float a = s * total / len, b = total - a;
+    float along = (a * a - b * b + len * len) / (2.0f * len);
+    return sqrtf(fmaxf(0.0f, a * a - along * along));
+}
+
+/* the point at 's' of a held level rope */
+static Vec3 level_point(const Rope *r, float s) {
+    const Hang *h = &r->h;
+    float len = span_of(r);
+    float part = (s < h->s) ? s / fmaxf(0.1f, h->s) : (len - s) / fmaxf(0.1f, len - h->s);   /* 1 at the weight */
+    part = clampf(part, 0.0f, 1.0f);
+    float at = clampf(s / len, 0.0f, 1.0f) * (r->n - 1);
+    int i = (int)at; if (i > r->n - 2) i = r->n - 2;
+    float sag = r->sag0[i] + (r->sag0[i + 1] - r->sag0[i]) * (at - i);
+    float side = h->side * part * h->w;
+    Vec3 p = on_span(r, s);
+    p.y -= sag * (1.0f - h->w) + h->depth * part * h->w;
+    p.x += h->px * side; p.z += h->pz * side;
+    return p;
+}
+
+int g3d_rope_grab(float x, float y, float z, float vx, float vy, float vz, float reach, float heading) {
+    int best = 0; float best_d = reach, best_s = 0.0f;
+    for (int id = 1; id < MAX_ROPES; id++) {
+        Rope *r = get(id);
+        if (!r || !r->grabbable || r->h.held || r->h.wait > 0.0f || !r->pinned[0]) continue;
+        int level = r->pinned[r->n - 1];
+        float len = level ? span_of(r) : rest_length(r);
+        for (int i = 0; i < r->n; i++) {
+            float s = level ? len * i / (r->n - 1) : r->seg * i;
+            if (s < (level ? 0.6f : 1.0f) || (level && s > len - 0.6f)) continue;
+            float dx = r->pos[i].x - x, dy = r->pos[i].y - y, dz = r->pos[i].z - z;
+            float d = sqrtf(dx * dx + dy * dy * 0.5f + dz * dz);
+            if (d < best_d) { best_d = d; best = id; best_s = s; }
+        }
+    }
+    if (!best) return 0;
+    Rope *r = &g_ropes[best]; Hang *h = &r->h;
+    memset(h, 0, sizeof(*h));
+    h->held = 1; h->level = r->pinned[r->n - 1]; h->s = best_s; h->dt = 1.0f / 60.0f;
+    h->front = vec3_make(sinf(heading / MD), 0.0f, cosf(heading / MD));
+    if (h->level) {
+        Vec3 ab = vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]);
+        float d = sqrtf(ab.x * ab.x + ab.z * ab.z);
+        if (d < 1e-5f) d = 1.0f;
+        h->px = -ab.z / d; h->pz = ab.x / d;
+        /* who holds it keeps facing the way it was going (or looking, if it came straight up) */
+        float t = vx * h->px + vz * h->pz;
+        if (fabsf(t) < 0.4f) t = h->front.x * h->px + h->front.z * h->pz;
+        if (t > 0.0f) { h->px = -h->px; h->pz = -h->pz; }          /* the front is -(px,pz) */
+        h->spin = (vx * h->px + vz * h->pz) / r->hang_len;
+        float len = span_of(r);
+        h->s = clampf(h->s, 0.6f, len - 0.6f);
+        for (int i = 0; i < r->n; i++) r->sag0[i] = on_span(r, len * i / (r->n - 1)).y - r->pos[i].y;
+        float at = h->s / len * (r->n - 1);
+        int i = (int)at; if (i > r->n - 2) i = r->n - 2;
+        h->depth = r->sag0[i] + (r->sag0[i + 1] - r->sag0[i]) * (at - i);
+        h->depth_v = fmaxf(0.0f, -vy) * 0.4f;                      /* falling onto it, it gives faster */
+        h->hs[0] = h->hs[1] = h->from[0] = h->from[1] = h->to[0] = h->to[1] = h->s;
+        h->ht[0] = h->ht[1] = 1.0f;
+        h->hand = level_point(r, h->s);
+        h->down = vec3_make(0.0f, -1.0f, 0.0f);
+    } else {
+        float at = h->s / r->seg;
+        int i = (int)at; if (i > r->n - 2) i = r->n - 2;
+        h->hand = vec3_add(r->pos[i], vec3_scale(vec3_sub(r->pos[i + 1], r->pos[i]), at - i));
+        h->before = vec3_make(h->hand.x - vx * h->dt, h->hand.y, h->hand.z - vz * h->dt);
+        Vec3 d = vec3_sub(h->hand, r->pinPos[0]);
+        float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        h->down = (l > 1e-5f) ? vec3_scale(d, 1.0f / l) : vec3_make(0.0f, -1.0f, 0.0f);
+    }
+    return best;
+}
+
+/* the hands of a hanging rope, back on the circle of the rope above them */
+static void to_radius(Rope *r) {
+    Hang *h = &r->h;
+    Vec3 d = vec3_sub(h->hand, r->pinPos[0]);
+    float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (l < 1e-5f) { d = vec3_make(0.0f, -1.0f, 0.0f); l = 1.0f; }
+    d = vec3_scale(d, 1.0f / l);
+    float low = -cosf(clampf(r->max_angle, 0.0f, 170000.0f) / MD);   /* no higher than that */
+    if (d.y > low) {
+        float k = sqrtf(d.x * d.x + d.z * d.z);
+        if (k > 1e-5f) { float f = sqrtf(1.0f - low * low) / k; d.x *= f; d.z *= f; d.y = low; }
+    }
+    h->hand = vec3_add(r->pinPos[0], vec3_scale(d, h->s));
+    h->down = d;
+}
+
+static void hang_vertical(Rope *r, float ax, float az, float move, float dt) {
+    Hang *h = &r->h;
+    if (r->climbable) h->s -= clampf(move, -1.0f, 1.0f) * r->climb * dt;
+    h->s = clampf(h->s, 1.0f, rest_length(r));
+    Vec3 v = vec3_scale(vec3_sub(h->hand, h->before), r->swing ? 0.999f : 0.96f);
+    h->before = h->hand;
+    /* the legs give a small push the way they are thrown: with the swing it grows */
+    float d = sqrtf(ax * ax + az * az);
+    if (r->swing && d > 0.001f) {
+        float f = 1.5f * r->push * fminf(1.0f, d) / d * dt * dt;
+        v.x += ax * f; v.z += az * f;
+    }
+    v.y -= SWING_G * dt * dt;
+    h->hand = vec3_add(h->hand, v);
+    to_radius(r);
+}
+
+static void hang_level(Rope *r, float ax, float az, float move, float dt) {
+    Hang *h = &r->h;
+    float len = span_of(r);
+    h->angle_0 = h->angle; h->spin_0 = h->spin; h->s_0 = h->s;
+    float d = sqrtf(ax * ax + az * az);
+    float push = (r->swing && d > 0.001f) ? (ax * h->px + az * h->pz) / d : 0.0f;
+    h->spin -= SWING_G / r->hang_len * sinf(h->angle) * dt;
+    /* in time with the swing it builds up, over several goes, until it carries round */
+    if (fabsf(push) > 0.5f) h->spin += ((push > 0.0f ? 1.4f : -1.4f) * r->push - h->spin * 0.1f) * dt;
+    else h->spin -= h->spin * 0.25f * dt;
+    h->spin = clampf(h->spin, -7.0f, 7.0f);
+    h->angle += h->spin * dt;
+    if (r->full_turn) {
+        if (h->angle > 3.14159265f) h->angle -= 6.2831853f;
+        if (h->angle < -3.14159265f) h->angle += 6.2831853f;
+    } else {
+        float top = clampf(r->max_angle, 0.0f, 170000.0f) / MD;
+        if (fabsf(h->angle) > top) { h->angle = clampf(h->angle, -top, top); h->spin = 0.0f; }
+    }
+    /* what the rope feels: the weight, and the pull of the circle gone round */
+    float pull = clampf(cosf(h->angle) * 0.7f + 0.3f + h->spin * h->spin * r->hang_len / 40.0f, -0.4f, 1.3f);
+    h->depth_v += ((loaded_drop(r, h->s) * pull - h->depth) * 70.0f - h->depth_v * 7.0f) * dt;
+    h->depth += h->depth_v * dt;
+    h->side += (sinf(h->angle) * 0.25f - h->side) * fminf(1.0f, dt * 8.0f);
+    h->w = fminf(1.0f, h->w + dt * 6.0f);
+    h->hand = level_point(r, h->s);
+
+    /* along it, hand over hand: the hand on that side reaches out to make room, the
+       body swings under it, and the other closes up */
+    Vec3 ab = vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]);
+    /* the holder faces -(px,pz), so its right is (pz,-px) */
+    float sgn = (ab.x * h->pz - ab.z * h->px > 0.0f) ? 1.0f : -1.0f;
+    if (h->trav == 0) {
+        if (r->climbable && fabsf(move) > 0.5f && fabsf(h->angle) < 0.7f) {
+            float p = move > 0.0f ? 1.0f : -1.0f;
+            if (h->s + p * STEP > 0.6f && h->s + p * STEP < len - 0.6f) {
+                h->trav = 1; h->trav_t = 0.0f; h->dir = p;
+                h->lead = (p * sgn > 0.0f) ? 1 : 0;
+                h->from[h->lead] = h->hs[h->lead]; h->to[h->lead] = h->hs[h->lead] + p * STEP; h->ht[h->lead] = 0.0f;
+            }
+        }
+        if (h->trav == 0) {                                      /* settled: both hands by the shoulders */
+            for (int i = 0; i < 2; i++) {
+                float dest = h->s + (i == 0 ? -0.22f : 0.22f) * sgn;
+                h->hs[i] += (dest - h->hs[i]) * fminf(1.0f, dt * 6.0f);
+                h->from[i] = h->to[i] = h->hs[i]; h->ht[i] = 1.0f;
+            }
+        }
+    }
+    h->lean = 0.0f;
+    if (h->trav > 0) {
+        float time = (h->trav == 2) ? 0.24f : 0.3f;
+        h->trav_t += dt;
+        float p = fminf(1.0f, h->trav_t / time);
+        int hand = (h->trav == 3) ? 1 - h->lead : h->lead;
+        if (h->trav != 2) {
+            h->ht[hand] = p;
+            h->hs[hand] = h->from[hand] + (h->to[hand] - h->from[hand]) * p * p * (3.0f - 2.0f * p);
+        }
+        /* the body: a little after the first hand, most of the way on the swing */
+        h->s = clampf(h->s + h->dir * (h->trav == 2 ? 0.24f : 0.08f) * dt / time, 0.6f, len - 0.6f);
+        h->lean = (h->trav == 1 ? p * 0.6f : (h->trav == 2 ? 0.6f + 0.4f * sinf(p * 3.14159265f) - 0.2f * p
+                                                           : 0.4f * (1.0f - p))) * h->dir * sgn;
+        if (p >= 1.0f) {
+            h->trav++; h->trav_t = 0.0f;
+            if (h->trav == 3) {
+                hand = 1 - h->lead;
+                h->from[hand] = h->hs[hand]; h->to[hand] = h->hs[h->lead] - h->dir * 0.44f; h->ht[hand] = 0.0f;
+            }
+            if (h->trav > 3) h->trav = 0;
+        }
+    }
+    h->down = vec3_make(h->px * sinf(h->angle), -cosf(h->angle), h->pz * sinf(h->angle));
+}
+
+void g3d_rope_hang(int rope, float push_x, float push_z, float move, float dt) {
+    Rope *r = get(rope);
+    if (!r || !r->h.held || dt <= 0.0f) return;
+    if (dt > 0.05f) dt = 0.05f;
+    r->h.dt = dt;
+    if (r->h.level) hang_level(r, push_x, push_z, move, dt);
+    else hang_vertical(r, push_x, push_z, move, dt);
+}
+
+void g3d_rope_hang_push(int rope, float x, float z) {
+    Rope *r = get(rope);
+    if (!r || !r->h.held) return;
+    Hang *h = &r->h;
+    if (h->level) {
+        /* the rope cannot give way sideways: the step is undone, and the swing is spent */
+        h->angle = h->angle_0; h->spin = -h->spin_0 * 0.3f; h->s = h->s_0;
+        h->hand = level_point(r, h->s);
+        h->down = vec3_make(h->px * sinf(h->angle), -cosf(h->angle), h->pz * sinf(h->angle));
+        return;
+    }
+    float d = sqrtf(x * x + z * z);
+    if (d < 0.0001f) return;
+    float nx = x / d, nz = z / d;
+    float vx = h->hand.x - h->before.x, vz = h->hand.z - h->before.z;
+    float vn = vx * nx + vz * nz;
+    if (vn < 0.0f) { vx -= nx * vn * 1.3f; vz -= nz * vn * 1.3f; }
+    h->hand.x += x; h->hand.z += z;
+    to_radius(r);
+    h->before.x = h->hand.x - vx; h->before.z = h->hand.z - vz;
+}
+
+void g3d_rope_hang_body(int rope, float ux, float uy, float uz, float fx, float fz) {
+    Rope *r = get(rope);
+    if (!r || !r->h.held) return;
+    r->h.up = vec3_make(ux, uy, uz); r->h.front = vec3_make(fx, 0.0f, fz); r->h.body = 1;
+}
+
+void g3d_rope_release(int rope) {
+    if (!rope) { for (int id = 1; id < MAX_ROPES; id++) g3d_rope_release(id); return; }
+    Rope *r = get(rope);
+    if (!r || !r->h.held) return;
+    Hang *h = &r->h;
+    if (h->level) {
+        float v = h->spin * r->hang_len;
+        h->vel = vec3_make(h->px * v * cosf(h->angle), v * sinf(h->angle), h->pz * v * cosf(h->angle));
+    } else {
+        h->vel = vec3_scale(vec3_sub(h->hand, h->before), 1.0f / h->dt);
+    }
+    h->held = 0; h->wait = 0.8f;
+}
+
+/* the shape of a held rope: worked out from the one hanging, not swung */
+static void held_shape(Rope *r) {
+    Hang *h = &r->h;
+    if (h->level) {
+        float len = span_of(r);
+        for (int i = 0; i < r->n; i++) r->pos[i] = r->prev[i] = level_point(r, len * i / (r->n - 1));
+        return;
+    }
+    Vec3 up = h->body ? h->up : vec3_scale(h->down, -1.0f);
+    for (int i = 1; i < r->n; i++) {
+        float s = r->seg * i, below = s - h->s;
+        Vec3 p;
+        if (below <= 0.0f) {                     /* from the fixed end to the hands it is drawn tight */
+            p = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), s / h->s));
+        } else if (below <= 1.3f) {              /* down in front of the body as far as the knees */
+            p = vec3_sub(h->hand, vec3_scale(up, below));
+        } else {                                 /* and from there plumb, but never back into it */
+            Vec3 d = vec3_scale(up, -1.0f);
+            if (d.x * h->front.x + d.z * h->front.z > 0.0f) d = vec3_make(0.0f, -1.0f, 0.0f);
+            p = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg));
+            if (p.y < r->floor + r->radio) {     /* what reaches the ground lies along it */
+                p = vec3_add(r->pos[i - 1], vec3_scale(h->front, r->seg));
+                p.y = r->floor + r->radio;
+            }
+        }
+        r->pos[i] = r->prev[i] = p;
+    }
+}
+
+int g3d_rope_set(int rope, int what, float value) {
+    if (!rope) {
+        int any = 0;
+        for (int id = 1; id < MAX_ROPES; id++) if (get(id)) any |= g3d_rope_set(id, what, value);
+        return any;
+    }
+    Rope *r = get(rope); if (!r) return 0;
+    switch (what) {
+        case G3D_ROPE_GRABBABLE:   r->grabbable = value != 0.0f; break;
+        case G3D_ROPE_SWING:       r->swing = value != 0.0f; break;
+        case G3D_ROPE_FULL_TURN:   r->full_turn = value != 0.0f; break;
+        case G3D_ROPE_CLIMBABLE:   r->climbable = value != 0.0f; break;
+        case G3D_ROPE_SOLID:       r->solid = value != 0.0f; break;
+        case G3D_ROPE_PUSH_FORCE:  r->push = value; break;
+        case G3D_ROPE_MAX_ANGLE:   r->max_angle = value; break;
+        case G3D_ROPE_CLIMB_SPEED: r->climb = value; break;
+        case G3D_ROPE_HANG_LENGTH: if (value <= 0.0f) return 0; r->hang_len = value; break;
+        case G3D_ROPE_FLOOR:       r->floor = value; break;
+        case G3D_ROPE_DAMPING:     r->damp = clampf(value, 0.0f, 1.0f); break;
+        case G3D_ROPE_ALONG:       if (!r->h.held || r->h.level) return 0; r->h.s = clampf(value, 1.0f, rest_length(r)); break;
+        default: return 0;
+    }
+    return 1;
+}
+
+float g3d_rope_get(int rope, int what) {
+    Rope *r = get(rope); if (!r) return 0.0f;
+    Hang *h = &r->h;
+    switch (what) {
+        case G3D_ROPE_GRABBABLE:   return (float)r->grabbable;
+        case G3D_ROPE_SWING:       return (float)r->swing;
+        case G3D_ROPE_FULL_TURN:   return (float)r->full_turn;
+        case G3D_ROPE_CLIMBABLE:   return (float)r->climbable;
+        case G3D_ROPE_SOLID:       return (float)r->solid;
+        case G3D_ROPE_PUSH_FORCE:  return r->push;
+        case G3D_ROPE_MAX_ANGLE:   return r->max_angle;
+        case G3D_ROPE_CLIMB_SPEED: return r->climb;
+        case G3D_ROPE_HANG_LENGTH: return r->hang_len;
+        case G3D_ROPE_FLOOR:       return r->floor;
+        case G3D_ROPE_DAMPING:     return r->damp;
+        case G3D_ROPE_HELD:        return (float)h->held;
+        case G3D_ROPE_LEVEL:       return (float)(r->pinned[0] && r->pinned[r->n - 1]);
+        case G3D_ROPE_ALONG:       return h->s;
+        case G3D_ROPE_HAND_X:      return h->hand.x;
+        case G3D_ROPE_HAND_Y:      return h->hand.y;
+        case G3D_ROPE_HAND_Z:      return h->hand.z;
+        case G3D_ROPE_DOWN_X:      return h->down.x;
+        case G3D_ROPE_DOWN_Y:      return h->down.y;
+        case G3D_ROPE_DOWN_Z:      return h->down.z;
+        case G3D_ROPE_ANGLE:       return h->angle * MD;
+        case G3D_ROPE_SPIN:        return h->spin * MD;
+        case G3D_ROPE_VX:          return h->vel.x;
+        case G3D_ROPE_VY:          return h->vel.y;
+        case G3D_ROPE_VZ:          return h->vel.z;
+        case G3D_ROPE_FACE:        return atan2f(-h->px, -h->pz) * MD;
+        case G3D_ROPE_LEAN:        return h->lean;
+        case G3D_ROPE_HAND0_MOVE:  return h->ht[0];
+        case G3D_ROPE_HAND1_MOVE:  return h->ht[1];
+        default: break;
+    }
+    if (what >= G3D_ROPE_HAND0_X && what <= G3D_ROPE_HAND1_Z && h->held && h->level) {
+        int k = what - G3D_ROPE_HAND0_X;
+        Vec3 p = level_point(r, h->hs[k / 3]);
+        return (k % 3 == 0) ? p.x : ((k % 3 == 1) ? p.y : p.z);
+    }
+    return 0.0f;
+}
+
+static void drop_pieces(Rope *r) {
+    if (!r->piece) return;
+    for (int i = 0; i < r->n - 1; i++) if (r->piece[i] >= 0) g3d_entity_destroy(r->piece[i]);
+    free(r->piece); r->piece = NULL;
+}
+
+static void place_pieces(Rope *r) {
+    for (int i = 0; i < r->n - 1; i++) {
+        Vec3 d = vec3_sub(r->pos[i + 1], r->pos[i]);
+        float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (l < 1e-6f || r->piece[i] < 0) continue;
+        g3d_entity_impl_set_position(r->piece[i], r->pos[i].x, r->pos[i].y, r->pos[i].z);
+        g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y / l, -1.0f, 1.0f)), atan2f(d.x, d.z), 0.0f);
+    }
+}
+
+int g3d_rope_set_model(int rope, void *model) {
+    Rope *r = get(rope); if (!r) return 0;
+    drop_pieces(r);
+    G3DEntity *tube = g3d_entity_impl_get(r->entity);
+    if (tube) tube->mesh = model ? NULL : r->mesh;
+    if (!model) return 1;
+    r->piece = (int *)malloc((r->n - 1) * sizeof(int));
+    int scene = g3d_scene_impl_get_active();
+    for (int i = 0; i < r->n - 1; i++) r->piece[i] = g3d_model_spawn(scene, model, 0, 0, 0, 0.0f, 0.0f);
+    place_pieces(r);
+    return 1;
+}
+
 /* Brings two particles to their rest distance (half each, or all of it if
    the other one is pinned). */
 static void satisfy(Rope *r, int a, int b) {
@@ -178,10 +586,48 @@ static void satisfy(Rope *r, int a, int b) {
     else if (pa && !pb) r->pos[b] = vec3_sub(r->pos[b], vec3_scale(d, f));
 }
 
+/* What passes moves the rope aside. It keeps its length afterwards (a model per segment
+   would show the gaps), and only half of the shove becomes speed, or it flies off. */
+static void push_out(Rope *r) {
+    int first = 0;
+    for (int i = 0; i < r->n; i++) {
+        int moved = 0;
+        /* half way to the point before too, or a thin body would slip between two of them */
+        if (i > 0) {
+            Vec3 mid = vec3_scale(vec3_add(r->pos[i - 1], r->pos[i]), 0.5f), m = mid;
+            if (g3d_push_apply(&m.x, &m.y, &m.z)) {
+                Vec3 by = vec3_sub(m, mid), half = vec3_scale(by, 0.5f);
+                if (!r->pinned[i - 1]) { r->pos[i - 1] = vec3_add(r->pos[i - 1], by); r->prev[i - 1] = vec3_add(r->prev[i - 1], half); }
+                if (!r->pinned[i]) { r->pos[i] = vec3_add(r->pos[i], by); r->prev[i] = vec3_add(r->prev[i], half); }
+                moved = 1;
+            }
+        }
+        if (!r->pinned[i]) {
+            Vec3 p = r->pos[i];
+            if (g3d_push_apply(&p.x, &p.y, &p.z)) {
+                r->prev[i] = vec3_add(r->prev[i], vec3_scale(vec3_sub(p, r->pos[i]), 0.5f));
+                r->pos[i] = p; moved = 1;
+            }
+        }
+        if (moved && !first) first = i;
+    }
+    if (!first) return;
+    /* from there to the loose end (or the other pinned one), each at its distance again */
+    for (int i = first > 1 ? first - 1 : 1; i < r->n; i++) {
+        if (r->pinned[i]) continue;
+        Vec3 d = vec3_sub(r->pos[i], r->pos[i - 1]);
+        float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (len > 1e-6f) r->pos[i] = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg / len));
+    }
+}
+
 void g3d_rope_update(int rope, float dt) {
     Rope *r = get(rope); if (!r) return;
     if (dt <= 0.0f) dt = 1.0f / 60.0f;
     if (dt > 0.05f) dt = 0.05f;
+
+    if (r->h.wait > 0.0f) r->h.wait -= dt;
+    if (r->h.held) { held_shape(r); goto draw; }
 
     /* ---- Verlet: gravity and wind ---- */
     for (int i = 0; i < r->n; i++) {
@@ -201,7 +647,11 @@ void g3d_rope_update(int rope, float dt) {
        many passes to travel from one end to the other and the rope stretches -- a
        taut rope sagged more than one unit, like a slack cable. Alternating
        directions converges in far fewer iterations. */
-    for (int it = 0; it < ITERS; it++) {
+    /* A rope with a loose end is left to these passes alone: the sweep below snaps each point
+       to the one before without touching its speed, and a loose end turns that into a whip. */
+    int loose = !r->pinned[r->n - 1];
+    int passes = loose && r->n > ITERS ? r->n : ITERS;
+    for (int it = 0; it < passes; it++) {
         for (int i = 0; i < r->n - 1; i++) satisfy(r, i, i + 1);
         for (int i = r->n - 2; i >= 0; i--) satisfy(r, i, i + 1);
         for (int i = 0; i < r->n; i++) if (r->pinned[i]) r->pos[i] = r->pinPos[i];
@@ -212,7 +662,7 @@ void g3d_rope_update(int rope, float dt) {
        the whole rope from one end and placing each particle at its exact
        distance from the previous one, the length holds in a single pass. It is
        done in both directions and repeated a couple of times. */
-    for (int pas = 0; pas < 3; pas++) {
+    for (int pas = 0; !loose && pas < 3; pas++) {
         if (r->pinned[r->n - 1]) r->pos[r->n - 1] = r->pinPos[r->n - 1];
         for (int i = r->n - 2; i >= 0; i--) {
             if (r->pinned[i]) { r->pos[i] = r->pinPos[i]; continue; }
@@ -266,15 +716,14 @@ void g3d_rope_update(int rope, float dt) {
 
     /* ---- whatever passes pushes it aside (the same pushes as cloth) ---- */
     g3d_push_caducar();
-    for (int i = 0; i < r->n; i++) {
-        if (r->pinned[i]) continue;
-        g3d_push_apply(&r->pos[i].x, &r->pos[i].y, &r->pos[i].z);
-    }
+    if (r->solid) push_out(r);
 
     /* the load is consumed: whoever hangs something says so every frame, and if it
        stops saying so the rope recovers by itself */
     for (int i = 0; i < r->n; i++) r->carga[i] *= 0.5f;
 
+draw:
+    if (r->piece) { place_pieces(r); return; }
     /* ---- the tube: one ring per particle, oriented along the rope ---- */
     if (!r->mesh || !r->mesh->vertices) return;
     for (int i = 0; i < r->n; i++) {
@@ -320,7 +769,9 @@ void g3d_rope_destroy(int rope) {
     /* Without this the rope stopped simulating but stayed drawn and still
        in the scene forever -- deleting it in the editor did not make it
        disappear until restarting. */
+    drop_pieces(r);
     g3d_entity_impl_destroy(r->entity);
+    free(r->sag0);
     free(r->pos); free(r->prev); free(r->pinPos); free(r->pinned); free(r->carga);
     r->active = 0;
 }

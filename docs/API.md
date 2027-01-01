@@ -555,13 +555,28 @@ Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (
 - `G3D_ROPE_LOAD(int, int, float)` → int
 - `G3D_ROPE_PIN(int, int, int)` → int
 - `G3D_ROPE_PIN_MOVE(int, int, float, float, float)` → int
+- `G3D_ROPE_GET(int, int)` → float
+- `G3D_ROPE_GRAB(float, float, float, float, float, float, float, float)` → int
+- `G3D_ROPE_HANG(int, float, float, float, float)` → int
+- `G3D_ROPE_HANG_BODY(int, float, float, float, float, float)` → int
+- `G3D_ROPE_HANG_PUSH(int, float, float)` → int
 - `G3D_ROPE_POINTS(int)` → int
+- `G3D_ROPE_RELEASE(int)` → int
+- `G3D_ROPE_SET(int, int, float)` → int
+- `G3D_ROPE_SET_MODEL(int, int)` → int
 - `G3D_ROPE_SET_TEXTURE(int, int)` → int
 - `G3D_ROPE_SET_WIND(int, float, float, float, float)` → int
 - `G3D_ROPE_UPDATE(int, float)` → int
 - `G3D_ROPE_X(int, int)` → float
 - `G3D_ROPE_Y(int, int)` → float
 - `G3D_ROPE_Z(int, int)` → float
+
+One rope does it all; what it does is set with `G3D_ROPE_SET(rope, property, value)`: `G3D_ROPE_GRABBABLE`, `SWING`,
+`FULL_TURN` (level ropes), `CLIMBABLE`, `SOLID` (gives way to `G3D_CLOTH_PUSH*`), `PUSH_FORCE`, `MAX_ANGLE`,
+`CLIMB_SPEED`, `HANG_LENGTH`, `FLOOR`, `DAMPING`. A rope pinned at both ends is a level one (hand over hand, and round
+the top); pinned only at the first, a hanging one (climbing and swinging). `G3D_ROPE_GRAB` takes hold, `G3D_ROPE_HANG`
+steps the one hanging (before `G3D_ROPE_UPDATE`), `G3D_ROPE_GET` gives where the hands are, the swing and the speed on
+letting go, `G3D_ROPE_RELEASE` lets go. `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
 
 ## G3D_SCATTER
 

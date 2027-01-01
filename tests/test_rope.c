@@ -1,0 +1,206 @@
+/* Ropes (libmod_3d_rope.c): on the CPU, no window. Checks the properties, hanging from a hanging rope and from a level
+   one (swing, climb, hand over hand, round the top), letting go, and that a body pushes only a solid rope. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <SDL.h>
+#include "g_rhi.h"
+#include "libmod_3d_scene.h"
+#include "libmod_3d_rope.h"
+#include "libmod_3d_cloth.h"
+
+static int fails = 0;
+static void check(const char *w, int ok) { printf("  [%s] %s\n", ok ? "PASS" : "FAIL", w); if (!ok) fails++; }
+
+/* ---- a fake GPU: the ropes only need their buffers to exist ---- */
+static rhi_buffer *fb_create(rhi_buffer_kind k, rhi_usage u, size_t size, const void *data) {
+    (void)k; (void)u; (void)data; return (rhi_buffer *)calloc(1, size ? size : 1);
+}
+static void fb_update(rhi_buffer *b, size_t off, size_t size, const void *data) { (void)b; (void)off; (void)size; (void)data; }
+static rhi_geometry *fb_geo(const rhi_vertex_layout *l, rhi_buffer *v, rhi_buffer *i, rhi_index_type t) {
+    (void)l; (void)v; (void)i; (void)t; return (rhi_geometry *)calloc(1, 16);
+}
+static uint32_t fb_id(const rhi_buffer *b) { (void)b; return 0; }
+static uint32_t fb_vao(const rhi_geometry *g) { (void)g; return 0; }
+static rhi_backend_ops fake;
+
+#define DT (1.0f / 60.0f)
+#define G(id, what) g3d_rope_get(id, what)
+
+static void run(int id, int frames) { for (int i = 0; i < frames; i++) g3d_rope_update(id, DT); }
+
+/* a hanging rope: 6 m from a beam at (0,10,0) */
+static int hanging(void) {
+    int id = g3d_rope_create(0, 10, 0, 0, 4, 0, 15, 0.05f, 0.0f);
+    g3d_rope_pin(id, 1, 0);
+    return id;
+}
+/* a level one: 12 m along x at height 10, a little slack */
+static int level(void) { return g3d_rope_create(0, 10, 0, 12, 10, 0, 30, 0.05f, 0.006f); }
+
+/* across the level rope the way it is already swinging: its swing goes along -(front) */
+static void pump_level(int id) {
+    float front_z = cosf(G(id, G3D_ROPE_FACE) / 57295.78f);
+    g3d_rope_hang(id, 0, (G(id, G3D_ROPE_SPIN) >= 0.0f) == (front_z < 0.0f) ? 1.0f : -1.0f, 0, DT);
+}
+
+/* swings in time with itself: pushes the way it is already going */
+static float pump(int id, int frames) {
+    float most = 0.0f, last = G(id, G3D_ROPE_HAND_X);
+    for (int i = 0; i < frames; i++) {
+        float x = G(id, G3D_ROPE_HAND_X);
+        g3d_rope_hang(id, x >= last ? 1.0f : -1.0f, 0.0f, 0.0f, DT);
+        last = x;
+        g3d_rope_update(id, DT);
+        if (fabsf(x) > most) most = fabsf(x);
+    }
+    return most;
+}
+
+int main(void) {
+    memset(&fake, 0, sizeof(fake));
+    fake.buffer_create = fb_create; fake.buffer_update = fb_update; fake.geometry_create = fb_geo;
+    fake.buffer_id = fb_id; fake.geometry_vao = fb_vao;
+    rhi_register_backend(RHI_BACKEND_GL, &fake);
+    rhi_select_backend(RHI_BACKEND_GL);
+    g3d_scene_impl_set_active(g3d_scene_impl_create("rope"));
+
+    printf("properties\n");
+    int v = hanging();
+    run(v, 30);
+    check("ids start at 1", v > 0);
+    check("not grabbable unless said", g3d_rope_grab(0, 7, 0, 0, 0, 0, 1.0f, 0) == 0);
+    check("set and get", g3d_rope_set(v, G3D_ROPE_GRABBABLE, 1) == 1 && G(v, G3D_ROPE_GRABBABLE) == 1.0f);
+    check("unknown property and rope are refused", g3d_rope_set(v, 999, 1) == 0 && g3d_rope_set(30, G3D_ROPE_SWING, 1) == 0);
+
+    printf("hanging rope\n");
+    check("out of reach is not grabbed", g3d_rope_grab(5, 7, 0, 0, 0, 0, 1.0f, 0) == 0);
+    check("grabbed within reach", g3d_rope_grab(0.2f, 7, 0, 0, 0, 0, 1.0f, 0) == v && G(v, G3D_ROPE_HELD) == 1.0f);
+    float s = G(v, G3D_ROPE_ALONG);
+    check("held at the height of the hands", fabsf(G(v, G3D_ROPE_HAND_Y) - 7.0f) < 0.5f);
+    float few = pump(v, 120), more = pump(v, 600);
+    printf("    swing after 2 s %.2f, later %.2f\n", few, more);
+    check("pushing in time builds the swing over several goes", more > few * 1.5f && few > 0.01f);
+    check("no higher than the top angle", -G(v, G3D_ROPE_DOWN_Y) >= cosf(70000.0f / 57295.78f) - 0.01f);
+    float r = sqrtf(G(v, G3D_ROPE_HAND_X) * G(v, G3D_ROPE_HAND_X) + powf(G(v, G3D_ROPE_HAND_Y) - 10.0f, 2.0f));
+    check("the hands stay on the circle of the rope", fabsf(r - s) < 0.01f);
+    float x, y, z;
+    g3d_rope_point(v, (int)(s / 0.4f) + 3, &x, &y, &z);
+    check("the rope runs on below the hands", y < G(v, G3D_ROPE_HAND_Y));
+    for (int i = 0; i < 60; i++) { g3d_rope_hang(v, 0, 0, 1.0f, DT); g3d_rope_update(v, DT); }
+    check("climbs", G(v, G3D_ROPE_ALONG) < s - 1.0f);
+    g3d_rope_set(v, G3D_ROPE_CLIMBABLE, 0); s = G(v, G3D_ROPE_ALONG);
+    for (int i = 0; i < 30; i++) g3d_rope_hang(v, 0, 0, 1.0f, DT);
+    check("not climbable: stays where it was grabbed", G(v, G3D_ROPE_ALONG) == s);
+    pump(v, 240);
+    g3d_rope_release(v);
+    float vx = G(v, G3D_ROPE_VX), vy = G(v, G3D_ROPE_VY);
+    check("let go with the speed of the swing", G(v, G3D_ROPE_HELD) == 0.0f && sqrtf(vx * vx + vy * vy) > 0.3f);
+    check("not taken again at once", g3d_rope_grab(x, y, z, 0, 0, 0, 5.0f, 0) != v);
+    run(v, 60);
+    g3d_rope_point(v, 10, &x, &y, &z);
+    check("the released rope swings free and stays its length", sqrtf(x * x + (y - 10) * (y - 10) + z * z) <= 4.05f);
+    g3d_rope_set(v, G3D_ROPE_SWING, 0);
+    g3d_rope_grab(x, y, z, 0, 0, 0, 1.0f, 0);
+    check("swing off: pushing does nothing", G(v, G3D_ROPE_HELD) == 1.0f);
+    g3d_rope_destroy(v);
+
+    printf("at rest\n");
+    {   /* a loose hanging rope in a light wind leans a little, all of it in a line: no bends */
+        int w = hanging();
+        g3d_rope_set_wind(w, 1.0f, 0.0f, 0.6f, 0.25f);
+        g3d_rope_set(w, G3D_ROPE_DAMPING, 0.985f);
+        float worst = 0.0f, ex = 0.0f, ey = 0.0f, ez = 0.0f;
+        for (int f = 0; f < 600; f++) {
+            g3d_rope_update(w, DT);
+            float px, py, pz;
+            int n = g3d_rope_points(w);
+            g3d_rope_point(w, n - 1, &ex, &ey, &ez);
+            for (int i = 1; i < n - 1; i++) {
+                float t = (float)i / (n - 1);
+                g3d_rope_point(w, i, &px, &py, &pz);
+                float d = sqrtf((px - ex * t) * (px - ex * t) + (pz - ez * t) * (pz - ez * t));
+                if (d > worst) worst = d;
+            }
+            if (f == 599) printf("    first 10 s: worst bend %.3f, tip %.2f m down\n", worst, 10.0f - ey);
+        }
+        check("hangs nearly in a line, and does not stretch", worst < 0.15f && ey > 3.9f);
+        g3d_rope_destroy(w);
+    }
+
+    printf("level rope\n");
+    int h = level();
+    g3d_rope_set(h, G3D_ROPE_GRABBABLE, 1);
+    g3d_rope_point(h, 15, &x, &y, &z);
+    float born = 10.0f - y;
+    run(h, 180);
+    g3d_rope_point(h, 15, &x, &y, &z);
+    float rest = 10.0f - y;
+    check("sags a little on its own", rest > 0.2f && rest < 1.2f);
+    check("is born near that sag, it does not fall into it", fabsf(born - rest) < 0.3f);
+    check("grabbed in the middle", g3d_rope_grab(x, y, z, 0, 0, 2.0f, 1.0f, 0) == h && G(h, G3D_ROPE_LEVEL) == 1.0f);
+    check("faces the way it was going", cosf(G(h, G3D_ROPE_FACE) / 57295.78f) > 0.9f);
+    for (int i = 0; i < 240; i++) { g3d_rope_hang(h, 0, 0, 0, DT); g3d_rope_update(h, DT); }
+    float held = 10.0f - G(h, G3D_ROPE_HAND_Y);
+    printf("    sag at rest %.2f, with the weight %.2f\n", rest, held);
+    check("gives under the weight", held > rest + 0.3f);
+    g3d_rope_point(h, 15, &x, &y, &z);
+    check("the rope goes through the hands", fabsf(10.0f - y - held) < 0.15f);
+    s = G(h, G3D_ROPE_ALONG);
+    for (int i = 0; i < 180; i++) { g3d_rope_hang(h, 0, 0, 1.0f, DT); g3d_rope_update(h, DT); }
+    check("goes along it hand over hand", G(h, G3D_ROPE_ALONG) > s + 0.8f);
+    check("two hands on the rope", fabsf(G(h, G3D_ROPE_HAND0_X) - G(h, G3D_ROPE_HAND1_X)) > 0.1f);
+    int turned = 0; float before = 0.0f;
+    for (int i = 0; i < 1800 && !turned; i++) {
+        pump_level(h);
+        g3d_rope_update(h, DT);
+        float a = G(h, G3D_ROPE_ANGLE);
+        if (fabsf(a - before) > 300000.0f) turned = 1;
+        before = a;
+    }
+    check("with enough swing it goes round the top", turned);
+    g3d_rope_set(h, G3D_ROPE_FULL_TURN, 0);
+    float most = 0.0f;
+    for (int i = 0; i < 900; i++) {
+        pump_level(h);
+        if (i > 60 && fabsf(G(h, G3D_ROPE_ANGLE)) > most) most = fabsf(G(h, G3D_ROPE_ANGLE));
+    }
+    check("full turn off: stops at the top angle", most <= 70100.0f && most > 60000.0f);
+    g3d_rope_release(0);
+    run(h, 600);
+    g3d_rope_point(h, 15, &x, &y, &z);
+    check("springs back to its rest", fabsf(10.0f - y - rest) < 0.2f);
+
+    printf("bodies\n");
+    float y0 = y, z0 = z;
+    for (int i = 0; i < 5; i++) { g3d_cloth_push_capsule(x + 0.2f, y0 - 1, z0, x + 0.2f, y0 + 1, z0, 0.35f); g3d_rope_update(h, DT); }
+    float x1, y1, z1;
+    g3d_rope_point(h, 15, &x1, &y1, &z1);
+    check("a solid rope gives way", fabsf(x1 - x) + fabsf(z1 - z0) > 0.05f);
+    {   /* a hanging one with a body in it keeps its segments: nothing gaps */
+        int w = hanging();
+        run(w, 30);
+        for (int i = 0; i < 20; i++) { g3d_cloth_push_capsule(-0.3f + 0.03f * i, 5, 0, -0.3f + 0.03f * i, 7, 0, 0.3f); g3d_rope_update(w, DT); }
+        float worst = 0.0f, px, py, pz, qx, qy, qz;
+        for (int i = 1; i < g3d_rope_points(w); i++) {
+            g3d_rope_point(w, i - 1, &px, &py, &pz); g3d_rope_point(w, i, &qx, &qy, &qz);
+            float e = fabsf(sqrtf((px - qx) * (px - qx) + (py - qy) * (py - qy) + (pz - qz) * (pz - qz)) - 0.4f);
+            if (e > worst) worst = e;
+        }
+        check("pushed, its segments keep their length", worst < 0.02f);
+        g3d_rope_destroy(w);
+        SDL_Delay(100);
+    }
+    SDL_Delay(100);
+    run(h, 300);
+    g3d_rope_set(h, G3D_ROPE_SOLID, 0);
+    g3d_rope_point(h, 15, &x, &y, &z);
+    g3d_cloth_push(x, y, z + 0.1f, 0.35f);
+    run(h, 1);
+    g3d_rope_point(h, 15, &x1, &y1, &z1);
+    check("one that is not solid does not", fabsf(z1 - z) < 0.02f);
+
+    printf(fails ? "FAILED: %d\n" : "all passed\n", fails);
+    return fails ? 1 : 0;
+}
