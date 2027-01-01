@@ -291,6 +291,14 @@ third party code is in [`../third_party/`](../third_party/). Each `.c` has its `
 | [`libmod_3d_physics.c`](../src/libmod_3d_physics.c) / `.h` | Own **light kinematic** physics layer: capsule *character controllers* (walking/jumping on the heightmap or voxel surface, sliding on slopes, climbing steps) and AABB boxes. Also holds the *fallback* implementation of *rigid bodies* (when `USE_JOLT` is off). |
 | [`libmod_3d_jolt.cpp`](../src/libmod_3d_jolt.cpp) | **Jolt Physics** backend (optional, ON by default). Implements the same `g3d_rigidbody_*`/mesh collision API as `physics.c`, feeding the terrain heightmap as a *HeightFieldShape*. `.PRG`s do not change with the backend. |
 | [`libmod_3d_nav.cpp`](../src/libmod_3d_nav.cpp) / `.h` | AI navigation with Recast/Detour (§6.30). |
+| [`libmod_3d_ledge.c`](../src/libmod_3d_ledge.c) / `.h` | Ledges of a wall for hands to take hold of, found on the level collision geometry (needs Jolt). |
+
+**Ledges (climbing).** `G3D_LEDGE_FIND(x, y, z, nx, nz, span)` feels for a ledge around the point of a wall whose outward
+normal is `(nx, 0, nz)`, from `y - span` to `y + span`: a height where the stone sticks out and, just above, goes back
+in. It returns 1 and `G3D_LEDGE_X/Y/Z()` give the ledge; with none it returns 0 and they give the bare wall there.
+Nothing is marked by hand: any geometry added as a level collider works. `G3D_LEDGE_SET(lip, side, reach)` changes how
+deep a ledge has to be (0.055), how far to each side it looks (0.14) and how far a ledge can be (0.374); 0 keeps the
+default.
 
 ### 4.4 Environment, sky and water
 

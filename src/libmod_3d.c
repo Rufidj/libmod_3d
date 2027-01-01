@@ -2794,6 +2794,27 @@ int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (v
 int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
 int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
 #endif
+#include "libmod_3d_ledge.h"
+int64_t g3d_ledge_set_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ledge_set(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return 1;
+}
+int64_t g3d_ledge_find_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_ledge_find(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                          *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+}
+int64_t g3d_ledge_x_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_x();
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_ledge_y_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_y();
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_ledge_z_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_z();
+    return (int64_t) * (int32_t *)&__r;
+}
 int64_t g3d_scatter_clear_bgd(INSTANCE *my, int64_t *params) { g3d_scatter_clear(); return 1; }
 int64_t g3d_zone_clear_bgd(INSTANCE *my, int64_t *params) { g3d_zone_clear(); return 1; }
 int64_t g3d_watersim_clear_sources_bgd(INSTANCE *my, int64_t *params) { g3d_watersim_clear_sources(); return 1; }
