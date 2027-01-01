@@ -44,6 +44,7 @@ typedef struct {
     Vec3 up, front; int body;            /* the line of the body, if told */
     float face, want, turn;              /* hanging rope: where he faces, where he wants to, regrips made so far */
     float feet;                          /* hanging rope: how far under the hands the feet clamp it (0: they do not) */
+    float snug;                          /* clamped: what is left of the bends it had when they took it, 1..0 */
     Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];
     Vec3 last_hand; int laid;     /* where the hands were a frame ago, once the rope has been laid */   /* its shape: capsules the rope rests on */
 } Hang;
@@ -550,17 +551,19 @@ static void held_shape(Rope *r, float dt) {
     /* clamped, it is taut through the whole stretch the feet are on, or that one would swing off them */
     float taut = (h->feet > 0.0f) ? h->feet + r->seg * 0.999f : 0.0f;
     float held_to = fmaxf(r->hang_len * 0.5f, taut);
-    Vec3 line = h->body ? vec3_scale(h->up, -1.0f) : h->down;
     for (int i = 1; i < r->n; i++) {
         float below = r->seg * i - h->s;
         if (i > grip && below > held_to) { loose = i; break; }
         Vec3 p;
-        if (i <= grip) {
+        if (taut > 0.0f && below <= taut) {
+            /* Clamped, nothing of it runs: one straight line from the anchor through the hands to the feet, each
+               point at its own place along it. Only what it still is off that line eases away. */
+            Vec3 at = vec3_add(r->pinPos[0], vec3_scale(h->down, r->seg * i));
+            Vec3 off = vec3_sub(r->pos[i], r->pinPos[0]);
+            off = vec3_sub(off, vec3_scale(h->down, vec3_dot(off, h->down)));
+            p = h->laid ? vec3_add(at, vec3_scale(off, h->snug)) : at;
+        } else if (i <= grip) {
             p = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), (float)i / grip));
-        } else if (below <= taut) {                  /* taut between the hands and the feet: it bears him there too */
-            p = vec3_add(h->hand, vec3_scale(line, below));
-            Vec3 was = vec3_add(h->hand, vec3_sub(r->pos[i], h->last_hand));
-            if (h->laid) p = vec3_add(was, vec3_scale(vec3_sub(p, was), 0.35f));
         } else {
             Vec3 from = r->pos[i - 1];
             p = ahead_of_body(r, vec3_make(from.x, from.y - r->seg, from.z), 1);
@@ -606,6 +609,7 @@ static void held_shape(Rope *r, float dt) {
         r->prev[i] = knocked ? vec3_sub(q, up) : p;      /* what is put out moves on with the rest, not away */
         r->pos[i] = q;
     }
+    h->snug = (taut > 0.0f) ? ((h->snug > 0.05f) ? h->snug * 0.75f : 0.0f) : 1.0f;
     h->last_hand = h->hand;
     h->laid = 1;
 }
@@ -698,7 +702,7 @@ static void place_pieces(Rope *r) {
         float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
         if (l < 1e-6f || r->piece[i] < 0) continue;
         g3d_entity_impl_set_position(r->piece[i], r->pos[i].x, r->pos[i].y, r->pos[i].z);
-        g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y / l, -1.0f, 1.0f)), atan2f(d.x, d.z), 0.0f);
+        g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y / l, -1.0f, 1.0f)), (d.x * d.x + d.z * d.z > 4.0e-4f * l * l) ? atan2f(d.x, d.z) : 0.0f, 0.0f);
         g3d_entity_impl_set_scale(r->piece[i], 1.0f, l / r->piece_len, 1.0f);
     }
 }

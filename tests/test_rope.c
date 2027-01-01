@@ -142,10 +142,29 @@ int main(void) {
         for (int i = (int)ceilf(G(v, G3D_ROPE_ALONG) / 0.4f); i < g3d_rope_points(v); i++) {
             if (0.4f * i - G(v, G3D_ROPE_ALONG) > 1.6f) break;
             g3d_rope_point(v, i, &ax, &ay, &az);
-            float off = fabsf(ax - hx);
+            /* how far from the line that runs from the anchor through the hands */
+            float dx = G(v, G3D_ROPE_DOWN_X), dy = G(v, G3D_ROPE_DOWN_Y), dz = G(v, G3D_ROPE_DOWN_Z), ox, oy, oz;
+            g3d_rope_point(v, 0, &ox, &oy, &oz);
+            float l = (ax - ox) * dx + (ay - oy) * dy + (az - oz) * dz;
+            float off = sqrtf((ax - ox - dx * l) * (ax - ox - dx * l) + (ay - oy - dy * l) * (ay - oy - dy * l) + (az - oz - dz * l) * (az - oz - dz * l));
             if (off > worst) worst = off;
         }
         check("clamped by the feet it runs straight down to them", worst < 0.02f && hy > ay);
+        {   /* climbing, the rope stays where it is: the hands go along it */
+            int k = (int)(G(v, G3D_ROPE_ALONG) / 0.4f) + 1;
+            float was = G(v, G3D_ROPE_ALONG), slid = 0.0f, x0, y0, z0;
+            g3d_rope_point(v, 0, &x0, &y0, &z0);                     /* the anchor */
+            for (int f = 0; f < 30; f++) {
+                g3d_rope_hang(v, 0, 0, 0.5f, DT);
+                g3d_rope_update(v, DT);
+                g3d_rope_point(v, k, &ax, &ay, &az);
+                float e = fabsf(sqrtf((ax - x0) * (ax - x0) + (ay - y0) * (ay - y0) + (az - z0) * (az - z0)) - 0.4f * k);
+                if (e > slid) slid = e;                                  /* its distance along the rope */
+            }
+            printf("    climbed %.2f m, a point of the rope ran %.3f\n", was - G(v, G3D_ROPE_ALONG), slid);
+            check("and does not run as he climbs", was - G(v, G3D_ROPE_ALONG) > 0.2f && slid < 0.01f);
+            for (int f = 0; f < 30; f++) { g3d_rope_hang(v, 0, 0, -0.5f, DT); g3d_rope_update(v, DT); }
+        }
         g3d_rope_set(v, G3D_ROPE_FEET, 0.0f);
     }
     {   /* a body hangs behind the hands: the rope under them rests on it, it never goes in */
