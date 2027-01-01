@@ -585,17 +585,27 @@ static void held_shape(Rope *r, float dt) {
     /* Below the waist: each point follows the one above it. It keeps only a part of its own movement against that
        one, and never much of it, so that neither the swing nor a knock makes it thrash. */
     float keep = fminf(r->damp, 0.975f);
-    const float most = 0.05f;                    /* metres a frame against the point above */
+    /* per metre, so that a fine rope and a coarse chain, short or long, move alike */
+    const float most = 0.06f * r->seg, own_keep = 0.75f, straight = fminf(0.9f, 0.08f / r->seg);
     for (int i = loose; i < r->n; i++) {
         Vec3 p = r->pos[i], up = vec3_sub(r->pos[i - 1], r->prev[i - 1]);
         Vec3 own = vec3_sub(vec3_scale(vec3_sub(p, r->prev[i]), keep), up);
         float l = sqrtf(vec3_dot(own, own));
-        own = vec3_scale(own, (l > most) ? most / l * 0.9f : 0.9f);
+        own = vec3_scale(own, (l > most) ? most / l * own_keep : own_keep);
         Vec3 q = vec3_add(p, vec3_add(up, own));
         q.y -= r->gravity * dt * dt;
         Vec3 d = vec3_sub(q, r->pos[i - 1]);
         l = sqrtf(vec3_dot(d, d));
-        if (l > 1e-6f) q = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg / l));
+        if (l > 1e-6f) {
+            /* it does not bend sharply from one stretch to the next: no waves run down it */
+            Vec3 along = vec3_sub(r->pos[i - 1], r->pos[i - 2]);
+            float al = sqrtf(vec3_dot(along, along));
+            if (i >= 2 && al > 1e-6f) {
+                d = vec3_add(vec3_scale(d, (1.0f - straight) / l), vec3_scale(along, straight / al));
+                l = sqrtf(vec3_dot(d, d));
+            }
+            if (l > 1e-6f) q = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg / l));
+        }
         /* its end, and the middle of the stretch that reaches it */
         Vec3 mid = vec3_scale(vec3_add(r->pos[i - 1], q), 0.5f);
         Vec3 clear = ahead_of_body(r, vec3_add(q, vec3_sub(ahead_of_body(r, mid, 0), mid)), 0);

@@ -317,6 +317,39 @@ int main(void) {
     g3d_rope_point(h, 15, &x1, &y1, &z1);
     check("one that is not solid does not", fabsf(z1 - z) < 0.02f);
 
+    {   /* held near the top of a long rope and swung: the long tail under him follows, it does not snake */
+        g3d_rope_release(0);
+        int id = g3d_rope_create(40, 20, 0, 40, 8, 0, 60, 0.05f, 0.0f);
+        g3d_rope_pin(id, 1, 0);
+        g3d_rope_set(id, G3D_ROPE_GRABBABLE, 1.0f);
+        run(id, 60);
+        g3d_rope_grab(40, 17.5f, 0, 0, 0, 0, 1.0f, 90000.0f);
+        float wave = 0.0f, mean = 0.0f, jerk = 0.0f, last = 40.0f, p1[3] = {0}, p2[3] = {0};
+        for (int f = 0; f < 900; f++) {
+            float hx = G(id, G3D_ROPE_HAND_X);
+            float push = (f < 500) ? ((hx >= last) ? 1.0f : -1.0f) : 0.0f;
+            last = hx;
+            g3d_rope_hang(id, push, 0, 0, DT);
+            g3d_rope_update(id, DT);
+            int n = g3d_rope_points(id), first = (int)((G(id, G3D_ROPE_ALONG) + 0.95f) / 0.2f) + 1;
+            float a[3], b[3], p[3], worst = 0.0f;
+            g3d_rope_point(id, first, &a[0], &a[1], &a[2]); g3d_rope_point(id, n - 1, &b[0], &b[1], &b[2]);
+            float c[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, cc = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+            for (int i = first; i < n; i++) {
+                g3d_rope_point(id, i, &p[0], &p[1], &p[2]);
+                float d[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]}, l = (d[0] * c[0] + d[1] * c[1] + d[2] * c[2]) / cc;
+                float e = sqrtf((d[0] - c[0] * l) * (d[0] - c[0] * l) + (d[1] - c[1] * l) * (d[1] - c[1] * l) + (d[2] - c[2] * l) * (d[2] - c[2] * l));
+                if (e > worst) worst = e;
+            }
+            if (f > 2) { float j = sqrtf((b[0] - 2 * p1[0] + p2[0]) * (b[0] - 2 * p1[0] + p2[0]) + (b[1] - 2 * p1[1] + p2[1]) * (b[1] - 2 * p1[1] + p2[1]));
+                         if (f > 30 && j > jerk) jerk = j; }
+            for (int k = 0; k < 3; k++) { p2[k] = p1[k]; p1[k] = b[k]; }
+            if (f > 30) { mean += worst / 870.0f; if (worst > wave) wave = worst; }
+        }
+        printf("    long tail: bends %.2f m at most, %.2f on average; tip jerk %.3f\n", wave, mean, jerk);
+        check("a long tail does not snake", wave < 1.0f && jerk < 0.05f);
+    }
+
     printf(fails ? "FAILED: %d\n" : "all passed\n", fails);
     return fails ? 1 : 0;
 }
