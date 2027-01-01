@@ -417,6 +417,7 @@ uniform int uHasWallTex;
 // per-vertex data: the streamed terrain sets uBiome=1 and this paints itself.
 uniform int   uScreen;     // 1 = a video screen: shows its picture as it is (emissive)
 uniform vec3  uEmissive;   // own light of the material (glTF emissive, linear): lamps, signs, neon; tinted by the colour texture
+uniform float uLava;       // live lava 0..1 (G3D_MATERIAL_SET_LAVA): procedural molten rock in world space
 uniform float uScreenGain; // undoes the exposure of the resolve pass
 uniform int   uScreenAces; // the resolve pass tonemaps with ACES: pre-invert it
 uniform int   uBiome;
@@ -603,6 +604,14 @@ vec3 pbrDirect(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, float metal, ve
 "uniform vec3 uSunDir;\n"
 G3D_CLOUD_GLSL
 R"glsl(
+// ---- live lava (G3D_MATERIAL_SET_LAVA): value noise in world space ----
+float lvHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float lvNoise(vec3 x) {
+    vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(lvHash(i), lvHash(i + vec3(1, 0, 0)), f.x), mix(lvHash(i + vec3(0, 1, 0)), lvHash(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(lvHash(i + vec3(0, 0, 1)), lvHash(i + vec3(1, 0, 1)), f.x), mix(lvHash(i + vec3(0, 1, 1)), lvHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float lvFbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * lvNoise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; } return s; }
 void main() {
     if (uClipEnable == 1 &&
         dot(fs_in.position, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
@@ -679,7 +688,53 @@ void main() {
     // Albedo = texture * tint color (a white default texture is bound when the
     // material has no albedo map, so this yields the tint color alone)
     vec3 albedo = texel.rgb * uAlbedoColor;
-    float tdH = 0.0;   // the ground's relief from its brightness (splat, G3D_SET_TERRAIN_DETAIL)
+    float tdH = 0.0;
+
+    // Live lava: plates of dark crust drifting over molten rock, glowing cracks that pulse, all rising slowly.
+    // World space, so a box that grows or moves stays one continuous body of lava.
+    vec3 lavaGlow = vec3(0.0);
+    if (uLava > 0.0) {
+        float lt = uTime;
+        vec3 lq = fs_in.position * 0.9 + vec3(0.0, -lt * 0.12, 0.0);
+        vec3 lw = vec3(lvNoise(lq * 0.7 + vec3(0.0, lt * 0.05, 0.0)), lvNoise(lq * 0.7 + vec3(5.2, 1.3, lt * 0.04)),
+                       lvNoise(lq * 0.7 + vec3(2.1, 7.7, -lt * 0.05)));
+        float ln = lvFbm(lq + lw * 1.6);
+        float crack = 1.0 - smoothstep(0.0, 0.07, abs(ln - 0.5));
+        float melt = smoothstep(0.50, 0.72, lvFbm(lq * 1.7 - lw + vec3(0.0, lt * 0.2, 0.0)));
+        float heat = clamp(max(crack * 0.9, melt * 0.75), 0.0, 1.0) * (0.8 + 0.2 * sin(lt * 1.7 + ln * 12.0));
+        // bubbles on faces looking up: domes that swell with hot gas, glow through their skin and pop in a ring
+        if (normalize(fs_in.normal).y > 0.6) {
+            vec2 bp = fs_in.position.xz * 2.2;
+            vec2 bc = floor(bp);
+            float bub = 0.0, ring = 0.0;
+            for (int bj = -1; bj <= 1; bj++) for (int bi = -1; bi <= 1; bi++) {
+                vec2 c = bc + vec2(float(bi), float(bj));
+                float h = lvHash(vec3(c, 7.3));
+                if (h < 0.35) continue;                                   // not every cell has a bubble
+                vec2 o = vec2(lvHash(vec3(c, 1.1)), lvHash(vec3(c, 4.7)));
+                float ph = fract(lt / (1.6 + h * 2.4) + h * 13.0);        // its life 0..1
+                float rmax = 0.22 + 0.22 * lvHash(vec3(c, 9.9));
+                // irregular edge: the distance wobbles with noise, so it is not a perfect circle
+                float d = length(bp - c - o) * (0.8 + 0.4 * lvNoise(vec3(bp * 3.1, lt * 0.7 + h * 9.0)));
+                if (ph < 0.82) {
+                    float g = smoothstep(0.0, 0.82, ph), r = rmax * g;
+                    float dome = 1.0 - smoothstep(r * 0.55, r, d);
+                    float skin = smoothstep(r * 0.55, r * 0.9, d) * dome;   // darker rim of the skin
+                    bub = max(bub, dome * (0.15 + 0.5 * g * g) - skin * 0.3);
+                } else {
+                    float k = (ph - 0.82) / 0.18, rr = rmax * (1.0 + 0.9 * k);
+                    ring = max(ring, (1.0 - smoothstep(0.0, 0.14 + 0.12 * k, abs(d - rr))) * (1.0 - k) * 0.5);
+                    bub = max(bub, (1.0 - smoothstep(rr * 0.2, rr * 0.9, d)) * (1.0 - k) * 0.9);   // the open hole, white hot
+                }
+            }
+            heat = clamp(max(heat, bub) + ring, 0.0, 1.0);
+        }
+        vec3 crust = vec3(0.05, 0.038, 0.034) * (0.6 + 0.8 * texel.rgb);
+        vec3 hot = mix(vec3(0.85, 0.10, 0.02), vec3(1.0, 0.50, 0.07), heat);
+        hot = mix(hot, vec3(1.0, 0.80, 0.40), heat * heat * heat * heat * 0.6);
+        albedo = mix(albedo, crust, uLava);
+        lavaGlow = hot * heat * heat * 3.2 * uLava;
+    }   // the ground's relief from its brightness (splat, G3D_SET_TERRAIN_DETAIL)
 
     // Voxel terrain: keep the painted grass on flats, blend to procedural rock on
     // slopes / cave walls (by the geometric up-facing normal) so nothing stretches.
@@ -1041,6 +1096,7 @@ void main() {
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
     result += vec3(1.0, 0.32, 0.05) * biomeLava * 2.2;
     result += uEmissive * texel.rgb * uAlbedoColor;
+    result += lavaGlow;
 
     if (uScreen == 1) {
         vec3 y = clamp(texel.rgb * uAlbedoColor, 0.0, 0.93);

@@ -1331,6 +1331,9 @@ int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 
+int64_t g3d_material_set_lava_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_material_set_lava((int)params[0], *(float *)&params[1]);
+}
 int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params) {
     return g3d_material_set_emissive((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
 }

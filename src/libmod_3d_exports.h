@@ -1081,6 +1081,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_METALLIC", "IF", TYPE_INT, g3d_material_set_metallic_bgd),
     FUNC("G3D_MATERIAL_SET_ROUGHNESS", "IF", TYPE_INT, g3d_material_set_roughness_bgd),
     FUNC("G3D_MATERIAL_SET_EMISSIVE", "IFFF", TYPE_INT, g3d_material_set_emissive_bgd),
+    FUNC("G3D_MATERIAL_SET_LAVA", "IF", TYPE_INT, g3d_material_set_lava_bgd),
     FUNC("G3D_ENTITY_SET_PART_EMISSIVE", "ISFFF", TYPE_INT, g3d_entity_set_part_emissive_bgd),
     FUNC("G3D_ENTITY_SET_PART_BURNT", "ISF", TYPE_INT, g3d_entity_set_part_burnt_bgd),
     FUNC("G3D_ENTITY_FOLLOW_BODY", "II", TYPE_INT, g3d_entity_follow_body_bgd),

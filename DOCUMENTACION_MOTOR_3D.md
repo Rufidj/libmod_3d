@@ -385,6 +385,7 @@ procesos con `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MATERIAL_SET_COLOR` | `IFFFF`→I | Color base RGBA. |
 | `G3D_MATERIAL_SET_METALLIC` | `IF`→I | Factor metálico 0..1. |
 | `G3D_MATERIAL_SET_ROUGHNESS` | `IF`→I | Rugosidad 0..1. |
+| `G3D_MATERIAL_SET_LAVA` | `IF`→I | **Lava viva** `(material, 0..1)`: roca fundida procedural en espacio de mundo (placas de costra oscura que flotan y se rompen, grietas incandescentes que laten, todo subiendo despacio). Brilla sola (no necesita `G3D_MATERIAL_SET_EMISSIVE`); la textura de color solo da detalle a la costra. Al ser de mundo, una caja que crece o se mueve sigue siendo un único cuerpo de lava sin estirarse. 0 = apagado. |
 | `G3D_MATERIAL_SET_TEXTURE` | `III`→I | Asigna textura a un *slot* `(material, slot, texture)`. |
 | `G3D_MATERIAL_SET_MAP` | `III`→I | Asigna mapa PBR `(material, tipo, texture)` — 1 normal, 2 metallic, 3 roughness, 4 altura (blanco = alto; activa el relieve con profundidad 0.04 si no se había fijado). |
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | Relieve por *parallax occlusion mapping* `(material, profundidad)`: profundidad en unidades de UV (0.02–0.08 típico, 0 = apagado). Necesita mapa de altura (tipo 4). Con autosombra del sol dentro del relieve; si el material no tiene mapa de normales, la normal se saca de la altura. Se apaga solo con la distancia (mip). Coste: ~2 ms a 720p si cubre toda la pantalla. |

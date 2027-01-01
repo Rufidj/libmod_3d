@@ -64,6 +64,7 @@ typedef struct {
     float emissive[3]; /* emissive light (linear, added to the mesh's): headlights, tail lights, neons */
     int emis_own;      /* 1 = a piece's own copy (g3d_entity_impl_set_part_emissive / _burnt) */
     float orig_color[3], orig_metallic, orig_roughness;   /* that copy's values before any burn */
+    float lava;        /* live lava 0..1 (G3D_MATERIAL_SET_LAVA): molten rock that flows, glows and crusts over, procedural in world space */
 } G3DMaterial;
 
 /* rules (G3D_MODEL_SET_TERRAIN_RULES): rock where it is steeper than rock_cos (cos of the angle; 0 = off), snow above
@@ -81,6 +82,7 @@ int g3d_material_impl_set_color(int material_id, float r, float g, float b, floa
 int g3d_material_impl_set_metallic(int material_id, float value);
 int g3d_material_impl_set_roughness(int material_id, float value);
 int g3d_material_impl_set_emissive(int material_id, float r, float g, float b);
+int g3d_material_impl_set_lava(int material_id, float amount);   /* live lava 0..1 (0 = off) */
 int g3d_material_impl_set_texture(int material_id, int texture_type, int texture_id);
 /* Set a PBR map by pointer (type 1=normal, 2=metallic, 3=roughness). */
 int g3d_material_impl_set_map(int material_id, int type, void *texture);

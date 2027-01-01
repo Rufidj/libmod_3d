@@ -1140,6 +1140,12 @@ int64_t g3d_material_set_roughness(int material_id, float value) {
 int64_t g3d_material_set_emissive(int material_id, float r, float g, float b) {
     return g3d_material_impl_set_emissive(material_id, r, g, b);
 }
+/* Live lava (0..1, 0 = off): the surface becomes molten rock that flows slowly, with glowing cracks between plates
+   of dark crust that form and break. Procedural in world space (no textures, nothing stretches when scaled), so a
+   box that grows reads as one body of lava. Its light follows the amount; the colour texture adds detail to the crust. */
+int64_t g3d_material_set_lava(int material_id, float amount) {
+    return g3d_material_impl_set_lava(material_id, amount);
+}
 /* The same for the pieces of a spawned model (headlights, tail lights...), by material name: see entity.c */
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b) {
     return g3d_entity_impl_set_part_emissive((int)root, name, r, g, b);

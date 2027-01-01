@@ -112,6 +112,13 @@ int g3d_material_impl_set_emissive(int material_id, float r, float g, float b) {
     return 1;
 }
 
+int g3d_material_impl_set_lava(int material_id, float amount) {
+    G3DMaterial *mat = g3d_material_impl_get(material_id);
+    if (!mat) return 0;
+    mat->lava = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    return 1;
+}
+
 int g3d_material_impl_set_triplanar(int material_id, int on) {
     G3DMaterial *mat = g3d_material_impl_get(material_id);
     if (!mat) return 0;

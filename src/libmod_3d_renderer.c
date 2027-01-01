@@ -4304,6 +4304,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         {   float sn = g3d_weather_get_snow() * g_draw_snow; mrec_f(&mr, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
             mrec_v3(&mr, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
+        mrec_f(&mr, "uLava", g3d_material ? g3d_material->lava : 0.0f);   /* live lava (G3D_MATERIAL_SET_LAVA) */
         if (g_renderer_phong_rt == 2) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             /* with the reflection pass, opaque things leave theirs to it (only transparent ones, glass, trace here) */
