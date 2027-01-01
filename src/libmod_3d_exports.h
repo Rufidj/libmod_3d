@@ -649,10 +649,6 @@ int64_t g3d_rope_hang_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_hang_body_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_release_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_rope_hang_capsule_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_animator_node_x_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_animator_node_y_bgd(INSTANCE *my, int64_t *params);
-int64_t g3d_animator_node_z_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_pin_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params);
@@ -1513,10 +1509,6 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ROPE_HANG_PUSH", "IFF", TYPE_INT, g3d_rope_hang_push_bgd),
     FUNC("G3D_ROPE_HANG_BODY", "IFFFFF", TYPE_INT, g3d_rope_hang_body_bgd),
     FUNC("G3D_ROPE_RELEASE", "I", TYPE_INT, g3d_rope_release_bgd),
-    FUNC("G3D_ROPE_HANG_CAPSULE", "IIFFFFFFF", TYPE_INT, g3d_rope_hang_capsule_bgd),
-    FUNC("G3D_ANIMATOR_NODE_X", "II", TYPE_FLOAT, g3d_animator_node_x_bgd),
-    FUNC("G3D_ANIMATOR_NODE_Y", "II", TYPE_FLOAT, g3d_animator_node_y_bgd),
-    FUNC("G3D_ANIMATOR_NODE_Z", "II", TYPE_FLOAT, g3d_animator_node_z_bgd),
     FUNC("G3D_FLOW_ADD", "FFFFFFFFF", TYPE_INT, g3d_flow_add_bgd),
     /* scenery waterfall: edge (x,y,z), where it leaves towards (dx,dz), width, fall height -> id */
     FUNC("G3D_CASCADE_ADD", "FFFFFFF", TYPE_INT, g3d_cascade_add_bgd),

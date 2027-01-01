@@ -53,8 +53,6 @@ void  g3d_animator_look_at(int an, int slot, int node, float x, float y, float z
 /* turns a bone so that it points at (x, y, z): the line from the node to its first child (a hand and its fingers) */
 void  g3d_animator_aim(int an, int slot, int node, float x, float y, float z, float weight);
 void  g3d_animator_ik_off(int an, int slot);
-/* Where a bone is in the world, as the last update left it: axis 0 = x, 1 = y, 2 = z. */
-float g3d_animator_node_pos(int an, int node, int axis);
 void  g3d_animator_destroy_model(G3DModel *model);       /* when a model is freed: its animators stop using it */
 
 #ifdef __cplusplus

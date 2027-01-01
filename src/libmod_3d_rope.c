@@ -27,8 +27,6 @@
 #define STEP      0.4f       /* how far a hand reaches along a level rope */
 #define MD        57295.78f  /* millidegrees in a radian */
 
-#define CAPS      12         /* capsules of the body of who hangs */
-
 /* who hangs from a rope */
 typedef struct {
     int held, level;
@@ -42,7 +40,6 @@ typedef struct {
     float hs[2], from[2], to[2], ht[2];  /* the hands along it */
     int trav, lead; float trav_t, dir, lean;
     Vec3 up, front; int body;            /* the line of the body, if told */
-    Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];   /* its shape: capsules the rope rests on */
 } Hang;
 
 typedef struct {
@@ -450,63 +447,9 @@ void g3d_rope_release(int rope) {
     h->held = 0; h->wait = 0.8f;
 }
 
-/* the closest points of segments p0-p1 and q0-q1, as their parameters */
-static void closest(Vec3 p0, Vec3 p1, Vec3 q0, Vec3 q1, float *s, float *t) {
-    Vec3 d1 = vec3_sub(p1, p0), d2 = vec3_sub(q1, q0), r = vec3_sub(p0, q0);
-    float a = vec3_dot(d1, d1), e = vec3_dot(d2, d2), f = vec3_dot(d2, r);
-    if (a < 1e-9f) { *s = 0.0f; *t = e > 1e-9f ? clampf(f / e, 0.0f, 1.0f) : 0.0f; return; }
-    float c = vec3_dot(d1, r);
-    if (e < 1e-9f) { *t = 0.0f; *s = clampf(-c / a, 0.0f, 1.0f); return; }
-    float b = vec3_dot(d1, d2), den = a * e - b * b;
-    *s = den > 1e-9f ? clampf((b * f - c * e) / den, 0.0f, 1.0f) : 0.0f;
-    *t = (b * *s + f) / e;
-    if (*t < 0.0f) { *t = 0.0f; *s = clampf(-c / a, 0.0f, 1.0f); }
-    else if (*t > 1.0f) { *t = 1.0f; *s = clampf((b - c) / a, 0.0f, 1.0f); }
-}
-
-/* Moves the stretch of rope p0-p1 out of the body. wa, wb: how much each end may move (0 = held there). It goes back
-   out on the side it was on a step ago, so that a body moving into it never drags it through to the other side. */
-static void rest_on_body(const Rope *r, Vec3 *p0, Vec3 *p1, Vec3 *prev0, Vec3 *prev1, float wa, float wb) {
-    const Hang *h = &r->h;
-    for (int k = 0; k < CAPS; k++) {
-        if (h->cr[k] <= 0.0f) continue;
-        float s, t, need = h->cr[k] + r->radio;
-        closest(*p0, *p1, h->ca[k], h->cb[k], &s, &t);
-        Vec3 on = vec3_add(*p0, vec3_scale(vec3_sub(*p1, *p0), s));
-        Vec3 core = vec3_add(h->ca[k], vec3_scale(vec3_sub(h->cb[k], h->ca[k]), t));
-        Vec3 d = vec3_sub(on, core);
-        float len = sqrtf(vec3_dot(d, d));
-        if (len >= need) continue;
-        Vec3 old0 = prev0 ? *prev0 : *p0, old1 = prev1 ? *prev1 : *p1;
-        Vec3 was = vec3_sub(vec3_add(old0, vec3_scale(vec3_sub(old1, old0), s)), core);
-        float wl = sqrtf(vec3_dot(was, was));
-        Vec3 out;
-        if (len > 1e-5f && vec3_dot(d, was) >= 0.0f) out = vec3_scale(d, 1.0f / len);
-        else out = (wl > 1e-5f) ? vec3_scale(was, 1.0f / wl) : h->front;
-        Vec3 by = vec3_sub(vec3_scale(out, need), d);
-        /* shared by the two ends after how near each is to the touch */
-        float a = (1.0f - s) * wa, b = s * wb, total = a * (1.0f - s) + b * s;
-        if (total < 1e-5f) continue;
-        Vec3 m0 = vec3_scale(by, a / total), m1 = vec3_scale(by, b / total);
-        *p0 = vec3_add(*p0, m0); *p1 = vec3_add(*p1, m1);
-        /* no speed from being put out, and it rubs: what touches loses some of what it had */
-        if (prev0 && wa > 0.0f) *prev0 = vec3_add(vec3_add(*prev0, m0), vec3_scale(vec3_sub(*p0, vec3_add(*prev0, m0)), 0.15f));
-        if (prev1 && wb > 0.0f) *prev1 = vec3_add(vec3_add(*prev1, m1), vec3_scale(vec3_sub(*p1, vec3_add(*prev1, m1)), 0.15f));
-    }
-}
-
-/* Neither a rope nor a chain folds back on itself in one joint: two points with one between keep apart. */
-static void unfold(Vec3 *a, Vec3 *b, float seg, float wa) {
-    Vec3 d = vec3_sub(*b, *a);
-    float len = sqrtf(vec3_dot(d, d)), least = seg * 1.85f;
-    if (len >= least || len < 1e-6f) return;
-    Vec3 by = vec3_scale(d, (least - len) / len * 0.5f);
-    *b = vec3_add(*b, vec3_scale(by, 2.0f - wa));
-    *a = vec3_sub(*a, vec3_scale(by, wa));
-}
-
-/* the shape of a held rope: drawn tight down to the hands; under them it swings by its own weight and rests on the
-   body of who hangs */
+/* the shape of a held rope. As far as the body reaches it is laid, not simulated, so that it can never go into it:
+   drawn tight down to the hands, down the body's line in front of it as far as the knees, and on to the feet plumb,
+   but never back towards it. Under the feet it swings by its own weight. */
 static void held_shape(Rope *r, float dt) {
     Hang *h = &r->h;
     if (h->level) {
@@ -514,57 +457,56 @@ static void held_shape(Rope *r, float dt) {
         for (int i = 0; i < r->n; i++) r->pos[i] = r->prev[i] = level_point(r, len * i / (r->n - 1));
         return;
     }
+    Vec3 up = h->body ? h->up : vec3_scale(h->down, -1.0f);
     /* one point of the rope is in the hands, or it would cut the corner where it bends there */
     int grip = (int)ceilf(h->s / r->seg - 0.001f);
     if (grip < 1) grip = 1;
     if (grip > r->n - 1) grip = r->n - 1;
-    for (int i = 1; i <= grip; i++) {
-        r->prev[i] = r->pos[i];                  /* the speed is kept, for when the hands pass it */
-        r->pos[i] = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), (float)i / grip));
+    int loose = r->n;                            /* the first point under the feet */
+    for (int i = 1; i < r->n; i++) {
+        float below = r->seg * i - h->s;
+        Vec3 p;
+        if (i <= grip) {
+            p = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), (float)i / grip));
+        } else if (below <= 1.3f) {
+            p = vec3_sub(h->hand, vec3_scale(up, below));
+        } else if (below <= r->hang_len) {
+            Vec3 d = vec3_scale(up, -1.0f);
+            if (d.x * h->front.x + d.z * h->front.z > 0.0f) d = vec3_make(0.0f, -1.0f, 0.0f);
+            p = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg));
+            if (p.y < r->floor + r->radio) {     /* what reaches the ground lies along it */
+                p = vec3_add(r->pos[i - 1], vec3_scale(h->front, r->seg));
+                p.y = r->floor + r->radio;
+            }
+        } else { loose = i; break; }
+        r->prev[i] = r->pos[i]; r->pos[i] = p;   /* the speed is kept: what swings under it takes it up */
     }
-    int first = grip + 1;                        /* the first one under them */
-    if (first >= r->n) return;
-    float keep = fminf(r->damp, 0.975f), head = fmaxf(0.02f, r->seg * first - h->s);   /* from the hands to that point */
-    for (int i = first; i < r->n; i++) {
+    float keep = fminf(r->damp, 0.975f);
+    for (int i = loose; i < r->n; i++) {
         Vec3 p = r->pos[i], v = vec3_scale(vec3_sub(p, r->prev[i]), keep);
         r->prev[i] = p;
         r->pos[i] = vec3_add(p, v);
         r->pos[i].y -= r->gravity * dt * dt;
     }
-    for (int it = 0; it < r->n + 8; it++) {
-        for (int i = first; i < r->n; i++) {
-            Vec3 from = i == first ? h->hand : r->pos[i - 1];
-            float want = i == first ? head : r->seg;
-            Vec3 d = vec3_sub(r->pos[i], from);
+    for (int it = 0; it < r->n; it++) {
+        for (int i = loose; i < r->n; i++) {     /* no joint folds back on itself */
+            Vec3 d = vec3_sub(r->pos[i], r->pos[i - 2 < 0 ? 0 : i - 2]);
+            float len = sqrtf(vec3_dot(d, d)), least = r->seg * 1.85f;
+            if (i >= 2 && len < least && len > 1e-6f) r->pos[i] = vec3_add(r->pos[i], vec3_scale(d, (least - len) / len * 0.5f));
+        }
+        for (int i = loose; i < r->n; i++) {
+            Vec3 d = vec3_sub(r->pos[i], r->pos[i - 1]);
             float len = sqrtf(vec3_dot(d, d));
             if (len < 1e-6f) continue;
-            Vec3 by = vec3_scale(d, (len - want) / len);
-            if (i == first) r->pos[i] = vec3_sub(r->pos[i], by);
+            Vec3 by = vec3_scale(d, (len - r->seg) / len);
+            if (i == loose) r->pos[i] = vec3_sub(r->pos[i], by);
             else {
                 by = vec3_scale(by, 0.5f);
                 r->pos[i] = vec3_sub(r->pos[i], by); r->pos[i - 1] = vec3_add(r->pos[i - 1], by);
             }
-        }
-        for (int i = first; i + 1 < r->n; i++)
-            unfold(i == first ? &h->hand : &r->pos[i - 1], &r->pos[i + 1], r->seg, i == first ? 0.0f : 1.0f);
-        for (int i = first; i < r->n; i++) {
-            if (i == first) {
-                Vec3 hand = h->hand;
-                rest_on_body(r, &hand, &r->pos[i], &hand, &r->prev[i], 0.0f, 1.0f);
-            } else
-                rest_on_body(r, &r->pos[i - 1], &r->pos[i], &r->prev[i - 1], &r->prev[i], 1.0f, 1.0f);
-            if (r->pos[i].y < r->floor + r->radio) {        /* what reaches the ground rests on it */
-                r->pos[i].y = r->floor + r->radio;
-                r->prev[i] = vec3_add(r->prev[i], vec3_scale(vec3_sub(r->pos[i], r->prev[i]), 0.1f));
-            }
+            if (r->pos[i].y < r->floor + r->radio) r->pos[i].y = r->floor + r->radio;
         }
     }
-}
-
-void g3d_rope_hang_capsule(int rope, int slot, float ax, float ay, float az, float bx, float by, float bz, float radius) {
-    Rope *r = get(rope);
-    if (!r || !r->h.held || slot < 0 || slot >= CAPS) return;
-    r->h.ca[slot] = vec3_make(ax, ay, az); r->h.cb[slot] = vec3_make(bx, by, bz); r->h.cr[slot] = radius;
 }
 
 int g3d_rope_set(int rope, int what, float value) {
