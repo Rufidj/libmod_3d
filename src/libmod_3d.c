@@ -2417,6 +2417,41 @@ int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params) {
     g3d_rope_set_texture((int)params[0], (unsigned int)params[1]); return 1;
 }
+int64_t g3d_rope_set_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_set((int)params[0], (int)params[1], *(float *)&params[2]);
+}
+int64_t g3d_rope_get_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_rope_get((int)params[0], (int)params[1]);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_rope_set_model_bgd(INSTANCE *my, int64_t *params) {
+    void *model = (params[1] > 0) ? G3D_AS(G3DModel, params[1]) : NULL;
+    return g3d_rope_set_model((int)params[0], model);
+}
+int64_t g3d_rope_grab_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_grab(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7]);
+}
+int64_t g3d_rope_hang_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_hang((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); return 1;
+}
+int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_hang_push((int)params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
+}
+int64_t g3d_animator_node_x_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 0);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_y_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 1);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_z_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 2);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_rope_release_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_release((int)params[0]); return 1;
+}
 int64_t g3d_rope_points_bgd(INSTANCE *my, int64_t *params) {
     return g3d_rope_points((int)params[0]);
 }

@@ -402,6 +402,18 @@ static Mat4 chain_global(G3DModel *m, int n) {
 
 /* ---- the frame ---- */
 
+float g3d_animator_node_pos(int an, int node, int axis) {
+    Animator *a = get(an);
+    if (!a || node < 0 || node >= a->nodes || axis < 0 || axis > 2) return 0.0f;
+    g3d_anim_globals(a->m);
+    Vec3 p = vec3_make(a->m->node_global[node].m[12], a->m->node_global[node].m[13], a->m->node_global[node].m[14]);
+    if (a->draw_ent >= 0) {
+        Mat4 w = g3d_entity_impl_get_world_matrix(a->draw_ent);
+        p = vec3_add(mat3_mul(w.m, p), vec3_make(w.m[12], w.m[13], w.m[14]));
+    }
+    return axis == 0 ? p.x : (axis == 1 ? p.y : p.z);
+}
+
 void g3d_animator_update(int an, float dt) {
     Animator *a = get(an);
     if (!a) return;

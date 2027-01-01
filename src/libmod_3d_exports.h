@@ -44,6 +44,43 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"ALL_NAV_AGENT",       TYPE_INT,   0},
 
     /* Light types */
+    {"G3D_ROPE_GRABBABLE", TYPE_INT, 1},
+    {"G3D_ROPE_SWING", TYPE_INT, 2},
+    {"G3D_ROPE_FULL_TURN", TYPE_INT, 3},
+    {"G3D_ROPE_CLIMBABLE", TYPE_INT, 4},
+    {"G3D_ROPE_SOLID", TYPE_INT, 5},
+    {"G3D_ROPE_PUSH_FORCE", TYPE_INT, 6},
+    {"G3D_ROPE_MAX_ANGLE", TYPE_INT, 7},
+    {"G3D_ROPE_CLIMB_SPEED", TYPE_INT, 8},
+    {"G3D_ROPE_HANG_LENGTH", TYPE_INT, 9},
+    {"G3D_ROPE_FLOOR", TYPE_INT, 10},
+    {"G3D_ROPE_DAMPING", TYPE_INT, 11},
+    {"G3D_ROPE_HEADING", TYPE_INT, 12},
+    {"G3D_ROPE_FEET", TYPE_INT, 13},
+    {"G3D_ROPE_HELD", TYPE_INT, 20},
+    {"G3D_ROPE_LEVEL", TYPE_INT, 21},
+    {"G3D_ROPE_ALONG", TYPE_INT, 22},
+    {"G3D_ROPE_HAND_X", TYPE_INT, 23},
+    {"G3D_ROPE_HAND_Y", TYPE_INT, 24},
+    {"G3D_ROPE_HAND_Z", TYPE_INT, 25},
+    {"G3D_ROPE_DOWN_X", TYPE_INT, 26},
+    {"G3D_ROPE_DOWN_Y", TYPE_INT, 27},
+    {"G3D_ROPE_DOWN_Z", TYPE_INT, 28},
+    {"G3D_ROPE_ANGLE", TYPE_INT, 29},
+    {"G3D_ROPE_SPIN", TYPE_INT, 30},
+    {"G3D_ROPE_VX", TYPE_INT, 31},
+    {"G3D_ROPE_VY", TYPE_INT, 32},
+    {"G3D_ROPE_VZ", TYPE_INT, 33},
+    {"G3D_ROPE_FACE", TYPE_INT, 34},
+    {"G3D_ROPE_LEAN", TYPE_INT, 35},
+    {"G3D_ROPE_HAND0_X", TYPE_INT, 36},
+    {"G3D_ROPE_HAND0_Y", TYPE_INT, 37},
+    {"G3D_ROPE_HAND0_Z", TYPE_INT, 38},
+    {"G3D_ROPE_HAND1_X", TYPE_INT, 39},
+    {"G3D_ROPE_HAND1_Y", TYPE_INT, 40},
+    {"G3D_ROPE_HAND1_Z", TYPE_INT, 41},
+    {"G3D_ROPE_HAND0_MOVE", TYPE_INT, 42},
+    {"G3D_ROPE_HAND1_MOVE", TYPE_INT, 43},
     {"G3D_LIGHT_DIRECTIONAL",   TYPE_INT,   0},
     {"G3D_LIGHT_POINT",         TYPE_INT,   1},
     {"G3D_LIGHT_SPOT",          TYPE_INT,   2},
@@ -619,6 +656,16 @@ int64_t g3d_cloth_push_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_push_capsule_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_pin_move_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_create_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_set_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_get_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_set_model_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_grab_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_hang_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_release_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_node_x_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_node_y_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_node_z_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_pin_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params);
@@ -1487,6 +1534,16 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ROPE_LOAD", "IIF", TYPE_INT, g3d_rope_load_bgd),
     FUNC("G3D_ROPE_SET_WIND", "IFFFF", TYPE_INT, g3d_rope_set_wind_bgd),
     FUNC("G3D_ROPE_DESTROY", "I", TYPE_INT, g3d_rope_destroy_bgd),
+    FUNC("G3D_ROPE_SET", "IIF", TYPE_INT, g3d_rope_set_bgd),
+    FUNC("G3D_ROPE_GET", "II", TYPE_FLOAT, g3d_rope_get_bgd),
+    FUNC("G3D_ROPE_SET_MODEL", "II", TYPE_INT, g3d_rope_set_model_bgd),
+    FUNC("G3D_ROPE_GRAB", "FFFFFFFF", TYPE_INT, g3d_rope_grab_bgd),
+    FUNC("G3D_ROPE_HANG", "IFFFF", TYPE_INT, g3d_rope_hang_bgd),
+    FUNC("G3D_ROPE_HANG_PUSH", "IFF", TYPE_INT, g3d_rope_hang_push_bgd),
+    FUNC("G3D_ROPE_RELEASE", "I", TYPE_INT, g3d_rope_release_bgd),
+    FUNC("G3D_ANIMATOR_NODE_X", "II", TYPE_FLOAT, g3d_animator_node_x_bgd),
+    FUNC("G3D_ANIMATOR_NODE_Y", "II", TYPE_FLOAT, g3d_animator_node_y_bgd),
+    FUNC("G3D_ANIMATOR_NODE_Z", "II", TYPE_FLOAT, g3d_animator_node_z_bgd),
     FUNC("G3D_FLOW_ADD", "FFFFFFFFF", TYPE_INT, g3d_flow_add_bgd),
     /* scenery waterfall: edge (x,y,z), where it leaves towards (dx,dz), width, fall height -> id */
     FUNC("G3D_CASCADE_ADD", "FFFFFFF", TYPE_INT, g3d_cascade_add_bgd),
