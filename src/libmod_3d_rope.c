@@ -42,7 +42,8 @@ typedef struct {
     float hs[2], from[2], to[2], ht[2];  /* the hands along it */
     int trav, lead; float trav_t, dir, lean;
     Vec3 up, front; int body;            /* the line of the body, if told */
-    Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];   /* its shape: capsules the rope rests on */
+    Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];
+    Vec3 last_hand; int laid;     /* where the hands were a frame ago, once the rope has been laid */   /* its shape: capsules the rope rests on */
 } Hang;
 
 typedef struct {
@@ -256,7 +257,7 @@ int g3d_rope_grab(float x, float y, float z, float vx, float vy, float vz, float
     if (!best) return 0;
     Rope *r = &g_ropes[best]; Hang *h = &r->h;
     memset(h, 0, sizeof(*h));
-    h->held = 1; h->level = r->pinned[r->n - 1]; h->s = best_s; h->dt = 1.0f / 60.0f;
+    h->held = 1; h->laid = 0; h->level = r->pinned[r->n - 1]; h->s = best_s; h->dt = 1.0f / 60.0f;
     h->front = vec3_make(sinf(heading / MD), 0.0f, cosf(heading / MD));
     if (h->level) {
         Vec3 ab = vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]);
@@ -496,16 +497,6 @@ static Vec3 ahead_of_body(const Rope *r, Vec3 p, int behind) {
     return vec3_add(p, vec3_scale(h->front, go));
 }
 
-/* Neither a rope nor a chain folds back on itself in one joint: two points with one between keep apart. */
-static void unfold(Vec3 *a, Vec3 *b, float seg, float wa) {
-    Vec3 d = vec3_sub(*b, *a);
-    float len = sqrtf(vec3_dot(d, d)), least = seg * 1.85f;
-    if (len >= least || len < 1e-6f) return;
-    Vec3 by = vec3_scale(d, (least - len) / len * 0.5f);
-    *b = vec3_add(*b, vec3_scale(by, 2.0f - wa));
-    *a = vec3_sub(*a, vec3_scale(by, wa));
-}
-
 /* the middle of the stretch from-p may be in the body with both ends out: the far end goes on for it */
 static Vec3 lift_middle(const Rope *r, Vec3 from, Vec3 p) {
     for (int k = 1; k <= 3; k++) {
@@ -546,6 +537,9 @@ static void held_shape(Rope *r, float dt) {
             if (len > 1e-5f) p = vec3_add(from, vec3_scale(d, r->seg / len));
             p = ahead_of_body(r, p, 1);
             p = lift_middle(r, from, p);
+            /* it goes there from where it was next to the hands, not in one jump */
+            Vec3 was = vec3_add(h->hand, vec3_sub(r->pos[i], h->last_hand));
+            if (h->laid) p = ahead_of_body(r, vec3_add(was, vec3_scale(vec3_sub(p, was), 0.35f)), 0);   /* never inside */
             if (p.y < low) {                     /* what reaches the ground lies along it */
                 p = vec3_add(from, vec3_scale(h->front, r->seg));
                 p.y = low;
@@ -553,32 +547,35 @@ static void held_shape(Rope *r, float dt) {
         }
         r->prev[i] = r->pos[i]; r->pos[i] = p;   /* the speed is kept: what swings under it takes it up */
     }
+    /* Below the waist: each point follows the one above it. It keeps only a part of its own movement against that
+       one, and never much of it, so that neither the swing nor a knock makes it thrash. */
     float keep = fminf(r->damp, 0.975f);
+    const float most = 0.05f;                    /* metres a frame against the point above */
     for (int i = loose; i < r->n; i++) {
-        Vec3 p = r->pos[i], v = vec3_scale(vec3_sub(p, r->prev[i]), keep);
-        r->prev[i] = p;
-        r->pos[i] = vec3_add(p, v);
-        r->pos[i].y -= r->gravity * dt * dt;
-    }
-    for (int it = 0; it < r->n; it++) {
-        for (int i = loose; i < r->n; i++)
-            if (i >= 2) unfold(&r->pos[i - 2], &r->pos[i], r->seg, i - 2 < loose ? 0.0f : 1.0f);
-        for (int i = loose; i < r->n; i++) {
-            Vec3 d = vec3_sub(r->pos[i], r->pos[i - 1]);
-            float len = sqrtf(vec3_dot(d, d));
-            if (len < 1e-6f) continue;
-            Vec3 by = vec3_scale(d, (len - r->seg) / len);
-            if (i == loose) r->pos[i] = vec3_sub(r->pos[i], by);
-            else {
-                by = vec3_scale(by, 0.5f);
-                r->pos[i] = vec3_sub(r->pos[i], by); r->pos[i - 1] = vec3_add(r->pos[i - 1], by);
-            }
-            Vec3 was = r->pos[i];
-            r->pos[i] = lift_middle(r, r->pos[i - 1], ahead_of_body(r, was, 0));
-            r->prev[i] = vec3_add(r->prev[i], vec3_sub(r->pos[i], was));   /* put out, not thrown */
-            if (r->pos[i].y < low) r->pos[i].y = low;
+        Vec3 p = r->pos[i], up = vec3_sub(r->pos[i - 1], r->prev[i - 1]);
+        Vec3 own = vec3_sub(vec3_scale(vec3_sub(p, r->prev[i]), keep), up);
+        float l = sqrtf(vec3_dot(own, own));
+        own = vec3_scale(own, (l > most) ? most / l * 0.9f : 0.9f);
+        Vec3 q = vec3_add(p, vec3_add(up, own));
+        q.y -= r->gravity * dt * dt;
+        Vec3 d = vec3_sub(q, r->pos[i - 1]);
+        l = sqrtf(vec3_dot(d, d));
+        if (l > 1e-6f) q = vec3_add(r->pos[i - 1], vec3_scale(d, r->seg / l));
+        /* its end, and the middle of the stretch that reaches it */
+        Vec3 mid = vec3_scale(vec3_add(r->pos[i - 1], q), 0.5f);
+        Vec3 clear = ahead_of_body(r, vec3_add(q, vec3_sub(ahead_of_body(r, mid, 0), mid)), 0);
+        int knocked = vec3_dot(vec3_sub(clear, q), vec3_sub(clear, q)) > 1e-8f;
+        if (knocked) {                           /* out, and still as long as it was */
+            d = vec3_sub(clear, r->pos[i - 1]);
+            l = sqrtf(vec3_dot(d, d));
+            q = ahead_of_body(r, vec3_add(r->pos[i - 1], vec3_scale(d, r->seg / l)), 0);
         }
+        if (q.y < low) q.y = low;
+        r->prev[i] = knocked ? vec3_sub(q, up) : p;      /* what is put out moves on with the rest, not away */
+        r->pos[i] = q;
     }
+    h->last_hand = h->hand;
+    h->laid = 1;
 }
 
 void g3d_rope_hang_capsule(int rope, int slot, float ax, float ay, float az, float bx, float by, float bz, float radius) {
