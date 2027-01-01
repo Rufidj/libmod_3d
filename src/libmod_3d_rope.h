@@ -53,6 +53,7 @@ enum {
     G3D_ROPE_HANG_LENGTH = 9,   /* from the hands to the feet of who hangs (1.9) */
     G3D_ROPE_FLOOR       = 10,  /* height the loose end lies on */
     G3D_ROPE_DAMPING     = 11,  /* share of its speed the rope keeps each step (0.995) */
+    G3D_ROPE_HEADING     = 12,  /* hanging rope held: which way to face, millidegrees; he turns to it a hand at a time */
     /* state of the one hanging (read only, but for ALONG) */
     G3D_ROPE_HELD = 20, G3D_ROPE_LEVEL, G3D_ROPE_ALONG,
     G3D_ROPE_HAND_X, G3D_ROPE_HAND_Y, G3D_ROPE_HAND_Z,       /* where the weight is held */

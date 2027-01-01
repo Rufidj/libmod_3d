@@ -580,7 +580,9 @@ One rope does it all; what it does is set with `G3D_ROPE_SET(rope, property, val
 `CLIMB_SPEED`, `HANG_LENGTH`, `FLOOR`, `DAMPING`. A rope pinned at both ends is a level one (hand over hand, and round
 the top); pinned only at the first, a hanging one (climbing and swinging). `G3D_ROPE_GRAB` takes hold, `G3D_ROPE_HANG`
 steps the one hanging (before `G3D_ROPE_UPDATE`), `G3D_ROPE_GET` gives where the hands are, the swing and the speed on
-letting go, `G3D_ROPE_RELEASE` lets go. Under the hands the rope
+letting go, `G3D_ROPE_RELEASE` lets go. Setting `G3D_ROPE_HEADING` (millidegrees) on a held hanging rope turns the one holding it
+round the rope towards that way, a hand at a time (`G3D_ROPE_FACE` says where he faces, `G3D_ROPE_HAND0_MOVE` and
+`HAND1_MOVE` below 1 which hand is off). Under the hands the rope
 swings by its own weight and rests on the capsules given with `G3D_ROPE_HANG_CAPSULE` (bone places: `G3D_ANIMATOR_NODE_X/Y/Z`). `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
 
 ## G3D_SCATTER

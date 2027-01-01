@@ -42,6 +42,7 @@ typedef struct {
     float hs[2], from[2], to[2], ht[2];  /* the hands along it */
     int trav, lead; float trav_t, dir, lean;
     Vec3 up, front; int body;            /* the line of the body, if told */
+    float face, want, turn;              /* hanging rope: where he faces, where he wants to, regrips made so far */
     Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];
     Vec3 last_hand; int laid;     /* where the hands were a frame ago, once the rope has been laid */   /* its shape: capsules the rope rests on */
 } Hang;
@@ -259,6 +260,8 @@ int g3d_rope_grab(float x, float y, float z, float vx, float vy, float vz, float
     memset(h, 0, sizeof(*h));
     h->held = 1; h->laid = 0; h->level = r->pinned[r->n - 1]; h->s = best_s; h->dt = 1.0f / 60.0f;
     h->front = vec3_make(sinf(heading / MD), 0.0f, cosf(heading / MD));
+    h->face = h->want = heading / MD;
+    h->ht[0] = h->ht[1] = 1.0f;
     if (h->level) {
         Vec3 ab = vec3_sub(r->pinPos[r->n - 1], r->pinPos[0]);
         float d = sqrtf(ab.x * ab.x + ab.z * ab.z);
@@ -400,13 +403,33 @@ static void hang_level(Rope *r, float ax, float az, float move, float dt) {
     h->down = vec3_make(h->px * sinf(h->angle), -cosf(h->angle), h->pz * sinf(h->angle));
 }
 
+/* Round a hanging rope he does not spin like a weathercock: he goes round it a regrip at a time, one hand letting go
+   and taking it again while the other holds, and stops with both on it. */
+static void turn_round(Hang *h, float dt) {
+    const float rate = 3.5f, each = 1.05f;       /* radians a second, and radians to a regrip */
+    float left = atan2f(sinf(h->want - h->face), cosf(h->want - h->face));
+    float part = h->turn - floorf(h->turn);
+    if (fabsf(left) > 0.01f) {
+        float by = fminf(fabsf(left), rate * dt);
+        h->face += (left > 0.0f) ? by : -by;
+        h->turn += by / each;
+    } else if (part > 0.001f) {                  /* there: the hand that is off goes back */
+        h->turn = fminf(ceilf(h->turn), h->turn + rate / each * dt);
+    }
+    part = h->turn - floorf(h->turn);
+    int hand = (int)floorf(h->turn) & 1;
+    h->ht[hand] = (part > 0.001f) ? part : 1.0f;
+    h->ht[1 - hand] = 1.0f;
+    h->front = vec3_make(sinf(h->face), 0.0f, cosf(h->face));
+}
+
 void g3d_rope_hang(int rope, float push_x, float push_z, float move, float dt) {
     Rope *r = get(rope);
     if (!r || !r->h.held || dt <= 0.0f) return;
     if (dt > 0.05f) dt = 0.05f;
     r->h.dt = dt;
     if (r->h.level) hang_level(r, push_x, push_z, move, dt);
-    else hang_vertical(r, push_x, push_z, move, dt);
+    else { turn_round(&r->h, dt); hang_vertical(r, push_x, push_z, move, dt); }
 }
 
 void g3d_rope_hang_push(int rope, float x, float z) {
@@ -602,6 +625,7 @@ int g3d_rope_set(int rope, int what, float value) {
         case G3D_ROPE_CLIMB_SPEED: r->climb = value; break;
         case G3D_ROPE_HANG_LENGTH: if (value <= 0.0f) return 0; r->hang_len = value; break;
         case G3D_ROPE_FLOOR:       r->floor = value; break;
+        case G3D_ROPE_HEADING:     r->h.want = value / MD; return 1;
         case G3D_ROPE_DAMPING:     r->damp = clampf(value, 0.0f, 1.0f); break;
         case G3D_ROPE_ALONG:       if (!r->h.held || r->h.level) return 0; r->h.s = clampf(value, 1.0f, rest_length(r)); break;
         default: return 0;
@@ -638,7 +662,7 @@ float g3d_rope_get(int rope, int what) {
         case G3D_ROPE_VX:          return h->vel.x;
         case G3D_ROPE_VY:          return h->vel.y;
         case G3D_ROPE_VZ:          return h->vel.z;
-        case G3D_ROPE_FACE:        return atan2f(-h->px, -h->pz) * MD;
+        case G3D_ROPE_FACE:        return (h->level ? atan2f(-h->px, -h->pz) : atan2f(h->front.x, h->front.z)) * MD;
         case G3D_ROPE_LEAN:        return h->lean;
         case G3D_ROPE_HAND0_MOVE:  return h->ht[0];
         case G3D_ROPE_HAND1_MOVE:  return h->ht[1];

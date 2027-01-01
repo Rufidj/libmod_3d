@@ -110,6 +110,26 @@ int main(void) {
         check("the loose end swings on its own", first < n - 1 && bend > 0.1f);
         check("and does not stretch", stretch < 0.03f);
     }
+    {   /* turning round the rope: only when asked, little by little, a hand at a time */
+        float from = G(v, G3D_ROPE_FACE), off[2] = {0, 0}, both = 0.0f;
+        for (int f = 0; f < 30; f++) { g3d_rope_hang(v, 0, 0, 0, DT); g3d_rope_update(v, DT); }
+        check("he keeps facing the same way", fabsf(G(v, G3D_ROPE_FACE) - from) < 1.0f);
+        g3d_rope_set(v, G3D_ROPE_HEADING, from + 180000.0f);
+        g3d_rope_hang(v, 0, 0, 0, DT);
+        check("does not turn in one go", fabsf(G(v, G3D_ROPE_FACE) - from) < 5000.0f);
+        for (int f = 0; f < 120; f++) {
+            g3d_rope_hang(v, 0, 0, 0, DT); g3d_rope_update(v, DT);
+            float a = G(v, G3D_ROPE_HAND0_MOVE), b = G(v, G3D_ROPE_HAND1_MOVE);
+            if (a < 1.0f) off[0] = 1; if (b < 1.0f) off[1] = 1;
+            if (a < 1.0f && b < 1.0f) both = 1;
+        }
+        float left = fmodf(fabsf(G(v, G3D_ROPE_FACE) - from), 360000.0f);
+        check("gets to face the other way", fabsf(left - 180000.0f) < 1500.0f);
+        check("with both hands in turn, never both off", off[0] && off[1] && !both);
+        check("and ends with both on the rope", G(v, G3D_ROPE_HAND0_MOVE) == 1.0f && G(v, G3D_ROPE_HAND1_MOVE) == 1.0f);
+        g3d_rope_set(v, G3D_ROPE_HEADING, 90000.0f);            /* to +x, for the body below */
+        for (int f = 0; f < 120; f++) { g3d_rope_hang(v, 0, 0, 0, DT); g3d_rope_update(v, DT); }
+    }
     {   /* a body hangs behind the hands: the rope under them rests on it, it never goes in */
         float deepest = 0.0f, last = G(v, G3D_ROPE_HAND_X), stretch = 0.0f;
         int n = g3d_rope_points(v);
@@ -126,7 +146,7 @@ int main(void) {
             for (int i = (int)(G(v, G3D_ROPE_ALONG) / 0.4f) + 2; i < n; i++) {
                 g3d_rope_point(v, i - 1, &ax, &ay, &az); g3d_rope_point(v, i, &bx, &by, &bz);
                 float e = fabsf(sqrtf((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz)) - 0.4f);
-                if (e > stretch) stretch = e;
+                if (e > stretch && f > 2) stretch = e;     /* not while the capsule has just appeared */
                 for (int q = 0; q <= 4; q++) {           /* along the segment, not only its ends */
                     float x = ax + (bx - ax) * q / 4, y = ay + (by - ay) * q / 4, z = az + (bz - az) * q / 4;
                     float cy = y > hy - 0.3f ? hy - 0.3f : (y < hy - 1.8f ? hy - 1.8f : y);
