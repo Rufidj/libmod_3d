@@ -1970,7 +1970,7 @@ static const char *cloud_frag =
     "float hfrac(vec3 p){ return (length(p-uClCenter)-(CL_R+uClA.y))/uClA.z; }\n"
     "void main(){\n"
     "  vec4 nf = uInvViewProj*vec4(vUV*2.0-1.0, 1.0, 1.0); vec3 rd = normalize(nf.xyz/nf.w - uCamPos);\n"
-    "  float sd = texture(uDepth, vUV).r; float maxT = 60000.0;\n"
+    "  ivec2 ds = textureSize(uDepth, 0); float sd = texelFetch(uDepth, min(ivec2(vUV*vec2(ds)), ds-1), 0).r; float maxT = 60000.0;\n"
     "  if (sd < 1.0){ vec4 ns=uInvViewProj*vec4(vUV*2.0-1.0, sd*2.0-1.0, 1.0); maxT=length(ns.xyz/ns.w-uCamPos); }\n"
     "  float Rin=CL_R+uClA.y, Rout=Rin+uClA.z, hc=length(uCamPos-uClCenter);\n"
     "  vec2 si=sph(uCamPos,rd,Rin), so=sph(uCamPos,rd,Rout); float t0, t1;\n"
@@ -2049,10 +2049,13 @@ static const char *cloud_temporal_frag =
     "uniform float uCloudMid; uniform vec2 uTexel; uniform float uHistOK;\n"
     "void main(){\n"
     "  vec4 cur=texture(uCur,vUV); vec4 mn=cur, mx=cur;\n"
-    "  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec4 s=texture(uCur,vUV+vec2(x,y)*uTexel); mn=min(mn,s); mx=max(mx,s); }\n"
+    /* only neighbours on the same side of a silhouette: with the others in, the history kept a rim behind it */
+    "  ivec2 ds=textureSize(uDepth,0); bool sky=texelFetch(uDepth,min(ivec2(vUV*vec2(ds)),ds-1),0).r>=1.0;\n"
+    "  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec2 nu=vUV+vec2(x,y)*uTexel;\n"
+    "    if((texelFetch(uDepth,clamp(ivec2(nu*vec2(ds)),ivec2(0),ds-1),0).r>=1.0)!=sky) continue; vec4 s=texture(uCur,nu); mn=min(mn,s); mx=max(mx,s); }\n"
     "  vec4 nf=uInvViewProj*vec4(vUV*2.0-1.0,1.0,1.0); vec3 rd=normalize(nf.xyz/nf.w-uCamPos);\n"
     "  float t=abs(rd.y)>1e-4 ? (uCloudMid-uCamPos.y)/rd.y : 40000.0; if (t<=0.0) t=40000.0; t=min(t,60000.0);\n"
-    "  float sd=texture(uDepth,vUV).r;\n"
+    "  float sd=texelFetch(uDepth,min(ivec2(vUV*vec2(ds)),ds-1),0).r;\n"
     "  if (sd<1.0){ vec4 ns=uInvViewProj*vec4(vUV*2.0-1.0,sd*2.0-1.0,1.0); t=min(t,length(ns.xyz/ns.w-uCamPos)); }\n"
     "  vec4 pc=uPrevViewProj*vec4(uCamPos+rd*t,1.0); vec2 puv=pc.xy/pc.w*0.5+0.5;\n"
     "  float w=(uHistOK>0.5 && pc.w>0.0 && puv.x>0.0 && puv.y>0.0 && puv.x<1.0 && puv.y<1.0) ? 0.9 : 0.0;\n"
@@ -2063,11 +2066,34 @@ static rhi_target *g_cl_hist[2]; static int g_cl_cur, g_cl_hist_ok; static Mat4 
 
 /* Upscale composite: samples the reduced (scat,T) target; the GL_ONE,GL_SRC_ALPHA
    blend then does dst*T + scat, identical to the full-res path. */
-static const char *cloud_composite_frag =
+static const char *cloud_plain_frag =
     "#version 330 core\n"
     "in vec2 vUV; out vec4 F;\n"
     "uniform sampler2D uClouds;\n"
     "void main(){ F = texture(uClouds, vUV); }\n";
+/* The upscale goes to a target of its own: it reads the scene's depth, which cannot be read while drawing on the
+   scene (the sampler got a blank texture) */
+static rhi_target *g_cl_full; static uint32_t g_cl_full_w, g_cl_full_h;
+static const char *cloud_composite_frag =
+    "#version 330 core\n"
+    "in vec2 vUV; out vec4 F;\n"
+    "uniform sampler2D uClouds; uniform sampler2D uDepth; uniform vec2 uFullSize; uniform vec2 uLowSize;\n"
+    /* each pixel takes only the low texels that saw what it sees, sky or something solid: a plain bilinear
+       upscale drew a halo round every silhouette against the sky */
+    "void main(){\n"
+    "  bool sky = texelFetch(uDepth, min(ivec2(vUV*uFullSize), ivec2(uFullSize)-1), 0).r >= 1.0;\n"
+    "  vec2 hc = vUV*uLowSize - 0.5; ivec2 b = ivec2(floor(hc)); vec2 f = hc - vec2(b);\n"
+    "  vec4 acc = vec4(0.0); float wsum = 0.0;\n"
+    "  for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {\n"
+    "    ivec2 q = clamp(b + ivec2(x, y), ivec2(0), ivec2(uLowSize) - 1);\n"
+    "    ivec2 at = min(ivec2((vec2(q) + 0.5) / uLowSize * uFullSize), ivec2(uFullSize) - 1);\n"
+    "    if ((texelFetch(uDepth, at, 0).r >= 1.0) != sky) continue;\n"
+    "    vec2 d = abs(vec2(float(x), float(y)) - f);\n"
+    "    float w = max(0.0, 1.0 - d.x) * max(0.0, 1.0 - d.y) + 0.001 * exp(-dot(d, d));\n"   /* bilinear; farther ones only if alone */
+    "    acc += texelFetch(uClouds, q, 0) * w; wsum += w;\n"
+    "  }\n"
+    "  F = wsum > 0.0 ? acc / wsum : (sky ? texture(uClouds, vUV) : vec4(0.0, 0.0, 0.0, 1.0));\n"
+    "}\n";
 
 
 /* size of the shape noise tile: about 4 layer thicknesses (cumulus as wide as tall), at most 4 km (cells of ~1 km) */
@@ -2133,12 +2159,13 @@ void g3d_renderer_cloud_shadow_pass(void) {
 void g3d_renderer_cloud_pass(void) {
     if (!g_cl.on || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
 
-    static G3DShaderProgram *sh = NULL, *csh = NULL, *tsh = NULL; static int fallo = 0;
+    static G3DShaderProgram *sh = NULL, *csh = NULL, *tsh = NULL, *psh = NULL; static int fallo = 0;
     if (fallo) return;
     if (!sh)  { sh = g3d_shader_create(post_vert, cloud_frag); ensure_fs_quad(); }
     if (!csh) { csh = g3d_shader_create(post_vert, cloud_composite_frag); }
+    if (!psh) { psh = g3d_shader_create(post_vert, cloud_plain_frag); }
     if (!tsh) { tsh = g3d_shader_create(post_vert, cloud_temporal_frag); }
-    if (!sh || !csh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no volumetric clouds (shader)\n"); return; }
+    if (!sh || !csh || !psh) { fallo = 1; g3d_log(G3D_LOG_WARN, "no volumetric clouds (shader)\n"); return; }
 
     /* Reduced target: G3D_CLOUD_SCALE / clouds_scale = 1/N of the width and height. 3 by default (1/9 of the
        pixels: 0.75 ms at 720p on an RTX 2070 SUPER, hardly softer than 2, which costs twice); 4 on the console at 4K. */
@@ -2224,14 +2251,32 @@ void g3d_renderer_cloud_pass(void) {
         acc = g_cl_hist[cur]; g_cl_cur = cur; g_cl_hist_ok = 1; g_cl_prev_vp = vp;
     }
 
-    /* Pass 2: composite (bilinear upscale) into HDR with the cloud blend.
-       HDR is at render size, so the viewport must be too. */
-    rhi_target_bind(g_renderer.hdr_rt);
-    rhi_viewport(0, 0, g_renderer.render_width, g_renderer.render_height);
-    rt_refl_composite_draw();                /* the wet ground reflection, below the clouds */
-    rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);   /* dst*T + scat */
+    /* Pass 2: upscale to render size, keeping to each side of the silhouettes */
+    uint32_t fw = g_renderer.render_width, fh = g_renderer.render_height;
+    if (!g_cl_full || g_cl_full_w != fw || g_cl_full_h != fh) {
+        rhi_target_destroy(g_cl_full);
+        rhi_target_desc td = {0};
+        td.width = fw; td.height = fh; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        g_cl_full = rhi_target_create(&td); g_cl_full_w = fw; g_cl_full_h = fh;
+    }
+    rhi_target_bind(g_cl_full);
+    rhi_viewport(0, 0, fw, fh);
+    rhi_set_blend(RHI_BLEND_NONE);
     g3d_shader_use(csh);
     rhi_texture_bind(rhi_target_color(acc), 0); g3d_shader_set_int(csh, "uClouds", 0);
+    rhi_texture_bind(rhi_target_depth(g_renderer.hdr_rt), 1); g3d_shader_set_int(csh, "uDepth", 1);
+    g3d_shader_set_vec2(csh, "uFullSize", (float)fw, (float)fh);
+    g3d_shader_set_vec2(csh, "uLowSize", (float)hw, (float)hh);
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+
+    /* Pass 3: composite into HDR with the cloud blend */
+    rhi_target_bind(g_renderer.hdr_rt);
+    rhi_viewport(0, 0, fw, fh);
+    rt_refl_composite_draw();                /* the wet ground reflection, below the clouds */
+    rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);   /* dst*T + scat */
+    g3d_shader_use(psh);
+    rhi_texture_bind(rhi_target_color(g_cl_full), 0); g3d_shader_set_int(psh, "uClouds", 0);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
 
     rhi_set_blend(RHI_BLEND_ALPHA); rhi_set_blend(RHI_BLEND_NONE);
@@ -2697,10 +2742,21 @@ void g3d_renderer_volfog_pass(void) {
     } else g_vf.have_prev = 0;
     g_vf.prev_vp = vp_now;
 
-    /* blend over the HDR: dst*T + light */
-    rhi_target_bind(g_renderer.hdr_rt);
+    /* The upscale reads the scene's depth, so it goes to a target of its own (as the clouds'), and then over the
+       HDR: dst*T + light */
+    static G3DShaderProgram *plain = NULL;
+    static rhi_target *full; static uint32_t full_w, full_h;
+    if (!plain) plain = g3d_shader_create(post_vert, cloud_plain_frag);
+    if (!full || full_w != fw || full_h != fh) {
+        rhi_target_destroy(full);
+        rhi_target_desc td = {0};
+        td.width = fw; td.height = fh; td.color_format = RHI_FMT_RGBA16F;
+        td.sampler.min_filter = td.sampler.mag_filter = RHI_FILTER_LINEAR; td.sampler.wrap_u = td.sampler.wrap_v = RHI_WRAP_CLAMP;
+        full = rhi_target_create(&td); full_w = fw; full_h = fh;
+    }
+    rhi_target_bind(full);
     rhi_viewport(0, 0, (int)fw, (int)fh);
-    rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);
+    rhi_set_blend(RHI_BLEND_NONE);
     G3DShaderProgram *csh = g_vf.csh;
     g3d_shader_use(csh);
     rhi_texture_bind(rhi_target_color(fog_src), 0); g3d_shader_set_int(csh, "uFogTex", 0);
@@ -2711,6 +2767,12 @@ void g3d_renderer_volfog_pass(void) {
         if (proj.m[11] != 0.0f) g3d_shader_set_vec2(csh, "uZ", m14, m10);   /* z = m14 / (ndc + m10) */
         else g3d_shader_set_vec2(csh, "uZ", 1.0f, 1e6f);                  /* orthographic: no depth weight */
     }
+    rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
+    rhi_target_bind(g_renderer.hdr_rt);
+    rhi_viewport(0, 0, (int)fw, (int)fh);
+    rhi_set_blend(RHI_BLEND_ONE_SRCALPHA);
+    g3d_shader_use(plain);
+    rhi_texture_bind(rhi_target_color(full), 0); g3d_shader_set_int(plain, "uClouds", 0);
     rhi_draw(g_renderer.post_geo, RHI_TOPO_TRIANGLES, 0, 3);
     rhi_set_blend(RHI_BLEND_NONE);
     glActiveTexture(GL_TEXTURE0); rhi_geometry_unbind();
