@@ -130,6 +130,24 @@ int main(void) {
         g3d_rope_set(v, G3D_ROPE_HEADING, 90000.0f);            /* to +x, for the body below */
         for (int f = 0; f < 120; f++) { g3d_rope_hang(v, 0, 0, 0, DT); g3d_rope_update(v, DT); }
     }
+    {   /* the feet clamp it: taut from the hands to them */
+        float hx, hy, ax, ay, az, worst = 0.0f;
+        g3d_rope_set(v, G3D_ROPE_FEET, 1.6f);
+        for (int f = 0; f < 60; f++) {
+            g3d_rope_hang(v, 0, 0, 0, DT);
+            g3d_rope_hang_body(v, 0, 1, 0, 1, 0);
+            g3d_rope_update(v, DT);
+        }
+        hx = G(v, G3D_ROPE_HAND_X); hy = G(v, G3D_ROPE_HAND_Y);
+        for (int i = (int)ceilf(G(v, G3D_ROPE_ALONG) / 0.4f); i < g3d_rope_points(v); i++) {
+            if (0.4f * i - G(v, G3D_ROPE_ALONG) > 1.6f) break;
+            g3d_rope_point(v, i, &ax, &ay, &az);
+            float off = fabsf(ax - hx);
+            if (off > worst) worst = off;
+        }
+        check("clamped by the feet it runs straight down to them", worst < 0.02f && hy > ay);
+        g3d_rope_set(v, G3D_ROPE_FEET, 0.0f);
+    }
     {   /* a body hangs behind the hands: the rope under them rests on it, it never goes in */
         float deepest = 0.0f, last = G(v, G3D_ROPE_HAND_X), stretch = 0.0f;
         int n = g3d_rope_points(v);

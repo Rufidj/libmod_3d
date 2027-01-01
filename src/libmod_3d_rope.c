@@ -43,6 +43,7 @@ typedef struct {
     int trav, lead; float trav_t, dir, lean;
     Vec3 up, front; int body;            /* the line of the body, if told */
     float face, want, turn;              /* hanging rope: where he faces, where he wants to, regrips made so far */
+    float feet;                          /* hanging rope: how far under the hands the feet clamp it (0: they do not) */
     Vec3 ca[CAPS], cb[CAPS]; float cr[CAPS];
     Vec3 last_hand; int laid;     /* where the hands were a frame ago, once the rope has been laid */   /* its shape: capsules the rope rests on */
 } Hang;
@@ -545,13 +546,19 @@ static void held_shape(Rope *r, float dt) {
     if (grip < 1) grip = 1;
     if (grip > r->n - 1) grip = r->n - 1;
     float low = r->floor + r->radio;
-    int loose = r->n;                            /* the first point under the waist */
+    int loose = r->n;                            /* the first point under the waist, or under the feet */
+    float held_to = fmaxf(r->hang_len * 0.5f, h->feet);
+    Vec3 line = h->body ? vec3_scale(h->up, -1.0f) : h->down;
     for (int i = 1; i < r->n; i++) {
         float below = r->seg * i - h->s;
-        if (i > grip && below > r->hang_len * 0.5f) { loose = i; break; }
+        if (i > grip && below > held_to) { loose = i; break; }
         Vec3 p;
         if (i <= grip) {
             p = vec3_add(r->pinPos[0], vec3_scale(vec3_sub(h->hand, r->pinPos[0]), (float)i / grip));
+        } else if (below <= h->feet) {               /* taut between the hands and the feet: it bears him there too */
+            p = vec3_add(h->hand, vec3_scale(line, below));
+            Vec3 was = vec3_add(h->hand, vec3_sub(r->pos[i], h->last_hand));
+            if (h->laid) p = vec3_add(was, vec3_scale(vec3_sub(p, was), 0.35f));
         } else {
             Vec3 from = r->pos[i - 1];
             p = ahead_of_body(r, vec3_make(from.x, from.y - r->seg, from.z), 1);
@@ -626,6 +633,7 @@ int g3d_rope_set(int rope, int what, float value) {
         case G3D_ROPE_HANG_LENGTH: if (value <= 0.0f) return 0; r->hang_len = value; break;
         case G3D_ROPE_FLOOR:       r->floor = value; break;
         case G3D_ROPE_HEADING:     r->h.want = value / MD; return 1;
+        case G3D_ROPE_FEET:        r->h.feet = fmaxf(0.0f, value); return 1;
         case G3D_ROPE_DAMPING:     r->damp = clampf(value, 0.0f, 1.0f); break;
         case G3D_ROPE_ALONG:       if (!r->h.held || r->h.level) return 0; r->h.s = clampf(value, 1.0f, rest_length(r)); break;
         default: return 0;

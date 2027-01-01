@@ -56,6 +56,7 @@ DLCONSTANT __bgdexport( libmod_3d, constants_def )[] = {
     {"G3D_ROPE_FLOOR", TYPE_INT, 10},
     {"G3D_ROPE_DAMPING", TYPE_INT, 11},
     {"G3D_ROPE_HEADING", TYPE_INT, 12},
+    {"G3D_ROPE_FEET", TYPE_INT, 13},
     {"G3D_ROPE_HELD", TYPE_INT, 20},
     {"G3D_ROPE_LEVEL", TYPE_INT, 21},
     {"G3D_ROPE_ALONG", TYPE_INT, 22},
