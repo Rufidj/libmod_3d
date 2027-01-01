@@ -3819,7 +3819,6 @@ void g3d_renderer_render(void) {
     g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
     g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("weather");
-    g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
     G3D_STG("underwater");
     g3d_renderer_resolve_hdr();       /* HDR + bloom -> host FBO (no-op if HDR off) */
