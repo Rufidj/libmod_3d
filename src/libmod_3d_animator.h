@@ -50,6 +50,8 @@ void  g3d_animator_ik(int an, int slot, int node, float x, float y, float z, flo
 void  g3d_animator_ik_pole(int an, int slot, float x, float y, float z);  /* where the knee/elbow bends towards */
 /* Look at a point: rotates the node (head, neck) towards it, at most max_angle radians. */
 void  g3d_animator_look_at(int an, int slot, int node, float x, float y, float z, float weight, float max_angle);
+/* turns a bone so that it points at (x, y, z): the line from the node to its first child (a hand and its fingers) */
+void  g3d_animator_aim(int an, int slot, int node, float x, float y, float z, float weight);
 void  g3d_animator_ik_off(int an, int slot);
 void  g3d_animator_destroy_model(G3DModel *model);       /* when a model is freed: its animators stop using it */
 

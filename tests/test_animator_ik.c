@@ -67,6 +67,18 @@ int main(void)
             CHECK(side >= 0.99f);
         }
 
+    /* aim: the bone from node 1 to node 2 points at the target */
+    for (int t = 0; t < 4; t++) {
+        memcpy(cur_t, base_t, sizeof(cur_t)); memcpy(cur_r, base_r, sizeof(cur_r)); memcpy(cur_s, base_s, sizeof(cur_s));
+        g3d_animator_ik_off(an, 0);
+        g3d_animator_aim(an, 1, 1, targets[t][0], targets[t][1], targets[t][2], 1.0f);
+        g3d_animator_update(an, 0.0f);
+        Vec3 bone = vec3_sub(at(2), at(1)), want = vec3_sub(vec3_make(targets[t][0], targets[t][1], targets[t][2]), at(1));
+        float on = vec3_dot(bone, want) / sqrtf(vec3_dot(bone, bone) * vec3_dot(want, want));
+        if (on < 0.999f) printf("aim %d: %.4f\n", t, on);
+        CHECK(on >= 0.999f);
+    }
+
     g3d_animator_destroy(an);
     if (!fails) printf("ok\n");
     return fails ? 1 : 0;
