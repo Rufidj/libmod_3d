@@ -328,8 +328,12 @@ static void solve_two_bone(Animator *a, AnIK *k) {
     float lat = clampf(vlen(vec3_sub(t, pa)), fabsf(lab - lcb) + eps, lab + lcb - eps);
     /* bending plane */
     Vec3 ca = vec3_sub(pc, pa);
-    Vec3 d = k->has_pole ? vec3_sub(to_model(a, k->pole), pa) : vec3_sub(pb, pa);
+    /* the knee opens in the plane the leg is bent in now (the pole only chooses the side, in step 3): an axis
+       across any other plane does not give the wanted angle and the foot misses its target */
+    Vec3 d = vec3_sub(pb, pa);
     Vec3 axis = vec3_cross(ca, d);
+    if (vlen(axis) < 1e-4f * vlen(ca) * (vlen(d) + 1e-6f) && k->has_pole)         /* straight leg: towards the pole */
+        axis = vec3_cross(ca, vec3_sub(to_model(a, k->pole), pa));
     if (vlen(axis) < 1e-6f * vlen(ca) * (vlen(d) + 1e-6f)) axis = vec3_cross(vec3_sub(t, pa), vec3_make(0, 0, 1));   /* recta: hacia delante */
     if (vlen(axis) < 1e-12f) axis = vec3_make(1, 0, 0);
     axis = vnorm(axis);

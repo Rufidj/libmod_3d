@@ -61,22 +61,11 @@ int main(void)
             g3d_animator_update(an, 0.0f);
             Vec3 miss = vec3_sub(at(2), vec3_make(targets[t][0], targets[t][1], targets[t][2]));
             float side = towards(pole);
-            if (side < 0.99f) printf("target %d pole %d: knee towards pole %.3f\n", t, p, side);
+            if (sqrtf(vec3_dot(miss, miss)) > 0.002f || side < 0.99f)
+                printf("target %d pole %d: miss %.4f, knee towards pole %.3f\n", t, p, sqrtf(vec3_dot(miss, miss)), side);
+            CHECK(sqrtf(vec3_dot(miss, miss)) <= 0.002f);
             CHECK(side >= 0.99f);
-            /* the foot can still miss by some centimetres here: the knee angle is opened across the plane of the
-               pole, not across the plane of the leg */
-            CHECK(sqrtf(vec3_dot(miss, miss)) <= 0.1f);
         }
-
-    /* without a pole the foot is exactly on the target */
-    g3d_animator_ik_off(an, 0);
-    for (int t = 0; t < 4; t++) {
-        memcpy(cur_t, base_t, sizeof(cur_t)); memcpy(cur_r, base_r, sizeof(cur_r)); memcpy(cur_s, base_s, sizeof(cur_s));
-        g3d_animator_ik(an, 1, 2, targets[t][0], targets[t][1], targets[t][2], 1.0f);
-        g3d_animator_update(an, 0.0f);
-        Vec3 miss = vec3_sub(at(2), vec3_make(targets[t][0], targets[t][1], targets[t][2]));
-        CHECK(sqrtf(vec3_dot(miss, miss)) <= 0.002f);
-    }
 
     g3d_animator_destroy(an);
     if (!fails) printf("ok\n");
