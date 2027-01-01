@@ -307,6 +307,7 @@ int64_t g3d_animator_root_dz_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_aim_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_ik_off_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_rest_pose_bgd(INSTANCE *my, int64_t *params);
@@ -1030,6 +1031,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ANIMATOR_IK", "IIIFFFF", TYPE_INT, g3d_animator_ik_bgd),
     FUNC("G3D_ANIMATOR_IK_POLE", "IIFFF", TYPE_INT, g3d_animator_ik_pole_bgd),
     FUNC("G3D_ANIMATOR_LOOK_AT", "IIIFFFFF", TYPE_INT, g3d_animator_look_at_bgd),
+    FUNC("G3D_ANIMATOR_AIM", "IIIFFFF", TYPE_INT, g3d_animator_aim_bgd),
     FUNC("G3D_ANIMATOR_IK_OFF", "II", TYPE_INT, g3d_animator_ik_off_bgd),
     FUNC("G3D_MODEL_ANIMATE_ALL", "IFI", TYPE_INT, g3d_model_animate_all_bgd),
     FUNC("G3D_MODEL_REST_POSE", "I", TYPE_INT, g3d_model_rest_pose_bgd),

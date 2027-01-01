@@ -206,6 +206,12 @@ void g3d_animator_look_at(int an, int slot, int node, float x, float y, float z,
     k->kind = 2; k->node = node; k->tgt[0] = x; k->tgt[1] = y; k->tgt[2] = z;
     k->w = clampf(weight, 0.0f, 1.0f); k->max_ang = max_angle > 0.0f ? max_angle : 3.14159265f;
 }
+void g3d_animator_aim(int an, int slot, int node, float x, float y, float z, float weight) {
+    AnIK *k = ik_of(an, slot);
+    if (!k) return;
+    k->kind = 3; k->node = node; k->tgt[0] = x; k->tgt[1] = y; k->tgt[2] = z;
+    k->w = clampf(weight, 0.0f, 1.0f);
+}
 void g3d_animator_ik_off(int an, int slot) { AnIK *k = ik_of(an, slot); if (k) k->kind = 0; }
 
 /* ---- muestreo ---- */
@@ -392,6 +398,21 @@ static void solve_look_at(Animator *a, AnIK *k) {
     m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
 }
 
+/* Aim: the line from the node to its first child is rotated towards the target */
+static void solve_aim(Animator *a, AnIK *k) {
+    G3DModel *m = a->m;
+    int n = k->node, c = 0;
+    while (c < m->node_count && m->node_parent[c] != n) c++;
+    if (n < 0 || n >= m->node_count || c == m->node_count) return;
+    Quat gr = quat_normalize(mat4_get_rotation(m->node_global[n]));
+    Vec3 cur = vec3_sub(gpos(m, c), gpos(m, n)), want = vec3_sub(to_model(a, k->tgt), gpos(m, n));
+    if (vlen(cur) < 1e-6f || vlen(want) < 1e-6f) return;
+    Vec3 axis = vec3_cross(cur, want);
+    if (vlen(axis) < 1e-6f * vlen(cur) * vlen(want)) return;     /* already on it (or straight away from it) */
+    Quat r = quat_from_axis_angle(quat_rotate_vec3(quat_conjugate(gr), vnorm(axis)), angle_between(cur, want) * k->w);
+    m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
+}
+
 /* Only the 3x3 part of a matrix (columns) times a vector */
 static Vec3 mat3_mul(const float *g, Vec3 v) {
     return vec3_make(g[0] * v.x + g[4] * v.y + g[8] * v.z, g[1] * v.x + g[5] * v.y + g[9] * v.z, g[2] * v.x + g[6] * v.y + g[10] * v.z);
@@ -489,7 +510,7 @@ void g3d_animator_update(int an, float dt) {
     for (int i = 0; i < G3D_ANIMATOR_IK; i++) {
         AnIK *k = &a->ik[i];
         if (!k->kind || k->w <= 0.0f || k->node < 0 || k->node >= nn) continue;
-        if (k->kind == 1) solve_two_bone(a, k); else solve_look_at(a, k);
+        if (k->kind == 1) solve_two_bone(a, k); else if (k->kind == 2) solve_look_at(a, k); else solve_aim(a, k);
         g3d_anim_globals(m);                 /* the next one sees the result of this one */
     }
 

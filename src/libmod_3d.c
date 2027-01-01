@@ -3380,6 +3380,9 @@ int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(g3d_animator_ik_pole((int)params[0], (int)params[1], F(2), F(3), F(4)), 0);
 }
+int64_t g3d_animator_aim_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_aim((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6)), 0);
+}
 int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(g3d_animator_look_at((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6), F(7) * 3.14159265f / 180000.0f), 0);
 }
