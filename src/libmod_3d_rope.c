@@ -319,10 +319,11 @@ static void hang_vertical(Rope *r, float ax, float az, float move, float dt) {
     Hang *h = &r->h;
     if (r->climbable) h->s -= clampf(move, -1.0f, 1.0f) * r->climb * dt;
     h->s = clampf(h->s, 1.0f, rest_length(r));
-    Vec3 v = vec3_scale(vec3_sub(h->hand, h->before), r->swing ? 0.999f : 0.96f);
-    h->before = h->hand;
-    /* the legs give a small push the way they are thrown: with the swing it grows */
+    /* the legs give a small push the way they are thrown: with the swing it grows. Not pushing, he lets it die */
     float d = sqrtf(ax * ax + az * az);
+    float keep = !r->swing ? 0.96f : 1.0f - ((d > 0.001f) ? 0.06f : 0.9f) * dt;
+    Vec3 v = vec3_scale(vec3_sub(h->hand, h->before), keep);
+    h->before = h->hand;
     if (r->swing && d > 0.001f) {
         float f = 1.5f * r->push * fminf(1.0f, d) / d * dt * dt;
         v.x += ax * f; v.z += az * f;
@@ -562,7 +563,7 @@ static void keep_lengths(Vec3 *p, int n, float seg) {
 static void swing_tail(Rope *r, int loose, float low, float dt) {
     const int steps = 24;
     const float step = dt / steps;
-    const float drag = 1.0f - 0.6f * step;                   /* the air */
+    const float drag = 1.0f - 2.5f * step;                   /* the air and its own stiffness: it hangs, it does not whirl */
     const float rub = 0.3f;                                   /* the strands or links against one another */
     int from = loose - 1;
     Vec3 *x = r->pos, *was = r->prev;
@@ -609,7 +610,8 @@ static void held_shape(Rope *r, float dt) {
     /* clamped, it is taut through the whole stretch the feet are on, or that one would swing off them */
     /* Neither taken nor let go at once: where the free tail starts moves along the rope, or it would jerk. */
     float reach = 3.0f * dt;                                /* metres it may move this step */
-    h->grip_to += clampf(h->feet - h->grip_to, -reach, reach);
+    if (h->laid) h->grip_to += clampf(h->feet - h->grip_to, -reach, reach);
+    else h->grip_to = h->feet;
     /* always one stretch past where it is held, so that it goes through the hands or the feet whichever point it is */
     float taut = h->grip_to + r->seg * 0.999f;
     for (int i = 1; i < r->n; i++) {
@@ -717,7 +719,18 @@ static void place_pieces(Rope *r) {
         float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
         if (l < 1e-6f || r->piece[i] < 0) continue;
         g3d_entity_impl_set_position(r->piece[i], r->pos[i].x, r->pos[i].y, r->pos[i].z);
-        g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y / l, -1.0f, 1.0f)), (d.x * d.x + d.z * d.z > 4.0e-4f * l * l) ? atan2f(d.x, d.z) : 0.0f, 0.0f);
+        d = vec3_scale(d, 1.0f / l);
+        if (r->pinned[r->n - 1] || d.y > 0.9f) {
+            g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y, -1.0f, 1.0f)), atan2f(d.x, d.z), 0.0f);
+        } else {
+            /* Hanging, it only tips over from plumb, by the shortest way: taking its turn from where it leans, as a
+               level one does, would spin it on itself each time it passes near plumb. */
+            Quat tip = { -d.z, 0.0f, d.x, 1.0f - d.y };          /* from (0,-1,0) to d: cross product, 1 + dot */
+            float q = sqrtf(tip.x * tip.x + tip.z * tip.z + tip.w * tip.w);
+            tip.x /= q; tip.z /= q; tip.w /= q;
+            tip = quat_multiply(tip, quat_from_axis_angle(vec3_make(1.0f, 0.0f, 0.0f), 3.14159265f));
+            g3d_entity_impl_set_rotation_quat(r->piece[i], tip.x, tip.y, tip.z, tip.w);
+        }
         g3d_entity_impl_set_scale(r->piece[i], 1.0f, l / r->piece_len, 1.0f);
     }
 }
