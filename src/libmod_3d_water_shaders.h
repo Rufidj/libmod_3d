@@ -682,8 +682,10 @@ static const char *g3d_water_glsl_tcs =
     "float tessForEdge(vec2 a, vec2 b) {\n"
     "    vec2 mid = (a + b) * 0.5;\n"
     "    float d = distance(uCameraPos.xz, mid);\n"
-    "    float t = clamp((d - uTessNear) / max(uTessFar - uTessNear, 1.0), 0.0, 1.0);\n"
-    "    float lvl = mix(uTessMax, 1.0, t * t);\n"
+    /* the triangles keep their size on screen: full subdivision up to uTessNear, then 1/distance (the old t^2 curve
+       kept nearly all of it at 100 m, triangles of a pixel); none past uTessFar */
+    "    float lvl = clamp(uTessMax * uTessNear / max(d, uTessNear), 1.0, uTessMax);\n"
+    "    if (d > uTessFar) lvl = 1.0;\n"
     /* A falling sheet needs its subdivision in the VERTICAL, and how much it
        needs has nothing to do with how far away it is: one patch can span a
        thirty-unit cliff, and the distance rule would hand that drop two
@@ -1486,6 +1488,7 @@ static const char *g3d_water_glsl_frag =
     "        float fogT = clamp((viewDist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
     "        color = mix(color, uFogColor, fogT);\n"
     "    }\n"
+    "    color = g3dAerial(vWorldPos - uCameraPos, color);\n"   /* the physical sky's air (G3D_SET_ATMOSPHERE) */
     "\n"
     "    if (uDebug == 1) { FragColor = vec4(shoreFoam, max(crestFoam, breakFoam), persist, 1.0); return; }\n"
     "    if (uDebug == 3) { FragColor = vec4(surfFoam, smoothstep(0.86, 1.08, fCrest * (0.7 + 0.5 * foamNoise)), breakFoam, 1.0); return; }\n"

@@ -10,6 +10,9 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_scene.h"
 #include "libmod_3d_light.h"
 #include "libmod_3d_math.h"
+#include "libmod_3d_atmosphere.h"
+#include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include <math.h>
 #include <SDL.h>
@@ -41,6 +44,7 @@ static const char *sky_vert =
 static const char *sky_frag =
     "#version 330 core\n"
     "in vec3 vDir;\n"
+    "uniform int uAtmoOn;\n"   /* G3D_SET_ATMOSPHERE: the physical sky (g3d_atmosphere_sky_glsl, put in front at init) */
     "uniform vec3 uTopColor;\n"
     "uniform vec3 uHorizonColor;\n"
     "uniform vec3 uSunDir;\n"      /* direction TOWARD the sun/moon (normalized) */
@@ -76,7 +80,7 @@ static const char *sky_frag =
     "void main() {\n"
     "    vec3 d = normalize(vDir);\n"
     "    vec3 col;\n"
-    "    if (uHasTex == 1) {\n"
+    "    if (uHasTex == 1 && uAtmoOn == 0) {\n"
     "        vec2 uv = vec2(atan(d.z, d.x) / (2.0 * PI) + 0.5,\n"
     "                       acos(clamp(d.y, -1.0, 1.0)) / PI);\n"
     "        /* uv.x jumps from 1 to 0 behind -X: without this the derivatives there pick the smallest mipmap and draw a seam */\n"
@@ -85,11 +89,14 @@ static const char *sky_frag =
     "        dy.x -= floor(dy.x + 0.5);\n"
     "        col = textureGrad(uPanorama, uv, dx, dy).rgb;\n"
     "    } else {\n"
+    "        if (uAtmoOn == 1) col = g3dAtmoSky(d) + g3dAtmoSun(d);\n"
+    "        else {\n"
     "        float t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);\n"
     "        t = pow(t, 0.55);\n"
     "        col = mix(uHorizonColor, uTopColor, t);\n"
     "        float s = max(dot(d, normalize(uSunDir)), 0.0);\n"
     "        col += uSunColor * (pow(s, 64.0) * 0.8 + pow(s, 8.0) * 0.15);\n"   /* sun/moon glow */
+    "        }\n"
     "        float night = clamp(1.0 - (uTopColor.r+uTopColor.g+uTopColor.b)*1.2, 0.0, 1.0);\n"
     "        if (night > 0.1 && d.y > 0.15) {\n"                                /* stars: round points, gentle twinkle */
     "            vec2 g = (d.xz/(d.y+0.1)) * 60.0;\n"
@@ -169,7 +176,13 @@ static int sky_init(void) {
     if (g_sky.initialized)
         return 1;
 #ifndef VITA
-    g_sky.shader = g3d_shader_create(sky_vert, sky_frag);
+    {   /* the atmosphere's functions go right after the #version line */
+        const char *body = strchr(sky_frag, '\n') + 1;
+        size_t n = strlen(sky_frag) + strlen(g3d_atmosphere_sky_glsl) + 1;
+        char *src = (char *)malloc(n);
+        if (src) { snprintf(src, n, "#version 330 core\n%s%s", g3d_atmosphere_sky_glsl, body);
+                   g_sky.shader = g3d_shader_create(sky_vert, src); free(src); }
+    }
     if (!g_sky.shader) {
         g3d_log(G3D_LOG_ERROR, "sky shader failed\n");
         return 0;
@@ -197,6 +210,7 @@ void g3d_sky_set_gradient(float tr, float tg, float tb,
 /* The color the sky paints at the HORIZON (not uHorizonColor: at height 0 the gradient already carries 68 % of the
    top color). So that fog matches the sky (G3D_SET_FOG_SKY). 0 if the sky is not a gradient. */
 int g3d_sky_horizon_color(float out[3]) {
+    if (g_sky.initialized && g_sky.enabled && g3d_atmosphere_colors(NULL, out)) return 1;
     if (!g_sky.initialized || !g_sky.enabled || g_sky.tex_handle) return 0;
     float t = powf(0.5f + 0.5f * 0.01f, 0.55f);
     for (int i = 0; i < 3; i++) out[i] = g_sky.horizon[i] + (g_sky.top[i] - g_sky.horizon[i]) * t;
@@ -283,6 +297,8 @@ void g3d_sky_get_sun(float dir[3], float col[3]) {
 }
 void g3d_sky_get_ambient(float amb[3]) {
     if (!amb) return;   /* mid of horizon..top, used as cloud ambient */
+    {   float t[3], h[3];
+        if (g3d_atmosphere_colors(t, h)) { for (int i = 0; i < 3; i++) amb[i] = (t[i] + h[i]) * 0.5f; return; } }
     amb[0]=(g_sky.horizon[0]+g_sky.top[0])*0.5f;
     amb[1]=(g_sky.horizon[1]+g_sky.top[1])*0.5f;
     amb[2]=(g_sky.horizon[2]+g_sky.top[2])*0.5f;
@@ -314,10 +330,12 @@ static void sky_draw(Mat4 view_rot, Mat4 proj) {
     g3d_shader_use(g_sky.shader);
     g3d_shader_set_mat4(g_sky.shader, "uViewRot", view_rot);
     g3d_shader_set_mat4(g_sky.shader, "uProjection", proj);
-    g3d_shader_set_vec3(g_sky.shader, "uTopColor",
-                        vec3_make(g_sky.top[0], g_sky.top[1], g_sky.top[2]));
-    g3d_shader_set_vec3(g_sky.shader, "uHorizonColor",
-                        vec3_make(g_sky.horizon[0], g_sky.horizon[1], g_sky.horizon[2]));
+    {   float t[3] = { g_sky.top[0], g_sky.top[1], g_sky.top[2] }, h[3] = { g_sky.horizon[0], g_sky.horizon[1], g_sky.horizon[2] };
+        int atmo = g3d_atmosphere_colors(t, h);   /* the dome clouds and the stars use these two too */
+        if (atmo) g3d_atmosphere_bind_sky(g_sky.shader, 1, 2);
+        g3d_shader_set_int(g_sky.shader, "uAtmoOn", atmo);
+        g3d_shader_set_vec3(g_sky.shader, "uTopColor", vec3_make(t[0], t[1], t[2]));
+        g3d_shader_set_vec3(g_sky.shader, "uHorizonColor", vec3_make(h[0], h[1], h[2])); }
 
     /* Sun glow from the scene's directional light (toward = -direction) */
     Vec3 sun_dir = vec3_make(0.0f, 1.0f, 0.0f);

@@ -132,6 +132,7 @@ int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_
 int64_t g3d_material_set_parallax(int64_t material_id, float depth);   /* relief (POM) of the height map (type 4): depth in UV */
 int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter);   /* triplanar in world space (repeats per meter; 0 = the mesh's UVs) */
 int64_t g3d_material_set_notile(int64_t material_id, float amount);        /* anti-repetition 0..1 */
+int64_t g3d_material_set_translucency(int64_t material_id, float amount); /* 0..1 the sun through it against the light (leaves); < 0 = automatic */
 int64_t g3d_texture_load(const char *filename);
 int64_t g3d_load_tr(const char *filename);
 int64_t g3d_model_load_gltf(const char *filename);
@@ -164,6 +165,7 @@ int64_t g3d_model_set_material_parallax(G3DModel *model, const char *name, float
 int64_t g3d_model_set_material_world_uv(G3DModel *model, const char *name, float per_meter);
 int64_t g3d_model_set_material_notile(G3DModel *model, const char *name, float amount);
 int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t map, int64_t sand, int64_t grass, int64_t rock, int64_t snow, float scale);
+int64_t g3d_model_set_terrain_rules(G3DModel *model, const char *name, float rock_deg, float snow_y, float snow_fade, float variation);   /* over its splat: rock on slopes, snow by height, tint */
 const char *g3d_model_submesh_material_name(G3DModel *model, int i);
 int64_t g3d_model_submesh_texture(G3DModel *model, int i);
 int64_t g3d_model_submesh_is_water(G3DModel *model, int i);
@@ -183,6 +185,7 @@ int64_t g3d_material_set_color(int material_id, float r, float g, float b, float
 int64_t g3d_material_set_metallic(int material_id, float value);
 int64_t g3d_material_set_roughness(int material_id, float value);
 int64_t g3d_material_set_emissive(int material_id, float r, float g, float b);
+int64_t g3d_material_set_lava(int material_id, float amount);
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b);
 int64_t g3d_entity_set_part_burnt(int64_t root, const char *name, float amount);
 int64_t g3d_entity_follow_body(int64_t entity, int64_t body);
@@ -199,6 +202,11 @@ int64_t g3d_set_clear_color(float r, float g, float b, float a);
 int64_t g3d_set_ambient_light(float r, float g, float b, float intensity);
 int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float end);
 int64_t g3d_set_fog_sky(float amount);
+/* Physically based sky (Rayleigh + Mie + ozone, multiple scattering) and aerial perspective: the far things take the
+   color of the air. The sun is the scene's directional light. haze: aerosols x (1 clear, 3-6 hazy, 10+ smog);
+   distance: x of the distances (1 = a unit is a meter); brightness: x of the sky. */
+int64_t g3d_set_atmosphere(int on);
+int64_t g3d_atmosphere_set_params(float haze, float distance, float brightness);
 int64_t g3d_mouse_capture(int enable);
 int64_t g3d_mouse_update(void);
 int64_t g3d_mouse_dx(void);
@@ -233,14 +241,26 @@ int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed);
 int64_t g3d_set_exposure_range(float min_ev, float max_ev);
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation);
 int64_t g3d_set_lens(float vignette, float grain, float chromatic);
+int64_t g3d_set_local_exposure(int64_t on, float shadow, float highlight);   /* zones pulled towards the average, detail kept (UE5 local exposure) */
+int64_t g3d_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance);   /* tint of shadows / highlights, vibrance */
 int64_t g3d_set_lut(const char *path, float strength);
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur);   /* foco <= 0: automatico */
 int64_t g3d_set_motion_blur(int64_t on, float strength);                            /* 0.5 = 180 degree shutter */
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy);   /* light shafts: sun with shadow and point lights */
+int64_t g3d_set_volumetric_quality(int64_t fog_steps, int64_t cloud_steps);  /* steps per ray: fog 8..64 (24), clouds 16..160 (64); 0 = default */
+int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z);  /* wisps: patches of `size` m dragged by the wind (m/s) */
+int64_t g3d_set_grass(int64_t on, float density, float height, float radius);   /* dense GPU grass where the ground's blend map has grass */
+int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float tb);
+int64_t g3d_grass_params(float max_slope_deg, float min_y, float max_y, float wind);
+int64_t g3d_grass_ground(int64_t entity, float weight);
+int64_t g3d_grass_refresh(void);
+int64_t g3d_grass_pusher(int64_t entity, float radius);   /* tramples the grass around it (0 = no longer) */
+int64_t g3d_grass_trail(float seconds);                   /* how long the trampled grass takes to stand up */
 int64_t g3d_set_volumetric_fog_distance(float dist);                                  /* how far it reaches into the sky (120 m) */
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient);        /* how much each source scatters (1, 1, 1) */
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength);
 int64_t g3d_set_contact_shadows(int64_t enabled, float length);
+int64_t g3d_set_terrain_detail(float relief, float distance, float blend);
 int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough);   /* reflections: screen space + rays (Vulkan) */
 int64_t g3d_set_underwater(int64_t on, float r, float g, float b, float strength);
 int64_t g3d_water_set_surf(float amount, float wavelength, float speed, float runup);

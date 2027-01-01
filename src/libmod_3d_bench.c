@@ -21,7 +21,7 @@
 #define B_MAXLAB 96
 #define B_WORST 5
 
-typedef struct { char name[48]; double sum; } BLab;
+typedef struct { char name[64]; double sum; } BLab;
 static struct {
     int state;                   /* -1 off, 0 not decided yet, 1 warming up, 2 measuring, 3 done */
     int warm, n, seen, got, gpu_got, exit_after;
@@ -68,8 +68,8 @@ static void gpu_cb(int n, const char *const *labels, const double *ms, double to
     B.gpu[B.gpu_got++] = total;
     for (int i = 0; i < n; i++) {
         /* the cascades and the targets carry numbers that change from frame to frame: grouped by their first words */
-        char k[48]; snprintf(k, sizeof(k), "%s", labels[i]);
-        if (!strncmp(k, "rt ", 3)) { char *sp = strchr(k + 3, ' '); if (sp) { sp = strchr(sp + 1, ' '); if (sp) *sp = 0; } }
+        char k[64]; snprintf(k, sizeof(k), "%s", labels[i]);
+        char *n = strstr(k, " n="); if (n) *n = 0;   /* "stage+ rt WxH cN n=draws": the draws change every frame */
         BLab *l = lab_find(B.gs, &B.ngs, k); if (l) l->sum += ms[i];
     }
 }

@@ -417,6 +417,7 @@ uniform int uHasWallTex;
 // per-vertex data: the streamed terrain sets uBiome=1 and this paints itself.
 uniform int   uScreen;     // 1 = a video screen: shows its picture as it is (emissive)
 uniform vec3  uEmissive;   // own light of the material (glTF emissive, linear): lamps, signs, neon; tinted by the colour texture
+uniform float uLava;       // live lava 0..1 (G3D_MATERIAL_SET_LAVA): procedural molten rock in world space
 uniform float uScreenGain; // undoes the exposure of the resolve pass
 uniform int   uScreenAces; // the resolve pass tonemaps with ACES: pre-invert it
 uniform int   uBiome;
@@ -432,6 +433,9 @@ uniform sampler2D uBiomeRock;
 uniform sampler2D uBiomeSnow;
 uniform int       uSplat;      // 1 = map blend (G3D_MODEL_SET_MATERIAL_SPLAT): layers = uBiome*, weights = uSplatMap (R sand, G grass, B rock, A = 1 - snow)
 uniform sampler2D uSplatMap;
+uniform vec4      uTerrainDetail; // near ground (G3D_SET_TERRAIN_DETAIL): x relief in m per unit of brightness (0 = off), y distance in m, z height blend between the layers (0 = off)
+uniform vec4      uTerrainRules;  // over the splat (G3D_MODEL_SET_TERRAIN_RULES): x cos of the slope from which it is rock (0 = off), y snow height, z its border in m (0 = off), w large scale variation 0..1
+uniform float     uTranslucency;  // 0..1 the sun through it seen against the light (leaves; automatic on cut out albedo)
 
 layout(location = 0) out vec4 FragColor;
 // second target (MRT, Vulkan HDR pass only; elsewhere discarded): what the screen space / ray traced reflection pass
@@ -600,6 +604,14 @@ vec3 pbrDirect(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, float metal, ve
 "uniform vec3 uSunDir;\n"
 G3D_CLOUD_GLSL
 R"glsl(
+// ---- live lava (G3D_MATERIAL_SET_LAVA): value noise in world space ----
+float lvHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float lvNoise(vec3 x) {
+    vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(lvHash(i), lvHash(i + vec3(1, 0, 0)), f.x), mix(lvHash(i + vec3(0, 1, 0)), lvHash(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(lvHash(i + vec3(0, 0, 1)), lvHash(i + vec3(1, 0, 1)), f.x), mix(lvHash(i + vec3(0, 1, 1)), lvHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float lvFbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * lvNoise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; } return s; }
 void main() {
     if (uClipEnable == 1 &&
         dot(fs_in.position, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
@@ -676,6 +688,53 @@ void main() {
     // Albedo = texture * tint color (a white default texture is bound when the
     // material has no albedo map, so this yields the tint color alone)
     vec3 albedo = texel.rgb * uAlbedoColor;
+    float tdH = 0.0;
+
+    // Live lava: plates of dark crust drifting over molten rock, glowing cracks that pulse, all rising slowly.
+    // World space, so a box that grows or moves stays one continuous body of lava.
+    vec3 lavaGlow = vec3(0.0);
+    if (uLava > 0.0) {
+        float lt = uTime;
+        vec3 lq = fs_in.position * 0.9 + vec3(0.0, -lt * 0.12, 0.0);
+        vec3 lw = vec3(lvNoise(lq * 0.7 + vec3(0.0, lt * 0.05, 0.0)), lvNoise(lq * 0.7 + vec3(5.2, 1.3, lt * 0.04)),
+                       lvNoise(lq * 0.7 + vec3(2.1, 7.7, -lt * 0.05)));
+        float ln = lvFbm(lq + lw * 1.6);
+        float crack = 1.0 - smoothstep(0.0, 0.07, abs(ln - 0.5));
+        float melt = smoothstep(0.50, 0.72, lvFbm(lq * 1.7 - lw + vec3(0.0, lt * 0.2, 0.0)));
+        float heat = clamp(max(crack * 0.9, melt * 0.75), 0.0, 1.0) * (0.8 + 0.2 * sin(lt * 1.7 + ln * 12.0));
+        // bubbles on faces looking up: domes that swell with hot gas, glow through their skin and pop in a ring
+        if (normalize(fs_in.normal).y > 0.6) {
+            vec2 bp = fs_in.position.xz * 2.2;
+            vec2 bc = floor(bp);
+            float bub = 0.0, ring = 0.0;
+            for (int bj = -1; bj <= 1; bj++) for (int bi = -1; bi <= 1; bi++) {
+                vec2 c = bc + vec2(float(bi), float(bj));
+                float h = lvHash(vec3(c, 7.3));
+                if (h < 0.35) continue;                                   // not every cell has a bubble
+                vec2 o = vec2(lvHash(vec3(c, 1.1)), lvHash(vec3(c, 4.7)));
+                float ph = fract(lt / (1.6 + h * 2.4) + h * 13.0);        // its life 0..1
+                float rmax = 0.22 + 0.22 * lvHash(vec3(c, 9.9));
+                // irregular edge: the distance wobbles with noise, so it is not a perfect circle
+                float d = length(bp - c - o) * (0.8 + 0.4 * lvNoise(vec3(bp * 3.1, lt * 0.7 + h * 9.0)));
+                if (ph < 0.82) {
+                    float g = smoothstep(0.0, 0.82, ph), r = rmax * g;
+                    float dome = 1.0 - smoothstep(r * 0.55, r, d);
+                    float skin = smoothstep(r * 0.55, r * 0.9, d) * dome;   // darker rim of the skin
+                    bub = max(bub, dome * (0.15 + 0.5 * g * g) - skin * 0.3);
+                } else {
+                    float k = (ph - 0.82) / 0.18, rr = rmax * (1.0 + 0.9 * k);
+                    ring = max(ring, (1.0 - smoothstep(0.0, 0.14 + 0.12 * k, abs(d - rr))) * (1.0 - k) * 0.5);
+                    bub = max(bub, (1.0 - smoothstep(rr * 0.2, rr * 0.9, d)) * (1.0 - k) * 0.9);   // the open hole, white hot
+                }
+            }
+            heat = clamp(max(heat, bub) + ring, 0.0, 1.0);
+        }
+        vec3 crust = vec3(0.05, 0.038, 0.034) * (0.6 + 0.8 * texel.rgb);
+        vec3 hot = mix(vec3(0.85, 0.10, 0.02), vec3(1.0, 0.50, 0.07), heat);
+        hot = mix(hot, vec3(1.0, 0.80, 0.40), heat * heat * heat * heat * 0.6);
+        albedo = mix(albedo, crust, uLava);
+        lavaGlow = hot * heat * heat * 3.2 * uLava;
+    }   // the ground's relief from its brightness (splat, G3D_SET_TERRAIN_DETAIL)
 
     // Voxel terrain: keep the painted grass on flats, blend to procedural rock on
     // slopes / cave walls (by the geometric up-facing normal) so nothing stretches.
@@ -749,6 +808,15 @@ void main() {
     if (uSplat == 1) {
         vec4 w = texture(uSplatMap, fs_in.texcoord);
         w.a = 1.0 - w.a;                       // alpha stores 1 - snow (opaque = no snow)
+        // rules over the painted map: rock where it is steep (by the real normal, so a cliff is rock even if the map is
+        // coarse) and snow above a height, with a ragged border; snow does not stay on the cliffs
+        if (uTerrainRules.x > 0.0 || uTerrainRules.z > 0.0) {
+            float jit = biomeNoise(fs_in.position.xz * 0.11) - 0.5;
+            float rk = uTerrainRules.x > 0.0 ? smoothstep(uTerrainRules.x + 0.05, uTerrainRules.x - 0.05, abs(normalize(fs_in.normal).y) + jit * 0.08) : 0.0;
+            float sn = uTerrainRules.z > 0.0 ? smoothstep(-uTerrainRules.z, uTerrainRules.z, fs_in.position.y - uTerrainRules.y + jit * uTerrainRules.z * 1.5) * (1.0 - rk * 0.8) : 0.0;
+            w = mix(w, vec4(0.0, 0.0, 1.0, 0.0), rk);
+            w = mix(w, vec4(0.0, 0.0, 0.0, 1.0), sn);
+        }
         vec3 wp = fs_in.position;
         // two rotated scales so each layer's tiling is not noticeable
         vec2 t1 = wp.xz * uBiomeTexScale;
@@ -758,12 +826,28 @@ void main() {
         vec3 an = abs(normalize(fs_in.normal)); an = an * an; an = an * an; an /= (an.x + an.y + an.z);
         vec2 tX = wp.zy * uBiomeTexScale, tZ = wp.xy * uBiomeTexScale;
         vec2 dXx = dFdx(tX), dXy = dFdy(tX), dZx = dFdx(tZ), dZy = dFdy(tZ);
-        vec3 col = vec3(0.0); float sw = 0.0;
-        if (uBiomeTexMask.x > 0.5 && w.r > 0.003) { col += w.r * splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.r; }
-        if (uBiomeTexMask.y > 0.5 && w.g > 0.003) { col += w.g * splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.g; }
-        if (uBiomeTexMask.z > 0.5 && w.b > 0.003) { col += w.b * splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.b; }
-        if (uBiomeTexMask.w > 0.5 && w.a > 0.003) { col += w.a * splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy); sw += w.a; }
+        vec3 c0 = vec3(0.0), c1 = vec3(0.0), c2 = vec3(0.0), c3 = vec3(0.0);
+        vec4 on = step(0.5, uBiomeTexMask) * step(0.003, w);
+        if (on.x > 0.5) c0 = splatLayer(uBiomeSand,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.y > 0.5) c1 = splatLayer(uBiomeGrass, t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.z > 0.5) c2 = splatLayer(uBiomeRock,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        if (on.w > 0.5) c3 = splatLayer(uBiomeSnow,  t1, t2, k, an, tX, tZ, dXx, dXy, dZx, dZy);
+        w *= on;
+        if (uTerrainDetail.z > 0.0) {   // height blend: what stands out in its texture (stones, tufts) shows through the other layer
+            const vec3 LW = vec3(0.3, 0.59, 0.11);
+            vec4 hw = w + vec4(dot(c0, LW), dot(c1, LW), dot(c2, LW), dot(c3, LW)) * uTerrainDetail.z * on;
+            float top = max(max(hw.x, hw.y), max(hw.z, hw.w)) - 0.2;
+            vec4 nw = max(hw - top, 0.0) * on;
+            float sw0 = w.x + w.y + w.z + w.w, sn = nw.x + nw.y + nw.z + nw.w;
+            if (sn > 1e-4) w = nw * (sw0 / sn);
+        }
+        vec3 col = c0 * w.x + c1 * w.y + c2 * w.z + c3 * w.w; float sw = w.x + w.y + w.z + w.w;
         albedo = col + albedo * clamp(1.0 - sw, 0.0, 1.0);
+        tdH = dot(albedo, vec3(0.3, 0.59, 0.11)) * uTerrainDetail.x;
+        if (uTerrainRules.w > 0.0) {   // large scale tint: greener and drier zones, so a valley is not one repeated texture
+            float m = biomeNoise(wp.xz * 0.0035) * 0.65 + biomeNoise(wp.xz * 0.013) * 0.35;
+            albedo *= mix(vec3(1.0), mix(vec3(0.80, 0.88, 0.78), vec3(1.14, 1.06, 0.86), m), uTerrainRules.w);
+        }
     }
 
     albedo *= uEntityColor;   // per-entity RGB tint (BennuGD-style colour)
@@ -798,6 +882,16 @@ void main() {
         vec3 dp2p = cross(dp2, normal), dp1p = cross(normal, dp1);
         vec3 T = normalize(dp2p * du1.x + dp1p * du2.x), B = normalize(dp2p * du1.y + dp1p * du2.y);
         if (pomN.z > 0.0) normal = normalize(mat3(T, B, normal) * pomN);
+    }
+
+    // relief of the near ground from its brightness: a bump from the screen derivatives, no extra texture reads
+    if (uSplat == 1 && uTerrainDetail.x > 0.0) {
+        float near = 1.0 - smoothstep(uTerrainDetail.y * 0.6, uTerrainDetail.y, length(uCameraPosition - fs_in.position));
+        vec3 dpx = dFdx(fs_in.position), dpy = dFdy(fs_in.position);
+        float hx = dFdx(tdH), hy = dFdy(tdH);
+        vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx); float det = dot(dpx, r1);
+        vec3 grad = sign(det) * (hx * r1 + hy * r2) * near;
+        if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - grad);
     }
 
     // ---- wet surfaces and puddles (flat, upward facing; puddles only on ground meshes) ----
@@ -857,6 +951,19 @@ void main() {
         vec3 radiance = uLightColor * uLightIntensity * shadowFactor * pomShadow * cloudShadow(fs_in.position);
         g3dSun = pbrDirect(N, V, L, albedo, rough, metal, F0, radiance);
         Lo += g3dSun;
+    }
+    // Leaves: the sun also comes THROUGH a thin sheet -- the glow of foliage against the light, warmer and more
+    // saturated than its lit face, darkened where other leaves shade it
+    if (uTranslucency > 0.0 && uHasLightmap == 0 && uLightIntensity > 0.0) {
+        vec3 Lt = normalize(-uLightDirection);
+        float back = clamp(-dot(N, Lt), 0.0, 1.0);
+        float fwd = pow(clamp(dot(-V, Lt), 0.0, 1.0), 6.0);
+        float tr = 0.4 * back + 1.1 * fwd * (0.4 + 0.6 * back);
+        if (tr > 0.002) {
+            float shT = 1.0 - calculateShadow() * 0.85;
+            vec3 tcol = albedo * (albedo * 1.6 + 0.08);
+            Lo += tcol * uLightColor * uLightIntensity * shT * cloudShadow(fs_in.position) * tr * uTranslucency;
+        }
     }
     // Dynamic shadows: up to 4 caster lights (torches) each with their own shadow map.
     //float casterMul[MAX_SC];
@@ -989,6 +1096,7 @@ void main() {
     // Lava glows (emissive) so volcano summits stay bright even in shadow.
     result += vec3(1.0, 0.32, 0.05) * biomeLava * 2.2;
     result += uEmissive * texel.rgb * uAlbedoColor;
+    result += lavaGlow;
 
     if (uScreen == 1) {
         vec3 y = clamp(texel.rgb * uAlbedoColor, 0.0, 0.93);

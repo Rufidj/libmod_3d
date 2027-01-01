@@ -36,6 +36,8 @@
 #include "libmod_3d_flow.h"
 #include "libmod_3d_particles.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_atmosphere.h"
+#include "libmod_3d_grass.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #include "libmod_3d_smaa.h"
@@ -129,6 +131,7 @@ int g3d_engine_shutdown(void) {
     g3d_sky_shutdown();
     g3d_mirror_shutdown();
     g3d_instances_shutdown();
+    g3d_grass_shutdown();
     g3d_prefab_shutdown();
     g3d_renderer_shutdown();
 
@@ -462,6 +465,12 @@ int64_t g3d_material_set_parallax(int64_t material_id, float depth) {
     return g3d_material_impl_set_parallax((int)material_id, depth);
 }
 int64_t g3d_material_set_world_uv(int64_t material_id, float per_meter) { return g3d_material_impl_set_world_uv((int)material_id, per_meter); }
+int64_t g3d_material_set_translucency(int64_t material_id, float amount) {
+    G3DMaterial *m = g3d_material_impl_get((int)material_id);
+    if (!m) return 0;
+    m->translucency = amount < 0.0f ? -1.0f : amount > 1.0f ? 1.0f : amount;
+    return 1;
+}
 int64_t g3d_material_set_notile(int64_t material_id, float amount) { return g3d_material_impl_set_notile((int)material_id, amount); }
 int64_t g3d_material_set_map(int64_t material_id, int64_t map_type, int64_t map_texture) {
     /* (material, type 1=normal/2=metallic/3=roughness/4=alturas (relieve), texture handle) */
@@ -713,6 +722,25 @@ int64_t g3d_model_set_material_splat(G3DModel *model, const char *name, int64_t 
     for (uint32_t i = 0; i < model->mesh_count; i++)
         if (name_starts_ci(model->meshes[i].name, name)) { model->mesh_splat[i] = set; n++; }
     if (!n) free(set);
+    return n;
+}
+/* Rules over the blend map of those submeshes (set after G3D_MODEL_SET_MATERIAL_SPLAT): rock where steeper than
+   rock_deg (0 = off), snow above snow_y with a ragged border of snow_fade m (0 = off), large scale tint 0..1. The grass
+   (G3D_SET_GRASS) follows them too. Returns how many submeshes have them. */
+int64_t g3d_model_set_terrain_rules(G3DModel *model, const char *name, float rock_deg, float snow_y, float snow_fade, float variation) {
+    if (!model || !model->mesh_splat) return 0;
+    int n = 0;
+    for (uint32_t i = 0; i < model->mesh_count; i++) {
+        G3DSplatSet *set = (G3DSplatSet *)model->mesh_splat[i];
+        if (!set || !name_starts_ci(model->meshes[i].name, name)) continue;
+        set->rock_cos = rock_deg > 0.0f ? cosf((rock_deg > 89.0f ? 89.0f : rock_deg) * 0.01745329f) : 0.0f;
+        set->snow_y = snow_y;
+        set->snow_fade = snow_fade > 0.0f ? snow_fade : 0.0f;
+        set->variation = variation < 0.0f ? 0.0f : variation > 1.0f ? 1.0f : variation;
+        n++;
+    }
+    extern void g3d_grass_refresh_impl(void);
+    g3d_grass_refresh_impl();
     return n;
 }
 /* Relief depth (UV) of those submeshes; 0 = no relief */
@@ -1112,6 +1140,12 @@ int64_t g3d_material_set_roughness(int material_id, float value) {
 int64_t g3d_material_set_emissive(int material_id, float r, float g, float b) {
     return g3d_material_impl_set_emissive(material_id, r, g, b);
 }
+/* Live lava (0..1, 0 = off): the surface becomes molten rock that flows slowly, with glowing cracks between plates
+   of dark crust that form and break. Procedural in world space (no textures, nothing stretches when scaled), so a
+   box that grows reads as one body of lava. Its light follows the amount; the colour texture adds detail to the crust. */
+int64_t g3d_material_set_lava(int material_id, float amount) {
+    return g3d_material_impl_set_lava(material_id, amount);
+}
 /* The same for the pieces of a spawned model (headlights, tail lights...), by material name: see entity.c */
 int64_t g3d_entity_set_part_emissive(int64_t root, const char *name, float r, float g, float b) {
     return g3d_entity_impl_set_part_emissive((int)root, name, r, g, b);
@@ -1224,6 +1258,16 @@ int64_t g3d_set_fog(int enabled, float r, float g, float b, float start, float e
 }
 int64_t g3d_set_fog_sky(float amount) {
     g3d_renderer_set_fog_sky(amount);
+    return 1;
+}
+/* Physically based sky + aerial perspective (libmod_3d_atmosphere.c). The sun is the scene's directional light. */
+int64_t g3d_set_atmosphere(int on) {
+    g3d_atmosphere_set(on);
+    if (on) g3d_sky_set_enabled(1);
+    return 1;
+}
+int64_t g3d_atmosphere_set_params(float haze, float distance, float brightness) {
+    g3d_atmosphere_params(haze, distance, brightness);
     return 1;
 }
 
@@ -1415,11 +1459,22 @@ int64_t g3d_set_auto_exposure(int64_t on, float comp_ev, float speed) { g3d_post
 int64_t g3d_set_exposure_range(float min_ev, float max_ev) { g3d_post_set_exposure_range(min_ev, max_ev); return 1; }
 int64_t g3d_set_grading(float temperature, float tint, float contrast, float saturation) { g3d_post_set_grading(temperature, tint, contrast, saturation); return 1; }
 int64_t g3d_set_lens(float vignette, float grain, float chromatic) { g3d_post_set_lens(vignette, grain, chromatic); return 1; }
+int64_t g3d_set_local_exposure(int64_t on, float shadow, float highlight) { g3d_post_set_local_exposure((int)on, shadow, highlight); return 1; }
+int64_t g3d_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance) { g3d_post_set_color_balance(sr, sg, sb, hr, hg, hb, vibrance); return 1; }
 int64_t g3d_set_lut(const char *path, float strength) { return g3d_post_set_lut(path, strength); }
 int64_t g3d_set_dof(int64_t on, float focus_dist, float aperture, float max_blur) { g3d_post_set_dof((int)on, focus_dist, aperture, max_blur); return 1; }
 int64_t g3d_set_motion_blur(int64_t on, float strength) { g3d_post_set_motion_blur((int)on, strength); return 1; }
 int64_t g3d_set_volumetric_fog(int64_t on, float density, float height, float falloff, float anisotropy) {
     g3d_renderer_set_volumetric_fog((int)on, density, height, falloff, anisotropy); return 1; }
+int64_t g3d_set_volumetric_quality(int64_t fog_steps, int64_t cloud_steps) { g3d_renderer_set_volumetric_quality((int)fog_steps, (int)cloud_steps); return 1; }
+int64_t g3d_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { g3d_renderer_set_volumetric_fog_noise(amount, size, wind_x, wind_z); return 1; }
+int64_t g3d_set_grass(int64_t on, float density, float height, float radius) { g3d_grass_set((int)on, density, height, radius); return 1; }
+int64_t g3d_grass_color(float rr, float rg, float rb, float tr, float tg, float tb) { g3d_grass_color_impl(rr, rg, rb, tr, tg, tb); return 1; }
+int64_t g3d_grass_params(float max_slope_deg, float min_y, float max_y, float wind) { g3d_grass_params_impl(max_slope_deg, min_y, max_y, wind); return 1; }
+int64_t g3d_grass_ground(int64_t entity, float weight) { return g3d_grass_ground_impl((int)entity, weight); }
+int64_t g3d_grass_refresh(void) { g3d_grass_refresh_impl(); return 1; }
+int64_t g3d_grass_pusher(int64_t entity, float radius) { return g3d_grass_pusher_impl((int)entity, radius); }
+int64_t g3d_grass_trail(float seconds) { g3d_grass_trail_impl(seconds); return 1; }
 int64_t g3d_set_volumetric_fog_distance(float dist) { g3d_renderer_set_volumetric_fog_distance(dist); return 1; }
 int64_t g3d_set_volumetric_fog_light(float sun, float lights, float ambient) { g3d_renderer_set_volumetric_fog_light(sun, lights, ambient); return 1; }
 int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
@@ -1428,6 +1483,10 @@ int64_t g3d_set_ssao(int64_t enabled, float radius, float strength) {
 }
 int64_t g3d_set_contact_shadows(int64_t enabled, float length) {
     g3d_renderer_set_contact_shadows((int)enabled, length);
+    return 1;
+}
+int64_t g3d_set_terrain_detail(float relief, float distance, float blend) {
+    g3d_renderer_set_terrain_detail(relief, distance, blend);
     return 1;
 }
 int64_t g3d_set_ssr(int64_t enabled, float max_dist, float max_rough) {

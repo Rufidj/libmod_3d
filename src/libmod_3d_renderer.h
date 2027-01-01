@@ -199,13 +199,19 @@ void g3d_renderer_set_tonemap(int mode);                /* 0 = neutral clamp, 1 
 void g3d_renderer_set_ssao(int enabled, float radius, float strength);
 /* contact shadows (a short march towards the sun in the depth; only with shadow maps): on/off and length in metres (<= 0 keeps it) */
 void g3d_renderer_set_contact_shadows(int on, float length);
+/* Near ground with a blend map (splat): relief in m per unit of brightness (0 = off), how far it reaches in m, and
+   height blend between the layers (0 = off) */
+void g3d_renderer_set_terrain_detail(float relief, float distance, float blend);
 void g3d_renderer_ssao_pass(void);                      /* compute AO from the depth texture */
 void g3d_renderer_cloud_pass(void);                     /* volumetric clouds (G3D_SKY_SET_CLOUDS / _LOW_CLOUDS) */
 void g3d_renderer_cloud_shadow_pass(void);              /* start of the frame: are there clouds + their shadow map */
 void g3d_renderer_volfog_pass(void);                    /* volumetric fog (light shafts) */
+void g3d_renderer_aerial_pass(void);                    /* G3D_SET_ATMOSPHERE: the air in front of the opaque scene */
 /* Volumetric fog: density (extinction per meter below `height`), height of the layer, falloff per meter above it
    (0 = uniform), anisotropy (0 = the same in every direction, 0.6 = glows when looking towards the light). */
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso);
+void g3d_renderer_set_volumetric_quality(int fog_steps, int cloud_steps);   /* steps per ray: fog 8..64 (24), clouds 16..160 (64); 0 = default */
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z);   /* wisps the wind drags */
 void g3d_renderer_set_volumetric_fog_distance(float dist);   /* how far the ray is walked in the sky (120 m) */
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient);   /* how much each source scatters (1, 1, 1) */
 void g3d_renderer_ssr_pass(void);                        /* reflections: screen space + rays for the misses (Vulkan) */

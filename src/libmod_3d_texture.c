@@ -140,6 +140,7 @@ static G3DTexture *surface_to_g3d(SDL_Surface *surface, const char *name) {
     }
 
     SDL_FreeSurface(surface);
+    texture->cutout = g3d_texture_detect_cutout(texture->data, texture->width, texture->height);
 
     g3d_log(G3D_LOG_DEBUG, "Texture loaded: %dx%d, RGBA\n", texture->width,
            texture->height);
@@ -669,4 +670,17 @@ G3DTexture *g3d_texture_create_default_normal(void) {
     }
 
     return texture;
+}
+
+int g3d_texture_detect_cutout(const uint8_t *rgba, uint32_t w, uint32_t h) {
+    if (!rgba || w < 2 || h < 2) return 0;
+    uint32_t n = 0, clear = 0, solid = 0;
+    uint32_t sx = w / 64 ? w / 64 : 1, sy = h / 64 ? h / 64 : 1;
+    for (uint32_t y = 0; y < h; y += sy)
+        for (uint32_t x = 0; x < w; x += sx) {
+            uint8_t a = rgba[((size_t)y * w + x) * 4 + 3];
+            n++; if (a < 128) clear++; else if (a > 230) solid++;
+        }
+    /* at least 3% holes and the visible part mostly solid (a soft smoke or glass texture is not a cutout) */
+    return n && clear * 100 >= n * 3 && clear * 100 <= n * 97 && solid * 10 >= (n - clear) * 7;
 }

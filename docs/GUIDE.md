@@ -544,6 +544,7 @@ processes with `CSUBTYPE` = `C3D_ENTITY/LIGHT/CAMERA`.
 | `G3D_MODEL_SET_MATERIAL_PARALLAX` | (model I, material S, depth F)→I | Relief depth of those submeshes (0 = no relief). Before `G3D_MODEL_SPAWN`. |
 | `G3D_MODEL_SET_MATERIAL_WORLD_UV` | (model I, material S, per_meter F)→I | Those submeshes in triplanar (like `G3D_MATERIAL_SET_WORLD_UV`). Before `G3D_MODEL_SPAWN`. Returns how many it changed. |
 | `G3D_MODEL_SET_MATERIAL_NOTILE` | (model I, material S, amount F)→I | Anti-tiling on those submeshes (like `G3D_MATERIAL_SET_NOTILE`). Before `G3D_MODEL_SPAWN`. |
+| `G3D_MODEL_SET_TERRAIN_RULES` | (model I, material S, rock° F, snow y F, snow border F, variation F)→I | Rules over the blend map of those submeshes (after `G3D_MODEL_SET_MATERIAL_SPLAT`): **rock** where steeper than `rock°` by the real normal, so a cliff is rock even if the painted map is coarse (0 = off); **snow** above `snow y` with a ragged border of `snow border` m, not on cliffs (0 = off); large scale **variation** of tint 0..1 so a valley is not one repeated texture. The grass follows the same rules. |
 | `G3D_MODEL_SUBMESH_MATERIAL` | (model I, submesh I)→S | Material name of that submesh. |
 | `G3D_MODEL_SUBMESH_LOD` | `III`→I | Sets/queries the LOD of a submesh. |
 | `G3D_MODEL_SUBMESH_CX/CY/CZ` | `II`→F | Center (x/y/z) of the AABB of submesh `i`. |
@@ -582,6 +583,7 @@ Maps (`G3D_LOAD_WLD`, `_WAD`, `_BUILD`, `_BSP`, `_MAP` and the `G3D_WLD_*` / `G3
 | `G3D_MATERIAL_SET_PARALLAX` | `IF`→I | *Parallax occlusion mapping* relief `(material, depth)`: depth in UV units (0.02–0.08 typical, 0 = off). Needs a height map (type 4). With sun self-shadowing inside the relief; if the material has no normal map, the normal is derived from the height. It fades out with distance (mip). Cost: ~2 ms at 720p if it covers the whole screen. |
 | `G3D_MATERIAL_SET_WORLD_UV` | `IF`→I | **Triplanar** projection `(material, repeats per meter)`: the maps (color, normal, roughness, metallic) are read in world space on the three axis planes, blended by the normal; nothing stretches on slopes or walls and no UVs are needed. 0 = the mesh UVs. Turns off parallax relief. Splat ground layers (`G3D_MODEL_SET_MATERIAL_SPLAT`) already project this way on their own on slopes. |
 | `G3D_MATERIAL_SET_NOTILE` | `IF`→I | **Anti-tiling** `(material, 0..1)`: each zone reads the texture at another offset and they blend with noise, so large surfaces show no visible grid. Cost: two reads per map. Combines with triplanar. |
+| `G3D_MATERIAL_SET_TRANSLUCENCY` | `IF`→I | **Foliage translucency** `(material, 0..1)`: the sun comes through it seen against the light, warmer and more saturated than the lit face, shaded by the leaves in front. Automatic (0.6) on non-metal materials whose albedo has cut out alpha (leaves, ferns, cards); < 0 = back to automatic, 0 = off. |
 
 ### 6.7 Lights
 
@@ -608,7 +610,7 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_AMBIENT_LIGHT` | `FFFF`→I | Ambient light `(r,g,b,intensity)`. |
 | `G3D_SET_FOG` | `IFFFFF`→I | Fog `(on, r, g, b, start, end)`. |
 | `G3D_WEATHER_SET` | `IF`→I | **Weather**: `(type, intensity)`. type 0 = none, 1 = snow, 2 = rain; intensity 0..1 (how many particles are visible: raise and lower it gradually to enter and leave an area). The GPU computes the particles around the camera (no need to emit them) and walls hide them. |
-| `G3D_WEATHER_WIND` | `FF`→I | Horizontal wind `(x, z)` in m/s: flakes drift; rain, a little. |
+| `G3D_WEATHER_WIND` | `FF`→I | Horizontal wind `(x, z)` in m/s: flakes drift; rain, a little. It is also the wind of the trees and the grass: its direction, and its strength (5 m/s = 1; without wind, a breeze of 1). |
 | `G3D_WEATHER_STYLE` | `FFFFFF`→I | `(size, fall_speed, r, g, b, box_side)`: multipliers (1 = normal), color and side in m of the box that follows the camera (50 by default). Without calling it: white snow and bluish rain. |
 | `G3D_WEATHER_COVER` | `FFF`→F | `(x, y, z)`: 0..1, how sheltered that point is (tunnel, roof, bridge, cave). Under a roof the engine no longer draws drops or wets the ground; this lets the game skip splashes there too. Only known near the camera (about 90 m) and while it rains, snows or the ground is wet (otherwise 0). Needs the level in Jolt. |
 | `G3D_WEATHER_SHELTER` | `""`→F | 0..1: how sheltered the camera is (average over about 6 m around, changes gradually when entering a tunnel): to lower the rain sound. |
@@ -620,16 +622,28 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | `G3D_SET_EXPOSURE_RANGE` | (min F, max F)→I | How much automatic exposure may correct, in stops (default −4..+4). |
 | `G3D_SET_GRADING` | (temperature F, tint F, contrast F, saturation F)→I | Color grading: temperature −1..1 (+ = warm), tint −1..1 (+ = magenta), contrast and saturation (1 = unchanged, saturation 0 = black and white). |
 | `G3D_SET_LENS` | (vignette F, grain F, aberration F)→I | Lens effects, 0..1 each (0 = off). Chromatic aberration is the most expensive (~0.4 ms at 1440p). |
+| `G3D_SET_LOCAL_EXPOSURE` | (on I, shadows F, highlights F)→I | **Local exposure** (as UE5): the brightness of each zone of the picture is pulled towards the average while the detail inside it stays, so the shade of a forest against the light reads and the sky does not burn. `shadows` / `highlights` = how much of the difference stays in the dark / bright zones (1 = all, 0.7 = a good start). Edge aware: no halos around silhouettes. Works with or without `G3D_SET_AUTO_EXPOSURE`. |
+| `G3D_SET_COLOR_BALANCE` | (shadows r,g,b F, highlights r,g,b F, vibrance F)→I | **Color by tones**: tints the shadows towards one color and the highlights towards another without changing the brightness (1,1,1 = none; e.g. cool shadows 0.95,0.98,1.04 and warm highlights 1.08,1.0,0.88 for golden hour). `vibrance` −1..1 saturates the dull colors more than the vivid ones. |
 | `G3D_SET_LUT` | (path S, strength F)→I | 3D color table: strip PNG (N·N × N, the Unity/Unreal format; vertical too) or `.cube` (DaVinci Resolve, Photoshop, Premiere...). `strength` 0..1 blends with the original image. Path `""` removes it. Returns 1 if it was loaded. |
 | `G3D_SET_DOF` | (on I, focus F, aperture F, max blur F)→I | Depth of field with bokeh: `focus` in meters (≤ 0 = automatic: focuses on the nearest thing at the center of the image and adapts in ~¼ s), `aperture` = how much what is not at that distance blurs (1 = soft, 2 = strong), `max blur` in pixels at 1080p (default 12). Foreground and background are blurred separately, without hard edges. ~0.2 ms at 1440p. |
 | `G3D_SET_MOTION_BLUR` | (on I, strength F)→I | Motion blur of the camera and of each object (animated characters included, with their own vector). `strength` = fraction of one frame's motion at 60 fps (0.5 = 180° shutter, the cinema one); it does not depend on the real fps. Works with or without TAA/FSR3. ~0.3 ms at 1440p. |
 | `G3D_SET_VOLUMETRIC_FOG` | (on I, density F, height F, falloff F, anisotropy F)→I | Volumetric fog with light shafts: the sun (with its shadows), point/spot lights and the ambient light the fog. `density` per meter (0.005–0.03), the fog thins above `height` according to `falloff` (0 = uniform), `anisotropy` −1..1 (0.6 = glows when looking towards the light). Half resolution with temporal accumulation. ~1 ms at 1080p. |
 | `G3D_SET_VOLUMETRIC_FOG_DISTANCE` | `F`→I | Maximum distance the fog covers (default 120 m). |
 | `G3D_SET_VOLUMETRIC_FOG_LIGHT` | (sun F, lights F, ambient F)→I | Multipliers of how much each source contributes to the fog (default 1, 1, 1). |
+| `G3D_SET_VOLUMETRIC_FOG_NOISE` | (amount F, size F, wind_x F, wind_z F)→I | Breaks the fog into drifting patches: `amount` 0..1 (0 = smooth, default), `size` in meters of each patch, `wind_x`/`wind_z` in m/s. The shadows of the sky clouds (`G3D_SKY_SET_CLOUDS`) also darken the shafts. |
+| `G3D_SET_VOLUMETRIC_QUALITY` | (fog_steps I, cloud_steps I)→I | **Quality / cost** of the volumes: steps along each ray of the volumetric fog (8..64, default 24) and most steps of the volumetric clouds (16..160, default 64); 0 = default. Both accumulate over time, so the defaults look as 32 / 112 did (about 0.3 ms less each at 720p on an RTX 2070 SUPER). Lower them for weak GPUs. |
+| `G3D_SET_GRASS` | (on I, density F, height F, radius F)→I | Dense grass drawn entirely by the GPU around the camera: `density` blades per m² near the camera (default 60), `height` m (0.45), `radius` m (50). It grows where the ground's blend map has grass (the G layer of `G3D_MODEL_SET_MATERIAL_SPLAT`), not on the engine's roads; rings of detail, wind, the sun through the blades. Nothing per blade is stored on the CPU. |
+| `G3D_GRASS_COLOR` | (root r,g,b F, tip r,g,b F)→I | Color at the root and at the tip (linear 0..1). |
+| `G3D_GRASS_PARAMS` | (max slope° F, min y F, max y F, wind F)→I | Steepest slope with grass (35°), world height range where it grows (e.g. above the water), wind 0..2 (1). |
+| `G3D_GRASS_GROUND` | (entity I, weight F)→I | Marks an entity as ground: weight > 0 = grass all over it, 0 = bare ground that hides what is below, < 0 = back to the default (its blend map). |
+| `G3D_GRASS_REFRESH` | →I | The ground changed (new level, roads): take the picture of the ground again. |
+| `G3D_GRASS_PUSHER` | (entity I, radius F)→I | That entity tramples the grass within `radius` m (a car, a character): it lies down and stays so for a while (up to 16; radius 0 = no longer). Only near the ground. Costs a 256×256 pass per frame while there is one. |
+| `G3D_GRASS_TRAIL` | `F`→I | Seconds the trampled grass takes to stand up again (default 6; 0 = it only bends while pushed). |
 | `G3D_SET_EXPOSURE` | `F`→I | HDR exposure. |
 | `G3D_SET_BLOOM` | `IFF`→I | Bloom `(on, threshold, intensity)`. |
 | `G3D_SET_SSAO` | `IFF`→I | Ambient occlusion `(on, radius, intensity)`: GTAO (horizons in the depth, integrated exactly against the PBR normal) and, with ray tracing, RTAO (short rays: it also sees what is off screen; `G3D_RTAO=0` forces GTAO). It darkens only the light that does not come straight from the sun (the sun has its shadows). It fades out far away, where depth precision can no longer resolve the radius. `G3D_AO_DEBUG=1..4`: final multiplier, occlusion, contact shadow, sun share. |
 | `G3D_SET_CONTACT_SHADOWS` | `IF`→I | Contact shadows `(on, length in m)`: a short march towards the sun in the depth catches the small shadows the shadow map misses (wheels, feet, the foot of walls). Only with shadow maps (ray traced shadows already have them). On by default, 0.6 m. |
+| `G3D_SET_TERRAIN_DETAIL` | `FFF`→I | **Near ground** with a blend map (G3D_MODEL_SET_MATERIAL_SPLAT) `(relief, distance, blend)`: relief in m per unit of brightness of its textures (0 = off; 1 is a good start), lit from the screen derivatives without reading any texture again, fading out at `distance` m; blend = height blend between the layers (0 = off, 2 = stones and tufts show through the next layer instead of a soft fade). Both off by default; nearly free on the GPU. |
 | `G3D_SET_SSR` | `IFF`→I | **Reflections** `(on, max distance in meters, max roughness)` (on by default, 60 m, 0.6). Every opaque PBR pixel leaves its normal, roughness and specular weight in a second target; a pass marches the reflected ray over the depth buffer (screen space reflections) and, with ray tracing, casts a real ray where the screen does not know (off screen or hidden). Glossy surfaces (paint, metal, opaque glass), wet asphalt and puddles; rough ones are spread with GGX samples that TAA averages. Replaces the old per-fragment rays (only transparent things still trace in their shader). Vulkan only; half resolution on PS5. Returns 0 if not available. `G3D_SSR=0` turns it off, `G3D_SSR_SCALE=2` half resolution, `G3D_SSR_DEBUG=1/2/3` weight and roughness / screen hit / what it adds. |
 | `G3D_SET_IBL` | `IF`→I | Image Based Lighting `(on, intensity)`. |
 | `G3D_IBL_REFRESH` | (—)→I | Forces the IBL to be recomputed from the current sky. |
@@ -655,6 +669,8 @@ Up to 1024 lights per game. Point and spot lights are distributed every frame in
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_SKY_SET_GRADIENT` | `FFFFFF`→I | Gradient `(zenith rgb, horizon rgb)`. |
+| `G3D_SET_ATMOSPHERE` | `I`→I | **Physically based sky** `(on)`: Rayleigh + Mie + ozone over a curved Earth with multiple scattering (Hillaire 2020, the model of the big engines). The color of the sky follows the sun (the scene's directional light): blue at noon, gold and violet at sunset, dark at night. It replaces the gradient and also feeds the IBL, `G3D_SET_FOG_SKY` and the clouds' light. And the **aerial perspective**: the far things take the color of the air between them and the camera, so that distant mountains turn bluish and lose contrast; the sea, lakes and simulated water take it too, in their own shader (6 steps per pixel, only while it is on). GL and Vulkan; needs HDR for the aerial perspective. |
+| `G3D_ATMOSPHERE_PARAMS` | `FFF`→I | `(haze, distance, brightness)`: haze = aerosols x (1 clear day, 3-6 hazy summer, 10+ smog); distance = x of the distances for the air (1 = a unit is a meter; raise it for worlds smaller than the real thing, so the haze comes closer); brightness = x of the sky (1 = the usual range for a sun of intensity ~2). |
 | `G3D_SKY_SET_CLOUDS` | `FF`→I | Clouds `(coverage 0..1, wind speed)`: a layer of real volumetric clouds between 1.5 and 4 km over a curved Earth, which shades the ground. Without HDR (or with a panoramic sky) they are the cheap clouds painted on the dome. |
 | `G3D_SKY_SET_LOW_CLOUDS` | `FFFF`→I | The volumetric layer at your height `(coverage 0..1, base height, thickness, wind speed)`: you can fly through it; it replaces the layer of `G3D_SKY_SET_CLOUDS`. Need HDR. |
 | `G3D_SKY_SET_CLOUD_TYPE` | `FF`→I | Shape of the volumetric clouds `(type, density)`: type 0 = flat layers (stratus), 0.5 = cumulus (default), 1 = storm towers (cumulonimbus); density 1 = normal, more = darker and more solid. |
@@ -726,7 +742,7 @@ Smoke, flames and water fade where they meet the ground or a wall (soft particle
 scene) and go into the fog. The air above fires, big flames and explosions shimmers (heat haze: one copy of the
 scene per frame while one of them is in view). [`examples/effects.prg`](../examples/effects.prg) shows all of it:
 a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the depth copy for this is off unless the water already made one (it costs ~2 ms there); a line
-`fx_depth=1` in `/app0/data/g3d.cfg` turns it on.
+`fx_depth=1` in `/app0/data/g3d.cfg` turns it on (on the PC the same tuning file can be given with `G3D_CFG=file`, to compare variants with the benchmark).
 
 ### 6.13 Mirrors
 
@@ -817,7 +833,7 @@ a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the d
 | `G3D_INSTANCES_CREATE_SKINNED` | `III`→I | Instance group with animation (skinned). |
 | `G3D_INSTANCES_ADD` | `IFFFFF`→I | Adds an instance `(pos, rot, scale…)`. |
 | `G3D_INSTANCES_SET` | `IIFFFFF`→I | Modifies instance `i`. |
-| `G3D_INSTANCES_SET_WIND` | `IF`→I | Wind sway of the group. |
+| `G3D_INSTANCES_SET_WIND` | `IF`→I | How much the group moves in the wind (0 = a rock, 0.4 = a tree). By levels: the trunk bends with the height squared, gusts cross the forest, branches move more the farther from the trunk and the leaves (alpha-cut groups) flutter; the shadow moves with it. A few sines per vertex. |
 | `G3D_INSTANCES_SET_ALPHA_CUT` | `II`→I | *Alpha cutoff* (foliage). |
 | `G3D_INSTANCES_SET_DISTANCE` | `IF`→I | Culling/LOD distance of the group. |
 | `G3D_INSTANCES_CLEAR` | `I`→I | Empties the group. |

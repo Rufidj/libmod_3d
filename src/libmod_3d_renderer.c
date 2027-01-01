@@ -48,6 +48,8 @@ static int volfog_wants_shadow(void);   /* the volumetric fog reads the sun shad
 #include "libmod_3d_fx.h"
 #include "libmod_3d_weather.h"
 #include "libmod_3d_sky.h"
+#include "libmod_3d_atmosphere.h"
+#include "libmod_3d_grass.h"
 #include "libmod_3d_ibl.h"
 #include "libmod_3d_occlusion.h"
 #ifdef G3D_HAVE_VULKAN
@@ -518,7 +520,7 @@ void g3d_renderer_set_viewport_physical(uint32_t x, uint32_t y, uint32_t w, uint
     g_renderer.vp_h = h;
 }
 
-/* ---- Dev tuning file: /app0/data/g3d.cfg, lines "key=value" (read once). Lets us
+/* ---- Dev tuning file: /app0/data/g3d.cfg (or G3D_CFG=file), lines "key=value" (read once). Lets us
    try quality/perf variants on the console by uploading a text file instead of a
    new build. Missing file or key = default (feature unchanged). ---- */
 static int g3d_dev_cfg(const char *key, int def) {
@@ -526,7 +528,8 @@ static int g3d_dev_cfg(const char *key, int def) {
     static char keys[16][24]; static int vals[16];
     if (!loaded) {
         loaded = 1;
-        FILE *f = fopen("/app0/data/g3d.cfg", "rb");
+        const char *cp = getenv("G3D_CFG");   /* on the PC: G3D_CFG=file, to compare variants */
+        FILE *f = fopen(cp && *cp ? cp : "/app0/data/g3d.cfg", "rb");
         if (f) {
             char line[96];
             while (n < 16 && fgets(line, sizeof line, f)) {
@@ -631,6 +634,12 @@ void g3d_renderer_set_backface_cull(int enabled) { g_backface_cull = enabled ? 1
 
 /* Opacity + RGB tint for the mesh currently being drawn (set per entity by the
    forward pass; read by render_mesh -> uOpacity / uEntityColor). */
+static float g_tdetail[3] = { 0.0f, 40.0f, 0.0f };   /* G3D_SET_TERRAIN_DETAIL: relief m, distance m, height blend */
+void g3d_renderer_set_terrain_detail(float relief, float distance, float blend) {
+    g_tdetail[0] = relief < 0.0f ? 0.0f : relief;
+    g_tdetail[1] = distance > 1.0f ? distance : 40.0f;
+    g_tdetail[2] = blend < 0.0f ? 0.0f : blend;
+}
 static float g_draw_opacity = 1.0f;
 static float g_draw_snow = 1.0f;     /* snow of the entity being drawn (G3D_ENTITY_SET_SNOW) */
 static float g_draw_tint[3] = { 1.0f, 1.0f, 1.0f };
@@ -729,6 +738,7 @@ void g3d_renderer_begin_frame(void) {
     /* Refresh the IBL environment before binding our targets (it captures the
        sky into its own FBO). No-op unless the sky changed. */
     {   extern void g3d_prof_mark_pub(const char *name); g3d_prof_mark_pub("r_bf_start");
+        g3d_atmosphere_update(g_renderer.active_camera);   /* the physical sky first: the IBL captures it */
         g3d_ibl_update();
         g3d_prof_mark_pub("r_bf_ibl"); }
 
@@ -1338,6 +1348,8 @@ static const char *hdr_resolve_frag =
     /* libmod_3d_post.c: uAE = (auto, compensacion, min, max); uGrade = (temperatura, tinte, contraste, saturacion);
        uLens = (vineta, grano, aberracion, tiempo); uLutP = (N, fuerza) */
     "uniform vec4 uAE; uniform vec4 uGrade; uniform vec4 uLens; uniform vec2 uLutP; uniform vec2 uOutSize;\n"
+    /* local exposure (uLocal = on, shadow, highlight; uLumTex = the 64x64 zones, (w*log2 L, w)) and color by tones */
+    "uniform sampler2D uLumTex; uniform vec4 uLocal; uniform vec4 uBalS; uniform vec4 uBalH;\n"
     "const vec3 LW = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }\n"
     /* AgX (Troy Sobotka; polynomial fit of the base curve): linear light -> image already encoded for the screen */
@@ -1363,7 +1375,18 @@ static const char *hdr_resolve_frag =
     "    hdr.r = texture(uHDR, uv + d).r; hdr.b = texture(uHDR, uv - d).b; }\n"
     "  float ae = 1.0;\n"   /* target: log average (center-weighted) of 2^-3.4 in linear light, tuned so a normal scene does not change */
     "  if (uAE.x > 0.5) { float ev = clamp(-3.4 - texelFetch(uExpTex, ivec2(0), 0).r + uAE.y, uAE.z, uAE.w); ae = exp2(ev / 2.2); }\n"
-    "  vec3 c = hdr * uExposure * ao * ae + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
+    "  float le = 1.0;\n"
+    "  if (uLocal.x > 0.5) {\n"   /* everything in the space of the zones: before the automatic exposure */
+    "    float lp = log2(max(dot(pow(max(hdr * uExposure, vec3(0.0)), vec3(2.2)), LW), 1e-5));\n"
+    "    vec2 gp = (fc + 0.5) / vec2(textureSize(uHDR, 0)) * 64.0 - 0.5; ivec2 g0 = ivec2(floor(gp)); vec2 gf = gp - vec2(g0);\n"
+    "    float sb = 0.0, sw = 0.0;\n"
+    "    for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {\n"
+    "      vec2 t = texelFetch(uLumTex, clamp(g0 + ivec2(x, y), ivec2(0), ivec2(63)), 0).rg; float cl = t.x / max(t.y, 1e-4);\n"
+    "      vec2 dd = vec2(float(x), float(y)) - gf; float dl = cl - lp;\n"
+    "      float wgt = exp(-dot(dd, dd) * 0.8) * (exp(-dl * dl * 0.5) + 0.02); sb += cl * wgt; sw += wgt; }\n"
+    "    float base = sb / max(sw, 1e-5), d = base - texelFetch(uExpTex, ivec2(0), 0).r;\n"
+    "    le = exp2(clamp(-d * (1.0 - (d > 0.0 ? uLocal.z : uLocal.y)), -3.0, 3.0) / 2.2); }\n"
+    "  vec3 c = hdr * uExposure * ao * ae * le + texture(uBloom, vUV).rgb * uBloomAmt * (uAE.x > 0.5 ? uExposure * ae : 1.0);\n"
     "  if (uGrade.x != 0.0 || uGrade.y != 0.0) { vec3 wb = vec3(1.0 + 0.15*uGrade.x, 1.0 - 0.15*uGrade.y, 1.0 - 0.15*uGrade.x); c *= wb / dot(wb, LW); }\n"
     "  if (uTonemap == 1) c = aces(c);\n"
     "  else if (uTonemap == 2) c = agx(pow(max(c, vec3(0.0)), vec3(2.2)));\n"
@@ -1371,6 +1394,9 @@ static const char *hdr_resolve_frag =
     "  else c = min(c, vec3(1.0));\n"
     "  if (uGrade.z != 1.0) c = max((c - 0.5) * uGrade.z + 0.5, vec3(0.0));\n"
     "  if (uGrade.w != 1.0) c = max(mix(vec3(dot(c, LW)), c, uGrade.w), vec3(0.0));\n"
+    "  if (uBalS.w > 0.5) { float y = dot(c, LW); vec3 t = mix(uBalS.rgb, uBalH.rgb, smoothstep(0.05, 0.8, y)); c *= t / max(dot(t, LW), 1e-3);\n"
+    "    float mx = max(c.r, max(c.g, c.b)), sat = mx > 1e-4 ? (mx - min(c.r, min(c.g, c.b))) / mx : 0.0;\n"
+    "    c = max(mix(vec3(dot(c, LW)), c, 1.0 + uBalH.w * (1.0 - sat)), vec3(0.0)); }\n"
     "  c = min(c, vec3(1.0));\n"
     "  if (uLutP.x > 1.5) { float n = uLutP.x; vec3 s = c * (n - 1.0); float z0 = floor(s.b); float z1 = min(z0 + 1.0, n - 1.0);\n"
     "    float v = (s.g + 0.5) / n;\n"
@@ -1934,6 +1960,7 @@ void g3d_renderer_ssao_pass(void) {
 }
 
 /* ray traced reflections (g3d_renderer_rt_refl_pass): their blend over the HDR goes in the clouds pass */
+static int g_cl_steps;   /* most steps of the volumetric clouds (0 = default; G3D_SET_VOLUMETRIC_QUALITY) */
 static struct { rhi_target *rt; G3DShaderProgram *csh; int pend; } g_rt_refl;
 static void rt_refl_composite_draw(void);
 
@@ -1961,6 +1988,7 @@ static const char *cloud_frag =
     "uniform mat4 uInvViewProj; uniform vec3 uCamPos;\n"
     "uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uAmbTop; uniform vec3 uAmbBottom; uniform vec3 uHorizon;\n"
     "uniform float uTime; uniform float uFrame; uniform float uFadeDist;\n"
+    "uniform vec3 uClSteps;\n"   /* fewest and most steps, step length x (quality) */
     G3D_CLOUD_GLSL
     G3D_CLOUDVOL_GLSL
     "float hgp(float c, float g){ float g2=g*g; return (1.0-g2)/pow(max(1.0+g2-2.0*g*c,1e-4),1.5); }\n"   /* 1 = isotropic */
@@ -1980,7 +2008,7 @@ static const char *cloud_frag =
     "  t1=min(t1, maxT);\n"
     "  if (t1<=t0){ F=vec4(0.0,0.0,0.0,1.0); return; }\n"
     /* more steps along long grazing paths; the first ones are short so near clouds keep their shape */
-    "  float len=t1-t0; int N=int(clamp(len/(uClA.z*0.04), 40.0, 112.0)); float dt=len/float(N);\n"
+    "  float len=t1-t0; int N=int(clamp(len/(uClA.z*0.04*uClSteps.z), uClSteps.x, uClSteps.y)); float dt=len/float(N);\n"
     "  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));\n"
     "  float t=t0+fract(ign+uFrame*0.618034)*dt;\n"
     "  vec3 sunN=normalize(uSunDir); float cs=dot(rd,sunN);\n"
@@ -2102,6 +2130,10 @@ static void cloud_set_layer(G3DShaderProgram *sh, Vec3 cam) {
     float *L = g_cl.L, tile = cloud_tile();
     float tm = (float)g3d_ticks() / 1000.0f, sp = L[3];
     g3d_shader_set_vec4(sh, "uClA", (Vec4){ L[0], L[1], L[2], L[5] });
+    {   /* the accumulation over time fills in between: 64 by default looks as 112 did and costs 0.3 ms less (720p) */
+        float mx = (float)(g_cl_steps > 0 ? g_cl_steps : g3d_dev_cfg("clouds_steps", 64)); if (mx < 16.0f) mx = 16.0f;
+        g3d_shader_set_vec3(sh, "uClSteps", vec3_make(mx * 0.357f, mx, 112.0f / mx));
+    }
     g3d_shader_set_vec4(sh, "uClB", (Vec4){ L[4], 1.0f / tile, 8.0f / tile, 1.0f / (tile * 8.0f) });
     g3d_shader_set_vec4(sh, "uClWind", (Vec4){ fmodf(tm * sp * 9.0f, tile * 64.0f), fmodf(tm * sp * 3.0f, tile * 64.0f),
                                                 fmodf(tm * sp * 6.0f, tile * 64.0f), fmodf(tm * sp * 2.0f, tile * 64.0f) });
@@ -2517,13 +2549,24 @@ static void rt_refl_composite_pending(void) {
    together near the camera) with a different offset per pixel and frame; it accumulates the scattered light (sun with the
    cascaded shadow, lights of the cluster grid, ambient) and the transmittance. The blend (an edge-aware upscale by depth)
    does dst*T + light. */
-static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
+static struct { int on; float density, height, falloff, aniso, dist; rhi_target *rt, *hist[2]; uint32_t w, h; G3DShaderProgram *sh, *csh, *tsh; unsigned int frame; int cur, have_prev; Mat4 prev_vp; float k_sun, k_lights, k_amb;
+                 float noise, nsize, wind_x, wind_z; int steps; } g_vf = { 0, 0.02f, 0.0f, 0.15f, 0.6f, 120.0f };
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) {
     g_vf.on = on ? 1 : 0;
     g_vf.density = density > 0.0f ? density : 0.0f;
     g_vf.height = height;
     g_vf.falloff = falloff > 0.0f ? falloff : 0.0f;
     g_vf.aniso = aniso < -0.95f ? -0.95f : (aniso > 0.95f ? 0.95f : aniso);
+}
+/* Wisps: the density varies in patches of `size` meters (amount 0 = uniform, 1 = from nothing to twice as dense) that the
+   wind (m/s) drags along */
+void g3d_renderer_set_volumetric_quality(int fog_steps, int cloud_steps) {
+    g_vf.steps = fog_steps <= 0 ? 0 : (fog_steps < 8 ? 8 : (fog_steps > 64 ? 64 : fog_steps));
+    g_cl_steps = cloud_steps <= 0 ? 0 : (cloud_steps < 16 ? 16 : (cloud_steps > 160 ? 160 : cloud_steps));
+}
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) {
+    g_vf.noise = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+    g_vf.nsize = size > 0.1f ? size : 0.1f; g_vf.wind_x = wind_x; g_vf.wind_z = wind_z;
 }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { g_vf.dist = dist > 1.0f ? dist : 1.0f; }
 static int volfog_wants_shadow(void) { return g_vf.on && g_vf.density > 0.0f; }
@@ -2540,6 +2583,9 @@ static const char *volfog_frag =
     "uniform vec3 uAmb; uniform int uHasIBL; uniform samplerCube uIrradiance; uniform float uIBLIntensity;\n"
     "uniform vec4 uFog;\n"            /* density, height, falloff with height, anisotropy */
     "uniform float uFogDist; uniform int uUseCl; uniform vec3 uK;\n"
+    "uniform vec4 uNoise;\n"          /* amount, 1/size, wind offset x, z (m) */
+    "uniform int uSteps;\n"            /* steps along the ray (quality) */
+    "uniform sampler2D uCloudShadowTex; uniform vec4 uCloudShadowArea;\n"   /* the clouds' shadow: sun beams through them */
     G3D_CLUSTER_GLSL
     "float sunVis(vec3 p){\n"
     "  if (uCastShadow == 0) return 1.0;\n"
@@ -2552,7 +2598,20 @@ static const char *volfog_frag =
     "  return 1.0;\n"
     "}\n"
     "float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5); }\n"   /* x4pi: 1 = isotropa */
-    "float dens(vec3 p){ return uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z); }\n"
+    "float h3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n"
+    "float vn3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),\n"
+    "             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }\n"
+    "float dens(vec3 p){ float d = uFog.x * exp(-max(p.y - uFog.y, 0.0) * uFog.z);\n"
+    "  if (uNoise.x > 0.0 && d > 0.0) { vec3 q = (p + vec3(uNoise.z, 0.0, uNoise.w)) * uNoise.y;\n"
+    "    float n = vn3(q) * 0.65 + vn3(q * 2.7 + 7.3) * 0.35;\n"
+    "    d *= max(1.0 + uNoise.x * (n * 2.0 - 1.0) * 1.6, 0.0); }\n"   /* patches from nothing to ~2x */
+    "  return d; }\n"
+    "float cloudSh(vec3 p){\n"
+    "  if (uCloudShadowArea.w <= 0.0 || uSunL.y < 0.03) return 1.0;\n"
+    "  vec2 g = p.xz - uSunL.xz * (p.y / uSunL.y); vec2 uv = (g - uCloudShadowArea.xy) * uCloudShadowArea.z + 0.5;\n"
+    "  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 1.0;\n"
+    "  return mix(1.0, texture(uCloudShadowTex, uv).r, uCloudShadowArea.w); }\n"
     "void main(){\n"
     "  ivec2 hp = ivec2(vUV * uFullSize * 0.5);\n"        /* by vUV, not gl_FragCoord: the vertical origin differs between GL and Vulkan */
     "  ivec2 fp = hp * 2;\n"                                 /* the depth pixel it represents (the composite uses the same one) */
@@ -2567,7 +2626,7 @@ static const char *volfog_frag =
     "  if (uHasIBL == 1) amb += (texture(uIrradiance, vec3(0.0, 1.0, 0.0)).rgb + texture(uIrradiance, vec3(0.0, -1.0, 0.0)).rgb) * 0.5 * uIBLIntensity;\n"
     "  amb *= uK.z;\n"
     "  float phSun = hg(dot(rd, uSunL), uFog.w) * uK.x;\n"
-    "  const int N = 32;\n"
+    "  int N = uSteps;\n"
     "  float T = 1.0, tPrev = 0.0; vec3 S = vec3(0.0);\n"
     "  for (int i = 0; i < N; i++) {\n"
     "    float u = (float(i) + jit) / float(N); float t = maxT * u * u;\n"     /* more steps near the camera */
@@ -2575,7 +2634,7 @@ static const char *volfog_frag =
     "    vec3 p = uCamPos + rd * t;\n"
     "    float s = dens(p);\n"
     "    if (s < 1e-6) continue;\n"
-    "    vec3 L = amb + uSunRad * phSun * sunVis(p);\n"
+    "    vec3 L = amb + uSunRad * phSun * sunVis(p) * cloudSh(p);\n"
     "    if (uUseCl == 1) {\n"
     "      vec4 hc = clFetch(clCell(p)); int o0 = int(hc.x), nc = min(int(hc.y), 24);\n"
     "      for (int j = 0; j < nc; j++) {\n"
@@ -2643,6 +2702,21 @@ static const char *volfog_comp_frag =
     "  }\n"
     "  F = wsum > 1e-5 ? acc / wsum : texelFetch(uFogTex, clamp(b, ivec2(0), ivec2(uHalfSize) - 1), 0);\n"
     "}\n";
+/* Aerial perspective of the physical sky over the opaque scene (libmod_3d_atmosphere.c) */
+void g3d_renderer_aerial_pass(void) {
+    if (!g3d_atmosphere_active() || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
+    Mat4 proj = g3d_camera_get_projection(g_renderer.active_camera);
+    if (g_renderer.flip_y) { proj.m[1]=-proj.m[1]; proj.m[5]=-proj.m[5]; proj.m[9]=-proj.m[9]; proj.m[13]=-proj.m[13]; }
+    Mat4 view = g3d_camera_get_view(g_renderer.active_camera);
+    Mat4 invvp = mat4_inverse(mat4_multiply(proj, view));
+    Mat4 invview = mat4_inverse(view);
+    Vec3 cam = vec3_make(invview.m[12], invview.m[13], invview.m[14]);
+    g3d_atmosphere_aerial_pass(rhi_target_depth(g_renderer.hdr_rt), invvp, cam,
+                               (int)g_renderer.render_width, (int)g_renderer.render_height, g_renderer.hdr_rt);
+    rhi_gl_target_bind_raw((uint32_t)(g_renderer.framebuffer));
+    rhi_set_depth_test(1);
+}
+
 void g3d_renderer_volfog_pass(void) {
     if (!g_vf.on || g_vf.density <= 0.0f || !g_renderer.hdr_active || !g_renderer.hdr_ready || !g_renderer.active_camera) return;
     if (!g_vf.sh)  { g_vf.sh = g3d_shader_create(post_vert, volfog_frag); ensure_fs_quad(); }
@@ -2704,6 +2778,12 @@ void g3d_renderer_volfog_pass(void) {
     } else g3d_shader_set_int(sh, "uHasIBL", 0);
     g3d_shader_set_vec4(sh, "uFog", vec4_make(g_vf.density, g_vf.height, g_vf.falloff, g_vf.aniso));
     g3d_shader_set_float(sh, "uFogDist", g_vf.dist);
+    {   float tm = (float)g3d_ticks() / 1000.0f;   /* the wind's offset, wrapped so the floats keep their precision */
+        float ns = g_vf.nsize > 0.1f ? g_vf.nsize : 30.0f;
+        float wx = fmodf(-g_vf.wind_x * tm, ns * 512.0f), wz = fmodf(-g_vf.wind_z * tm, ns * 512.0f);
+        g3d_shader_set_vec4(sh, "uNoise", vec4_make(g_vf.noise, 1.0f / ns, wx, wz)); }
+        g3d_shader_set_int(sh, "uSteps", g_vf.steps > 0 ? g_vf.steps : g3d_dev_cfg("volfog_steps", 24));   /* 24: the time accumulation hides the rest (32 = +0.3 ms at 720p) */
+    cloud_shadow_bind(sh);
     if (!g_vf_k_set) { g_vf.k_sun = g_vf.k_lights = g_vf.k_amb = 1.0f; g_vf_k_set = 1; }
     g3d_shader_set_vec3(sh, "uK", vec3_make(g_vf.k_sun, g_vf.k_lights, g_vf.k_amb));
     {   Mat4 cv = view;   /* the grid is valid if it belongs to this camera and projection */
@@ -2783,9 +2863,12 @@ void g3d_renderer_volfog_pass(void) {
 void g3d_renderer_underwater_pass(void) {}
 void g3d_renderer_resolve_hdr(void) {}
 void g3d_renderer_volfog_pass(void) {}
+void g3d_renderer_aerial_pass(void) {}
 static int volfog_wants_shadow(void) { return 0; }
 void g3d_renderer_set_volumetric_fog(int on, float density, float height, float falloff, float aniso) { (void)on; (void)density; (void)height; (void)falloff; (void)aniso; }
 void g3d_renderer_set_volumetric_fog_distance(float dist) { (void)dist; }
+void g3d_renderer_set_volumetric_quality(int fog_steps, int cloud_steps) { (void)fog_steps; (void)cloud_steps; }
+void g3d_renderer_set_volumetric_fog_noise(float amount, float size, float wind_x, float wind_z) { (void)amount; (void)size; (void)wind_x; (void)wind_z; }
 void g3d_renderer_set_volumetric_fog_light(float sun, float lights, float ambient) { (void)sun; (void)lights; (void)ambient; }
 void g3d_renderer_ssao_pass(void) {}
 void g3d_renderer_set_contact_shadows(int on, float length) { (void)on; (void)length; }
@@ -3602,11 +3685,14 @@ void g3d_renderer_render(void) {
     g3d_mirror_render_reflections(g_renderer.active_camera);
     G3D_STG("g3d_mirror_render_reflections");
     g3d_instances_prepare();      /* impostors still to bake: their own target, before the scene pass */
+    g3d_grass_prepare(g_renderer.active_camera);   /* the picture of the ground under the grass, when the camera has moved far */
     g3d_renderer_forward_pass();
     G3D_STG("r_forward_pass");
     /* Instanced vegetation/props (opaque, one draw call per group) */
     g3d_instances_render_all(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_instances_render_all");
+    g3d_grass_render(g_renderer.active_camera, g_renderer.flip_y);
+    G3D_STG("g3d_grass_render");
     /* World 2D sprites (HD-2D style characters): they go in the OPAQUE pass, with
        alpha cutout, so they hide and are hidden by geometry without sorting. */
     g3d_sprites_render(g_renderer.active_camera, g_renderer.flip_y);
@@ -3627,6 +3713,8 @@ void g3d_renderer_render(void) {
     /* Sky fills the background after opaque geometry (depth LEQUAL, far plane) */
     g3d_sky_render_pass(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_sky_render_pass");
+    g3d_renderer_aerial_pass();   /* the air between the camera and the far things (G3D_SET_ATMOSPHERE) */
+    G3D_STG("r_aerial_pass");
     /* Mirror surfaces (opaque) sample their reflection textures */
     g3d_mirror_render_surfaces(g_renderer.active_camera, g_renderer.flip_y);
     /* SSAO from the opaque depth (before transparent water) -> applied in the resolve */
@@ -3643,7 +3731,10 @@ void g3d_renderer_render(void) {
     rt_refl_composite_pending();
     /* volumetric fog: in front of the clouds, before transparent things. With water, it goes after it (below):
        the water would paint over the light beams */
-    if (!g3d_water_is_enabled()) g3d_renderer_volfog_pass();
+    /* (with any water -- the classic one or the simulated field -- it goes after it, below: the water would paint over
+       the light beams and the mist that lies on it) */
+    int vf_after_water = g3d_water_is_enabled() || g3d_watersim_active();
+    if (!vf_after_water) g3d_renderer_volfog_pass();
     G3D_STG("r_volfog_pass");
     G3D_STG("r_cloud_pass");
     /* Semi-transparent entities (alpha blended) AFTER opaque + sky so they aren't
@@ -3716,7 +3807,7 @@ void g3d_renderer_render(void) {
     G3D_STG("g3d_flow_render_pass");
     g3d_cascade_render(g_renderer.active_camera, g_renderer.flip_y);   /* decorative waterfalls */
     G3D_STG("g3d_cascade_render");
-    if (g3d_water_is_enabled()) g3d_renderer_volfog_pass();
+    if (vf_after_water) g3d_renderer_volfog_pass();
     g3d_particles_update_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("g3d_particles_update_render");
     g3d_fire_render(g_renderer.active_camera, g_renderer.flip_y);   /* torch/campfire flames */
@@ -3726,6 +3817,7 @@ void g3d_renderer_render(void) {
     g3d_heat_render(g_renderer.active_camera, g_renderer.flip_y);   /* hot air shimmering above them */
     G3D_STG("heat");
     g3d_weather_render(g_renderer.active_camera, g_renderer.flip_y); /* snow and rain */
+    g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     G3D_STG("weather");
     g3d_debug_lines_render(g_renderer.active_camera, g_renderer.flip_y);
     g3d_renderer_underwater_pass();   /* fullscreen tint+wobble if camera is submerged */
@@ -4088,6 +4180,12 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         G3DTexture *splmap = spl ? (G3DTexture *)spl->map : NULL;
         int splat_on = (!g3d_material->biome && splmap && splmap->gl_handle);
         mrec_i(&mr, "uSplat", splat_on);
+        mrec_v4(&mr, "uTerrainRules", splat_on ? (Vec4){ spl->rock_cos, spl->snow_y, spl->snow_fade, spl->variation } : (Vec4){ 0, 0, 0, 0 });
+        mrec_v4(&mr, "uTerrainDetail", splat_on ? (Vec4){ g_tdetail[0], g_tdetail[1], g_tdetail[2], 0 } : (Vec4){ 0, 40, 0, 0 });
+        {   /* leaves: the sun through them seen against the light. Automatic on a cut out albedo that is not metal */
+            float tl = g3d_material->translucency;
+            if (tl < 0.0f) { G3DTexture *at = (G3DTexture *)g3d_material->albedo_texture; tl = (at && at->cutout && g3d_material->metallic < 0.5f) ? 0.6f : 0.0f; }
+            mrec_f(&mr, "uTranslucency", tl); }
         if (splat_on) { g3d_texture_bind(splmap, 22); mrec_i(&mr, "uSplatMap", 22); }
         if (g3d_material->biome || splat_on) {
             for (int b = 0; b < 4; b++) {
@@ -4140,6 +4238,9 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         mrec_i(&mr, "uScreen", 0);
         mrec_i(&mr, "uBiome", 0);
         mrec_i(&mr, "uSplat", 0);
+        mrec_v4(&mr, "uTerrainRules", (Vec4){ 0, 0, 0, 0 });
+        mrec_f(&mr, "uTranslucency", 0.0f);
+        mrec_v4(&mr, "uTerrainDetail", (Vec4){ 0, 40, 0, 0 });
         mrec_i(&mr, "uHasBiomeTex", 0);
         mrec_i(&mr, "uHasWallTex", 0);
         mrec_i(&mr, "uHasNormalMap", 0);
@@ -4204,6 +4305,7 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         {   float sn = g3d_weather_get_snow() * g_draw_snow; mrec_f(&mr, "uSnow", sn > 1.0f ? 1.0f : sn); }
         {   const float *me = g3d_material ? g3d_material->emissive : NULL;   /* malla (glTF) + material (G3D_MATERIAL_SET_EMISSIVE) */
             mrec_v3(&mr, "uEmissive", vec3_make(g3d_mesh->emissive[0] + (me ? me[0] : 0.0f), g3d_mesh->emissive[1] + (me ? me[1] : 0.0f), g3d_mesh->emissive[2] + (me ? me[2] : 0.0f))); }
+        mrec_f(&mr, "uLava", g3d_material ? g3d_material->lava : 0.0f);   /* live lava (G3D_MATERIAL_SET_LAVA) */
         if (g_renderer_phong_rt == 2) {   /* ray traced reflections (PBR variant); G3D_RT_VERREFL=1: the wet ground shows only the reflection */
             static int ver = -1; if (ver < 0) ver = getenv("G3D_RT_VERREFL") != NULL;
             /* with the reflection pass, opaque things leave theirs to it (only transparent ones, glass, trace here) */

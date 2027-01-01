@@ -21,6 +21,7 @@ extern int g3d_dev_cfg_pub(const char *key, int def);   /* /app0/data/g3d.cfg de
 #include "libmod_3d_water_spectrum.h"
 #include "libmod_3d_water_falls.h"
 #include "libmod_3d_glcaps.h"
+#include "libmod_3d_atmosphere.h"
 #include "libmod_3d_shader.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_sky.h"
@@ -172,6 +173,15 @@ static char *wr_concat(const char *a, const char *b, const char *c) {
     return s;
 }
 
+/* the fragment stage: also the physical sky's air (G3D_SET_ATMOSPHERE) */
+static char *wr_concat3(const char *pre, const char *common, const char *frag) {
+    char *a = wr_concat(pre, G3D_ATMO_AERIAL_GLSL, common);
+    if (!a) return NULL;
+    char *s = wr_concat(a, frag, "");
+    free(a);
+    return s;
+}
+
 /* Build the #version + feature #define preamble for the detected tier. One
    shader body serves every tier; only this string changes. */
 static void wr_preamble(char *out, size_t n, int tess, int frag) {
@@ -208,7 +218,7 @@ static int wr_build_shaders(void) {
         char *v = wr_concat(pv, g3d_water_glsl_common, g3d_water_glsl_vert);
         char *tc = wr_concat(pv, g3d_water_glsl_common, g3d_water_glsl_tcs);
         char *te = wr_concat(pv, g3d_water_glsl_common, g3d_water_glsl_tes);
-        char *f = wr_concat(pf, g3d_water_glsl_common, g3d_water_glsl_frag);
+        char *f = wr_concat3(pf, g3d_water_glsl_common, g3d_water_glsl_frag);
         if (v && tc && te && f)
             R.prog = g3d_shader_create_tess(v, tc, te, f);
         free(v); free(tc); free(te); free(f);
@@ -218,7 +228,7 @@ static int wr_build_shaders(void) {
             wr_preamble(pp, sizeof(pp), 0, 0);
             wr_preamble(pq, sizeof(pq), 0, 1);
             char *fv = wr_concat(pp, g3d_water_glsl_common, g3d_water_glsl_vert);
-            char *ff = wr_concat(pq, g3d_water_glsl_common, g3d_water_glsl_frag);
+            char *ff = wr_concat3(pq, g3d_water_glsl_common, g3d_water_glsl_frag);
             if (fv && ff) R.prog_flat = g3d_shader_create(fv, ff);
             free(fv); free(ff);
             return 1;
@@ -230,7 +240,7 @@ static int wr_build_shaders(void) {
     char pf[320];
     wr_preamble(pf, sizeof(pf), 0, 1);
     char *v = wr_concat(pre, g3d_water_glsl_common, g3d_water_glsl_vert);
-    char *f = wr_concat(pf, g3d_water_glsl_common, g3d_water_glsl_frag);
+    char *f = wr_concat3(pf, g3d_water_glsl_common, g3d_water_glsl_frag);
     if (v && f) R.prog = g3d_shader_create(v, f);
     free(v); free(f);
     R.use_tess = 0;
@@ -1596,6 +1606,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uFogStart", fst);
         g3d_shader_set_float(sh, "uFogEnd", fnd);
     }
+    g3d_atmosphere_bind_aerial(sh, 14, 15);   /* the air between the camera and the water */
 
     rhi_texture_bind(R.field_rt, 0);
     g3d_shader_set_int(sh, "uFieldTex", 0);
@@ -1674,7 +1685,7 @@ void g3d_water_render(G3DCamera *camera, int flip_y) {
     if (tess) {
         g3d_shader_set_float(sh, "uTessNear", 24.0f);
         g3d_shader_set_float(sh, "uTessFar", 320.0f);
-        g3d_shader_set_float(sh, "uTessMax", 14.0f);
+        g3d_shader_set_float(sh, "uTessMax", (float)g3d_dev_cfg_pub("water_tess", 14));   /* cfg water_tess: most subdivisions of a patch */
     }
 
     rhi_set_blend(RHI_BLEND_ALPHA);

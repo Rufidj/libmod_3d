@@ -435,6 +435,8 @@ int64_t g3d_set_clear_color_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ambient_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fog_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_atmosphere_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_atmosphere_params_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_gradient_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_clouds_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_sky_set_low_clouds_bgd(INSTANCE *my, int64_t *params);
@@ -465,10 +467,21 @@ int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_local_exposure_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_color_balance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_quality_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_volumetric_fog_noise_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_grass_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_color_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_params_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_ground_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_refresh_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_pusher_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_grass_trail_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_fsr_height_bgd(INSTANCE *my, int64_t *params);
@@ -481,6 +494,7 @@ int64_t g3d_set_bloom_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_tonemap_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_contact_shadows_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_set_terrain_detail_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_ssr_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_set_raytracing_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_raytracing_available_bgd(INSTANCE *my, int64_t *params);
@@ -886,6 +900,7 @@ int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_world_uv_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_notile_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_material_set_translucency_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_map_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_map_bgd(INSTANCE *my, int64_t *params);
@@ -893,6 +908,7 @@ int64_t g3d_model_set_material_parallax_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_world_uv_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_notile_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_set_material_splat_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_model_set_terrain_rules_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_submesh_material_bgd(INSTANCE *my, int64_t *params);
 
 DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
@@ -1114,6 +1130,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_METALLIC", "IF", TYPE_INT, g3d_material_set_metallic_bgd),
     FUNC("G3D_MATERIAL_SET_ROUGHNESS", "IF", TYPE_INT, g3d_material_set_roughness_bgd),
     FUNC("G3D_MATERIAL_SET_EMISSIVE", "IFFF", TYPE_INT, g3d_material_set_emissive_bgd),
+    FUNC("G3D_MATERIAL_SET_LAVA", "IF", TYPE_INT, g3d_material_set_lava_bgd),
     FUNC("G3D_ENTITY_SET_PART_EMISSIVE", "ISFFF", TYPE_INT, g3d_entity_set_part_emissive_bgd),
     FUNC("G3D_ENTITY_SET_PART_BURNT", "ISF", TYPE_INT, g3d_entity_set_part_burnt_bgd),
     FUNC("G3D_ENTITY_FOLLOW_BODY", "II", TYPE_INT, g3d_entity_follow_body_bgd),
@@ -1130,6 +1147,8 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_AMBIENT_LIGHT", "FFFF", TYPE_INT, g3d_set_ambient_light_bgd),
     FUNC("G3D_SET_FOG", "IFFFFF", TYPE_INT, g3d_set_fog_bgd),
     FUNC("G3D_SET_FOG_SKY", "F", TYPE_INT, g3d_set_fog_sky_bgd),
+    FUNC("G3D_SET_ATMOSPHERE", "I", TYPE_INT, g3d_set_atmosphere_bgd),
+    FUNC("G3D_ATMOSPHERE_PARAMS", "FFF", TYPE_INT, g3d_atmosphere_params_bgd),
     FUNC("G3D_SKY_SET_GRADIENT", "FFFFFF", TYPE_INT, g3d_sky_set_gradient_bgd),
     FUNC("G3D_SKY_SET_CLOUDS", "FF", TYPE_INT, g3d_sky_set_clouds_bgd),
     FUNC("G3D_SKY_SET_LOW_CLOUDS", "FFFF", TYPE_INT, g3d_sky_set_low_clouds_bgd),
@@ -1259,10 +1278,21 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_EXPOSURE_RANGE", "FF", TYPE_INT, g3d_set_exposure_range_bgd),
     FUNC("G3D_SET_GRADING", "FFFF", TYPE_INT, g3d_set_grading_bgd),
     FUNC("G3D_SET_LENS", "FFF", TYPE_INT, g3d_set_lens_bgd),
+    FUNC("G3D_SET_LOCAL_EXPOSURE", "IFF", TYPE_INT, g3d_set_local_exposure_bgd),
+    FUNC("G3D_SET_COLOR_BALANCE", "FFFFFFF", TYPE_INT, g3d_set_color_balance_bgd),
     FUNC("G3D_SET_LUT", "SF", TYPE_INT, g3d_set_lut_bgd),
     FUNC("G3D_SET_DOF", "IFFF", TYPE_INT, g3d_set_dof_bgd),
     FUNC("G3D_SET_MOTION_BLUR", "IF", TYPE_INT, g3d_set_motion_blur_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG", "IFFFF", TYPE_INT, g3d_set_volumetric_fog_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_FOG_NOISE", "FFFF", TYPE_INT, g3d_set_volumetric_fog_noise_bgd),
+    FUNC("G3D_SET_VOLUMETRIC_QUALITY", "II", TYPE_INT, g3d_set_volumetric_quality_bgd),
+    FUNC("G3D_SET_GRASS", "IFFF", TYPE_INT, g3d_set_grass_bgd),
+    FUNC("G3D_GRASS_COLOR", "FFFFFF", TYPE_INT, g3d_grass_color_bgd),
+    FUNC("G3D_GRASS_PARAMS", "FFFF", TYPE_INT, g3d_grass_params_bgd),
+    FUNC("G3D_GRASS_GROUND", "IF", TYPE_INT, g3d_grass_ground_bgd),
+    FUNC("G3D_GRASS_REFRESH", "", TYPE_INT, g3d_grass_refresh_bgd),
+    FUNC("G3D_GRASS_PUSHER", "IF", TYPE_INT, g3d_grass_pusher_bgd),
+    FUNC("G3D_GRASS_TRAIL", "F", TYPE_INT, g3d_grass_trail_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_DISTANCE", "F", TYPE_INT, g3d_set_volumetric_fog_distance_bgd),
     FUNC("G3D_SET_VOLUMETRIC_FOG_LIGHT", "FFF", TYPE_INT, g3d_set_volumetric_fog_light_bgd),
     FUNC("G3D_SET_FSR_HEIGHT", "IIF", TYPE_INT, g3d_set_fsr_height_bgd),
@@ -1275,6 +1305,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_SET_TONEMAP", "I", TYPE_INT, g3d_set_tonemap_bgd),
     FUNC("G3D_SET_SSAO", "IFF", TYPE_INT, g3d_set_ssao_bgd),
     FUNC("G3D_SET_CONTACT_SHADOWS", "IF", TYPE_INT, g3d_set_contact_shadows_bgd),
+    FUNC("G3D_SET_TERRAIN_DETAIL", "FFF", TYPE_INT, g3d_set_terrain_detail_bgd),
     FUNC("G3D_SET_SSR", "IFF", TYPE_INT, g3d_set_ssr_bgd),
     FUNC("G3D_WATER_SET_SSR", "IF", TYPE_INT, g3d_water_set_ssr_bgd),
     FUNC("G3D_SET_UNDERWATER", "IFFFF", TYPE_INT, g3d_set_underwater_bgd),
@@ -1602,6 +1633,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MATERIAL_SET_PARALLAX", "IF", TYPE_INT, g3d_material_set_parallax_bgd),
     FUNC("G3D_MATERIAL_SET_WORLD_UV", "IF", TYPE_INT, g3d_material_set_world_uv_bgd),
     FUNC("G3D_MATERIAL_SET_NOTILE", "IF", TYPE_INT, g3d_material_set_notile_bgd),
+    FUNC("G3D_MATERIAL_SET_TRANSLUCENCY", "IF", TYPE_INT, g3d_material_set_translucency_bgd),
     FUNC("G3D_MATERIAL_SET_OUTLINE", "II", TYPE_INT, g3d_material_set_outline_bgd),
     FUNC("G3D_MODEL_SUBMESH_MAP", "III", TYPE_INT, g3d_model_submesh_map_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_MAP", "ISII", TYPE_INT, g3d_model_set_material_map_bgd),
@@ -1609,6 +1641,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_MODEL_SET_MATERIAL_WORLD_UV", "ISF", TYPE_INT, g3d_model_set_material_world_uv_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_NOTILE", "ISF", TYPE_INT, g3d_model_set_material_notile_bgd),
     FUNC("G3D_MODEL_SET_MATERIAL_SPLAT", "ISIIIIIF", TYPE_INT, g3d_model_set_material_splat_bgd),
+    FUNC("G3D_MODEL_SET_TERRAIN_RULES", "ISFFFF", TYPE_INT, g3d_model_set_terrain_rules_bgd),
     FUNC("G3D_MODEL_SUBMESH_MATERIAL", "II", TYPE_STRING, g3d_model_submesh_material_bgd),
     FUNC("G3D_SET_AUTO_RELIEF", "F", TYPE_INT, g3d_set_auto_relief_bgd),
     FUNC("G3D_SET_RAYTRACING", "I", TYPE_INT, g3d_set_raytracing_bgd),

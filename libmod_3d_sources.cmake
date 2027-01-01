@@ -48,6 +48,8 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_rt.c
     src/libmod_3d_sprite.c
     src/libmod_3d_sky.c
+    src/libmod_3d_atmosphere.c
+    src/libmod_3d_grass.c
     src/libmod_3d_clouds.c
     src/libmod_3d_ibl.c
     src/libmod_3d_occlusion.c

@@ -15,6 +15,7 @@
 #include "libmod_3d_light.h"
 #include "libmod_3d_renderer.h"
 #include "libmod_3d_particles.h"
+#include "libmod_3d_atmosphere.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +140,7 @@ static const char *water_vert =
 
 static const char *water_frag =
     "#version 330 core\n"
+    G3D_ATMO_AERIAL_GLSL
     "in vec3 vWorldPos;\n"
     "in vec3 vNormal;\n"
     "in vec4 vClip;\n"
@@ -383,7 +385,7 @@ static const char *water_frag =
     "    float dist = length(vWorldPos - uCameraPos);\n"
     "    float haze = smoothstep(70.0, 380.0, dist);\n"
     "    vec3 hazeCol = vec3(0.74, 0.83, 0.93);\n"   // light atmospheric horizon
-    "    col = mix(col, hazeCol, haze * 0.9);\n"
+    "    if (uAtmoAP == 0) col = mix(col, hazeCol, haze * 0.9);\n"   /* with the physical sky, its air (below) */
     "    alpha = max(alpha, haze * 0.9);\n"     // distant water stays opaque against the sky
     // Scene fog: fade distant water to the SAME fog as the rest of the world so the
     // huge plane's far edge dissolves into the horizon instead of ending in a hard
@@ -393,6 +395,7 @@ static const char *water_frag =
     "        col = mix(uFogColor, col, ff);\n"
     "        alpha = max(alpha, 1.0 - ff);\n"
     "    }\n"
+    "    col = g3dAerial(vWorldPos - uCameraPos, col);\n"   /* the air between the camera and the water (G3D_SET_ATMOSPHERE) */
     "    FragColor = vec4(col, clamp(alpha, 0.0, 1.0));\n"
     "}\n";
 
@@ -868,6 +871,7 @@ void g3d_water_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(g_water.shader, "uFogStart", fst);
         g3d_shader_set_float(g_water.shader, "uFogEnd", fen2);
     }
+    g3d_atmosphere_bind_aerial(g_water.shader, 10, 11);
     g3d_shader_set_vec3(g_water.shader, "uWaterDeep",
                         vec3_make(g_water.deep[0], g_water.deep[1], g_water.deep[2]));
     g3d_shader_set_vec3(g_water.shader, "uWaterShallow",
@@ -1273,6 +1277,7 @@ void g3d_fluid_render_pass(G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uFogStart", fst);
         g3d_shader_set_float(sh, "uFogEnd", fnd);
     }
+    g3d_atmosphere_bind_aerial(sh, 10, 11);
     set_ripple_uniforms(sh);
     uint32_t scn = g3d_renderer_scene_texture();
     if (scn) {
@@ -1464,6 +1469,7 @@ void g3d_water_draw_mesh(G3DMesh *mesh, G3DCamera *camera, int flip_y) {
         g3d_shader_set_float(sh, "uFogStart", fst);
         g3d_shader_set_float(sh, "uFogEnd", fnd);
     }
+    g3d_atmosphere_bind_aerial(sh, 10, 11);
     g3d_shader_set_float(sh, "uTessMax", 12.0f);   /* max subdivision near camera */
     g3d_shader_set_vec3(sh, "uWaterDeep",
                         g_fluid.style_set ? vec3_make(g_fluid.deep[0], g_fluid.deep[1], g_fluid.deep[2])

@@ -330,7 +330,7 @@ static void gpu_ts_open(void) {
 }
 /* G3D_VK_GPUPASS=1: a timestamp when closing each pass; every 2 s it lists what each one cost (including the preceding barriers) */
 #define PQ 320
-static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print, pq_env = -1; static char pq_lab[FRAMES][PQ][40];
+static VkQueryPool pq_pool; static int pq_on = -1, pq_n[FRAMES], pq_print, pq_env = -1; static char pq_lab[FRAMES][PQ][64]; static char pq_stage[32] = "start";
 static rhi_vk_pass_cb pq_cb;   /* receives every frame's pass times (benchmark) */
 void rhi_vk_set_pass_callback(rhi_vk_pass_cb cb) { pq_cb = cb; if (cb && pq_on == 0) pq_on = -1; }
 static void pq_init(void) {
@@ -341,7 +341,7 @@ static void pq_init(void) {
 }
 static void pq_mark(const char *lab) {
     if (pq_on <= 0 || pq_n[V.cur] >= PQ || !V.fr[V.cur].open) return;
-    int k = pq_n[V.cur]++; snprintf(pq_lab[V.cur][k], 40, "%s", lab);
+    int k = pq_n[V.cur]++; snprintf(pq_lab[V.cur][k], 64, "%s", lab);
     vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pq_pool, (uint32_t)(PQ * V.cur + k));
 }
 static void pq_open(void) {
@@ -360,7 +360,7 @@ static void pq_open(void) {
                 pq_cb(n - 1, lab, ms, (double)(ts[n - 1] - ts[0]) * per);
             }
         } pq_print = 0; }
-    vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start");
+    vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("start"); snprintf(pq_stage, sizeof(pq_stage), "start");
 }
 static void gpu_ts_close(void) { pq_mark("end of the frame (after the last pass)"); if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
 static int dp_ntypes = 3;   /* 4 with ray tracing (set by init_rest: RT is declared further below) */
@@ -782,7 +782,7 @@ static VkImageView att_view_of(rhi_texture *tx, uint32_t level, uint32_t layer) 
 /* ============================ Pasadas ============================ */
 static void pq_mark(const char *lab);
 static char pq_cur[40]; static int pq_d0;
-static void end_pass(void) { if (V.pass_open) { V.cmdEndRendering(cmd()); V.pass_open = 0; if (pq_on > 0) { char l[40]; snprintf(l, sizeof(l), "%.28s n=%d", pq_cur, dbg_draws - pq_d0); pq_mark(l); } } }
+static void end_pass(void) { if (V.pass_open) { V.cmdEndRendering(cmd()); V.pass_open = 0; if (pq_on > 0) { char l[64]; snprintf(l, sizeof(l), "%.24s+ %.28s n=%d", pq_stage, pq_cur, dbg_draws - pq_d0); pq_mark(l); } } }
 static rhi_target *cur_target(void) { return V.tgt ? V.tgt : &V.screen; }
 /* the pass covers the whole image (one level, one layer, same size): the loadOp clear overwrites all of it */
 static int whole_image(const rhi_target *t, const rhi_texture *x) {
@@ -1468,7 +1468,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
       vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &s0, 1, &doff); }
     if (s1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 1, 1, &s1, 0, NULL);
     if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
-    vkCmdDispatch(cb, (uint32_t)x, (uint32_t)y, (uint32_t)z); pq_mark("compute");
+    vkCmdDispatch(cb, (uint32_t)x, (uint32_t)y, (uint32_t)z); if (pq_on > 0) { char l[64]; snprintf(l, sizeof(l), "%.24s+ compute", pq_stage); pq_mark(l); }
     if (!V.cbatch) vk_image_barrier();
 }
 static void vk_draw_indexed_instanced(rhi_geometry *g, rhi_topology t, uint32_t n, uint32_t first, uint32_t inst) { do_draw(g, t, 1, first, n, inst); }
@@ -1900,7 +1900,7 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     V.fr[V.cur].open = 0; open_cb();          /* the same frame continues in a new command buffer (the fence is already signaled) */
     return 0;
 }
-void rhi_vk_gpu_mark(const char *label) { if (pq_on > 0) pq_mark(label); }
+void rhi_vk_gpu_mark(const char *label) { if (pq_on > 0) { pq_mark(label); snprintf(pq_stage, sizeof(pq_stage), "%s", label); } }
 void rhi_vk_begin_frame(void) {
     if (V.host) {   /* our own image: nothing to acquire and no semaphore to wait for */
         open_cb(); V.fr[V.cur].avail_used = 1; V.scidx = 0;

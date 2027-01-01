@@ -29,6 +29,13 @@ void g3d_weather_set(int type, float intensity) {
     g_w_int = intensity < 0.0f ? 0.0f : (intensity > 1.0f ? 1.0f : intensity);
 }
 void g3d_weather_set_wind(float wx, float wz) { g_w_wind[0] = wx; g_w_wind[1] = wz; }
+/* the wind for the vegetation: unit direction and strength (a breeze of 1 when there is none: things kept swaying) */
+void g3d_weather_wind_dir(float out[4]) {
+    float wx = g_w_wind[0], wz = g_w_wind[1], m = sqrtf(wx * wx + wz * wz);
+    if (m < 0.01f) { out[0] = 0.8f; out[1] = 0.6f; out[2] = 1.0f; }
+    else { out[0] = wx / m; out[1] = wz / m; out[2] = m / 5.0f > 3.0f ? 3.0f : m / 5.0f < 0.3f ? 0.3f : m / 5.0f; }
+    out[3] = 0.0f;
+}
 void g3d_weather_set_style(float size_mul, float speed_mul, float r, float g, float b, float area) {
     g_w_size = size_mul > 0.05f ? size_mul : 0.05f; g_w_speed = speed_mul > 0.05f ? speed_mul : 0.05f;
     g_w_col[0] = r; g_w_col[1] = g; g_w_col[2] = b; g_w_area = area > 10.0f ? area : 10.0f; g_w_style_set = 1;

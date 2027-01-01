@@ -57,15 +57,19 @@ typedef struct {
        in world coordinates (biome_tex / biome_tex_scale). Works for any ground of a glb. */
     void *splat;    /* G3DSplatSet* (shared by the submeshes that use it) */
 
+    float translucency;   /* 0..1: the sun comes through it seen against the light (leaves); < 0 = not set (automatic) */
     int screen;     /* 1 = screen (G3D_SCREEN_GRAPH): shows its texture as is, without lights or shadows */
     int active;
     int from_spawn; /* 1 = created by g3d_model_spawn: freed when the scene of its entities is destroyed */
     float emissive[3]; /* emissive light (linear, added to the mesh's): headlights, tail lights, neons */
     int emis_own;      /* 1 = a piece's own copy (g3d_entity_impl_set_part_emissive / _burnt) */
     float orig_color[3], orig_metallic, orig_roughness;   /* that copy's values before any burn */
+    float lava;        /* live lava 0..1 (G3D_MATERIAL_SET_LAVA): molten rock that flows, glows and crusts over, procedural in world space */
 } G3DMaterial;
 
-typedef struct G3DSplatSet { void *map; void *layer[4]; float scale; } G3DSplatSet;
+/* rules (G3D_MODEL_SET_TERRAIN_RULES): rock where it is steeper than rock_cos (cos of the angle; 0 = off), snow above
+   snow_y with a border of snow_fade m (0 = off), variation = large scale tint 0..1 */
+typedef struct G3DSplatSet { void *map; void *layer[4]; float scale; float rock_cos, snow_y, snow_fade, variation; } G3DSplatSet;
 
 /* Material lifecycle */
 int g3d_material_impl_create(void);
@@ -78,6 +82,7 @@ int g3d_material_impl_set_color(int material_id, float r, float g, float b, floa
 int g3d_material_impl_set_metallic(int material_id, float value);
 int g3d_material_impl_set_roughness(int material_id, float value);
 int g3d_material_impl_set_emissive(int material_id, float r, float g, float b);
+int g3d_material_impl_set_lava(int material_id, float amount);   /* live lava 0..1 (0 = off) */
 int g3d_material_impl_set_texture(int material_id, int texture_type, int texture_id);
 /* Set a PBR map by pointer (type 1=normal, 2=metallic, 3=roughness). */
 int g3d_material_impl_set_map(int material_id, int type, void *texture);

@@ -17,7 +17,8 @@
 extern "C" {
 #endif
 void g3d_weather_set(int type, float intensity);                 /* type: 0 none, 1 snow, 2 rain */
-void g3d_weather_set_wind(float wx, float wz);                   /* viento horizontal en m/s */
+void g3d_weather_set_wind(float wx, float wz);
+void g3d_weather_wind_dir(float out[4]);   /* vegetation: unit direction x, z, strength (1 = breeze), 0 */                   /* viento horizontal en m/s */
 /* size_mul: size of each particle (1 = normal); speed_mul: fall speed (1 = normal); color; area: box side in m (50 by default) */
 void g3d_weather_set_style(float size_mul, float speed_mul, float r, float g, float b, float area);
 /* wet surfaces: wet 0..1 (everything darker and shinier), puddles 0..1 (puddles on the ground), rain 0..1 (drop ripples) */

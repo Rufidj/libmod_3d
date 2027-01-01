@@ -40,6 +40,7 @@ int g3d_material_impl_create(void) {
     mat->color[3] = 1.0f;  /* A */
     mat->metallic = 0.0f;
     mat->roughness = 0.5f;
+    mat->translucency = -1.0f;   /* automatic: leaves (cut out albedo) let the sun through */
     mat->albedo_texture_id = -1;
     mat->normal_texture_id = -1;
     mat->metallic_roughness_texture_id = -1;
@@ -108,6 +109,13 @@ int g3d_material_impl_set_emissive(int material_id, float r, float g, float b) {
     G3DMaterial *mat = g3d_material_impl_get(material_id);
     if (!mat) return 0;
     mat->emissive[0] = r < 0.0f ? 0.0f : r; mat->emissive[1] = g < 0.0f ? 0.0f : g; mat->emissive[2] = b < 0.0f ? 0.0f : b;
+    return 1;
+}
+
+int g3d_material_impl_set_lava(int material_id, float amount) {
+    G3DMaterial *mat = g3d_material_impl_get(material_id);
+    if (!mat) return 0;
+    mat->lava = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
     return 1;
 }
 

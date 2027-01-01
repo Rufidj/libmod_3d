@@ -495,6 +495,7 @@ int64_t g3d_material_set_outline_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_material_set_parallax_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_parallax(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_world_uv_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_world_uv(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_notile_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_notile(params[0], *(float *)&params[1]); }
+int64_t g3d_material_set_translucency_bgd(INSTANCE *my, int64_t *params) { return g3d_material_set_translucency(params[0], *(float *)&params[1]); }
 int64_t g3d_material_set_map_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_material_set_map(params[0], params[1], params[2]);
     return __r;
@@ -1212,6 +1213,13 @@ int64_t g3d_model_set_material_notile_bgd(INSTANCE *my, int64_t *params) {
     string_discard(params[1]);
     return __r;
 }
+int64_t g3d_model_set_terrain_rules_bgd(INSTANCE *my, int64_t *params) {
+    const char *__S1 = (const char *)string_get(params[1]);
+    int64_t __r = g3d_model_set_terrain_rules(G3D_AS(G3DModel, params[0]), __S1, *(float *)&params[2], *(float *)&params[3],
+                                              *(float *)&params[4], *(float *)&params[5]);
+    string_discard(params[1]);
+    return __r;
+}
 int64_t g3d_model_set_material_splat_bgd(INSTANCE *my, int64_t *params) {
     const char *__S1 = (const char *)string_get(params[1]);
     int64_t __r = g3d_model_set_material_splat(G3D_AS(G3DModel, params[0]), __S1, params[2], params[3], params[4],
@@ -1323,6 +1331,9 @@ int64_t g3d_material_set_roughness_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 
+int64_t g3d_material_set_lava_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_material_set_lava((int)params[0], *(float *)&params[1]);
+}
 int64_t g3d_material_set_emissive_bgd(INSTANCE *my, int64_t *params) {
     return g3d_material_set_emissive((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
 }
@@ -1399,6 +1410,12 @@ int64_t g3d_set_clear_color_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_set_ambient_light_bgd(INSTANCE *my, int64_t *params) {
     int64_t __r = g3d_set_ambient_light(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
     return __r;
+}
+int64_t g3d_set_atmosphere_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_atmosphere((int)params[0]);
+}
+int64_t g3d_atmosphere_params_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_atmosphere_set_params(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
 }
 int64_t g3d_set_fog_sky_bgd(INSTANCE *my, int64_t *params) {
     return g3d_set_fog_sky(*(float *)&params[0]);
@@ -1557,6 +1574,9 @@ int64_t g3d_set_ssao_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_set_contact_shadows_bgd(INSTANCE *my, int64_t *params) {
     return g3d_set_contact_shadows(params[0], *(float *)&params[1]);
+}
+int64_t g3d_set_terrain_detail_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_set_terrain_detail(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
 }
 int64_t g3d_set_ssr_bgd(INSTANCE *my, int64_t *params) {
     return g3d_set_ssr(params[0], *(float *)&params[1], *(float *)&params[2]);
@@ -3418,9 +3438,20 @@ int64_t g3d_set_auto_exposure_bgd(INSTANCE *my, int64_t *params) { return g3d_se
 int64_t g3d_set_exposure_range_bgd(INSTANCE *my, int64_t *params) { return g3d_set_exposure_range(*(float *)&params[0], *(float *)&params[1]); }
 int64_t g3d_set_grading_bgd(INSTANCE *my, int64_t *params) { return g3d_set_grading(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
 int64_t g3d_set_lens_bgd(INSTANCE *my, int64_t *params) { return g3d_set_lens(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_local_exposure_bgd(INSTANCE *my, int64_t *params) { return g3d_set_local_exposure(params[0], *(float *)&params[1], *(float *)&params[2]); }
+int64_t g3d_set_color_balance_bgd(INSTANCE *my, int64_t *params) { return g3d_set_color_balance(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6]); }
 int64_t g3d_set_dof_bgd(INSTANCE *my, int64_t *params) { return g3d_set_dof(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
 int64_t g3d_set_motion_blur_bgd(INSTANCE *my, int64_t *params) { return g3d_set_motion_blur(params[0], *(float *)&params[1]); }
 int64_t g3d_set_volumetric_fog_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); }
+int64_t g3d_set_volumetric_quality_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_quality(params[0], params[1]); }
+int64_t g3d_set_volumetric_fog_noise_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_noise(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_set_grass_bgd(INSTANCE *my, int64_t *params) { return g3d_set_grass(params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_grass_color_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_color(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]); }
+int64_t g3d_grass_params_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_params(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]); }
+int64_t g3d_grass_ground_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_ground(params[0], *(float *)&params[1]); }
+int64_t g3d_grass_refresh_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_refresh(); }
+int64_t g3d_grass_pusher_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_pusher(params[0], *(float *)&params[1]); }
+int64_t g3d_grass_trail_bgd(INSTANCE *my, int64_t *params) { return g3d_grass_trail(*(float *)&params[0]); }
 int64_t g3d_set_volumetric_fog_distance_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_distance(*(float *)&params[0]); }
 int64_t g3d_set_volumetric_fog_light_bgd(INSTANCE *my, int64_t *params) { return g3d_set_volumetric_fog_light(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]); }
 int64_t g3d_set_lut_bgd(INSTANCE *my, int64_t *params) {

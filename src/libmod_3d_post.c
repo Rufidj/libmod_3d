@@ -34,6 +34,8 @@ static struct {
     unsigned int t_prev;
     int failed;
     float time;
+    int le_on; float le_shadow, le_highlight;      /* local exposure: how much of the brightness difference between zones stays */
+    int bal_on; float bal_sh[3], bal_hi[3], vibrance;
 } P = { 0, 0.0f, 0.0f, -4.0f, 4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, NULL, 0, 1.0f };
 
 void g3d_post_set_auto_exposure(int on, float comp_ev, float speed) {
@@ -50,6 +52,23 @@ void g3d_post_set_grading(float temperature, float tint, float contrast, float s
     P.temp = temperature; P.tint = tint;
     P.contrast = contrast > 0.0f ? contrast : 0.0f;
     P.sat = saturation > 0.0f ? saturation : 0.0f;
+}
+/* Local exposure (as UE5): the brightness of each zone of the picture is pulled towards the average, keeping the detail
+   inside it. shadow / highlight = how much of the difference stays in the dark / bright zones (1 = all, as without it;
+   0.6 = the shade of a forest against the light reads, the sky does not burn). The zones come from the 64x64 of the
+   automatic exposure, joined bilaterally (each pixel only takes the zones as bright as it): no halos on silhouettes. */
+void g3d_post_set_local_exposure(int on, float shadow, float highlight) {
+    if (on && !P.le_on && !P.ae_on) P.have = 0;
+    P.le_on = on ? 1 : 0;
+    P.le_shadow = shadow < 0.0f ? 0.0f : shadow > 1.0f ? 1.0f : shadow;
+    P.le_highlight = highlight < 0.0f ? 0.0f : highlight > 1.0f ? 1.0f : highlight;
+}
+/* Color by tones: the shadows tinted towards one color and the highlights towards another, without changing the
+   brightness (1,1,1 = no tint); vibrance -1..1 saturates the dull colors more than the already saturated ones. */
+void g3d_post_set_color_balance(float sr, float sg, float sb, float hr, float hg, float hb, float vibrance) {
+    P.bal_sh[0] = sr; P.bal_sh[1] = sg; P.bal_sh[2] = sb; P.bal_hi[0] = hr; P.bal_hi[1] = hg; P.bal_hi[2] = hb;
+    P.vibrance = vibrance < -1.0f ? -1.0f : vibrance > 1.0f ? 1.0f : vibrance;
+    P.bal_on = !(sr == 1.0f && sg == 1.0f && sb == 1.0f && hr == 1.0f && hg == 1.0f && hb == 1.0f && P.vibrance == 0.0f);
 }
 void g3d_post_set_lens(float vignette, float grain, float chromatic) {
     P.vignette = vignette < 0.0f ? 0.0f : vignette;
@@ -215,7 +234,7 @@ void g3d_post_frame(void) {
 
 void *g3d_post_exposure(void *hdr_tex, void *geo, int w, int h, float pre_exposure) {
     float dt = post_dt;
-    if (!P.ae_on || !hdr_tex || !geo || w <= 0 || h <= 0 || !ae_init()) return NULL;
+    if ((!P.ae_on && !P.le_on) || !hdr_tex || !geo || w <= 0 || h <= 0 || !ae_init()) return NULL;
     rhi_geometry *g = (rhi_geometry *)geo;
     rhi_set_depth_test(0); rhi_set_blend(RHI_BLEND_NONE); rhi_set_cull(RHI_CULL_NONE);
 
@@ -256,7 +275,13 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
     G3DShaderProgram *ts = (G3DShaderProgram *)shader;
     rhi_texture_bind(exposure_tex ? (rhi_texture *)exposure_tex : (rhi_texture *)fallback_tex, 3);
     g3d_shader_set_int(ts, "uExpTex", 3);
-    g3d_shader_set_vec4(ts, "uAE", vec4_make(exposure_tex ? 1.0f : 0.0f, P.ae_comp, P.ae_min, P.ae_max));
+    g3d_shader_set_vec4(ts, "uAE", vec4_make(exposure_tex && P.ae_on ? 1.0f : 0.0f, P.ae_comp, P.ae_min, P.ae_max));
+    int le = exposure_tex && P.le_on && P.lum[0];
+    rhi_texture_bind(le ? rhi_target_color(P.lum[0]) : (rhi_texture *)fallback_tex, 5);
+    g3d_shader_set_int(ts, "uLumTex", 5);
+    g3d_shader_set_vec4(ts, "uLocal", vec4_make(le ? 1.0f : 0.0f, P.le_shadow, P.le_highlight, 0.0f));
+    g3d_shader_set_vec4(ts, "uBalS", vec4_make(P.bal_sh[0], P.bal_sh[1], P.bal_sh[2], P.bal_on ? 1.0f : 0.0f));
+    g3d_shader_set_vec4(ts, "uBalH", vec4_make(P.bal_hi[0], P.bal_hi[1], P.bal_hi[2], P.vibrance));
     g3d_shader_set_vec4(ts, "uGrade", vec4_make(P.temp, P.tint, P.contrast, P.sat));
     g3d_shader_set_vec4(ts, "uLens", vec4_make(P.vignette, P.grain, P.chroma, P.time));
     int lut = P.lut && P.lut_strength > 0.0f;
@@ -270,9 +295,9 @@ void g3d_post_bind(void *shader, void *exposure_tex, void *fallback_tex, int out
 static struct {
     int dof_on; float focus, aperture, max_blur;
     int mb_on; float mb_strength;
-    rhi_target *half[2], *full[2], *tile[2], *focus_rt[2];
+    rhi_target *half[2], *full[2], *tile[2], *focus_rt[2], *tile4;   /* tile4: the velocity max in 4x4 blocks */
     int hw, hh, fw, fh, tw, th, fcur, fhave;
-    G3DShaderProgram *pre_sh, *bokeh_sh, *tent_sh, *comb_sh, *af_sh, *tmax_sh, *nmax_sh, *mb_sh;
+    G3DShaderProgram *pre_sh, *bokeh_sh, *tent_sh, *comb_sh, *af_sh, *tmax_sh, *nmax_sh, *mb_sh, *bmax_sh;
     int failed;
 } D = { 0, 0.0f, 1.0f, 12.0f, 0, 0.5f };
 
@@ -343,8 +368,17 @@ static const char *tmax_frag =
     "#version 330 core\n"
     "out vec4 F; uniform int uTS;\n" MB_VEL
     "void main(){ vec2 b = floor(gl_FragCoord.xy) * float(uTS); vec2 m = vec2(0.0); float ml = 0.0;\n"
-    "  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) { if (x >= uTS || y >= uTS) continue;\n"
+    "  for (int y = 0; y < uTS; y++) for (int x = 0; x < uTS; x++) {\n"
     "    vec2 v = vel((b + vec2(float(x), float(y)) + 0.5) / uOut); float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
+    "  F = vec4(m, 0.0, 1.0); }\n";
+/* the 16x16 tiles from the 4x4 blocks: two short reductions instead of 256 reads in a row per tile (a tile pass has
+   few pixels, and a long loop on each one left the GPU waiting) */
+static const char *bmax_frag =
+    "#version 330 core\n"
+    "out vec4 F; uniform sampler2D uTile;\n"
+    "void main(){ ivec2 b = ivec2(gl_FragCoord.xy) * 4; ivec2 n = textureSize(uTile, 0) - 1; vec2 m = vec2(0.0); float ml = 0.0;\n"
+    "  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec2 v = texelFetch(uTile, min(b + ivec2(x, y), n), 0).rg;\n"
+    "    float l = dot(v, v); if (l > ml) { ml = l; m = v; } }\n"
     "  F = vec4(m, 0.0, 1.0); }\n";
 static const char *nmax_frag =
     "#version 330 core\n"
@@ -385,8 +419,9 @@ static int fx_init(void) {
     D.tent_sh = g3d_shader_create(ae_vert, tent_frag); D.comb_sh = g3d_shader_create(ae_vert, comb_frag);
     D.af_sh = g3d_shader_create(ae_vert, af_frag);     D.tmax_sh = g3d_shader_create(ae_vert, tmax_frag);
     D.nmax_sh = g3d_shader_create(ae_vert, nmax_frag); D.mb_sh = g3d_shader_create(ae_vert, mb_frag);
+    D.bmax_sh = g3d_shader_create(ae_vert, bmax_frag);
     for (int i = 0; i < 2; i++) D.focus_rt[i] = post_rt(1, 1, RHI_FMT_RGBA16F, 0);
-    if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
+    if (!D.pre_sh || !D.bokeh_sh || !D.tent_sh || !D.comb_sh || !D.af_sh || !D.tmax_sh || !D.nmax_sh || !D.mb_sh || !D.bmax_sh || !D.focus_rt[0] || !D.focus_rt[1]) {
         g3d_log(G3D_LOG_WARN, "depth of field / motion blur not available\n");
         D.failed = 1; return 0;
     }
@@ -395,14 +430,16 @@ static int fx_init(void) {
 static int fx_size(int w, int h) {
     if (w != D.fw || h != D.fh || !D.full[0]) {
         for (int i = 0; i < 2; i++) { if (D.full[i]) rhi_target_destroy(D.full[i]); if (D.half[i]) rhi_target_destroy(D.half[i]); if (D.tile[i]) rhi_target_destroy(D.tile[i]); D.full[i] = D.half[i] = D.tile[i] = NULL; }
+        if (D.tile4) { rhi_target_destroy(D.tile4); D.tile4 = NULL; }
         D.fw = w; D.fh = h; D.hw = (w + 1) / 2; D.hh = (h + 1) / 2; D.tw = (w + 15) / 16; D.th = (h + 15) / 16;
         for (int i = 0; i < 2; i++) {
             D.full[i] = post_rt(w, h, RHI_FMT_RGBA16F, 1);
             D.half[i] = post_rt(D.hw, D.hh, RHI_FMT_RGBA16F, 1);
             D.tile[i] = post_rt(D.tw, D.th, RHI_FMT_RG16F, 0);
         }
+        D.tile4 = post_rt(D.tw * 4, D.th * 4, RHI_FMT_RG16F, 0);
     }
-    return D.full[0] && D.full[1] && D.half[0] && D.half[1] && D.tile[0] && D.tile[1];
+    return D.full[0] && D.full[1] && D.half[0] && D.half[1] && D.tile[0] && D.tile[1] && D.tile4;
 }
 static void fx_pass(rhi_target *t, int w, int h, G3DShaderProgram *sh) {
     rhi_target_bind(t); rhi_viewport(0, 0, w, h); g3d_shader_use(sh);
@@ -466,11 +503,14 @@ void *g3d_post_dof_mb(void *hdr_tex, void *depth_tex, void *mv_tex, void *geo, i
         float sc = 0.5f * D.mb_strength * (1.0f / 60.0f) / post_dt;
         float maxr = 32.0f * scale_px;
         rhi_texture *mv = (rhi_texture *)mv_tex;
-        fx_pass(D.tile[0], D.tw, D.th, D.tmax_sh);
+        fx_pass(D.tile4, D.tw * 4, D.th * 4, D.tmax_sh);
         rhi_texture_bind(mv, 0); g3d_shader_set_int(D.tmax_sh, "uMV", 0);
         g3d_shader_set_vec2(D.tmax_sh, "uOut", (float)w, (float)h);
         g3d_shader_set_float(D.tmax_sh, "uScale", sc); g3d_shader_set_float(D.tmax_sh, "uMaxR", maxr);
-        g3d_shader_set_int(D.tmax_sh, "uTS", 16);
+        g3d_shader_set_int(D.tmax_sh, "uTS", 4);
+        rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
+        fx_pass(D.tile[0], D.tw, D.th, D.bmax_sh);
+        rhi_texture_bind(rhi_target_color(D.tile4), 0); g3d_shader_set_int(D.bmax_sh, "uTile", 0);
         rhi_draw(g, RHI_TOPO_TRIANGLES, 0, 3);
         fx_pass(D.tile[1], D.tw, D.th, D.nmax_sh);
         rhi_texture_bind(rhi_target_color(D.tile[0]), 0); g3d_shader_set_int(D.nmax_sh, "uTile", 0);
@@ -499,8 +539,9 @@ static void fx_shutdown(void) {
         if (D.focus_rt[i]) rhi_target_destroy(D.focus_rt[i]);
         D.full[i] = D.half[i] = D.tile[i] = D.focus_rt[i] = NULL;
     }
-    G3DShaderProgram **sh[8] = { &D.pre_sh, &D.bokeh_sh, &D.tent_sh, &D.comb_sh, &D.af_sh, &D.tmax_sh, &D.nmax_sh, &D.mb_sh };
-    for (int i = 0; i < 8; i++) { if (*sh[i]) g3d_shader_free(*sh[i]); *sh[i] = NULL; }
+    if (D.tile4) { rhi_target_destroy(D.tile4); D.tile4 = NULL; }
+    G3DShaderProgram **sh[9] = { &D.pre_sh, &D.bokeh_sh, &D.tent_sh, &D.comb_sh, &D.af_sh, &D.tmax_sh, &D.nmax_sh, &D.mb_sh, &D.bmax_sh };
+    for (int i = 0; i < 9; i++) { if (*sh[i]) g3d_shader_free(*sh[i]); *sh[i] = NULL; }
     D.fw = D.fh = 0; D.fhave = 0; D.failed = 0;
 }
 

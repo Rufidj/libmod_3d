@@ -316,7 +316,7 @@ int main(void) {
         /* a cliff with a spring above it */
         g3d_waterfield_shutdown();
         g3d_waterfield_init(cliff, S, WS);
-        g3d_waterfield_set_evaporation(0.01f);
+        g3d_waterfield_set_evaporation(0.003f);   /* faster than this and the river dries up before the ledge */
         g3d_waterfield_add_spring(-WS * 0.35f, 0.0f, 8.0f);
         g3d_waterfield_settle(60.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
