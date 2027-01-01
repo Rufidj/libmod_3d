@@ -135,7 +135,6 @@ int main(void) {
         g3d_rope_set(v, G3D_ROPE_FEET, 1.6f);
         for (int f = 0; f < 60; f++) {
             g3d_rope_hang(v, 0, 0, 0, DT);
-            g3d_rope_hang_body(v, 0, 1, 0, 1, 0);
             g3d_rope_update(v, DT);
         }
         hx = G(v, G3D_ROPE_HAND_X); hy = G(v, G3D_ROPE_HAND_Y);
@@ -167,35 +166,8 @@ int main(void) {
         }
         g3d_rope_set(v, G3D_ROPE_FEET, 0.0f);
     }
-    {   /* a body hangs behind the hands: the rope under them rests on it, it never goes in */
-        float deepest = 0.0f, last = G(v, G3D_ROPE_HAND_X), stretch = 0.0f;
+    {
         int n = g3d_rope_points(v);
-        for (int f = 0; f < 400; f++) {
-            float hx = G(v, G3D_ROPE_HAND_X), hy = G(v, G3D_ROPE_HAND_Y), hz = G(v, G3D_ROPE_HAND_Z);
-            g3d_rope_hang(v, hx >= last ? 1.0f : -1.0f, 0, 0, DT);
-            last = hx;
-            hx = G(v, G3D_ROPE_HAND_X); hy = G(v, G3D_ROPE_HAND_Y); hz = G(v, G3D_ROPE_HAND_Z);
-            /* the body: upright, 0.15 behind (it faces +x), from under the hands down */
-            g3d_rope_hang_body(v, 0, 1, 0, 1, 0);
-            g3d_rope_hang_capsule(v, 0, hx - 0.15f, hy - 0.3f, hz, hx - 0.15f, hy - 1.8f, hz, 0.2f);
-            g3d_rope_update(v, DT);
-            float ax, ay, az, bx, by, bz;
-            for (int i = (int)(G(v, G3D_ROPE_ALONG) / 0.4f) + 2; i < n; i++) {
-                g3d_rope_point(v, i - 1, &ax, &ay, &az); g3d_rope_point(v, i, &bx, &by, &bz);
-                float e = fabsf(sqrtf((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz)) - 0.4f);
-                if (e > stretch && f > 2) stretch = e;     /* not while the capsule has just appeared */
-                for (int q = 0; q <= 4; q++) {           /* along the segment, not only its ends */
-                    float x = ax + (bx - ax) * q / 4, y = ay + (by - ay) * q / 4, z = az + (bz - az) * q / 4;
-                    float cy = y > hy - 0.3f ? hy - 0.3f : (y < hy - 1.8f ? hy - 1.8f : y);
-                    float in = 0.25f - sqrtf((x - hx + 0.15f) * (x - hx + 0.15f) + (y - cy) * (y - cy) + (z - hz) * (z - hz));
-                    if (in > deepest) deepest = in;
-                }
-            }
-        }
-        printf("    on the body: deepest %.3f, stretch %.3f\n", deepest, stretch);
-        check("the rope rests on the body, never inside it", deepest < 0.04f);
-        check("and keeps its length over it", stretch < 0.04f);
-        g3d_rope_hang_capsule(v, 0, 0, 0, 0, 0, 0, 0, 0);
         float near = 1.0e9f, ax, ay, az;
         for (int i = 0; i < n; i++) {
             g3d_rope_point(v, i, &ax, &ay, &az);
@@ -317,6 +289,50 @@ int main(void) {
     g3d_rope_point(h, 15, &x1, &y1, &z1);
     check("one that is not solid does not", fabsf(z1 - z) < 0.02f);
 
+    {   /* swinging one way after having drifted across it: it ends up in the line he pushes along */
+        g3d_rope_release(0);
+        int id = g3d_rope_create(60, 20, 0, 60, 10, 0, 50, 0.05f, 0.0f);
+        g3d_rope_pin(id, 1, 0);
+        g3d_rope_set(id, G3D_ROPE_GRABBABLE, 1.0f);
+        g3d_rope_grab(60, 14, 0, 0, 0, 4.0f, 1.0f, 90000.0f);          /* taken with speed along z */
+        float last = 60.0f, far = 0.0f, aside = 0.0f;
+        for (int f = 0; f < 480; f++) {
+            float x = G(id, G3D_ROPE_HAND_X);
+            g3d_rope_hang(id, x >= last ? 1.0f : -1.0f, 0, 0, DT); g3d_rope_update(id, DT);
+            last = x;
+            if (f > 240) { far = fmaxf(far, fabsf(G(id, G3D_ROPE_HAND_X) - 60.0f)); aside = fmaxf(aside, fabsf(G(id, G3D_ROPE_HAND_Z))); }
+        }
+        printf("    pushed along x: %.2f m that way, %.2f aside\n", far, aside);
+        check("it swings the way it is pushed", far > 1.0f && aside < far * 0.1f);
+        g3d_rope_release(0);
+    }
+    {   /* on the level rope: turning to face along it, and going hand over hand that way */
+        g3d_rope_release(0);
+        int id = level();
+        g3d_rope_set(id, G3D_ROPE_GRABBABLE, 1.0f);
+        run(id, 120);
+        float x, y, z; g3d_rope_point(id, 14, &x, &y, &z);
+        g3d_rope_grab(x, y, z, 0, 0, 0, 1.0f, 0.0f);
+        float across = G(id, G3D_ROPE_FACE);
+        g3d_rope_set(id, G3D_ROPE_HEADING, 90000.0f);                 /* +x, the way the rope goes */
+        for (int f = 0; f < 90; f++) { g3d_rope_hang(id, 0, 0, 0, DT); g3d_rope_update(id, DT); }
+        check("on the level rope he turns to face along it", fabsf(G(id, G3D_ROPE_FACE) - 90000.0f) < 1500.0f);
+        float s = G(id, G3D_ROPE_ALONG);
+        int leads = 0, last = -1, both = 0;
+        for (int f = 0; f < 120; f++) {
+            g3d_rope_hang(id, 0, 0, 1.0f, DT); g3d_rope_update(id, DT);
+            float a = G(id, G3D_ROPE_HAND0_MOVE), b = G(id, G3D_ROPE_HAND1_MOVE);
+            if (a < 1.0f && b < 1.0f) both = 1;
+            int moving = (a < 1.0f) ? 0 : ((b < 1.0f) ? 1 : -1);
+            if (moving >= 0 && moving != last) { leads++; last = moving; }
+        }
+        check("and goes along it a hand past the other", G(id, G3D_ROPE_ALONG) - s > 0.9f && leads >= 3 && !both);
+        g3d_rope_set(id, G3D_ROPE_HEADING, across + 180000.0f);
+        for (int f = 0; f < 120; f++) { g3d_rope_hang(id, 0, 0, 0, DT); g3d_rope_update(id, DT); }
+        float left = fmodf(fabsf(G(id, G3D_ROPE_FACE) - across), 360000.0f);
+        check("and turns to face the other side", fabsf(left - 180000.0f) < 1500.0f);
+        g3d_rope_release(0);
+    }
     {   /* held near the top of a long rope and swung: the long tail under him follows, it does not snake */
         g3d_rope_release(0);
         int id = g3d_rope_create(40, 20, 0, 40, 8, 0, 60, 0.05f, 0.0f);
@@ -325,6 +341,7 @@ int main(void) {
         run(id, 60);
         g3d_rope_grab(40, 17.5f, 0, 0, 0, 0, 1.0f, 90000.0f);
         float wave = 0.0f, mean = 0.0f, jerk = 0.0f, last = 40.0f, p1[3] = {0}, p2[3] = {0};
+        float shiver = 0.0f, q1[256][3] = {{0}}, q2[256][3] = {{0}};
         for (int f = 0; f < 900; f++) {
             float hx = G(id, G3D_ROPE_HAND_X);
             float push = (f < 500) ? ((hx >= last) ? 1.0f : -1.0f) : 0.0f;
@@ -344,10 +361,24 @@ int main(void) {
             if (f > 2) { float j = sqrtf((b[0] - 2 * p1[0] + p2[0]) * (b[0] - 2 * p1[0] + p2[0]) + (b[1] - 2 * p1[1] + p2[1]) * (b[1] - 2 * p1[1] + p2[1]));
                          if (f > 30 && j > jerk) jerk = j; }
             for (int k = 0; k < 3; k++) { p2[k] = p1[k]; p1[k] = b[k]; }
+            {   /* the quick shiver: how differently each point speeds up from its two neighbours */
+                float acc[256][3], sum = 0.0f;
+                for (int i = first; i < n; i++) {
+                    g3d_rope_point(id, i, &p[0], &p[1], &p[2]);
+                    for (int k = 0; k < 3; k++) { acc[i][k] = p[k] - 2 * q1[i][k] + q2[i][k]; q2[i][k] = q1[i][k]; q1[i][k] = p[k]; }
+                }
+                for (int i = first + 1; i < n - 1; i++) {
+                    float e = 0.0f;
+                    for (int k = 0; k < 3; k++) { float d = acc[i][k] - (acc[i - 1][k] + acc[i + 1][k]) * 0.5f; e += d * d; }
+                    sum += sqrtf(e) / (n - first);
+                }
+                if (f > 30) shiver += sum / 870.0f;
+            }
             if (f > 30) { mean += worst / 870.0f; if (worst > wave) wave = worst; }
         }
+        printf("    quick shiver %.5f\n", shiver);
         printf("    long tail: bends %.2f m at most, %.2f on average; tip jerk %.3f\n", wave, mean, jerk);
-        check("a long tail does not snake", wave < 1.0f && jerk < 0.05f);
+        check("a long tail moves in slow waves, without shiver or jerks", wave > 0.5f && shiver < 0.0005f && jerk < 0.05f);
     }
 
     printf(fails ? "FAILED: %d\n" : "all passed\n", fails);

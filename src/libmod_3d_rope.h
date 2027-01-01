@@ -84,11 +84,6 @@ int  g3d_rope_grab(float x, float y, float z, float vx, float vy, float vz, floa
 void g3d_rope_hang(int rope, float push_x, float push_z, float move, float dt);
 /* The body ran into something: (x,z) is the way out of it. */
 void g3d_rope_hang_push(int rope, float x, float z);
-/* Where the body under the hands faces (fx,fz), and its way up: the side the rope is kept on. */
-void g3d_rope_hang_body(int rope, float ux, float uy, float uz, float fx, float fz);
-/* The shape of that body: capsule 'slot' (0..11) from a to b, which a hanging rope rests on under the hands.
-   Say them every frame; radius 0 takes one away. */
-void g3d_rope_hang_capsule(int rope, int slot, float ax, float ay, float az, float bx, float by, float bz, float radius);
 void g3d_rope_release(int rope);
 void g3d_rope_destroy(int rope);
 void g3d_rope_shutdown(void);

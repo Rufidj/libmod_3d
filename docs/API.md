@@ -561,8 +561,6 @@ Console messages: `G3D_SET_LOG_LEVEL(n)` or the `G3D_LOG` environment variable (
 - `G3D_ROPE_GET(int, int)` → float
 - `G3D_ROPE_GRAB(float, float, float, float, float, float, float, float)` → int
 - `G3D_ROPE_HANG(int, float, float, float, float)` → int
-- `G3D_ROPE_HANG_BODY(int, float, float, float, float, float)` → int
-- `G3D_ROPE_HANG_CAPSULE(int, int, float, float, float, float, float, float, float)` → int
 - `G3D_ROPE_HANG_PUSH(int, float, float)` → int
 - `G3D_ROPE_POINTS(int)` → int
 - `G3D_ROPE_RELEASE(int)` → int
@@ -583,8 +581,9 @@ steps the one hanging (before `G3D_ROPE_UPDATE`), `G3D_ROPE_GET` gives where the
 letting go, `G3D_ROPE_RELEASE` lets go. Setting `G3D_ROPE_HEADING` (millidegrees) on a held hanging rope turns the one holding it
 round the rope towards that way, a hand at a time (`G3D_ROPE_FACE` says where he faces, `G3D_ROPE_HAND0_MOVE` and
 `HAND1_MOVE` below 1 which hand is off). `G3D_ROPE_FEET` says how far under the hands the feet clamp it (0: not):
-the rope is taut down to there. Under the hands the rope
-swings by its own weight and rests on the capsules given with `G3D_ROPE_HANG_CAPSULE` (bone places: `G3D_ANIMATOR_NODE_X/Y/Z`). `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
+the rope is taut down to there. On a level rope `G3D_ROPE_HEADING` picks the nearest of four ways to face: across it,
+to either side, where `MOVE` goes sideways hand by hand, or along it, where the hands pass one another. Under the hands,
+or the feet, the rope swings by its own weight; it does not collide with the body. `G3D_ROPE_SET_MODEL` draws it with a model repeated (a chain link).
 
 ## G3D_SCATTER
 
