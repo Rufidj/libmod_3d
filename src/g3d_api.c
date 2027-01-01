@@ -690,9 +690,10 @@ int64_t g3d_model_set_material_map(G3DModel *model, const char *name, int type, 
     for (uint32_t i = 0; i < model->mesh_count; i++) {
         if (!name_starts_ci(model->meshes[i].name, name)) continue;
         if (model->mesh_outline && model->mesh_outline[i]) continue;
-        void *t = texture > 0 ? G3D_AS(G3DTexture, texture) : NULL;
+        int given = texture != 0 && texture != -1;       /* not "> 0": on Android arm64 valid pointers are < 0 (tagged) */
+        void *t = given ? G3D_AS(G3DTexture, texture) : NULL;
         if (!t && type == 4 && model->mesh_textures && model->mesh_textures[i]) t = g3d_texture_auto_height((G3DTexture *)model->mesh_textures[i]);
-        if (!t && texture > 0) continue;
+        if (!t && given) continue;
         if (!*arr) { *arr = (void **)calloc(model->mesh_count, sizeof(void *)); if (!*arr) return n; }
         (*arr)[i] = t;
         if (type == 4 && t) {
@@ -1396,10 +1397,12 @@ int64_t g3d_set_output(int64_t width, int64_t height, int64_t refresh) {
     return 0;
 #endif
 }
+/* on = 2: the same render height, scaled up by the tone map pass itself (bilinear) instead of FSR: two passes less at
+   screen resolution, for phones with very dense screens */
 int64_t g3d_set_fsr_height(int on, int render_h, float sharp) {
     uint32_t dw = 0, dh = 0;
     g3d_renderer_get_display_size(&dw, &dh);
-    g3d_fsr_set_enabled(on);
+    g3d_fsr_set_enabled(on && on != 2);
     g3d_fsr_set_sharpness(sharp);
     if (!on || render_h <= 0 || dh == 0) {
         g3d_renderer_set_render_scale(1.0f);

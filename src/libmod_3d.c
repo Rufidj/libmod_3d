@@ -504,7 +504,7 @@ int64_t g3d_texture_load_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_texture_load(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -512,7 +512,7 @@ int64_t g3d_load_tr_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_load_tr(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -526,7 +526,7 @@ int64_t g3d_model_load_gltf_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_gltf(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -550,7 +550,7 @@ int64_t g3d_model_load_gltf_fractured_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_gltf_fractured(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -558,7 +558,7 @@ int64_t g3d_model_load_obj_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_obj(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -1050,7 +1050,7 @@ int64_t g3d_model_load_fbx_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_fbx(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -1309,7 +1309,7 @@ int64_t g3d_model_load_md3_bgd(INSTANCE *my, int64_t *params) {
     g3d_ensure_init();
     const char *__S0 = (const char *)string_get(params[0]);
     int64_t __r = g3d_model_load_md3(__S0);
-    if (__r <= 0) g3d_load_failed(__func__, __S0);
+    if (__r == 0 || __r == -1) g3d_load_failed(__func__, __S0);
     string_discard(params[0]);
     return __r;
 }
@@ -2080,8 +2080,8 @@ int64_t g3d_mirror_set_distance_bgd(INSTANCE *my, int64_t *params) {
     return __r;
 }
 int64_t g3d_instances_create_bgd(INSTANCE *my, int64_t *params) {
-    void *mesh = (params[0] > 0) ? G3D_AS(G3DMesh, params[0]) : NULL;
-    void *tex = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
+    void *mesh = G3D_AS(G3DMesh, params[0])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
+    void *tex = G3D_AS(G3DTexture, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     return (int64_t)g3d_instances_create(mesh, tex);
 }
 int64_t g3d_instances_add_bgd(INSTANCE *my, int64_t *params) {
@@ -2203,8 +2203,8 @@ int64_t g3d_instances_count_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)g3d_instances_count((int)params[0]);
 }
 int64_t g3d_scatter_model_bgd(INSTANCE *my, int64_t *params) {
-    void *model = (params[0] > 0) ? G3D_AS(G3DModel, params[0]) : NULL;
-    void *terrain = (params[1] > 0) ? G3D_AS(G3DMesh, params[1]) : NULL;
+    void *model = G3D_AS(G3DModel, params[0])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
+    void *terrain = G3D_AS(G3DMesh, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     int count = (int)params[2];
     float area = *(float *)&params[3];
     float target_h = *(float *)&params[4];
@@ -2312,7 +2312,7 @@ int64_t g3d_pick_terrain_bgd(INSTANCE *my, int64_t *params) {
     float sy = *(float *)&params[2];
     float w = *(float *)&params[3];
     float h = *(float *)&params[4];
-    G3DMesh *terrain = (params[5] > 0) ? G3D_AS(G3DMesh, params[5]) : NULL;
+    G3DMesh *terrain = G3D_AS(G3DMesh, params[5])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     return g3d_pick_terrain(cam, sx, sy, w, h, terrain);
 }
 int64_t g3d_pick_entity_bgd(INSTANCE *my, int64_t *params) {
@@ -2339,7 +2339,7 @@ int64_t g3d_paint_create_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_paint_fill_bgd(INSTANCE *my, int64_t *params) {
     G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[0]);
-    G3DTexture *src = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
+    G3DTexture *src = G3D_AS(G3DTexture, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     float tiling = *(float *)&params[2];
     g3d_paint_fill(c, src, tiling);
     g3d_paint_upload(c);
@@ -2348,7 +2348,7 @@ int64_t g3d_paint_fill_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_terrain_paint_bgd(INSTANCE *my, int64_t *params) {
     G3DMesh *terrain = G3D_AS(G3DMesh, params[0]);
     G3DPaintCanvas *c = G3D_AS(G3DPaintCanvas, params[1]);
-    G3DTexture *src = (params[2] > 0) ? G3D_AS(G3DTexture, params[2]) : NULL;
+    G3DTexture *src = G3D_AS(G3DTexture, params[2])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     float st = *(float *)&params[3];
     float wx = *(float *)&params[4];
     float wz = *(float *)&params[5];
@@ -2397,7 +2397,7 @@ int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_clear_collider((int)params[0]); return 1;
 }
 int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params) {
-    G3DTexture *t = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
+    G3DTexture *t = G3D_AS(G3DTexture, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     g3d_cloth_set_texture_tex((int)params[0], t);
     return 1;
 }
@@ -2425,7 +2425,7 @@ int64_t g3d_rope_get_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t) * (int32_t *)&__r;
 }
 int64_t g3d_rope_set_model_bgd(INSTANCE *my, int64_t *params) {
-    void *model = (params[1] > 0) ? G3D_AS(G3DModel, params[1]) : NULL;
+    void *model = G3D_AS(G3DModel, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     return g3d_rope_set_model((int)params[0], model);
 }
 int64_t g3d_rope_grab_bgd(INSTANCE *my, int64_t *params) {
@@ -2501,9 +2501,9 @@ int64_t g3d_cloth_update_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_update((int)params[0], *(float *)&params[1]); return 1;
 }
 int64_t g3d_scatter_mesh_bgd(INSTANCE *my, int64_t *params) {
-    void *mesh = (params[0] > 0) ? G3D_AS(G3DMesh, params[0]) : NULL;
-    void *tex = (params[1] > 0) ? G3D_AS(G3DTexture, params[1]) : NULL;
-    void *terrain = (params[2] > 0) ? G3D_AS(G3DMesh, params[2]) : NULL;
+    void *mesh = G3D_AS(G3DMesh, params[0])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
+    void *tex = G3D_AS(G3DTexture, params[1])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
+    void *terrain = G3D_AS(G3DMesh, params[2])  /* 0/-1 = none; on Android arm64 valid pointers are < 0 (tagged) */;
     int count = (int)params[3];
     float area = *(float *)&params[4];
     float smin = *(float *)&params[5];

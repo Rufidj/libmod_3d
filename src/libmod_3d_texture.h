@@ -45,6 +45,7 @@ typedef struct {
     uint8_t *data;               /* Raw pixel data (RGBA) */
     size_t data_size;            /* Data size in bytes */
     int cutout;                  /* 1 = alpha cut out (leaves, grass cards): set on load; foliage translucency by default */
+    int solid;                   /* 1 = checked on upload: no texel below alpha 128, the PBR without alpha test can draw it */
 } G3DTexture;
 
 /* ============================================================================

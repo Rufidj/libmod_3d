@@ -28,7 +28,12 @@ void rhi_log(int level, const char *fmt, ...) {
     va_end(ap);
     size_t n = strlen(line);
     while (n && line[n - 1] == '\n') line[--n] = 0;
+#ifdef __ANDROID__      /* to logcat (adb logcat -s g3d) */
+    { extern int __android_log_print(int, const char *, const char *, ...);
+      __android_log_print(level <= 1 ? 6 : level == 2 ? 5 : 4, "g3d", "%s%s", prefix[level], line); }
+#else
     fprintf(level <= 2 ? stderr : stdout, "%s%s\n", prefix[level], line);
+#endif
 }
 
 /* The GL backend is provided by libmod_3d (rhi_register_backend when the module loads); Vulkan lives in libbggfx (vulkan/). */

@@ -209,7 +209,12 @@ void g3d_log(int level, const char *fmt, ...) {
     va_end(ap);
     size_t n = strlen(line);
     while (n && line[n - 1] == '\n') line[--n] = 0;  /* the old messages carried their own newline */
+#ifdef __ANDROID__      /* stdout/stderr of an app go nowhere: to logcat (adb logcat -s g3d) */
+    { extern int __android_log_print(int, const char *, const char *, ...); (void)out;
+      __android_log_print(level <= G3D_LOG_ERROR ? 6 : level == G3D_LOG_WARN ? 5 : 4, "g3d", "%s%s", prefix[level], line); }
+#else
     fprintf(out, "%s%s\n", prefix[level], line);
+#endif
 }
 
 void g3d_out_of_memory(unsigned long bytes, const char *file, int line) {

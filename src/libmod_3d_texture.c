@@ -227,6 +227,14 @@ G3DTexture *g3d_texture_create_from_data(const char *name, uint32_t width,
    ============================================================================
  */
 
+/* solid: no texel falls to the alpha test. The PBR without discard draws it: a shader with discard turns off the early
+   depth test (LRZ on mobile GPUs) and every hidden layer behind gets shaded in full */
+static void mark_solid(G3DTexture *t, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    size_t n = (size_t)w * h, k;
+    if (!rgba || !n) { t->solid = 0; return; }
+    for (k = 0; k < n && rgba[k * 4 + 3] >= 128; k++) ;
+    t->solid = k == n;
+}
 #ifdef __vita__
 static unsigned char g_vita_huecos[4096];
 int g3d_vita_textura_con_huecos(unsigned int handle) { return g_vita_huecos[handle & 4095]; }
@@ -257,6 +265,7 @@ int g3d_texture_upload_gpu(G3DTexture *texture) {
     }
 #endif
 
+    mark_solid(texture, texture->data, texture->width, texture->height);
     texture->gpu_uploaded = 1;
 
     g3d_log(G3D_LOG_DEBUG, "Texture uploaded to GPU (handle=%u)\n", texture->gl_handle);
@@ -343,6 +352,7 @@ static void upload_prepared(PendingTex *p) {
             rhi_texture_upload_level(t->rhi, l, p->lw[l], p->lh[l], p->lev[l], 0);
         t->gl_handle = rhi_gl_texture_id(t->rhi);   /* espejo transitorio */
     }
+    mark_solid(t, p->lev[0], p->lw[0], p->lh[0]);
     t->gpu_uploaded = 1;
     for (uint32_t l = 1; l < p->nlev; l++) free(p->lev[l]);
 }

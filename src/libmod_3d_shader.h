@@ -93,6 +93,8 @@ void g3d_shader_image_barrier(void);
 /* Load built-in shader (by type) */
 G3DShaderProgram *g3d_shader_load_builtin(G3DShaderType type);
 G3DShaderProgram *g3d_shader_load_skinned(G3DShaderType type);   /* PHONG or SHADOW with GPU skinning */
+G3DShaderProgram *g3d_shader_load_phong_opaque(void);
+G3DShaderProgram *g3d_shader_load_phong_lite(void);     /* and without the branches of relief/lava/terrain/snow/leaves/spot shadows/lightmaps/screens */   /* the PBR without alpha test nor clip plane (solid textures) */
 G3DShaderProgram *g3d_shader_load_phong_lm(int rt);       /* the same with baked light (lightmap, attribute 3); rt as g3d_rt */
 G3DShaderProgram *g3d_shader_load_phong_rt(int refl);   /* PBR with ray traced sun shadow (Vulkan + ray_query); refl: and reflections */
 G3DShaderProgram *g3d_shader_load_skinned_phong_rt(int refl);   /* the same with GPU skinning */

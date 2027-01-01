@@ -1420,6 +1420,64 @@ static char *lm_vert(void) {
     strcpy(w, b + strlen(mo));
     return v;
 }
+/* The PBR without its two discards (alpha test, mirror clip plane): for solid textures outside the mirror pass. With a
+   discard the GPU cannot reject hidden fragments before shading them (early depth / LRZ on mobile). */
+/* the fragment without its discards; with lite, also without the branches most materials never take */
+static const char *g_lite_blocks[] = {
+    "if (uHasHeightMap == 1 && uParallax > 0.0 && uvVaries",                    /* parallax occlusion (POM) */
+    "if (uLava > 0.0) {", "if (uTriplanar == 1) {", "if (uBiome == 1) {", "if (uSplat == 1) {",
+    "if (uSplat == 1 && uTerrainDetail.x > 0.0) {", "if (uHasHeightMap == 1 && uParallax > 0.0 && uHasNormalMap == 0) {",
+    "if (uSnow > 0.001) {", "if (uTranslucency > 0.0 && uHasLightmap == 0", "if (uSpotShadowEnabled == 1) {",
+    "if (uNumShadowCasters > 0) {", "if (uHasLightmap == 1) {", "if (uScreen == 1) {", NULL
+};
+/* blanks "if (...) { ... }" from its anchor to the closing brace (newlines kept); 0 if the anchor is missing or it has
+   an else behind */
+static int blank_block(char *f, const char *anchor) {
+    char *p = strstr(f, anchor), *q;
+    if (!p || !(q = strchr(p, '{'))) return 0;
+    int d = 0;
+    for (; *q; q++) { if (*q == '{') d++; else if (*q == '}' && --d == 0) break; }
+    if (!*q) return 0;
+    { const char *r = q + 1; while (*r == ' ' || *r == '\n' || *r == '\t') r++; if (!strncmp(r, "else", 4)) return 0; }
+    int pre = 0;   /* preprocessor lines inside stay (their #if/#endif pairs are balanced there) */
+    for (char *c = p; c <= q; c++) {
+        if (*c == '\n') { pre = 0; const char *r = c + 1; while (*r == ' ') r++; pre = *r == '#'; continue; }
+        if (!pre) *c = ' ';
+    }
+    return 1;
+}
+static char *phong_frag_variant(int lite) {
+    const char *src = g3d_shader_phong_frag_gl33, *p;
+    char *f = (char *)malloc(strlen(src) + 1), *o = f;
+    if (!f) return NULL;
+    while ((p = strstr(src, "discard;")) != NULL) {
+        memcpy(o, src, (size_t)(p - src)); o += p - src;
+        memcpy(o, "{}      ", 8); o += 8;          /* same length */
+        src = p + 8;
+    }
+    strcpy(o, src);
+    for (int i = 0; lite && g_lite_blocks[i]; i++)
+        if (!blank_block(f, g_lite_blocks[i])) { g3d_log(G3D_LOG_WARN, "lite PBR: block not found: %s\n", g_lite_blocks[i]); free(f); return NULL; }
+    return f;
+}
+/* The PBR without its two discards (alpha test, mirror clip plane): for solid textures outside the mirror pass. With a
+   discard the GPU cannot reject hidden fragments before shading them (early depth / LRZ on mobile). */
+G3DShaderProgram *g3d_shader_load_phong_opaque(void) {
+    char *f = phong_frag_variant(0);
+    if (!f) return NULL;
+    G3DShaderProgram *prog = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    free(f);
+    return prog;
+}
+/* The same, also without relief, lava, terrain (biomes, splat, voxel), snow, leaves, spotlight shadows, lightmaps and
+   screens: a much smaller shader (on mobile GPUs the registers of the branches never taken still cost every pixel) */
+G3DShaderProgram *g3d_shader_load_phong_lite(void) {
+    char *f = phong_frag_variant(1);
+    if (!f) return NULL;
+    G3DShaderProgram *prog = g3d_shader_create(g3d_shader_phong_vert_gl33, f);
+    free(f);
+    return prog;
+}
 G3DShaderProgram *g3d_shader_load_phong_lm(int rt) {
     char *v = lm_vert();
     if (!v) return NULL;

@@ -842,7 +842,7 @@ static void gl_set_state(const rhi_state *s, const rhi_state *p) {
         }
     }
     if (CHG(color_write_off)) { GLboolean w = s->color_write_off ? GL_FALSE : GL_TRUE; glColorMask(w, w, w, w); }
-#ifndef VITA
+#if !defined(VITA) && !defined(__ANDROID__)     /* GLES has no glPolygonMode (no wireframe) */
     if (CHG(wireframe)) glPolygonMode(GL_FRONT_AND_BACK, s->wireframe ? GL_LINE : GL_FILL);
 #endif
     if (CHG(bias_factor) || CHG(bias_units)) {

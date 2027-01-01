@@ -1102,12 +1102,16 @@ static void wr_foam_update(float t) {
 }
 
 int g3d_water_render_foam_readback(float *out, int *side) {
+#ifdef __ANDROID__
+    (void)out; (void)side; return 0;     /* GLES has no glGetTexImage (only the tests read the foam back) */
+#else
     if (!out || !R.foam_tex[0] || R.foam_side < 2) return 0;
     if (side) *side = R.foam_side;
     glBindTexture(GL_TEXTURE_2D, R.foam_tex[R.foam_cur]);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, out);
     glBindTexture(GL_TEXTURE_2D, 0);
     return 1;
+#endif
 }
 
 /* MANUAL WATER VOLUMES (g3d_water_volume_add): boxes of water the field does not know about -- the tank of an

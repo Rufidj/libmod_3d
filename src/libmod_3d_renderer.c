@@ -106,6 +106,8 @@ static G3DShaderProgram *g_skin_phong, *g_skin_shadow;
 /* the PBR of meshes with baked light (lightmaps): one for each ray tracing mode (0 none, 1 shadows, 2 and
    reflections), made the first time one is drawn; g_lm_fail: it could not be made (they are drawn without it) */
 static G3DShaderProgram *g_lm_phong[3]; static int g_lm_fail[3];
+static G3DShaderProgram *g_phong_opaque; static int g_phong_opaque_fail;
+static G3DShaderProgram *g_phong_lite; static int g_phong_lite_fail;   /* the PBR without discard (solid textures) */
 #define G3D_LM_UNIT 24
 static G3DShaderProgram *g_skin_phong_rt;   /* the ray traced PBR for skinned meshes (the mode of g_renderer_phong_rt) */
 static int g_skin_phong_rt_modo;
@@ -413,6 +415,10 @@ void g3d_renderer_shutdown(void) {
         g3d_shader_free((G3DShaderProgram *)g_renderer.shadow_shader);
     }
     for (int k = 0; k < 3; k++) { if (g_lm_phong[k]) g3d_shader_free(g_lm_phong[k]); g_lm_phong[k] = NULL; g_lm_fail[k] = 0; }
+    if (g_phong_opaque) g3d_shader_free(g_phong_opaque);
+    g_phong_opaque = NULL; g_phong_opaque_fail = 0;
+    if (g_phong_lite) g3d_shader_free(g_phong_lite);
+    g_phong_lite = NULL; g_phong_lite_fail = 0;
     if (g_skin_phong) g3d_shader_free(g_skin_phong);
     if (g_skin_shadow) g3d_shader_free(g_skin_shadow);
     if (g_skin_phong_rt) g3d_shader_free(g_skin_phong_rt);
@@ -1617,6 +1623,39 @@ void g3d_renderer_resolve_hdr(void) {
         rhi_viewport(rvp_x, rvp_y, rvp_w, rvp_h);
     }
     G3DShaderProgram *ts = (G3DShaderProgram *)g_renderer.tonemap_shader;
+    /* a lower render resolution without FSR (G3D_SET_FSR_HEIGHT mode 2): the tonemap itself scales up, reading the HDR
+       bilinear instead of 1:1 (its own program: the usual one, and its SPIR-V, do not change) */
+    int upscale = !smaa_fbo && !fsr_fbo && !fsr3_out && (rw != rvp_w || rh != rvp_h) && rvp_w > 0 && rvp_h > 0;
+    if (upscale) {
+        static G3DShaderProgram *up = NULL; static int up_fail = 0;
+        if (!up && !up_fail) {
+            static const char one[] = "vec3 hdr = texelFetch(uHDR, ivec2(fc), 0).rgb;";
+            const char *at = strstr(hdr_resolve_frag, one);
+            char *src = at ? (char *)malloc(strlen(hdr_resolve_frag) + 256) : NULL;
+            if (src) {
+                size_t k = (size_t)(at - hdr_resolve_frag);
+                memcpy(src, hdr_resolve_frag, k);
+                strcpy(src + k, "vec3 hdr = texture(uHDR, (fc - uUp.xy) * uUp.zw).rgb;");
+                strcat(src, at + strlen(one));
+                char *u = strstr(src, "uniform float uFlipH;");   /* the new uniform, next to uFlipH */
+                if (u) {
+                    char *full = (char *)malloc(strlen(src) + 32);
+                    if (full) {
+                        size_t m = (size_t)(u - src);
+                        memcpy(full, src, m); strcpy(full + m, "uniform vec4 uUp; "); strcat(full, u);
+                        up = g3d_shader_create(post_vert, full); free(full);
+                    }
+                }
+                free(src);
+            }
+            if (!up) { up_fail = 1; g3d_log(G3D_LOG_WARN, "tonemap: no upscaling program, the image stays 1:1\n"); }
+        }
+        if (up) {
+            ts = up;
+            g3d_shader_use(ts);
+            g3d_shader_set_vec4(ts, "uUp", vec4_make((float)rvp_x, (float)rvp_y, 1.0f / (float)rvp_w, 1.0f / (float)rvp_h));
+        }
+    }
     g3d_shader_use(ts);
     g3d_post_bind(ts, ae_tex, g_renderer.white_rhi, rvp_w, rvp_h);
     rhi_texture_bind(hdr_src, 0);
@@ -3999,6 +4038,21 @@ static void mrec_send(G3DShaderProgram *shader, MRecList *l) {
     g_msig[slot].l.n = l->n; g_msig[slot].l.epoch = l->epoch; memcpy(g_msig[slot].l.r, l->r, (size_t)l->n * sizeof(MRec));
 }
 
+/* the material needs none of the branches the lite PBR leaves out (relief, lava, terrain, screens, leaves), nor does the
+   scene (snow, spotlights with shadow). G3D_LITE_OFF=1: never, to compare */
+static int phong_lite_ok(const G3DMaterial *m) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("G3D_LITE_OFF"); off = e && *e == '1'; }
+    if (off) return 0;
+    if (m->lava > 0.0f || m->triplanar || m->biome || m->screen || m->translucency > 0.0f) return 0;   /* (translucency < 0 = automatic:
+                                                                           only on cut out textures, never solid ones) */
+    if (m->splat && ((G3DSplatSet *)m->splat)->map) return 0;
+    if (m->height_texture && m->parallax > 0.0f) return 0;
+    if (g3d_weather_get_snow() * g_draw_snow > 0.0f) return 0;
+    if (g_renderer.shadow_enabled && g_renderer.num_shadow_casters > 0) return 0;
+    return 1;
+}
+
 void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
                               Mat4 normal_matrix) {
     if (!mesh || !g_renderer.initialized || !g_renderer.active_camera)
@@ -4012,6 +4066,27 @@ void g3d_renderer_render_mesh(void *mesh, void *material, Mat4 model_matrix,
         extern int g3d_vita_textura_con_huecos(unsigned int handle);
         G3DTexture *t = (G3DTexture *)g3d_material->albedo_texture;
         if (t && t->gl_handle && g3d_vita_textura_con_huecos(t->gl_handle)) shader = g_vita_recorte;
+    }
+#endif
+
+#ifndef VITA
+    /* solid texture (or none) outside the mirror pass: the PBR without discard, so hidden fragments are rejected before
+       being shaded (G3D_ALPHA_TEST_ALWAYS=1 turns it off, to compare) */
+    if (g3d_material && !g_renderer_phong_rt && !g_renderer.clip_enabled && !g_phong_opaque_fail) {
+        static int off = -1;
+        if (off < 0) { const char *e = getenv("G3D_ALPHA_TEST_ALWAYS"); off = e && *e == '1'; }
+        G3DTexture *t = (G3DTexture *)g3d_material->albedo_texture;
+        if (!off && (!t || (intptr_t)t == -1 || t->solid)) {
+            if (!g_phong_opaque) {
+                g_phong_opaque = g3d_shader_load_phong_opaque(); view_consts_forget();
+                if (!g_phong_opaque) { g_phong_opaque_fail = 1; g3d_log(G3D_LOG_WARN, "no PBR without alpha test: every draw keeps it\n"); }
+            }
+            if (g_phong_opaque) shader = g_phong_opaque;
+            if (!g_phong_lite_fail && phong_lite_ok(g3d_material)) {
+                if (!g_phong_lite) { g_phong_lite = g3d_shader_load_phong_lite(); view_consts_forget(); if (!g_phong_lite) g_phong_lite_fail = 1; }
+                if (g_phong_lite) shader = g_phong_lite;
+            }
+        }
     }
 #endif
 

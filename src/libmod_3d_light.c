@@ -297,6 +297,8 @@ void g3d_frame_lights_build(Vec3 cam) {
     for (int i = 0; i < lc && ids; i++) {   /* first the game's ones (headlights, spotlights...) */
         G3DLight *l = g3d_light_impl_get(ids[i]);
         if (!l || !l->active || (l->type != G3D_LIGHT_TYPE_POINT && l->type != G3D_LIGHT_TYPE_SPOT)) continue;
+        if (l->intensity <= 0.0f) continue;   /* switched off (flashes waiting for an explosion): it lights nothing, and in the
+                                                 grid every pixel within its range still walked it */
         G3DFrameLight *f = fl_add(); if (!f) break;
         f->type = l->type; f->lid = ids[i]; f->pos = l->position; f->dir = vec3_normalize(l->direction);
         f->col[0] = l->color[0]; f->col[1] = l->color[1]; f->col[2] = l->color[2];
