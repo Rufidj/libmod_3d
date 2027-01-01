@@ -2417,6 +2417,41 @@ int64_t g3d_rope_pin_move_bgd(INSTANCE *my, int64_t *params) {
 int64_t g3d_rope_set_texture_bgd(INSTANCE *my, int64_t *params) {
     g3d_rope_set_texture((int)params[0], (unsigned int)params[1]); return 1;
 }
+int64_t g3d_rope_set_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_set((int)params[0], (int)params[1], *(float *)&params[2]);
+}
+int64_t g3d_rope_get_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_rope_get((int)params[0], (int)params[1]);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_rope_set_model_bgd(INSTANCE *my, int64_t *params) {
+    void *model = (params[1] > 0) ? G3D_AS(G3DModel, params[1]) : NULL;
+    return g3d_rope_set_model((int)params[0], model);
+}
+int64_t g3d_rope_grab_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_rope_grab(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7]);
+}
+int64_t g3d_rope_hang_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_hang((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3], *(float *)&params[4]); return 1;
+}
+int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_hang_push((int)params[0], *(float *)&params[1], *(float *)&params[2]); return 1;
+}
+int64_t g3d_animator_node_x_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 0);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_y_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 1);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_animator_node_z_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_animator_node_pos((int)params[0], (int)params[1], 2);
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_rope_release_bgd(INSTANCE *my, int64_t *params) {
+    g3d_rope_release((int)params[0]); return 1;
+}
 int64_t g3d_rope_points_bgd(INSTANCE *my, int64_t *params) {
     return g3d_rope_points((int)params[0]);
 }
@@ -2759,6 +2794,27 @@ int64_t g3d_collider_add_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (v
 int64_t g3d_collider_add_model_yaw_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
 int64_t g3d_rigidbody_create_convex_model_bgd(INSTANCE *my, int64_t *params) { (void)my; (void)params; return -1; }
 #endif
+#include "libmod_3d_ledge.h"
+int64_t g3d_ledge_set_bgd(INSTANCE *my, int64_t *params) {
+    g3d_ledge_set(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2]);
+    return 1;
+}
+int64_t g3d_ledge_find_bgd(INSTANCE *my, int64_t *params) {
+    return g3d_ledge_find(*(float *)&params[0], *(float *)&params[1], *(float *)&params[2],
+                          *(float *)&params[3], *(float *)&params[4], *(float *)&params[5]);
+}
+int64_t g3d_ledge_x_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_x();
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_ledge_y_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_y();
+    return (int64_t) * (int32_t *)&__r;
+}
+int64_t g3d_ledge_z_bgd(INSTANCE *my, int64_t *params) {
+    float __r = g3d_ledge_z();
+    return (int64_t) * (int32_t *)&__r;
+}
 int64_t g3d_scatter_clear_bgd(INSTANCE *my, int64_t *params) { g3d_scatter_clear(); return 1; }
 int64_t g3d_zone_clear_bgd(INSTANCE *my, int64_t *params) { g3d_zone_clear(); return 1; }
 int64_t g3d_watersim_clear_sources_bgd(INSTANCE *my, int64_t *params) { g3d_watersim_clear_sources(); return 1; }
@@ -3379,6 +3435,9 @@ int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params) {
 }
 int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(g3d_animator_ik_pole((int)params[0], (int)params[1], F(2), F(3), F(4)), 0);
+}
+int64_t g3d_animator_aim_bgd(INSTANCE *my, int64_t *params) {
+    return (int64_t)(g3d_animator_aim((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6)), 0);
 }
 int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params) {
     return (int64_t)(g3d_animator_look_at((int)params[0], (int)params[1], (int)params[2], F(3), F(4), F(5), F(6), F(7) * 3.14159265f / 180000.0f), 0);

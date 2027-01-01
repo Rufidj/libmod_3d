@@ -13,6 +13,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include "libmod_3d_scene.h"
 #include "libmod_3d_scenefile.h"   /* g3d_scene_heightfield */
 #include "libmod_3d_light.h"
+#include "libmod_3d_sky.h"
 #include "libmod_3d_water.h"   /* g3d_water_add_ripple_source (splash at the foot) */
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,8 @@ static const char *flow_frag =
     "uniform vec3 uLightColor;\n"
     "uniform int uClipOn;\n"
     "uniform float uClipY;\n"
+    "uniform vec3 uSkyColor;\n"        /* what flat water mirrors at a grazing angle */
+    "uniform float uReflect;\n"
     "uniform float uFoam;\n"          /* foam multiplier per waterfall */
     "out vec4 FragColor;\n"
     /* --- procedural value noise (does not depend on a texture) --- */
@@ -116,6 +119,17 @@ static const char *flow_frag =
     // --- Alpha: semi-transparent body, opaque in the foam, with threads ---
     "    float alpha = (0.5 + 0.45*streak) * side;\n"
     "    alpha = max(alpha, foam * 0.95);\n"
+    // The sky in the flat stretches, seen at a grazing angle: ripples break it up so it is no mirror; falls keep none
+    "    vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));\n"
+    "    float flatness = smoothstep(0.75, 0.97, abs(N.y)) * (1.0 - smoothstep(0.35, 0.6, vTurb));\n"
+    "    float r1 = fbm(vWorldPos.xz * 1.3 + vec2(t*0.6, -t*0.9));\n"
+    "    float r2 = fbm(vWorldPos.xz * 2.9 - vec2(t*1.1, t*0.4));\n"
+    "    vec3 Nw = normalize(vec3((r1 - 0.45)*0.35, 1.0, (r2 - 0.45)*0.35));\n"
+    "    vec3 V = normalize(uCameraPos - vWorldPos);\n"
+    "    float fres = 0.03 + 0.97 * pow(1.0 - clamp(dot(V, Nw), 0.0, 1.0), 4.0);\n"
+    "    float mirror = fres * flatness * uReflect;\n"
+    "    col = mix(col, uSkyColor, mirror);\n"
+    "    alpha = max(alpha, mirror * side);\n"
     "    FragColor = vec4(col, clamp(alpha, 0.0, 1.0));\n"
     "}\n";
 
@@ -580,6 +594,10 @@ void g3d_flow_render_pass(G3DCamera *camera, int flip_y) {
     g3d_shader_set_int(g_flow.shader, "uClipOn", g_flow.clip_on);
     g3d_shader_set_float(g_flow.shader, "uClipY", g_flow.clip_y);
     g3d_shader_set_vec3(g_flow.shader, "uCameraPos", camera->position);
+    float sky[3] = { 0.0f, 0.0f, 0.0f };                 /* only a painted (gradient) sky says its colour */
+    int has_sky = g3d_sky_horizon_color(sky);
+    g3d_shader_set_vec3(g_flow.shader, "uSkyColor", vec3_make(sky[0], sky[1], sky[2]));
+    g3d_shader_set_float(g_flow.shader, "uReflect", has_sky ? 1.0f : 0.0f);
 
     /* Sun direction / colour from the active scene's directional light */
     Vec3 ldir = vec3_make(-0.5f, -1.0f, -0.4f);

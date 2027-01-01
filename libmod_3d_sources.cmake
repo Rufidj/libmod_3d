@@ -76,6 +76,7 @@ set(SOURCES_LIBMOD_3D
     src/libmod_3d_pick.c
     src/libmod_3d_cloth.c
     src/libmod_3d_rope.c
+    src/libmod_3d_ledge.c
     src/libmod_3d_chunkterrain.c
     src/libmod_3d_fluidfill.c
     src/libmod_3d_watersim.c

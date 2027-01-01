@@ -211,7 +211,7 @@ if(NOT IS_VITA AND NOT IS_PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID)
         enable_testing()
         set(G3D_TESTS_CPU
             test_ids test_wld_format test_wld_layers test_wld_edit test_wad test_build test_bsp test_math test_erosion test_water_field test_water_manual test_water_no_flood
-            test_water_obstacle test_water_placed_persists test_water_swe test_softocc test_dent test_animator_ik)
+            test_water_obstacle test_water_placed_persists test_animator_ik test_water_swe test_softocc test_dent test_rope test_ledge)
         set(G3D_TESTS_GPU
             test_scatter test_water_beach test_water_caustics test_water_falls_mesh
             test_water_falls_scale test_water_fft test_water_foam_excess

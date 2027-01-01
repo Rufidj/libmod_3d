@@ -206,6 +206,12 @@ void g3d_animator_look_at(int an, int slot, int node, float x, float y, float z,
     k->kind = 2; k->node = node; k->tgt[0] = x; k->tgt[1] = y; k->tgt[2] = z;
     k->w = clampf(weight, 0.0f, 1.0f); k->max_ang = max_angle > 0.0f ? max_angle : 3.14159265f;
 }
+void g3d_animator_aim(int an, int slot, int node, float x, float y, float z, float weight) {
+    AnIK *k = ik_of(an, slot);
+    if (!k) return;
+    k->kind = 3; k->node = node; k->tgt[0] = x; k->tgt[1] = y; k->tgt[2] = z;
+    k->w = clampf(weight, 0.0f, 1.0f);
+}
 void g3d_animator_ik_off(int an, int slot) { AnIK *k = ik_of(an, slot); if (k) k->kind = 0; }
 
 /* ---- muestreo ---- */
@@ -328,8 +334,12 @@ static void solve_two_bone(Animator *a, AnIK *k) {
     float lat = clampf(vlen(vec3_sub(t, pa)), fabsf(lab - lcb) + eps, lab + lcb - eps);
     /* bending plane */
     Vec3 ca = vec3_sub(pc, pa);
-    Vec3 d = k->has_pole ? vec3_sub(to_model(a, k->pole), pa) : vec3_sub(pb, pa);
+    /* the knee opens in the plane the leg is bent in now (the pole only chooses the side, in step 3): an axis
+       across any other plane does not give the wanted angle and the foot misses its target */
+    Vec3 d = vec3_sub(pb, pa);
     Vec3 axis = vec3_cross(ca, d);
+    if (vlen(axis) < 1e-4f * vlen(ca) * (vlen(d) + 1e-6f) && k->has_pole)         /* straight leg: towards the pole */
+        axis = vec3_cross(ca, vec3_sub(to_model(a, k->pole), pa));
     if (vlen(axis) < 1e-6f * vlen(ca) * (vlen(d) + 1e-6f)) axis = vec3_cross(vec3_sub(t, pa), vec3_make(0, 0, 1));   /* recta: hacia delante */
     if (vlen(axis) < 1e-12f) axis = vec3_make(1, 0, 0);
     axis = vnorm(axis);
@@ -388,6 +398,21 @@ static void solve_look_at(Animator *a, AnIK *k) {
     m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
 }
 
+/* Aim: the line from the node to its first child is rotated towards the target */
+static void solve_aim(Animator *a, AnIK *k) {
+    G3DModel *m = a->m;
+    int n = k->node, c = 0;
+    while (c < m->node_count && m->node_parent[c] != n) c++;
+    if (n < 0 || n >= m->node_count || c == m->node_count) return;
+    Quat gr = quat_normalize(mat4_get_rotation(m->node_global[n]));
+    Vec3 cur = vec3_sub(gpos(m, c), gpos(m, n)), want = vec3_sub(to_model(a, k->tgt), gpos(m, n));
+    if (vlen(cur) < 1e-6f || vlen(want) < 1e-6f) return;
+    Vec3 axis = vec3_cross(cur, want);
+    if (vlen(axis) < 1e-6f * vlen(cur) * vlen(want)) return;     /* already on it (or straight away from it) */
+    Quat r = quat_from_axis_angle(quat_rotate_vec3(quat_conjugate(gr), vnorm(axis)), angle_between(cur, want) * k->w);
+    m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
+}
+
 /* Only the 3x3 part of a matrix (columns) times a vector */
 static Vec3 mat3_mul(const float *g, Vec3 v) {
     return vec3_make(g[0] * v.x + g[4] * v.y + g[8] * v.z, g[1] * v.x + g[5] * v.y + g[9] * v.z, g[2] * v.x + g[6] * v.y + g[10] * v.z);
@@ -401,6 +426,18 @@ static Mat4 chain_global(G3DModel *m, int n) {
 }
 
 /* ---- the frame ---- */
+
+float g3d_animator_node_pos(int an, int node, int axis) {
+    Animator *a = get(an);
+    if (!a || node < 0 || node >= a->nodes || axis < 0 || axis > 2) return 0.0f;
+    g3d_anim_globals(a->m);
+    Vec3 p = vec3_make(a->m->node_global[node].m[12], a->m->node_global[node].m[13], a->m->node_global[node].m[14]);
+    if (a->draw_ent >= 0) {
+        Mat4 w = g3d_entity_impl_get_world_matrix(a->draw_ent);
+        p = vec3_add(mat3_mul(w.m, p), vec3_make(w.m[12], w.m[13], w.m[14]));
+    }
+    return axis == 0 ? p.x : (axis == 1 ? p.y : p.z);
+}
 
 void g3d_animator_update(int an, float dt) {
     Animator *a = get(an);
@@ -485,7 +522,7 @@ void g3d_animator_update(int an, float dt) {
     for (int i = 0; i < G3D_ANIMATOR_IK; i++) {
         AnIK *k = &a->ik[i];
         if (!k->kind || k->w <= 0.0f || k->node < 0 || k->node >= nn) continue;
-        if (k->kind == 1) solve_two_bone(a, k); else solve_look_at(a, k);
+        if (k->kind == 1) solve_two_bone(a, k); else if (k->kind == 2) solve_look_at(a, k); else solve_aim(a, k);
         g3d_anim_globals(m);                 /* the next one sees the result of this one */
     }
 
