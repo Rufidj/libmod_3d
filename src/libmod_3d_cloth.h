@@ -44,6 +44,13 @@ int  g3d_cloth_push(float x, float y, float z, float radius);
 int  g3d_cloth_push_capsule(float ax, float ay, float az,
                             float bx, float by, float bz, float radius);
 void g3d_cloth_clear_collider(int cloth);
+/* Capsules that only this cloth collides with (the body of who wears it): slot 0 to 11, radius 0 removes it. */
+void g3d_cloth_set_capsule(int cloth, int slot, float ax, float ay, float az, float bx, float by, float bz,
+                           float radius);
+/* Where those capsules push the cloth out to (a wearer's back). (0,0,0): straight away from their axes. */
+void g3d_cloth_set_way_out(int cloth, float x, float y, float z);
+/* 0: the cloth does not feel the pushes that every cloth feels (g3d_cloth_push) */
+void g3d_cloth_set_pushes(int cloth, int on);
 void g3d_cloth_set_texture(int cloth, unsigned int gl_handle);
 void g3d_cloth_set_texture_tex(int cloth, G3DTexture *tex);
 

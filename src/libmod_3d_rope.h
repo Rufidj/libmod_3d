@@ -73,6 +73,9 @@ float g3d_rope_get(int rope, int what);
 /* Draws the rope by repeating a model, one per segment, in place of the tube. The model
    runs from its origin along +Y; it is stretched to each segment. NULL: the tube again. */
 int   g3d_rope_set_model(int rope, void *model);
+/* How much of that model's height goes to each segment (all of it, unless told). What it has beyond that sticks out
+   by half at each end, over the neighbouring pieces: chain links that hook across the join. */
+int   g3d_rope_set_piece_length(int rope, float length);
 
 /* Takes hold of the grabbable rope within 'reach' of (x,y,z), where the hands are.
    (vx,vy,vz): how the body comes, which the swing keeps. heading: where it faces,

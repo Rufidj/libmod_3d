@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define G3D_ANIMATOR_LAYERS 4
-#define G3D_ANIMATOR_IK     8
+#define G3D_ANIMATOR_IK    24
 
 int   g3d_animator_create(G3DModel *model);              /* -1 if not possible (model without nodes) */
 void  g3d_animator_destroy(int an);
@@ -52,6 +52,10 @@ void  g3d_animator_ik_pole(int an, int slot, float x, float y, float z);  /* whe
 void  g3d_animator_look_at(int an, int slot, int node, float x, float y, float z, float weight, float max_angle);
 /* turns a bone so that it points at (x, y, z): the line from the node to its first child (a hand and its fingers) */
 void  g3d_animator_aim(int an, int slot, int node, float x, float y, float z, float weight);
+/* The hand 'node' with its fingers along 'fingers' and the palm towards 'palm' (world directions), the fingers closed
+ * curl1 radians at the knuckles and curl2 halfway; the arm behind it is set to match (see the guide). After the IK */
+void  g3d_animator_hand(int an, int slot, int node, const float *fingers, const float *palm,
+                        float curl1, float curl2, float max_bend, float weight);
 void  g3d_animator_ik_off(int an, int slot);
 /* Where a bone is in the world, as the last update left it: axis 0 = x, 1 = y, 2 = z. */
 float g3d_animator_node_pos(int an, int node, int axis);

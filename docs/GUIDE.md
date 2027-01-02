@@ -572,6 +572,7 @@ With an animator (`G3D_ANIMATOR_*`), after its other IK settings:
 | Function | Signature | Description |
 |---|---|---|
 | `G3D_ANIMATOR_AIM` | `IIIFFFF`→I | `(animator, slot, node, x, y, z, weight)`: turns `node` so that the line to its first child points at the target. For a bone that has to point somewhere (a hand along a rope, fingers over a ledge). `weight` 0..1. |
+| `G3D_ANIMATOR_HAND` | `IIIFFFFFFFFFF`→I | `(animator, slot, hand, fx, fy, fz, px, py, pz, curl1, curl2, max_bend, weight)`: after the IK that puts the wrist in place, sets the whole arm for a hand with its fingers along `f` and its palm towards `p` (world directions): the elbow folds as an elbow, the turn of the palm is shared between shoulder, elbow and wrist, the wrist bends `max_bend` at most and the two finger joints close `curl1` and `curl2` (angles in millidegrees). For humanoids whose rest pose faces +Z with the arms down. |
 | `G3D_ANIMATOR_NODE_X/Y/Z` | `II`→F | `(animator, node)`: where the node is in the current pose, in the world if the animator draws an entity (in model space if not). |
 
 ### 6.6 Materials
@@ -955,6 +956,9 @@ a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the d
 | `G3D_CLOTH_SET_WIND` | `IFFFF`→I | Wind on the cloth. |
 | `G3D_CLOTH_SET_COLLIDER` | `IFFFF`→I | Sphere that pushes the cloth `(x, y, z, radius)`. |
 | `G3D_CLOTH_CLEAR_COLLIDER` | `I`→I | Removes the collider. |
+| `G3D_CLOTH_SET_CAPSULE` | `IIFFFFFFF`→I | Capsule `(cloth, slot 0..11, a, b, radius)` that only this cloth collides with: the body of who wears it. Radius 0 removes it. |
+| `G3D_CLOTH_SET_WAY_OUT` | `IFFF`→I | Where those capsules push the cloth to (the wearer's back); `(0,0,0)`: away from their axes. |
+| `G3D_CLOTH_SET_PUSHES` | `II`→I | 0: the cloth ignores the pushes that every cloth feels (`G3D_CLOTH_PUSH`). |
 | `G3D_CLOTH_SET_TEXTURE` | `II`→I | Cloth texture. |
 | `G3D_CLOTH_UPDATE` | `IF`→I | Integrates the simulation over `dt`. |
 
@@ -1140,6 +1144,7 @@ rope (climbed and swung on); pinned at both it is a **level** one (travelled han
 | `G3D_ROPE_LOAD` | `IIF`→I | `(rope, point, weight)`: the rope bends there. Say it every frame while it lasts. |
 | `G3D_ROPE_SET_TEXTURE` | `II`→I | Texture of the tube. |
 | `G3D_ROPE_SET_MODEL` | `II`→I | `(rope, model)`: draws it repeating a model, one per segment (a chain, beads, a vine). The model runs from its origin along +Y. Model 0 = the tube again. |
+| `G3D_ROPE_SET_PIECE_LENGTH` | `IF`→I | `(rope, length)`: how much of that model's height goes to each segment (all of it, unless told). The rest sticks out half at each end, over the neighbouring pieces: chain links that hook across the join. Call it after `G3D_ROPE_SET_MODEL`. |
 | `G3D_ROPE_UPDATE` | `IF`→I | `(rope, dt)`: one step; call it every frame. |
 | `G3D_ROPE_POINTS`, `G3D_ROPE_X/Y/Z` | `I`→I, `II`→F | Number of points, and where point n is (to hang things from it). |
 | `G3D_ROPE_SET` | `IIF`→I | `(rope, property, value)`; rope 0 = all of them. Returns 0 if there is no such rope or property. |

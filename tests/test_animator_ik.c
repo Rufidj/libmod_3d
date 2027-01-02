@@ -29,6 +29,43 @@ static float towards(Vec3 pole)
     return l > 1e-9f ? vec3_dot(knee, aim) / l : 0.0f;
 }
 
+/* a left arm hanging by the side, as the hand solver takes it: shoulder, elbow, wrist and two finger joints */
+static void test_hand(void)
+{
+    static int par[5] = { -1, 0, 1, 2, 3 };
+    static Vec3 bt[5], ct[5], bs[5], cs[5];
+    static Quat br[5], cr[5];
+    static Mat4 gl[5];
+    G3DModel m;
+    memset(&m, 0, sizeof(m));
+    bt[0] = vec3_make(0.2f, 1.4f, 0.0f); bt[1] = vec3_make(0.0f, -0.3f, 0.0f); bt[2] = vec3_make(0.0f, -0.27f, 0.0f);
+    bt[3] = vec3_make(0.0f, -0.08f, 0.0f); bt[4] = vec3_make(0.0f, -0.04f, 0.0f);
+    for (int n = 0; n < 5; n++) { br[n] = quat_identity(); bs[n] = vec3_make(1.0f, 1.0f, 1.0f); }
+    memcpy(ct, bt, sizeof(ct)); memcpy(cr, br, sizeof(cr)); memcpy(cs, bs, sizeof(cs));
+    m.node_count = 5; m.node_parent = par;
+    m.node_base_t = bt; m.node_base_r = br; m.node_base_s = bs;
+    m.node_cur_t = ct; m.node_cur_r = cr; m.node_cur_s = cs;
+    m.node_global = gl; m.root_node = -1;
+
+    int an = g3d_animator_create(&m);
+    CHECK(an >= 0);
+    /* the wrist up and ahead of the shoulder; fingers asked straight ahead, which would fold the wrist over */
+    const float ahead[3] = { 0.0f, 0.0f, 1.0f }, inward[3] = { -1.0f, 0.0f, 0.0f };
+    g3d_animator_ik(an, 0, 2, 0.2f, 1.9f, 0.2f, 1.0f);
+    g3d_animator_ik_pole(an, 0, 1.0f, 1.4f, 0.2f);
+    g3d_animator_hand(an, 1, 2, ahead, inward, 1.0f, 1.0f, 0.5f, 1.0f);
+    g3d_animator_update(an, 0.0f);
+    Vec3 e = vec3_make(gl[1].m[12], gl[1].m[13], gl[1].m[14]), w = vec3_make(gl[2].m[12], gl[2].m[13], gl[2].m[14]);
+    Vec3 f = vec3_make(gl[3].m[12], gl[3].m[13], gl[3].m[14]), d = vec3_make(gl[4].m[12], gl[4].m[13], gl[4].m[14]);
+    Vec3 fore = vec3_normalize(vec3_sub(w, e)), hand = vec3_normalize(vec3_sub(f, w)), tip = vec3_normalize(vec3_sub(d, f));
+    Vec3 miss = vec3_sub(w, vec3_make(0.2f, 1.9f, 0.2f));
+    CHECK(sqrtf(vec3_dot(miss, miss)) <= 0.002f);               /* the wrist stays where the IK left it */
+    CHECK(acosf(vec3_dot(fore, hand)) <= 0.51f);                /* and bends no more than allowed */
+    CHECK(fabsf(acosf(vec3_dot(hand, tip)) - 1.0f) <= 0.01f);   /* the fingers closed as asked */
+    CHECK(vec3_dot(tip, vec3_make(-1.0f, 0.0f, 0.0f)) > 0.3f);  /* towards the palm */
+    g3d_animator_destroy(an);
+}
+
 int main(void)
 {
     G3DModel m;
@@ -80,6 +117,7 @@ int main(void)
     }
 
     g3d_animator_destroy(an);
+    test_hand();
     if (!fails) printf("ok\n");
     return fails ? 1 : 0;
 }
