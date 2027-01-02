@@ -28,7 +28,8 @@ typedef struct {
 } AnLayer;
 
 typedef struct {
-    int kind;                    /* 0 = apagado, 1 = dos huesos, 2 = mirar */
+    float palm[3], curl1, curl2; /* hand: tgt is then the way the fingers reach */
+    int kind;                    /* 0 = apagado, 1 = dos huesos, 2 = mirar, 3 = aim, 4 = hand */
     int node;
     float tgt[3], pole[3], w, max_ang;
     int has_pole;
@@ -211,6 +212,14 @@ void g3d_animator_aim(int an, int slot, int node, float x, float y, float z, flo
     if (!k) return;
     k->kind = 3; k->node = node; k->tgt[0] = x; k->tgt[1] = y; k->tgt[2] = z;
     k->w = clampf(weight, 0.0f, 1.0f);
+}
+void g3d_animator_hand(int an, int slot, int node, const float *fingers, const float *palm,
+                       float curl1, float curl2, float max_bend, float weight) {
+    AnIK *k = ik_of(an, slot);
+    if (!k) return;
+    k->kind = 4; k->node = node;
+    for (int i = 0; i < 3; i++) { k->tgt[i] = fingers[i]; k->palm[i] = palm[i]; }
+    k->curl1 = curl1; k->curl2 = curl2; k->max_ang = max_bend; k->w = clampf(weight, 0.0f, 1.0f);
 }
 void g3d_animator_ik_off(int an, int slot) { AnIK *k = ik_of(an, slot); if (k) k->kind = 0; }
 
@@ -413,6 +422,97 @@ static void solve_aim(Animator *a, AnIK *k) {
     m->node_cur_r[n] = quat_normalize(quat_multiply(m->node_cur_r[n], r));
 }
 
+/* ---- the hand and the arm behind it ---- */
+
+/* The angle that takes a to b, both seen across 'axis', turning about it */
+static float about(Vec3 axis, Vec3 a, Vec3 b) {
+    a = vec3_sub(a, vec3_scale(axis, vec3_dot(a, axis)));
+    b = vec3_sub(b, vec3_scale(axis, vec3_dot(b, axis)));
+    return atan2f(vec3_dot(vec3_cross(a, b), axis), vec3_dot(a, b));
+}
+/* The rotation that takes direction r0 to t0 and, as near as it can go about it, r1 to t1 */
+static Quat frame_to(Vec3 r0, Vec3 r1, Vec3 t0, Vec3 t1) {
+    r0 = vnorm(r0); t0 = vnorm(t0);
+    Quat q = from_to(r0, t0);
+    return quat_normalize(quat_multiply(quat_from_axis_angle(t0, about(t0, quat_rotate_vec3(q, r1), t1)), q));
+}
+static void base_global(const G3DModel *m, int n, Vec3 *p, Quat *r) {
+    *p = vec3_make(0, 0, 0); *r = quat_identity();
+    for (; n >= 0; n = m->node_parent[n]) {
+        *p = vec3_add(m->node_base_t[n], quat_rotate_vec3(m->node_base_r[n], *p));
+        *r = quat_normalize(quat_multiply(m->node_base_r[n], *r));
+    }
+}
+static void turn_node(G3DModel *m, int n, Quat local, float w) {
+    m->node_cur_r[n] = w >= 0.999f ? quat_normalize(local) : quat_slerp(m->node_cur_r[n], quat_normalize(local), w);
+}
+
+/* A hand set the way a person would have it, with the shoulder, elbow and wrist where the IK left them: the upper arm
+ * rolled so that the elbow bends as an elbow, what the palm has to turn shared between shoulder, elbow and wrist (and
+ * no further than an arm goes), the wrist bent at most k->max_ang, and the fingers closed from the hand. The rest pose
+ * of the model is taken to face +Z, arms down, elbows folding forwards and palms towards the body. */
+static void solve_hand(Animator *a, AnIK *k) {
+    G3DModel *m = a->m;
+    int n = k->node;
+    if (n < 0 || n >= m->node_count) return;
+    int b = m->node_parent[n], r = b >= 0 ? m->node_parent[b] : -1, c = r >= 0 ? m->node_parent[r] : -1;
+    if (r < 0) return;
+    int f = 0, g = 0;                                            /* the finger joints: first child, and its own */
+    while (f < m->node_count && m->node_parent[f] != n) f++;
+    if (f == m->node_count) return;
+    while (g < m->node_count && m->node_parent[g] != f) g++;
+
+    Vec3 Sr, Er, Wr, Fr, Gr = vec3_make(0, 0, 0);
+    Quat Bu, Bf, Bh, Bg, Bx = quat_identity();
+    base_global(m, r, &Sr, &Bu); base_global(m, b, &Er, &Bf); base_global(m, n, &Wr, &Bh); base_global(m, f, &Fr, &Bg);
+    if (g < m->node_count) base_global(m, g, &Gr, &Bx);
+    Vec3 hinge_r = vec3_make(-1, 0, 0), palm_r = vec3_make(Wr.x > 0.0f ? -1.0f : 1.0f, 0, 0);
+    Vec3 ar = vec3_sub(Er, Sr), br = vec3_sub(Wr, Er), hr = vec3_sub(Fr, Wr);
+
+    Vec3 S = gpos(m, r), E = gpos(m, b), W = gpos(m, n);
+    Vec3 up = vnorm(vec3_sub(E, S)), fore = vnorm(vec3_sub(W, E));
+    Quat Gu = quat_normalize(mat4_get_rotation(m->node_global[r]));
+    /* the hinge the elbow is bent about */
+    /* (with it straight, or nearly, the one it would have bending towards the pole of its IK: never a chance one) */
+    Vec3 rest = quat_rotate_vec3(quat_multiply(Gu, quat_conjugate(Bu)), hinge_r);
+    for (int i = 0; i < G3D_ANIMATOR_IK; i++)
+        if (a->ik[i].kind == 1 && a->ik[i].node == n && a->ik[i].has_pole) {
+            Vec3 d = vec3_sub(to_model(a, a->ik[i].pole), S);
+            d = vec3_sub(d, vec3_scale(up, vec3_dot(d, up)));
+            if (vlen(d) > 1e-5f) rest = vec3_cross(vnorm(d), up);
+        }
+    Vec3 hinge = vec3_add(vec3_cross(up, fore), vec3_scale(rest, 0.25f));
+    Quat Ru = frame_to(ar, hinge_r, up, hinge), Rf = frame_to(br, hinge_r, fore, hinge);
+
+    const float o[3] = { 0, 0, 0 };
+    Vec3 O = to_model(a, o);
+    Vec3 u = vnorm(vec3_sub(to_model(a, k->tgt), O)), palm = vnorm(vec3_sub(to_model(a, k->palm), O));
+    float bend = angle_between(fore, u);
+    if (bend > k->max_ang) u = vnorm(quat_rotate_vec3(quat_from_axis_angle(vnorm(vec3_cross(fore, u)), k->max_ang), fore));
+    /* how far the palm has to turn about the forearm from where the bent arm leaves it */
+    Quat swing = from_to(u, fore);
+    Vec3 neutral = quat_rotate_vec3(Rf, palm_r);
+    float turn = clampf(about(fore, neutral, quat_rotate_vec3(swing, palm)), -1.9f, 1.9f);
+    Ru = quat_multiply(quat_from_axis_angle(up, turn / 3.0f), Ru);
+    Rf = quat_multiply(quat_from_axis_angle(fore, turn * 2.0f / 3.0f), Rf);
+    Vec3 face = quat_rotate_vec3(quat_from_axis_angle(fore, turn), neutral);
+    face = quat_rotate_vec3(quat_conjugate(swing), vec3_sub(face, vec3_scale(fore, vec3_dot(face, fore))));
+    Quat Rh = frame_to(hr, palm_r, u, face);
+
+    Quat up_parent = c >= 0 ? quat_normalize(mat4_get_rotation(m->node_global[c])) : quat_identity();
+    Quat Nu = quat_normalize(quat_multiply(Ru, Bu)), Nf = quat_normalize(quat_multiply(Rf, Bf)),
+         Nh = quat_normalize(quat_multiply(Rh, Bh));
+    turn_node(m, r, quat_multiply(quat_conjugate(up_parent), Nu), k->w);
+    turn_node(m, b, quat_multiply(quat_conjugate(Nu), Nf), k->w);
+    turn_node(m, n, quat_multiply(quat_conjugate(Nf), Nh), k->w);
+
+    /* the fingers, from the hand: towards the palm */
+    Vec3 curl = vnorm(vec3_cross(hr, palm_r));
+    turn_node(m, f, quat_multiply(quat_from_axis_angle(quat_rotate_vec3(quat_conjugate(Bh), curl), k->curl1), m->node_base_r[f]), k->w);
+    if (g < m->node_count)
+        turn_node(m, g, quat_multiply(quat_from_axis_angle(quat_rotate_vec3(quat_conjugate(Bg), curl), k->curl2), m->node_base_r[g]), k->w);
+}
+
 /* Only the 3x3 part of a matrix (columns) times a vector */
 static Vec3 mat3_mul(const float *g, Vec3 v) {
     return vec3_make(g[0] * v.x + g[4] * v.y + g[8] * v.z, g[1] * v.x + g[5] * v.y + g[9] * v.z, g[2] * v.x + g[6] * v.y + g[10] * v.z);
@@ -522,7 +622,7 @@ void g3d_animator_update(int an, float dt) {
     for (int i = 0; i < G3D_ANIMATOR_IK; i++) {
         AnIK *k = &a->ik[i];
         if (!k->kind || k->w <= 0.0f || k->node < 0 || k->node >= nn) continue;
-        if (k->kind == 1) solve_two_bone(a, k); else if (k->kind == 2) solve_look_at(a, k); else solve_aim(a, k);
+        if (k->kind == 1) solve_two_bone(a, k); else if (k->kind == 2) solve_look_at(a, k); else if (k->kind == 3) solve_aim(a, k); else solve_hand(a, k);
         g3d_anim_globals(m);                 /* the next one sees the result of this one */
     }
 

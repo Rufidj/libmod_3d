@@ -345,6 +345,7 @@ int64_t g3d_animator_ik_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_ik_pole_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_look_at_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_aim_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_animator_hand_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_animator_ik_off_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_animate_all_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_model_rest_pose_bgd(INSTANCE *my, int64_t *params);
@@ -660,6 +661,7 @@ int64_t g3d_rope_create_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_set_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_get_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_set_model_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_rope_set_piece_length_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_grab_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_hang_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_rope_hang_push_bgd(INSTANCE *my, int64_t *params);
@@ -1084,6 +1086,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ANIMATOR_IK_POLE", "IIFFF", TYPE_INT, g3d_animator_ik_pole_bgd),
     FUNC("G3D_ANIMATOR_LOOK_AT", "IIIFFFFF", TYPE_INT, g3d_animator_look_at_bgd),
     FUNC("G3D_ANIMATOR_AIM", "IIIFFFF", TYPE_INT, g3d_animator_aim_bgd),
+    FUNC("G3D_ANIMATOR_HAND", "IIIFFFFFFFFFF", TYPE_INT, g3d_animator_hand_bgd),
     FUNC("G3D_ANIMATOR_IK_OFF", "II", TYPE_INT, g3d_animator_ik_off_bgd),
     FUNC("G3D_MODEL_ANIMATE_ALL", "IFI", TYPE_INT, g3d_model_animate_all_bgd),
     FUNC("G3D_MODEL_REST_POSE", "I", TYPE_INT, g3d_model_rest_pose_bgd),
@@ -1549,6 +1552,7 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_ROPE_SET", "IIF", TYPE_INT, g3d_rope_set_bgd),
     FUNC("G3D_ROPE_GET", "II", TYPE_FLOAT, g3d_rope_get_bgd),
     FUNC("G3D_ROPE_SET_MODEL", "II", TYPE_INT, g3d_rope_set_model_bgd),
+    FUNC("G3D_ROPE_SET_PIECE_LENGTH", "IF", TYPE_INT, g3d_rope_set_piece_length_bgd),
     FUNC("G3D_ROPE_GRAB", "FFFFFFFF", TYPE_INT, g3d_rope_grab_bgd),
     FUNC("G3D_ROPE_HANG", "IFFFF", TYPE_INT, g3d_rope_hang_bgd),
     FUNC("G3D_ROPE_HANG_PUSH", "IFF", TYPE_INT, g3d_rope_hang_push_bgd),

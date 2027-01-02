@@ -66,7 +66,8 @@ typedef struct {
     float push, max_angle, climb, hang_len, floor;
     float *sag0;             /* its drop at each point when it was grabbed */
     int *piece;              /* the entities of the model that draws it */
-    float piece_len;         /* how tall that model is: each is stretched to its segment */
+    float piece_len;         /* how much of that model goes to a segment: stretched to fit it */
+    float piece_hang;        /* what it has beyond that at each end, overlapping its neighbour */
     Hang h;
 } Rope;
 
@@ -426,15 +427,20 @@ static void hang_level(Rope *r, float ax, float az, float move, float dt) {
         }
     }
     {
-        if (h->trav == 0) {                                      /* settled: both hands by the shoulders, */
-            int ahead = (h->hs[0] * fs > h->hs[1] * fs) ? 0 : 1; /* or one before the other */
+        if (h->trav == 0) {                                      /* settled: each hand on its own side of the */
+            /* body as it is turned now, so the arms never cross; one before the other once it faces along */
+            float rc = -cosf(h->face) * cx + sinf(h->face) * cz;  /* how much its right lies along it */
+            float ff = sinf(h->face) * cx + cosf(h->face) * cz >= 0.0f ? 1.0f : -1.0f;
+            int ahead = (h->hs[0] * ff > h->hs[1] * ff) ? 0 : 1;
             for (int i = 0; i < 2; i++) {
-                float dest = along ? h->s + (i == ahead ? 0.15f : -0.15f) * fs : h->s + (i == 0 ? -0.22f : 0.22f) * sgn;
-                h->hs[i] += (dest - h->hs[i]) * fminf(1.0f, dt * 6.0f);
-                h->from[i] = h->to[i] = h->hs[i]; h->ht[i] = 1.0f;
+                float dest = h->s + (i == 0 ? -0.22f : 0.22f) * rc;
+                if (!turning) dest += (i == ahead ? 0.15f : -0.15f) * ff * (1.0f - fabsf(rc));
+                h->hs[i] += (dest - h->hs[i]) * fminf(1.0f, dt * (turning ? 20.0f : 6.0f));
+                h->from[i] = h->to[i] = h->hs[i]; h->ht[i] = turning ? h->ht[i] : 1.0f;
             }
         }
     }
+
     h->lean = 0.0f;
     if (h->trav > 0 && h->brach) {
         const float time = 0.45f;
@@ -718,8 +724,9 @@ static void place_pieces(Rope *r) {
         Vec3 d = vec3_sub(r->pos[i + 1], r->pos[i]);
         float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
         if (l < 1e-6f || r->piece[i] < 0) continue;
-        g3d_entity_impl_set_position(r->piece[i], r->pos[i].x, r->pos[i].y, r->pos[i].z);
         d = vec3_scale(d, 1.0f / l);
+        Vec3 at = vec3_sub(r->pos[i], vec3_scale(d, r->piece_hang * l / r->piece_len));
+        g3d_entity_impl_set_position(r->piece[i], at.x, at.y, at.z);
         if (r->pinned[r->n - 1] || d.y > 0.9f) {
             g3d_entity_impl_set_rotation(r->piece[i], acosf(clampf(d.y, -1.0f, 1.0f)), atan2f(d.x, d.z), 0.0f);
         } else {
@@ -748,8 +755,18 @@ int g3d_rope_set_model(int rope, void *model) {
         low = fminf(low, m->meshes[i].aabb_min[1]); high = fmaxf(high, m->meshes[i].aabb_max[1]);
     }
     r->piece_len = (high - low > 0.001f) ? high - low : r->seg;
+    r->piece_hang = 0.0f;
     int scene = g3d_scene_impl_get_active();
     for (int i = 0; i < r->n - 1; i++) r->piece[i] = g3d_model_spawn(scene, model, 0, 0, 0, 0.0f, 0.0f);
+    place_pieces(r);
+    return 1;
+}
+
+int g3d_rope_set_piece_length(int rope, float length) {
+    Rope *r = get(rope); if (!r || !r->piece || length <= 0.001f) return 0;
+    float height = r->piece_len + 2.0f * r->piece_hang;
+    r->piece_len = length;
+    r->piece_hang = (height - length) * 0.5f;
     place_pieces(r);
     return 1;
 }
