@@ -652,6 +652,9 @@ int64_t g3d_cloth_pin_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_wind_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_collider_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_set_capsule_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_set_way_out_bgd(INSTANCE *my, int64_t *params);
+int64_t g3d_cloth_set_pushes_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_set_texture_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_update_bgd(INSTANCE *my, int64_t *params);
 int64_t g3d_cloth_push_bgd(INSTANCE *my, int64_t *params);
@@ -1529,6 +1532,9 @@ DLSYSFUNCS __bgdexport( libmod_3d, functions_exports )[] = {
     FUNC("G3D_CLOTH_PIN", "II", TYPE_INT, g3d_cloth_pin_bgd),
     FUNC("G3D_CLOTH_SET_WIND", "IFFFF", TYPE_INT, g3d_cloth_set_wind_bgd),
     FUNC("G3D_CLOTH_SET_COLLIDER", "IFFFF", TYPE_INT, g3d_cloth_set_collider_bgd),
+    FUNC("G3D_CLOTH_SET_CAPSULE", "IIFFFFFFF", TYPE_INT, g3d_cloth_set_capsule_bgd),
+    FUNC("G3D_CLOTH_SET_WAY_OUT", "IFFF", TYPE_INT, g3d_cloth_set_way_out_bgd),
+    FUNC("G3D_CLOTH_SET_PUSHES", "II", TYPE_INT, g3d_cloth_set_pushes_bgd),
     FUNC("G3D_CLOTH_CLEAR_COLLIDER", "I", TYPE_INT, g3d_cloth_clear_collider_bgd),
     FUNC("G3D_CLOTH_SET_TEXTURE", "II", TYPE_INT, g3d_cloth_set_texture_bgd),
     FUNC("G3D_CLOTH_UPDATE", "IF", TYPE_INT, g3d_cloth_update_bgd),

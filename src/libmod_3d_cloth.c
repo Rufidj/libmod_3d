@@ -17,6 +17,7 @@ unsigned int g3d_ticks(void);   /* effects clock (scale and pause: g3d_set_time_
 #include <SDL.h>
 
 #define MAX_CLOTHS 32
+#define CLOTH_CAPSULES 12
 #define ITERS 7
 
 typedef struct {
@@ -29,6 +30,11 @@ typedef struct {
     int entity, material;
     Vec3 wind; float windStr;
     Vec3 colPos; float colR; int hasCol;
+    /* capsules of this cloth alone (a wearer's body); 'out': where they push, or 0 = straight away from the axis */
+    Vec3 capA[CLOTH_CAPSULES], capB[CLOTH_CAPSULES];
+    float capR[CLOTH_CAPSULES];
+    Vec3 out;
+    int noPushes;                 /* leaves the pushes that every cloth feels */
     float gravity, damp;
 } Cloth;
 
@@ -118,6 +124,31 @@ void g3d_push_caducar(void) {
     g_push_n = j;
 }
 
+/* Out of the capsules of the cloth. With a way out, a point goes along it to the surface, so that a cape is never
+   put through to the front of who wears it. */
+static void collide_capsules(Cloth *c, int np) {
+    for (int e = 0; e < CLOTH_CAPSULES; e++) {
+        if (c->capR[e] <= 0.0f) continue;
+        Vec3 ab = vec3_sub(c->capB[e], c->capA[e]);
+        float ab2 = vec3_dot(ab, ab), r = c->capR[e];
+        for (int k = 0; k < np; k++) {
+            if (c->pinned[k]) continue;
+            float t = ab2 > 1e-8f ? vec3_dot(vec3_sub(c->pos[k], c->capA[e]), ab) / ab2 : 0.0f;
+            t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+            Vec3 cen = vec3_add(c->capA[e], vec3_scale(ab, t));
+            Vec3 d = vec3_sub(c->pos[k], cen);
+            float d2 = vec3_dot(d, d);
+            if (d2 >= r * r) continue;
+            if (vec3_dot(c->out, c->out) > 0.5f) {
+                float along = vec3_dot(d, c->out);
+                c->pos[k] = vec3_add(c->pos[k], vec3_scale(c->out, sqrtf(along * along - d2 + r * r) - along));
+            } else if (d2 > 1e-10f) {
+                c->pos[k] = vec3_add(cen, vec3_scale(d, r / sqrtf(d2)));
+            }
+        }
+    }
+}
+
 static inline int IDX(Cloth *c, int i, int j) { return i + j * c->nx; }
 
 int g3d_cloth_create(float width, float height, int nx, int ny,
@@ -187,6 +218,7 @@ int g3d_cloth_create_oriented(float width, float height, int nx, int ny,
 
     c->material = g3d_material_impl_create();
     g3d_material_impl_set_color(c->material, 1, 1, 1, 1);
+    g3d_material_impl_set_roughness(c->material, 0.95f);      /* cloth does not shine like plastic */
 
     int scene = g3d_scene_impl_get_active();
     c->entity = g3d_entity_impl_spawn(scene, 0, 0, 0, 0);
@@ -229,6 +261,17 @@ void g3d_cloth_pin_move(int cloth, int i, int j, float x, float y, float z) {
     c->pinned[k] = 1;
     c->pinPos[k] = vec3_make(x, y, z);
 }
+void g3d_cloth_set_capsule(int cloth, int slot, float ax, float ay, float az, float bx, float by, float bz,
+                           float radius) {
+    Cloth *c = get(cloth); if (!c || slot < 0 || slot >= CLOTH_CAPSULES) return;
+    c->capA[slot] = vec3_make(ax, ay, az); c->capB[slot] = vec3_make(bx, by, bz); c->capR[slot] = radius;
+}
+void g3d_cloth_set_way_out(int cloth, float x, float y, float z) {
+    Cloth *c = get(cloth); if (!c) return;
+    float l = sqrtf(x * x + y * y + z * z);
+    c->out = l > 1e-5f ? vec3_make(x / l, y / l, z / l) : vec3_make(0, 0, 0);
+}
+void g3d_cloth_set_pushes(int cloth, int on) { Cloth *c = get(cloth); if (c) c->noPushes = !on; }
 void g3d_cloth_clear_collider(int cloth) { Cloth *c = get(cloth); if (c) c->hasCol = 0; }
 
 void g3d_cloth_set_texture(int cloth, unsigned int gl_handle) {
@@ -271,6 +314,15 @@ void g3d_cloth_update(int cloth, float dt) {
     float t = (float)g3d_ticks() / 1000.0f;
     int np = c->nx * c->ny;
 
+    /* put somewhere else all at once (its first pin jumped): the whole cloth goes with it, at rest */
+    for (int k = 0; k < np; k++) {
+        if (!c->pinned[k]) continue;
+        Vec3 jump = vec3_sub(c->pinPos[k], c->pos[k]);
+        if (vec3_dot(jump, jump) > 1.0f)
+            for (int q = 0; q < np; q++) c->pos[q] = c->prev[q] = vec3_add(c->pos[q], jump);
+        break;
+    }
+
     /* Verlet integration */
     for (int k = 0; k < np; k++) {
         if (c->pinned[k]) continue;
@@ -297,13 +349,14 @@ void g3d_cloth_update(int cloth, float dt) {
                     satisfy(c, IDX(c, i + 1, j), IDX(c, i, j + 1), c->diag);
                 }
             }
+        collide_capsules(c, np);
         for (int k = 0; k < np; k++) if (c->pinned[k]) c->pos[k] = c->pinPos[k];
     }
 
     /* Sphere collision (the character) */
     /* the pushes of this frame: moved away like the cloth's own collider */
     g3d_push_caducar();
-    for (int e = 0; e < g_push_n; e++) {
+    for (int e = 0; e < g_push_n && !c->noPushes; e++) {
         int tocadas = 0;
         Vec3 ab = vec3_sub(g_push[e].b, g_push[e].a);
         float ab2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;

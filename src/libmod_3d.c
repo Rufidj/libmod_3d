@@ -2393,6 +2393,19 @@ int64_t g3d_cloth_set_collider_bgd(INSTANCE *my, int64_t *params) {
                            *(float *)&params[3], *(float *)&params[4]);
     return 1;
 }
+int64_t g3d_cloth_set_capsule_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cloth_set_capsule((int)params[0], (int)params[1], *(float *)&params[2], *(float *)&params[3],
+                          *(float *)&params[4], *(float *)&params[5], *(float *)&params[6], *(float *)&params[7],
+                          *(float *)&params[8]);
+    return 1;
+}
+int64_t g3d_cloth_set_way_out_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cloth_set_way_out((int)params[0], *(float *)&params[1], *(float *)&params[2], *(float *)&params[3]);
+    return 1;
+}
+int64_t g3d_cloth_set_pushes_bgd(INSTANCE *my, int64_t *params) {
+    g3d_cloth_set_pushes((int)params[0], (int)params[1]); return 1;
+}
 int64_t g3d_cloth_clear_collider_bgd(INSTANCE *my, int64_t *params) {
     g3d_cloth_clear_collider((int)params[0]); return 1;
 }

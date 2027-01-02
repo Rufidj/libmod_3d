@@ -956,6 +956,9 @@ a campfire, a burning wreck, tyre smoke, sparks and explosions. On the PS5 the d
 | `G3D_CLOTH_SET_WIND` | `IFFFF`→I | Wind on the cloth. |
 | `G3D_CLOTH_SET_COLLIDER` | `IFFFF`→I | Sphere that pushes the cloth `(x, y, z, radius)`. |
 | `G3D_CLOTH_CLEAR_COLLIDER` | `I`→I | Removes the collider. |
+| `G3D_CLOTH_SET_CAPSULE` | `IIFFFFFFF`→I | Capsule `(cloth, slot 0..11, a, b, radius)` that only this cloth collides with: the body of who wears it. Radius 0 removes it. |
+| `G3D_CLOTH_SET_WAY_OUT` | `IFFF`→I | Where those capsules push the cloth to (the wearer's back); `(0,0,0)`: away from their axes. |
+| `G3D_CLOTH_SET_PUSHES` | `II`→I | 0: the cloth ignores the pushes that every cloth feels (`G3D_CLOTH_PUSH`). |
 | `G3D_CLOTH_SET_TEXTURE` | `II`→I | Cloth texture. |
 | `G3D_CLOTH_UPDATE` | `IF`→I | Integrates the simulation over `dt`. |
 
